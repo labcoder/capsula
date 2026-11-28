@@ -1,3 +1,4 @@
+// Modified for Kumochi: reports a lost device instead of panicking (docs/development/render.md).
 use alloc::{borrow::Cow, borrow::ToOwned as _, boxed::Box, string::String, sync::Arc, vec::Vec};
 use core::{
     borrow::Borrow,
@@ -888,7 +889,9 @@ impl Buffer {
                         },
                     };
                     let mut pending_writes = queue.pending_writes.lock();
-                    let encoder = pending_writes.activate();
+                    let encoder = pending_writes
+                        .activate()
+                        .map_err(|e| device.handle_hal_error(e))?;
                     unsafe {
                         encoder.transition_buffers(&[transition_src, transition_dst]);
                         if self.size > 0 {

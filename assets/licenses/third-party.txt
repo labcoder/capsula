@@ -118,6 +118,17 @@ The full Apache-2.0 license is included at `vendor/gpui-pre-windows/LICENSE-APAC
   unchanged `Cargo.lock` from the published package. No model weights or native audio runtime
   are vendored.
 
+## wgpu-core 29.0.4 (`vendor/wgpu-core/`)
+
+- Upstream: [gfx-rs/wgpu](https://github.com/gfx-rs/wgpu), the crates.io `wgpu-core` 29.0.4
+  package (SHA-256 `2f519832254e56965a9940c4af57dcb75f702b6f6fa4a0b172f685395843a4d7`), a
+  snapshot of wgpu@e99f5305ded96ff7006f0714d043a7f735bd45c2.
+- License: MIT OR Apache-2.0. Both full license texts are retained in `vendor/wgpu-core/`.
+- Changes: a device lost when the queue's pending writes begin recording is reported as lost
+  instead of panicking. `src/device/queue.rs` and `src/resource.rs` say so in their first line;
+  the whole change is `vendor/wgpu-core/patch.diff`, described in
+  [docs/development/render.md](docs/development/render.md).
+
 ## Voice models (downloaded on request, not in the repo)
 
 Kumochi downloads these only when the user installs voice. Pins and provenance are in

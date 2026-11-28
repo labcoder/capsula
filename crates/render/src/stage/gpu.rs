@@ -3,12 +3,11 @@
 //! here waits on the GPU: wgpu answers its native futures at once, and a charge the GPU may still
 //! read is held until the submission that last reads it retires (docs/development/render.md).
 //!
-//! Known limits: this crate's calls avoid every wgpu entry that reaches wgpu's fatal handler, but
-//! wgpu 29.0.4 itself unwraps some Direct3D failures, as when it begins its pending-writes
-//! command list at open and on the first queued write after a submission. A device removed at
-//! those moments can panic inside wgpu, and a release build aborts on panic. Dropping the device
-//! after a submission waits for the GPU and panics on a hang or an unexpected error. Both must be
-//! closed before a shell hosts the renderer.
+//! Known limits: this crate's calls avoid every wgpu entry that reaches wgpu's fatal handler, and
+//! the carried wgpu-core reports a device removed under a queue write as lost. wgpu-hal still
+//! unwraps the timestamp frequency while a device opens, so a removal then panics, and dropping
+//! the device after a submission waits for the GPU and panics on a hang or an unexpected error. A
+//! release build aborts on panic, so both must be closed before a shell hosts the renderer.
 
 mod draw;
 
@@ -715,9 +714,6 @@ fn stage<const N: usize>(
     items: usize,
     words: impl Iterator<Item = u32>,
 ) -> Option<()> {
-    // shortcut: wgpu 29.0.4 unwraps a failed Direct3D command list when the first write after a
-    // submission begins its pending writes, so a removed device can panic here; close it before
-    // a shell hosts the renderer.
     let mut view = queue.write_buffer_with(buffer, 0, wgpu::BufferSize::new(buffer.size())?)?;
     let (head, mut rest) = view.slice(..).split_at(items * N * 4);
     head.into_chunks::<4>()
@@ -786,6 +782,10 @@ impl Gpu {
         self.lost.load(Ordering::Acquire)
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the loss tests need a device that wgpu itself reports lost"
+    )]
     pub(crate) fn destroy(&self) {
         self.device.destroy();
     }
