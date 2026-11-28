@@ -145,10 +145,15 @@ async fn a_refusal_maps_by_status_and_an_unframed_one_is_unreadable() {
         (404, Failure::Refused { status: 404 }),
         (500, Failure::Refused { status: 500 }),
         (302, Failure::Protocol),
-        (204, Failure::Protocol),
+        (201, Failure::Protocol),
     ] {
-        let head = format!("HTTP/1.1 {status} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-        assert_eq!(check(head.into_bytes()).await, Err(failure), "{status}");
+        // A listing that would be read under a 200, so only the status can refuse it.
+        let listing = entries(["a".to_owned()]);
+        let response = format!(
+            "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{listing}",
+            listing.len()
+        );
+        assert_eq!(check(response.into_bytes()).await, Err(failure), "{status}");
     }
     assert_eq!(
         check(b"HTTP/1.1 401 Unauthorized\r\n\r\n".to_vec()).await,
@@ -174,10 +179,13 @@ async fn the_body_may_reach_its_cap_and_not_one_byte_past_it() {
         check(ok(&padded(MAX_CATALOG_BYTES + 1))).await,
         Err(Failure::Protocol)
     );
-    let chunk = "x".repeat(64 * 1024);
+    // Valid JSON one byte over, in chunks with no length, so only the cap can refuse it.
+    let over = padded(MAX_CATALOG_BYTES + 1);
     let mut chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
-    for _ in 0..=MAX_CATALOG_BYTES / chunk.len() {
-        chunked.extend_from_slice(format!("{:x}\r\n{chunk}\r\n", chunk.len()).as_bytes());
+    for chunk in over.as_bytes().chunks(64 * 1024) {
+        chunked.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+        chunked.extend_from_slice(chunk);
+        chunked.extend_from_slice(b"\r\n");
     }
     chunked.extend_from_slice(b"0\r\n\r\n");
     assert_eq!(check(chunked).await, Err(Failure::Protocol));
@@ -219,6 +227,10 @@ async fn a_list_that_is_not_one_is_unreadable() {
         "{\"data\":[{\"id\":7}]}",
         "{\"data\":[{\"object\":\"model\"}]}",
         "{\"data\":{\"id\":\"a\"}}",
+        "{\"data\":[[\"local-model\"]]}",
+        "[[{\"id\":\"local-model\"}]]",
+        "{\"data\":[{\"id\":\"a\",\"id\":\"b\"}]}",
+        "{\"data\":[],\"data\":[{\"id\":\"a\"}]}",
         "[]",
         "",
     ] {

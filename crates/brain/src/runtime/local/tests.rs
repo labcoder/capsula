@@ -7,7 +7,6 @@ use kumochi_protocol::message::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use super::{Brain, SavedServer};
@@ -33,13 +32,20 @@ async fn bound() -> (TcpListener, LoopbackEndpoint) {
     )
 }
 
-/// A loopback port nothing listens on.
-async fn closed_port() -> LoopbackEndpoint {
-    bound().await.1
+/// A port of the test's own that accepts each connection and closes it unanswered.
+async fn refusing() -> LoopbackEndpoint {
+    let (listener, endpoint) = bound().await;
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            drop(stream);
+        }
+    });
+    endpoint
 }
 
-/// Answers each of `times` connections with the recorded llama-server list.
-fn serve(listener: TcpListener, times: usize) -> JoinHandle<()> {
+/// Answers each of `times` connections with the recorded llama-server list, then closes every
+/// later one unanswered.
+fn serve(listener: TcpListener, times: usize) {
     tokio::spawn(async move {
         for _ in 0..times {
             let (mut stream, _) = listener.accept().await.expect("accept");
@@ -52,7 +58,10 @@ fn serve(listener: TcpListener, times: usize) -> JoinHandle<()> {
             }
             stream.write_all(LLAMA).await.expect("write");
         }
-    })
+        while let Ok((stream, _)) = listener.accept().await {
+            drop(stream);
+        }
+    });
 }
 
 fn saved(endpoint: LoopbackEndpoint, model: &str, tag: u64) -> SavedServer {
@@ -131,7 +140,7 @@ async fn a_check_makes_the_saved_server_ready_only_when_it_lists_the_model() {
     let scratch = Scratch::new("local-check-ready");
     let mut brain = test_support::brain(&scratch, "");
     let (listener, endpoint) = bound().await;
-    let server = serve(listener, 2);
+    serve(listener, 2);
     brain
         .check_local_server(Some(saved(endpoint, "local-model", 5)), None)
         .expect("checking");
@@ -145,12 +154,8 @@ async fn a_check_makes_the_saved_server_ready_only_when_it_lists_the_model() {
     settle(&mut brain).await;
     assert_eq!(now(&brain), unlisted());
     assert!(brain.local.server.is_none());
-    timeout(BOUND, server)
-        .await
-        .expect("served")
-        .expect("server");
     brain
-        .check_local_server(Some(saved(closed_port().await, "local-model", 7)), None)
+        .check_local_server(Some(saved(refusing().await, "local-model", 7)), None)
         .expect("checking");
     settle(&mut brain).await;
     assert_eq!(now(&brain), unfinished());
@@ -165,9 +170,9 @@ async fn a_stale_or_repeated_answer_changes_nothing() {
     let scratch = Scratch::new("local-check-stale");
     let mut brain = test_support::brain(&scratch, "");
     let (listener, endpoint) = bound().await;
-    let server = serve(listener, 1);
+    serve(listener, 1);
     brain
-        .check_local_server(Some(saved(closed_port().await, "local-model", 4)), None)
+        .check_local_server(Some(saved(refusing().await, "local-model", 4)), None)
         .expect("checking");
     let first = brain.local.generation;
     brain
@@ -185,12 +190,8 @@ async fn a_stale_or_repeated_answer_changes_nothing() {
     answer(&mut brain, second, Ok(true));
     assert_eq!(now(&brain), ready(5));
     assert!(serving.open());
-    timeout(BOUND, server)
-        .await
-        .expect("served")
-        .expect("server");
     brain
-        .check_local_server(Some(saved(closed_port().await, "local-model", 6)), None)
+        .check_local_server(Some(saved(refusing().await, "local-model", 6)), None)
         .expect("checking");
     settle(&mut brain).await;
     assert_eq!(now(&brain), unfinished());
@@ -208,7 +209,7 @@ async fn only_an_unchanged_server_keeps_serving_while_it_is_checked() {
     let scratch = Scratch::new("local-check-same");
     let mut brain = test_support::brain(&scratch, "");
     let (listener, endpoint) = bound().await;
-    let server = serve(listener, 2);
+    serve(listener, 2);
     brain
         .check_local_server(Some(saved(endpoint, "local-model", 5)), None)
         .expect("checking");
@@ -225,10 +226,6 @@ async fn only_an_unchanged_server_keeps_serving_while_it_is_checked() {
         serving.open(),
         "an unchanged server that's listed keeps its fence"
     );
-    timeout(BOUND, server)
-        .await
-        .expect("served")
-        .expect("server");
     brain
         .check_local_server(Some(saved(endpoint, "local-model", 5)), None)
         .expect("checking");
@@ -238,18 +235,14 @@ async fn only_an_unchanged_server_keeps_serving_while_it_is_checked() {
     assert_eq!(now(&brain), unfinished());
 
     let (listener, endpoint) = bound().await;
-    let server = serve(listener, 1);
+    serve(listener, 1);
     brain
-        .check_local_server(Some(saved(endpoint, "local-model", 5)), None)
+        .check_local_server(Some(saved(endpoint, "local-model", 8)), None)
         .expect("checking");
     settle(&mut brain).await;
-    timeout(BOUND, server)
-        .await
-        .expect("served")
-        .expect("server");
     let serving = fence(&brain);
     brain
-        .check_local_server(Some(saved(closed_port().await, "local-model", 9)), None)
+        .check_local_server(Some(saved(refusing().await, "local-model", 9)), None)
         .expect("checking");
     assert!(
         !serving.open(),
@@ -265,7 +258,7 @@ async fn only_an_unchanged_server_keeps_serving_while_it_is_checked() {
 async fn a_zero_or_reused_tag_is_refused_without_a_probe() {
     let scratch = Scratch::new("local-check-reused");
     let mut brain = test_support::brain(&scratch, "");
-    let endpoint = closed_port().await;
+    let endpoint = refusing().await;
     let (other, other_endpoint) = bound().await;
     let model = ModelSlug::new("local-model").expect("slug");
     for saved in [
@@ -285,15 +278,30 @@ async fn a_zero_or_reused_tag_is_refused_without_a_probe() {
         assert!(!serving.open(), "the tag's server is retired");
         assert!(brain.local.server.is_none());
     }
+    for _ in 0..2 {
+        brain
+            .check_local_server(Some(saved(other_endpoint, "local-model", 5)), None)
+            .expect("refused");
+        assert_eq!(now(&brain), unlisted(), "a retry stays refused");
+        assert!(brain.local.check.is_none(), "no probe");
+    }
     assert!(
         timeout(QUIET, other.accept()).await.is_err(),
         "nothing connected"
     );
+    brain
+        .check_local_server(Some(saved(other_endpoint, "local-model", 6)), None)
+        .expect("checking");
+    assert_eq!(now(&brain), Availability::Finding, "a fresh tag is checked");
+    timeout(BOUND, other.accept())
+        .await
+        .expect("the fresh tag's probe connects")
+        .expect("accept");
     brain.close().await;
 }
 
-/// Removing the server, or closing or quitting the brain, ends a check that hasn't answered: its connection
-/// closes and its answer, if any, counts for nothing.
+/// Removing the server, or closing or quitting the brain, ends a check that hasn't answered: its
+/// connection closes and its answer, if any, counts for nothing.
 #[tokio::test]
 async fn removal_and_shutdown_end_a_check_that_has_not_answered() {
     for (remove, quit) in [(true, false), (false, false), (false, true)] {

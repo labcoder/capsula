@@ -10,8 +10,8 @@ use std::task::Poll;
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde::de::{self, Deserializer, SeqAccess, Visitor};
-use tokio::time::{Instant, timeout_at};
+use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use tokio::time::{Instant, sleep_until, timeout_at};
 
 use super::endpoint::LoopbackEndpoint;
 use super::{CONNECT_DEADLINE, Failure, refused};
@@ -59,16 +59,17 @@ async fn listed(
         }
         read(endpoint, fence, by).await
     });
-    let ids = match timeout_at(by, read).await {
-        Err(_) => return Err(Failure::Deadline),
-        Ok(None) => return Err(Failure::Retired),
-        Ok(Some(ids)) => ids?,
+    // The deadline is polled first, so nothing ready after it passes can still count.
+    let ended = tokio::select! {
+        biased;
+        () = sleep_until(by) => return Err(Failure::Deadline),
+        ended = read => ended,
     };
-    // A list parsed as the deadline passed is still too late.
+    // A list, or its failure, parsed as the deadline passed is still too late.
     if Instant::now() >= by {
         return Err(Failure::Deadline);
     }
-    Ok(ids)
+    ended.unwrap_or(Err(Failure::Retired))
 }
 
 async fn read(
@@ -96,9 +97,15 @@ async fn read(
         return Err(Failure::Deadline);
     }
     let mut conn = ModelConn::new(Fenced(io, fence.clone()));
-    let head = match conn.upload(request.as_bytes(), || Some(())).await? {
-        Upload::Flushed => conn.head(idle).await?,
-        Upload::Refused(head) => head,
+    // Each write is admitted only before the deadline; one refused by it ends the check by it.
+    let uploaded = conn
+        .upload(request.as_bytes(), || (Instant::now() < by).then_some(()))
+        .await;
+    let head = match uploaded {
+        Err(_) if Instant::now() >= by => return Err(Failure::Deadline),
+        Err(failure) => return Err(failure.into()),
+        Ok(Upload::Flushed) => conn.head(idle).await?,
+        Ok(Upload::Refused(head)) => head,
     };
     if head.status != 200 {
         return Err(refused(head.status));
@@ -116,17 +123,65 @@ async fn read(
     Ok(listing.data.0)
 }
 
-/// `{ "data": [ { "id": … }, … ] }`; every other field is ignored.
-#[derive(Deserialize)]
+/// `{ "data": [ { "id": … }, … ] }`, objects at both levels; every other member is ignored, and
+/// a repeated `data` or `id` is refused.
 struct Listing {
     data: Ids,
 }
 
 struct Ids(Vec<String>);
 
-#[derive(Deserialize)]
 struct Entry {
     id: String,
+}
+
+impl<'de> Deserialize<'de> for Listing {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let data = deserializer.deserialize_map(Member::<Ids>::new("data"))?;
+        Ok(Self { data })
+    }
+}
+
+impl<'de> Deserialize<'de> for Entry {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = deserializer.deserialize_map(Member::<String>::new("id"))?;
+        Ok(Self { id })
+    }
+}
+
+/// An object's one required member `name`, read as `T`; a positional array is refused.
+struct Member<T> {
+    name: &'static str,
+    value: std::marker::PhantomData<T>,
+}
+
+impl<T> Member<T> {
+    fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            value: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Visitor<'de> for Member<T> {
+    type Value = T;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "an object with `{}`", self.name)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<T, A::Error> {
+        let mut found = None;
+        while let Some(key) = map.next_key::<String>()? {
+            if key != self.name {
+                map.next_value::<IgnoredAny>()?;
+            } else if found.replace(map.next_value()?).is_some() {
+                return Err(de::Error::duplicate_field(self.name));
+            }
+        }
+        found.ok_or_else(|| de::Error::missing_field(self.name))
+    }
 }
 
 impl<'de> Deserialize<'de> for Ids {

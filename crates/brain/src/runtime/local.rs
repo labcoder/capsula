@@ -54,12 +54,17 @@ struct LocalCheck {
     task: JoinHandle<()>,
 }
 
-/// The local server, if one is Ready, and the check that hasn't answered, if any.
+/// The local server, if one is Ready, the check that hasn't answered, if any, and the server each
+/// tag was first checked for.
 #[derive(Debug, Default)]
 pub(super) struct Local {
     pub(super) server: Option<LocalServer>,
     check: Option<LocalCheck>,
     generation: u64,
+    /// Kept through failures, conflicts and removals, so a tag never names a second server in this
+    /// process; across restarts that's the saver's to keep.
+    // shortcut: one entry per tag checked, never dropped; bound it if checks ever come unprompted.
+    claims: Vec<(ConnectionTag, LoopbackEndpoint, ModelSlug)>,
 }
 
 impl Local {
@@ -128,14 +133,21 @@ impl Brain {
             .server
             .as_ref()
             .is_some_and(|server| server.is(&saved));
-        let reused = self
+        let claim = self
             .local
-            .server
-            .as_ref()
-            .is_some_and(|server| server.tag == saved.tag);
-        if saved.tag.0 == 0 || (reused && !unchanged) {
+            .claims
+            .iter()
+            .find(|(tag, ..)| *tag == saved.tag)
+            .map(|(_, endpoint, model)| (*endpoint, model));
+        let reused = claim.is_some_and(|claim| claim != (saved.endpoint, &saved.model));
+        if saved.tag.0 == 0 || reused {
             self.local.retire();
             return self.report_local(Availability::Unavailable(model_unavailable()), link);
+        }
+        if claim.is_none() {
+            self.local
+                .claims
+                .push((saved.tag, saved.endpoint, saved.model.clone()));
         }
         let generation = self.local.generation;
         let fence = Fence::default();
@@ -250,6 +262,14 @@ impl Brain {
             model,
             tag,
         };
+        if !self
+            .local
+            .claims
+            .iter()
+            .any(|(claimed, ..)| *claimed == tag)
+        {
+            self.local.claims.push((tag, endpoint, saved.model.clone()));
+        }
         let ready = ready(&saved);
         self.local.server = Some(LocalServer {
             endpoint,

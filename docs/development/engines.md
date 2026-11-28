@@ -818,12 +818,14 @@ sequenceDiagram
   and `Connection: close`, and no credential, body or lease. Its connect poll runs inside the
   check's fence, its I/O goes through `Fenced`, and the whole probe runs in `while_open`, so a
   revoked fence ends it as `Retired` with the connection closed. One absolute 5 s deadline
-  covers the connect, the write, the head and the body, and is checked again after the parse.
+  covers the connect, the write, the head and the body. It's polled first, each write is admitted
+  only before it, and it's checked again after the parse, before a parse failure counts.
 - **What it reads.** Only a 200 head is read: 401 or 403 is `AuthRequired`, other 4xx and 5xx
   are `Refused`, and any other status, or a head without framing, is `Protocol`. The body may
   reach 1 MiB and not one byte more. A body that ends before its declared length is `Truncated`.
-  Serde reads only `data[].id`, and counts every entry against 64 as it reads, before any is
-  skipped or repeated. An empty id or one over 256 bytes is skipped, and a repeated id is kept
+  Serde reads only `data[].id`, from objects at both levels (a positional array or a repeated
+  member is `Protocol`), and counts every entry against 64 as it reads, before any is skipped or
+  repeated. An empty id or one over 256 bytes is skipped, and a repeated id is kept
   once. A missing `data`, a non-string id or malformed JSON is `Protocol`. The model counts as
   listed only by its exact id, so Ollama's `local-model:latest` doesn't list `local-model`.
   The task returns only whether the model is listed, so no server id reaches an event, a log or
@@ -831,8 +833,10 @@ sequenceDiagram
 - **Which servers keep serving.** A check always ends the one before it: it revokes that check's
   fence and aborts its task.
   - Removal retires the server and reports `LocalOff`.
-  - A zero tag, or the current server's tag under another endpoint or model, retires the current
-    server and reports `ModelUnavailable`, with no probe.
+  - A zero tag, or a tag first checked in this process for another endpoint or model, retires the
+    current server and reports `ModelUnavailable`, with no probe. That first claim outlives
+    failures, refusals and removals, so a retry can't hand a tag, and the tasks bound to it, to
+    another server. Keeping tags unique across restarts is the saver's job.
   - Another server retires the current one at once and reports `Finding` until the answer.
   - Only an unchanged server keeps serving while it's checked again.
 - **The answer.** It's taken once, and only for the check still out. A stale or repeated answer,
