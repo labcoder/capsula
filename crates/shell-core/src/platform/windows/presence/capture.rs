@@ -9,8 +9,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::WindowError;
 
-/// A window's display affinity before capture exclusion, tied to the window's destruction
-/// witness so it is never applied to a destroyed window or a recycled handle.
+/// A window's display affinity before capture exclusion, with the destruction witness of the
+/// window it was read from. Each call refuses a destroyed window and any witness but the
+/// snapshot's. It can't tell whether a handle and a witness belong to the same window: the caller
+/// reads both from that window's owner for every call.
 #[derive(Debug)]
 pub struct Affinity {
     value: u32,
@@ -18,8 +20,8 @@ pub struct Affinity {
 }
 
 impl Affinity {
-    /// Reads `hwnd`'s display affinity. `destroyed` is the window's destruction witness: its
-    /// owner sets it when the window is destroyed.
+    /// Reads `hwnd`'s display affinity. `destroyed` must be that same window's destruction
+    /// witness: its owner sets it when the window is destroyed.
     ///
     /// # Errors
     /// Refuses an invalid handle or a destroyed window, and fails when Windows can't read it.
@@ -38,7 +40,8 @@ impl Affinity {
         self.destroyed.get()
     }
 
-    /// Keeps `hwnd` out of capture. `life` is its current destruction witness.
+    /// Keeps `hwnd` out of capture. `life` must be that same window's current destruction
+    /// witness, read on its UI thread for this call.
     ///
     /// # Errors
     /// Refuses a destroyed window, another window's witness or an invalid handle, and fails when

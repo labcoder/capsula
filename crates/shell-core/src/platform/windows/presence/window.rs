@@ -5,7 +5,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 /// Moves `hwnd` to `[x, y, width, height]` in physical pixels, topmost, and shows it without
-/// activating it.
+/// activating it. `hwnd` must be the calling thread's own live window; this doesn't check.
 ///
 /// # Errors
 /// Fails when Windows refuses the move.
@@ -15,7 +15,8 @@ pub fn place(hwnd: HWND, [x, y, width, height]: [i32; 4]) -> windows::core::Resu
     unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, width, height, flags) }
 }
 
-/// Hides `hwnd` in place, without activating another window.
+/// Hides `hwnd` in place, without activating another window. `hwnd` must be the calling
+/// thread's own live window; this doesn't check.
 ///
 /// # Errors
 /// Fails when Windows refuses.
