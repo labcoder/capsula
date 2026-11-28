@@ -5,6 +5,7 @@
 //!
 //! [`LOCAL_CHAT`]: kumochi_protocol::constants::LOCAL_CHAT
 
+pub(crate) mod catalog;
 pub mod endpoint;
 pub(super) mod reader;
 pub mod request;

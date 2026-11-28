@@ -1433,6 +1433,19 @@ fn a_replaced_local_server_ends_the_run_bound_to_the_old_one() {
     assert_eq!(core.local_tag(&request), None);
 }
 
+/// A local route still being checked gives a typed turn no tag, so its store write refuses it as
+/// `LocalOff` with nothing kept; only a Ready server's tag binds a turn.
+#[test]
+fn a_local_route_being_checked_gives_a_turn_no_tag() {
+    let local = kumochi_protocol::message::ConnectionKind::LocalChat;
+    let mut core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
+    core.handle(Input::Engines(local, Availability::Finding))
+        .expect("never stale");
+    assert_eq!(core.arrived_now().get(local), None);
+    core.handle(kind_ready(local, 5)).expect("never stale");
+    assert_eq!(core.arrived_now().get(local), Some(ConnectionTag(5)));
+}
+
 /// A local server that no longer offers the run's model, under the same tag, takes no send.
 #[test]
 fn a_local_send_goes_only_to_a_model_its_server_offers_now() {
