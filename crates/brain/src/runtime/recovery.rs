@@ -124,6 +124,21 @@ impl Recovery {
         !self.scenes.is_empty() || !self.drawings.is_empty()
     }
 
+    /// A live frame for a scene whose snapshot is still to go out.
+    pub(super) fn owes(&self, message: &DataToShell) -> bool {
+        let scene = match message {
+            DataToShell::SceneStepCommit { scene, .. }
+            | DataToShell::SceneCutApplied { scene, .. }
+            | DataToShell::SceneEnd { scene, .. } => *scene,
+            DataToShell::SegmentQueued {
+                step: Some(step), ..
+            } => step.scene,
+            _ => return false,
+        };
+        self.drawings.iter().any(|chunk| chunk.scene == scene)
+            || self.scenes.iter().any(|(owed, _, _)| *owed == scene)
+    }
+
     /// The next chunk: whole steps up to the target, never empty.
     pub(super) fn next_chunk(&mut self) -> Option<DataToShell> {
         if let Some(chunk) = self.drawings.pop_front() {

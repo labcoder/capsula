@@ -1873,6 +1873,17 @@ impl Brain {
                     {
                         continue;
                     }
+                    while let Some(shell) = link.as_deref_mut()
+                        && shell
+                            .recovery
+                            .as_ref()
+                            .is_some_and(|recovery| recovery.owes(&message))
+                    {
+                        if self.queue_recovery(shell).is_err() {
+                            full = true;
+                            link = None;
+                        }
+                    }
                     if let Some(shell) = link.as_deref_mut()
                         && shell.data(&message).is_err()
                     {
