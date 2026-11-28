@@ -382,6 +382,39 @@ fn a_replaced_scene_s_promises_free_their_reservations_for_the_successor() {
     assert_eq!(bridge.can_promise(run), Ok(true));
 }
 
+/// Each zero cut releases its scene, so a fifth begin after four cuts holds, and a late promise
+/// for a cut scene is retired.
+#[test]
+fn a_zero_cut_releases_membership_and_retires_its_scene_s_late_promise() {
+    let bridge = Narrated::new();
+    for (scene, ordinal) in (1..=5).zip(1..) {
+        assert_eq!(bridge.began(SceneId(scene)), Ok(()), "scene {scene} begins");
+        assert!(bridge.retiring(
+            &[SceneId(scene)],
+            None,
+            RetirementLane::Cut,
+            NonZeroU64::new(ordinal).unwrap()
+        ));
+    }
+    let late = Assignment {
+        session: 1,
+        output: OutputGeneration(4),
+        run: RunId(8),
+        segment: SegmentId(0),
+        step: StepRef {
+            scene: SceneId(5),
+            index: 0,
+        },
+    };
+    assert!(bridge.promised(late));
+    assert!(bridge.announce(late));
+    assert_eq!(
+        bridge.assignment(draw_key(late)),
+        Err(()),
+        "a cut scene's late promise never paints"
+    );
+}
+
 #[test]
 fn every_outstanding_removal_retires_its_late_promises() {
     let bridge = Narrated::new();

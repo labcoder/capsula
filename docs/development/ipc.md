@@ -141,7 +141,8 @@ that fallback's slot when it's promised and frees it once it sends a decision, s
 retires, so a promise waits for the presenter to consume a scene retirement rather than lose the
 fallback, and the fallback outlasts the next run's first promise until its scene retires. The
 data reader keeps the scenes it has seen begin, through `SceneBegin` or a recovered snapshot's
-chunk zero, and not yet seen removed or replaced, at most `MAX_VISIBLE_SCENES` of them. A promise
+chunk zero, and not yet seen removed, replaced or cut to zero, at most `MAX_VISIBLE_SCENES` of
+them. A promise
 for a scene outside that set, including one whose begin the brain dropped unwritten, is retired:
 it never falls back and never paints, and a commit without a promise there reserves nothing.
 A run stopped

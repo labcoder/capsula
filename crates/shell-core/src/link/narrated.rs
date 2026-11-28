@@ -580,8 +580,8 @@ impl Narrated {
                 for entry in &mut state.entries {
                     entry.retired |= scenes.contains(&entry.assignment.step.scene);
                 }
-                state.live.retain(|scene| !scenes.contains(scene));
             }
+            state.live.retain(|scene| !scenes.contains(scene));
             for entry in &mut state.absences.keys {
                 if scenes.contains(&entry.key.scene) {
                     entry.retired_by.get_or_insert((lane, ordinal));
