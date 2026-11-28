@@ -19,8 +19,9 @@ use kumochi_protocol::constants;
 use kumochi_shell_core::instance::InstanceLock;
 use kumochi_shell_core::logging;
 use kumochi_shell_core::presence::role::{Report, Role};
-use kumochi_shell_core::presence::surface::{Failure, Op, Outcome};
+use kumochi_shell_core::presence::surface::{Failure, Outcome};
 use kumochi_shell_core::startup::{self, Refused};
+use nsh_core::JsonValue;
 use nsh_core::desktop::MainWindowOptions;
 use nsh_core::element::desktop::{main_window, on_quit_request, quit};
 use nsh_core::element::{
@@ -30,7 +31,7 @@ use nsh_core::element::{
 use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, Components, Root, run_app};
 
 use super::backstop::{Backstop, Order};
-use super::shell::{self, ANSWER, Act, Begun, NativeEvent, Post, Quit, answer_kind, before};
+use super::shell::{self, ANSWER, Act, Begun, NativeEvent, Next, Post, Quit, Verdict, before};
 use crate::launch::{Launch, LaunchError};
 use crate::ui::theme::{self, Look};
 
@@ -100,65 +101,53 @@ impl Component for EmptyApp {
             heard,
             REPORT,
             acts,
-            move |next| {
-                post(&next, &poster, root);
+            move |next| match next {
+                Next::Post(next) => post(&next, &poster, root),
+                // From the blocking pool, since this crate writes no log on the engine thread.
+                Next::Bound(Verdict { kind, ms }) => drop(blocking(move || {
+                    tracing::info!(kind, ms, "the hidden window's bind answered");
+                })),
             },
         ));
         if failed {
             drop(blocking(|| tracing::error!("can't start the link")));
         }
-        // Zero-size, so the pin never shows its window (docs/development/shell-nsh.md).
-        view().child(native(binding::MARKER).absolute().w(px(0.0)).h(px(0.0)))
+        // Zero-size, so the pin never shows its window, and with a prop, so the pin hands the marker
+        // its first props as it adopts it (docs/development/shell-nsh.md).
+        view().child(
+            native(binding::MARKER)
+                .prop(binding::ADOPTED, JsonValue::Bool(true))
+                .absolute()
+                .w(px(0.0))
+                .h(px(0.0)),
+        )
     }
 }
 
 /// Runs `next` on the UI thread, after the batches before it, and hands its answer to the pump
-/// from a task `root` owns: a `Due` first when its deadline comes before the answer, and a lost
-/// answer as `Lost`. A late answer still goes to the pump, which takes it for nothing. A bind's
-/// answer, or its deadline, is logged once.
+/// from a task `root` owns, as `Lost` if it never comes back. A request with a deadline sends
+/// `Due` instead if the deadline comes first, and the task ends there: the closure still runs, and
+/// the retire the pump then asks is queued behind it.
 fn post(next: &Post, natives: &Sender<NativeEvent>, root: Owner) {
     let (request, due) = (next.request, next.due);
-    let bind = request.op == Op::Bind;
-    let posted = Instant::now();
     let reply = run_on_main_thread(move || binding::apply(request));
     let natives = natives.clone();
     root.run(|| {
         spawn(async move {
             let mut reply = pin!(reply);
-            let early = match due {
+            let answered = match due {
                 Some(due) => before(reply.as_mut(), timer_until(due)).await,
-                None => None,
+                None => Some(reply.await),
             };
-            let in_time = early.is_some();
-            let answered = if let Some(answered) = early {
-                answered
-            } else {
-                if due.is_some() {
-                    natives.try_send(NativeEvent::Due).ok();
-                    if bind {
-                        log_bind("late", posted);
-                    }
-                }
-                reply.await
-            };
-            let receipt =
-                answered.unwrap_or_else(|_| request.answer(Outcome::Failed(Failure::Lost)));
-            if bind && in_time {
-                log_bind(answer_kind(receipt.outcome), posted);
-            }
+            let event = answered.map_or(NativeEvent::Due, |answered| {
+                NativeEvent::Receipt(
+                    answered.unwrap_or_else(|_| request.answer(Outcome::Failed(Failure::Lost))),
+                )
+            });
             // A pump that has ended needs no answer.
-            natives.try_send(NativeEvent::Receipt(receipt)).ok();
+            natives.try_send(event).ok();
         })
     });
-}
-
-/// Logs the bind's answer as `kind`, with the whole milliseconds since `posted`, from the blocking
-/// pool, since this crate writes no log on the engine thread.
-fn log_bind(kind: &'static str, posted: Instant) {
-    let ms = u64::try_from(posted.elapsed().as_millis()).unwrap_or(u64::MAX);
-    drop(blocking(move || {
-        tracing::info!(kind, ms, "the hidden window's bind answered");
-    }));
 }
 
 /// Asks the one quit. The first ask waits for the link's quit on the blocking pool, since it can
@@ -186,12 +175,14 @@ fn ask_quit(owner: &Quit, root: Owner, natives: &Sender<NativeEvent>) {
 /// no-op runs on the UI thread, after the retire. Both waits end by `ANSWER` from here, and quit
 /// goes on however they ended.
 async fn retire(natives: &Sender<NativeEvent>) {
-    let until = Instant::now() + ANSWER;
     let (told, settled) = async_channel::bounded::<()>(1);
-    if natives.try_send(NativeEvent::Quitting(told)).is_ok() {
-        let _settled = before(pin!(settled.recv()), timer_until(until)).await;
-    }
-    let _ran = before(pin!(run_on_main_thread(|| ())), timer_until(until)).await;
+    let asked = natives.try_send(NativeEvent::Quitting(told)).is_ok();
+    shell::retired(
+        asked.then_some(async move { settled.recv().await }),
+        || run_on_main_thread(|| ()),
+        timer_until(Instant::now() + ANSWER),
+    )
+    .await;
 }
 
 /// The GPUI shell's own start: the same lock and log, so the two shells exclude each other.

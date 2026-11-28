@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
-use std::task::Poll;
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, RecvError, Sender};
@@ -26,6 +26,12 @@ use super::backstop::{Backstop, Order};
 // shortcut: a budget, not a measured bound: no UI-thread round trip has been measured; the native
 // session measures the bind's before anything relies on this number.
 pub(crate) const ANSWER: Duration = Duration::from_secs(1);
+
+/// The turns the pump takes in one poll before it returns once, already woken, so the engine polls
+/// its other tasks (an answer's waiter, a close press, the quit) before more of a backlog: two, one
+/// for each route, so a poll takes at most two of the link's 256-event batches, or one and a
+/// native event.
+const TURNS: usize = 2;
 
 /// What the root does after an event.
 #[derive(Debug)]
@@ -59,6 +65,23 @@ pub(crate) struct Post {
     pub(crate) due: Option<Instant>,
 }
 
+/// What the pump hands the root beside its acts.
+#[derive(Debug)]
+pub(crate) enum Next {
+    /// A request for the UI thread.
+    Post(Post),
+    /// The bind's first final outcome, for its log line.
+    Bound(Verdict),
+}
+
+/// How the bind ended, as the reducer decided it, once: its log line's fixed `kind`, and `ms`, the
+/// whole milliseconds from the ask to the decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Verdict {
+    pub(crate) kind: &'static str,
+    pub(crate) ms: u64,
+}
+
 /// The link and the shell's windows as this shell follows them, owned by the root's pump alone.
 #[derive(Debug)]
 pub(crate) struct Shell {
@@ -72,6 +95,10 @@ pub(crate) struct Shell {
     dock: Binding,
     /// The begun quit's wait, which ends when this drops: once the binding is settled.
     quitting: Option<Sender<()>>,
+    /// When the bind was asked.
+    asked: Option<Instant>,
+    /// The bind's outcome, until the pump hands it on.
+    decided: Option<Verdict>,
 }
 
 impl Shell {
@@ -83,6 +110,8 @@ impl Shell {
             quit: false,
             dock: Binding::new(Slot::Dock),
             quitting: None,
+            asked: None,
+            decided: None,
         }
     }
 
@@ -90,20 +119,43 @@ impl Shell {
     /// a backend for its role; otherwise nothing is asked, ever.
     pub(crate) fn start(&mut self, report: Report, now: Instant) -> Option<Post> {
         let request = self.dock.bind(report, now.checked_add(ANSWER)?).ok()?;
+        self.asked = Some(now);
         Some(self.post(request))
     }
 
     /// Applies one native event at `now`, and says what to ask the UI thread next. A quit's wait
-    /// ends once nothing is bound, out or owed.
+    /// ends once nothing is bound, out or owed. The event that ends the bind still out decides its
+    /// outcome: `done` only as it binds, `late` once it is due, else the failure it answered; a
+    /// bind the quit retires first decides none.
     pub(crate) fn native(&mut self, event: NativeEvent, now: Instant) -> Option<Post> {
+        let out = self.dock.due();
+        let decides = !matches!(event, NativeEvent::Quitting(_));
+        let mut answered = None;
         let next = match event {
-            NativeEvent::Receipt(receipt) => self.dock.receipt(receipt, now),
+            NativeEvent::Receipt(receipt) => {
+                answered = Some(receipt.outcome);
+                self.dock.receipt(receipt, now)
+            }
             NativeEvent::Due => self.dock.overdue(now),
             NativeEvent::Quitting(told) => {
                 self.quitting = Some(told);
                 self.dock.retire()
             }
         };
+        if decides
+            && let (Some(due), Some(asked)) = (out, self.asked)
+            && self.dock.due().is_none()
+        {
+            let kind = match answered {
+                Some(outcome) if now < due => answer_kind(outcome),
+                _ => "late",
+            };
+            let ms = now.saturating_duration_since(asked).as_millis();
+            self.decided = Some(Verdict {
+                kind,
+                ms: u64::try_from(ms).unwrap_or(u64::MAX),
+            });
+        }
         if self.dock.settled() {
             self.quitting = None;
         }
@@ -191,7 +243,7 @@ impl Shell {
     }
 }
 
-/// The bind's answer as the fixed kind its log line names.
+/// An answer in time as the fixed kind the bind's log line names.
 pub(crate) fn answer_kind(outcome: Outcome) -> &'static str {
     match outcome {
         Outcome::Done => "done",
@@ -214,17 +266,18 @@ pub(crate) async fn pump(
 }
 
 /// Drains the link's events in order for as long as it sends them, telling `act` what each asks,
-/// and the native events beside them, telling `post` what to ask the UI thread; when both routes
-/// have one, each takes its turn. When the link's channel ends the binding retires and the pump
-/// asks for quit, whatever the native route holds; the native route's end only stops its reads.
-/// `link` is `None` when it never started.
+/// and the native events beside them, telling `post` what to ask the UI thread and how the bind
+/// ended; when both routes have one, each takes its turn, and after `TURNS` it lets the engine run
+/// its other tasks. When the link's channel ends the binding retires and the pump asks for quit,
+/// whatever the native route holds; the native route's end only stops its reads. `link` is
+/// `None` when it never started.
 pub(crate) async fn serve(
     link: Option<LinkHandle>,
     links: Receiver<LinkEvent>,
     natives: Receiver<NativeEvent>,
     report: Report,
     mut act: impl FnMut(Act),
-    mut post: impl FnMut(Post),
+    mut post: impl FnMut(Next),
 ) {
     let Some(link) = link else {
         act(Act::Quit);
@@ -232,12 +285,13 @@ pub(crate) async fn serve(
     };
     let mut shell = Shell::new(link);
     if let Some(next) = shell.start(report, Instant::now()) {
-        post(next);
+        post(Next::Post(next));
     }
     let mut natives = Some(natives);
     let mut turn = Route::Link;
+    let mut ready = 0;
     loop {
-        match heard(&links, natives.as_ref(), turn).await {
+        match heard(&links, natives.as_ref(), turn, &mut ready).await {
             Heard::Link(Ok(first)) => {
                 let mut ready = batch(first, &links);
                 for event in ready.drain(..) {
@@ -251,7 +305,10 @@ pub(crate) async fn serve(
             Heard::Link(Err(RecvError)) => break,
             Heard::Native(Ok(event)) => {
                 if let Some(next) = shell.native(event, Instant::now()) {
-                    post(next);
+                    post(Next::Post(next));
+                }
+                if let Some(verdict) = shell.decided.take() {
+                    post(Next::Bound(verdict));
                 }
                 turn = Route::Link;
             }
@@ -259,7 +316,7 @@ pub(crate) async fn serve(
         }
     }
     if let Some(next) = shell.retire() {
-        post(next);
+        post(Next::Post(next));
     }
     if let Some(next) = shell.closed() {
         act(next);
@@ -283,15 +340,17 @@ enum Route {
 }
 
 /// The next event of either route, `first`'s polled first, each once a wake; `natives` is `None`
-/// once its route has ended.
+/// once its route has ended. `ready` counts the turns taken since the pump last waited: at
+/// `TURNS` this returns once, already woken, before it polls either route.
 async fn heard(
     links: &Receiver<LinkEvent>,
     natives: Option<&Receiver<NativeEvent>>,
     first: Route,
+    ready: &mut usize,
 ) -> Heard {
     let mut link = pin!(links.recv());
     let mut native = pin!(natives.map(Receiver::recv));
-    poll_fn(|cx| {
+    let mut next = |cx: &mut Context<'_>| {
         if first == Route::Link
             && let Poll::Ready(event) = link.as_mut().poll(cx)
         {
@@ -306,6 +365,20 @@ async fn heard(
             return Poll::Pending;
         }
         link.as_mut().poll(cx).map(Heard::Link)
+    };
+    poll_fn(|cx| {
+        if *ready == TURNS {
+            *ready = 0;
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+        let heard = next(cx);
+        match &heard {
+            Poll::Pending => *ready = 0,
+            Poll::Ready(Heard::Link(Ok(_)) | Heard::Native(Ok(_))) => *ready += 1,
+            Poll::Ready(_) => {}
+        }
+        heard
     })
     .await
 }
@@ -324,6 +397,25 @@ pub(crate) async fn before<T>(
         due.as_mut().poll(cx).map(|()| None)
     })
     .await
+}
+
+/// The quit's wait for the binding's retire, all by one `deadline`: until `settled` ends, as the
+/// pump drops its sender once nothing is owed, then until `barrier()` ends, a no-op it queues on
+/// the UI thread behind the retire. `settled` is `None` when the pump had already ended. A
+/// deadline that ends the first wait skips the second.
+pub(crate) async fn retired<B: Future>(
+    settled: Option<impl Future>,
+    barrier: impl FnOnce() -> B,
+    deadline: impl Future<Output = ()>,
+) {
+    let mut deadline = pin!(deadline);
+    if let Some(settled) = settled {
+        let settled = pin!(settled);
+        if before(settled, deadline.as_mut()).await.is_none() {
+            return;
+        }
+    }
+    let _ran = before(pin!(barrier()), deadline.as_mut()).await;
 }
 
 /// Starts the scene dropper, then the link on `Legacy` with no audio output announced, so the

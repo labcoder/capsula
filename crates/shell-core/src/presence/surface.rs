@@ -169,6 +169,8 @@ impl Binding {
                 self.state = if receipt.outcome == Outcome::Done {
                     State::Retired
                 } else {
+                    // shortcut: a failed retire stays owed with no way to ask it again; the first
+                    // unit with a real undo (PR 6.2) adds the recovery ask.
                     State::Retiring { surface, id: None }
                 };
                 None

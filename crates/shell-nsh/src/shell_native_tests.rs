@@ -1,5 +1,9 @@
+use std::cell::{Cell, RefCell};
 use std::future::{pending, ready};
-use std::task::{Context, Waker};
+use std::iter::{once, repeat_n};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Wake, Waker};
 
 use kumochi_protocol::message::Incarnation;
 use kumochi_shell_core::presence::role::Role;
@@ -26,6 +30,34 @@ fn act_name(act: &Act) -> &'static str {
     }
 }
 
+fn next_name(next: &Next) -> &'static str {
+    match next {
+        Next::Post(post) => match post.request.op {
+            Op::Bind => "bind",
+            Op::Retire => "retire",
+        },
+        Next::Bound(verdict) => verdict.kind,
+    }
+}
+
+/// Counts its wakes.
+#[derive(Default)]
+struct Wakes(AtomicUsize);
+
+impl Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn reconnecting(count: usize) -> impl Iterator<Item = &'static str> {
+    repeat_n("reconnecting", count)
+}
+
 #[test]
 fn a_native_flood_cannot_starve_the_link_or_its_quit() {
     let (links_in, links) = async_channel::unbounded();
@@ -42,14 +74,19 @@ fn a_native_flood_cannot_starve_the_link_or_its_quit() {
     }
     let (mut acts, mut posts) = (Vec::new(), Vec::new());
     {
-        let running = pin!(serve(
+        let mut running = pin!(serve(
             Some(LinkHandle::detached()),
             links,
             natives,
             WIRED,
             |act| acts.push(act_name(&act)),
-            |post| posts.push(post),
+            |next| posts.push(next_name(&next)),
         ));
+        assert_eq!(
+            poll(running.as_mut()),
+            Poll::Pending,
+            "a turn of each route, then the engine's other tasks"
+        );
         assert_eq!(
             poll(running),
             Poll::Ready(()),
@@ -63,9 +100,112 @@ fn a_native_flood_cannot_starve_the_link_or_its_quit() {
         "one native event between the link's batch and its end"
     );
     assert_eq!(
-        posts.iter().map(|post| post.request.op).collect::<Vec<_>>(),
-        [Op::Bind, Op::Retire],
+        posts,
+        ["bind", "retire"],
         "the bind at start, still out, and its retire as the pump ends"
+    );
+}
+
+#[test]
+fn a_backlog_past_the_bound_lets_the_engine_in_and_resumes_in_order() {
+    let (links_in, links) = async_channel::unbounded();
+    let (natives_in, natives) = async_channel::unbounded();
+    for _ in 0..513 {
+        links_in
+            .try_send(LinkEvent::State(LinkState::Reconnecting))
+            .expect("unbounded");
+    }
+    drop(links_in);
+    // The pump's binding mints the same first ids as a fresh one.
+    let bind = Binding::new(Slot::Dock)
+        .bind(WIRED, Instant::now())
+        .expect("wired");
+    let (told, _settled) = async_channel::bounded(1);
+    for event in [
+        NativeEvent::Receipt(bind.answer(Outcome::Done)),
+        NativeEvent::Quitting(told),
+    ] {
+        natives_in.try_send(event).expect("unbounded");
+    }
+    let woken = Arc::new(Wakes::default());
+    let waker = Waker::from(Arc::clone(&woken));
+    let mut cx = Context::from_waker(&waker);
+    let heard = RefCell::new(Vec::new());
+    let mut running = pin!(serve(
+        Some(LinkHandle::detached()),
+        links,
+        natives,
+        WIRED,
+        |act| heard.borrow_mut().push(act_name(&act)),
+        |next| heard.borrow_mut().push(next_name(&next)),
+    ));
+    let mut polled = || {
+        (
+            running.as_mut().poll(&mut cx),
+            woken.0.load(Ordering::Relaxed),
+        )
+    };
+    assert_eq!(
+        polled(),
+        (Poll::Pending, 1),
+        "woken as it lets the engine in"
+    );
+    assert_eq!(
+        heard.take(),
+        once("bind")
+            .chain(reconnecting(256))
+            .chain(["done"])
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(polled(), (Poll::Pending, 2));
+    assert_eq!(
+        heard.take(),
+        reconnecting(256).chain(["retire"]).collect::<Vec<_>>()
+    );
+    assert_eq!(polled(), (Poll::Ready(()), 2));
+    assert_eq!(
+        heard.take(),
+        reconnecting(1).chain(["quit"]).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_backlog_under_the_bound_waits_without_a_wake() {
+    let (links_in, links) = async_channel::unbounded();
+    let (_natives_in, natives) = async_channel::unbounded();
+    for _ in 0..3 {
+        links_in
+            .try_send(LinkEvent::State(LinkState::Reconnecting))
+            .expect("unbounded");
+    }
+    let woken = Arc::new(Wakes::default());
+    let waker = Waker::from(Arc::clone(&woken));
+    let mut cx = Context::from_waker(&waker);
+    let heard = RefCell::new(Vec::new());
+    let mut running = pin!(serve(
+        Some(LinkHandle::detached()),
+        links,
+        natives,
+        WIRED,
+        |act| heard.borrow_mut().push(act_name(&act)),
+        |next| heard.borrow_mut().push(next_name(&next)),
+    ));
+    assert_eq!(running.as_mut().poll(&mut cx), Poll::Pending);
+    assert_eq!(
+        heard.take(),
+        once("bind").chain(reconnecting(3)).collect::<Vec<_>>()
+    );
+    assert_eq!(woken.0.load(Ordering::Relaxed), 0, "it waits, unwoken");
+    links_in
+        .try_send(LinkEvent::State(LinkState::Reconnecting))
+        .expect("unbounded");
+    assert_eq!(woken.0.load(Ordering::Relaxed), 1, "the link's wake");
+    assert_eq!(running.as_mut().poll(&mut cx), Poll::Pending);
+    assert_eq!(heard.take(), ["reconnecting"]);
+    assert_eq!(
+        woken.0.load(Ordering::Relaxed),
+        1,
+        "waiting starts the count again"
     );
 }
 
@@ -287,4 +427,162 @@ fn each_answer_logs_as_its_fixed_kind() {
         .map(answer_kind),
         ["done", "refused", "gone", "lost"]
     );
+}
+
+#[test]
+fn a_success_handled_at_its_deadline_is_late() {
+    let now = Instant::now();
+    let mut shell = Shell::new(LinkHandle::detached());
+    let bind = shell.start(WIRED, now).expect("the role is wired");
+    let due = bind.due.expect("a bind has a deadline");
+    let retire = shell
+        .native(
+            NativeEvent::Receipt(bind.request.answer(Outcome::Done)),
+            due,
+        )
+        .expect("due, so it retires");
+    assert_eq!(retire.request.op, Op::Retire);
+    assert_eq!(
+        shell.decided.take(),
+        Some(Verdict {
+            kind: "late",
+            ms: 1000
+        })
+    );
+    assert!(shell.native(NativeEvent::Due, due).is_none());
+    assert_eq!(shell.decided, None, "once");
+}
+
+#[test]
+fn a_success_after_the_quits_retire_decides_nothing() {
+    let now = Instant::now();
+    let mut shell = Shell::new(LinkHandle::detached());
+    let bind = shell.start(WIRED, now).expect("the role is wired");
+    let (told, _settled) = async_channel::bounded(1);
+    assert!(shell.native(NativeEvent::Quitting(told), now).is_some());
+    assert!(
+        shell
+            .native(
+                NativeEvent::Receipt(bind.request.answer(Outcome::Done)),
+                now
+            )
+            .is_none()
+    );
+    assert!(shell.native(NativeEvent::Due, now + ANSWER).is_none());
+    assert_eq!(shell.decided, None);
+}
+
+#[test]
+fn each_outcome_is_decided_once() {
+    for (outcome, kind) in [
+        (Outcome::Done, "done"),
+        (Outcome::Failed(Failure::Refused), "refused"),
+        (Outcome::Failed(Failure::Gone), "gone"),
+        (Outcome::Failed(Failure::Lost), "lost"),
+    ] {
+        let now = Instant::now();
+        let mut shell = Shell::new(LinkHandle::detached());
+        let bind = shell.start(WIRED, now).expect("the role is wired");
+        let answer = NativeEvent::Receipt(bind.request.answer(outcome));
+        shell.native(answer, now + Duration::from_millis(7));
+        assert_eq!(shell.decided.take(), Some(Verdict { kind, ms: 7 }));
+        let again = NativeEvent::Receipt(bind.request.answer(outcome));
+        shell.native(again, now + Duration::from_millis(8));
+        shell.native(NativeEvent::Due, now + ANSWER);
+        assert_eq!(shell.decided, None, "{kind} once");
+    }
+    let now = Instant::now();
+    let mut shell = Shell::new(LinkHandle::detached());
+    let bind = shell.start(WIRED, now).expect("the role is wired");
+    let past = now + Duration::from_millis(1001);
+    shell.native(NativeEvent::Due, past);
+    assert_eq!(
+        shell.decided.take(),
+        Some(Verdict {
+            kind: "late",
+            ms: 1001
+        })
+    );
+    shell.native(
+        NativeEvent::Receipt(bind.request.answer(Outcome::Done)),
+        past,
+    );
+    shell.native(NativeEvent::Due, past);
+    assert_eq!(shell.decided, None, "late once");
+}
+
+#[test]
+fn the_quits_wait_takes_the_retire_then_the_barrier() {
+    let (settle, settled) = async_channel::bounded::<()>(1);
+    let (pass, passed) = async_channel::bounded::<()>(1);
+    let queued = Cell::new(false);
+    let mut waiting = pin!(retired(
+        Some(settled.recv()),
+        || {
+            queued.set(true);
+            passed.recv()
+        },
+        pending()
+    ));
+    assert_eq!(poll(waiting.as_mut()), Poll::Pending);
+    assert!(!queued.get(), "the barrier is queued behind the retire");
+    drop(settle);
+    assert_eq!(poll(waiting.as_mut()), Poll::Pending);
+    assert!(queued.get());
+    pass.try_send(()).expect("room");
+    assert_eq!(poll(waiting), Poll::Ready(()));
+}
+
+#[test]
+fn a_deadline_in_the_retires_wait_skips_the_barrier() {
+    let (_settle, settled) = async_channel::bounded::<()>(1);
+    let queued = Cell::new(false);
+    let waiting = pin!(retired(
+        Some(settled.recv()),
+        || {
+            queued.set(true);
+            ready(())
+        },
+        ready(())
+    ));
+    assert_eq!(poll(waiting), Poll::Ready(()));
+    assert!(!queued.get());
+}
+
+#[test]
+fn a_deadline_in_the_barriers_wait_ends_it() {
+    let (due, deadline) = async_channel::bounded::<()>(1);
+    let (_pass, passed) = async_channel::bounded::<()>(1);
+    let mut waiting = pin!(retired(Some(ready(())), || passed.recv(), async {
+        deadline.recv().await.ok();
+    }));
+    assert_eq!(poll(waiting.as_mut()), Poll::Pending);
+    due.try_send(()).expect("room");
+    assert_eq!(poll(waiting), Poll::Ready(()));
+}
+
+#[test]
+fn a_pump_that_ended_leaves_only_the_barrier() {
+    let queued = Cell::new(false);
+    let waiting = pin!(retired(
+        None::<std::future::Pending<()>>,
+        || {
+            queued.set(true);
+            ready(())
+        },
+        pending()
+    ));
+    assert_eq!(poll(waiting), Poll::Ready(()));
+    assert!(queued.get());
+}
+
+#[test]
+fn a_dropped_quit_wait_takes_nothing() {
+    let (pass, passed) = async_channel::bounded::<u8>(1);
+    {
+        let waiting = pin!(retired(Some(ready(())), || passed.recv(), pending()));
+        assert_eq!(poll(waiting), Poll::Pending);
+    }
+    pass.try_send(7).expect("room");
+    assert_eq!(passed.len(), 1, "dropped, it took nothing");
 }
