@@ -18,3 +18,14 @@ single prompt "Reply with exactly: Hello from loopback." Each was the only reque
 model loaded offline. Ids and `created` times are replaced, along with llama-server's
 fingerprint build hash and its timing rates. Token counts, event order and every text and reasoning
 delta are kept byte for byte.
+
+The model lists are each server's whole answer, head and body, to the check's own request
+(`GET /v1/models` with `Accept: application/json`, `Accept-Encoding: identity` and
+`Connection: close`):
+
+- `llama-server-b12774-models.http` is from the same llama-server build, run on loopback with
+  llama.cpp's 1 MB `tinyllamas/stories260K.gguf` test model as `local-model`.
+- `ollama-0.40.19-models.http` is from the isolated Ollama instance above.
+
+Only the `created` times and Ollama's `Date` are replaced, with values of the same length, so
+each `Content-Length` still holds.

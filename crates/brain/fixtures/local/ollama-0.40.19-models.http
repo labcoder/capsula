@@ -1,0 +1,6 @@
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Thu, 01 Jan 1970 00:00:00 GMT
+Content-Length: 209
+
+{"object":"list","data":[{"id":"local-model:latest","object":"model","created":1700000000,"owned_by":"library"},{"id":"openbmb/minicpm5-2b:q4_K_M","object":"model","created":1700000000,"owned_by":"openbmb"}]}
