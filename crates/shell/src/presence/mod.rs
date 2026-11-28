@@ -162,6 +162,9 @@ struct Presence {
     /// The drawing replay's prompt, held until the pair admits turns.
     #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
     draw_fixture: Option<&'static str>,
+    /// When a narrated fixture stops waiting for its session's Conducted voice, and the poll.
+    #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
+    draw_voice: Option<(std::time::Instant, Option<Task<()>>)>,
     chat_notice: crate::chat_notice::ChatNotice,
     events: Sender<PresenceEvent>,
     /// The channel's receiving end, for a drop's drains.
@@ -1209,6 +1212,8 @@ pub(crate) fn open(
             on_screen: Default::default(),
             #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
             draw_fixture: None,
+            #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
+            draw_voice: None,
         }
     });
     owner.update(cx, |this, cx| {

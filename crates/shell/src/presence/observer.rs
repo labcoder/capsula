@@ -413,7 +413,7 @@ impl Global for Observer {}
 
 impl Observer {
     #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
-    pub(super) fn take_draw_fixture(cx: &mut App) -> Option<(&'static str, bool)> {
+    pub(super) fn take_draw_fixture(cx: &mut App) -> Option<&'static str> {
         if !cx.has_global::<Self>() {
             return None;
         }
@@ -422,6 +422,12 @@ impl Observer {
             return None;
         }
         observer.draw_fixture.take()
+    }
+
+    /// Whether this launch's admitted fixture is the narrated one.
+    #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
+    pub(super) fn draw_narrated(cx: &App) -> bool {
+        cx.has_global::<Self>() && cx.global::<Self>().shared.narrated
     }
 
     /// Creates the launch's observer file, allocates the queue and starts the writer thread. Called

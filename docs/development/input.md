@@ -764,8 +764,9 @@ reads the variable only once it admits the fixture, so it never refuses any othe
 
 The shell submits the narrated fixture only once its own session reports Spoken replies
 ready and the brain has acknowledged its Conducted output registration, so the first sentence
-can speak. It polls every 20 ms without waiting for a lock, checks its 30-second deadline
-before each look, and quits if the deadline passes or the session ends first.
+can speak. Like the Plain fixture it first waits for the pair to admit turns. It then polls
+every 20 ms without waiting for a lock, checks its 30-second deadline before each look, and
+drops the prompt and quits once the deadline passes, failing the trial.
 
 ```mermaid
 sequenceDiagram
