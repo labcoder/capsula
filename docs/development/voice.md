@@ -351,8 +351,8 @@ sequenceDiagram
   dispatched Speak, including plain text, from dispatch to its first nonempty PCM or terminal.
   The pump reads the registered narration at each Speak, so a pump loaded after the pair
   registered times the same way, and losing the shell drops back to untimed. Queued segments have no timer.
-  The provisional deadline is five seconds. On a Windows development build of main d7997fd6, the
-  dev-profile p95 from dispatch to first nonempty PCM was 83.4 ms over 30 samples.
+  The provisional deadline is five seconds. A dev-profile probe on a Windows development build of
+  main d7997fd6 observed a p95 of 83.4 ms over 30 samples from dispatch to first nonempty PCM.
   At expiry the pump checks the receiver even if the data pipe has no room. A ready event keeps
   its normal credit and order; an unfinished send does not delay expiry. Silence at expiry fences
   the dispatch even if unload already moved its TTS generation, and ends the reply's remaining
@@ -1043,7 +1043,8 @@ promise doesn't free the pair early. If Stop or terminal control arrives and tha
 follow within the handshake timeout (5 s), the Shell tears the pair down rather than reopening capture.
 A stopped run that a typed successor replaced keeps that bound until its own RunEnd. A data
 pipe still draining scene frames after Stop could exceed it. Two separate dev-profile p95 probes
-on a Windows development build of main d7997fd6 bound it. From the Brain's Stop receipt to the
+on a Windows development build of main d7997fd6 observed these values in these probes. From the
+Brain's Stop receipt to the
 Shell's decoded RunEnd took 29.8 ms over 30 samples on real named pipes, about 23 ms of it a
 fixture's credit hold. From the Brain's Stop to a decoded RunEnd with its metadata queue at the
 512 KiB cap took 8.2 ms; that probe doesn't use named pipes.
