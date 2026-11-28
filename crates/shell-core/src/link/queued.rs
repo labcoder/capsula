@@ -142,6 +142,7 @@ impl Reader {
         };
         let pending = &mut self.retirements[lane.slot()];
         let ordinal = pending.checked_add(1).and_then(NonZeroU64::new).ok_or(())?;
+        wait_for(|| narrated.can_retire(scenes.len(), lane))?;
         if !narrated.retiring(scenes, successor, lane, ordinal) {
             return Err(());
         }

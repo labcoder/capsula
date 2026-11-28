@@ -137,10 +137,11 @@ for an announced speech step ends the pair unless the Shell has already enqueued
 local Allow; empty finals, Plain PCM and a stopped run's drain pass. An exact `RunEnd` or the
 worker's exit settles every step whose decision hasn't gone out, without sending one. Such a
 step that nobody bound and nothing stopped or removed keeps its authored timing. A step reserves
-that fallback's slot when it's promised, so a promise waits for the presenter to consume a scene
-retirement rather than lose the fallback, and the fallback outlasts the next run's first promise
-until its scene retires. A removal or replacement retires its scenes' existing and later promises,
-so they never fall back. A run stopped
+that fallback's slot when it's promised and frees it once it sends a decision, settles or
+retires, so a promise waits for the presenter to consume a scene retirement rather than lose the
+fallback, and the fallback outlasts the next run's first promise until its scene retires. Every
+removal or replacement the presenter hasn't consumed yet retires its scenes' existing and later
+promises, so they never fall back. A run stopped
 by Esc or by the brain's revoke releases its narration at its exact `RunEnd` without waiting
 for a UI pass.
 An explicitly stopped run's commit, after Esc or the brain's revoke alike, can still reach the

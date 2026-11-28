@@ -318,3 +318,79 @@ fn a_removed_scene_s_unbound_step_never_falls_back() {
         assert_eq!(bridge.assignment(draw_key(b)), Err(()));
     }
 }
+
+/// Three authored scenes and a fourth of promised steps fill the table. Replacing the fourth
+/// frees its promises' reservations, so the successor's first commit is admitted.
+#[test]
+fn a_replaced_scene_s_promises_free_their_reservations_for_the_successor() {
+    let bridge = Narrated::new();
+    let run = RunId(7);
+    for scene in 1..=3 {
+        for index in 0..64 {
+            assert_eq!(
+                bridge.unassigned(DrawKey {
+                    run,
+                    scene: SceneId(scene),
+                    index,
+                }),
+                Ok(true)
+            );
+        }
+    }
+    for index in 0..64 {
+        assert!(bridge.promised(Assignment {
+            session: 1,
+            output: OutputGeneration(4),
+            run,
+            segment: SegmentId(index),
+            step: StepRef {
+                scene: SceneId(4),
+                index,
+            },
+        }));
+    }
+    let successor = DrawKey {
+        run,
+        scene: SceneId(5),
+        index: 0,
+    };
+    assert!(bridge.retiring(
+        &[SceneId(4)],
+        Some(successor.scene),
+        RetirementLane::Scenes,
+        NonZeroU64::MIN
+    ));
+    bridge.retirement_consumed(RetirementLane::Scenes);
+    assert_eq!(
+        bridge.unassigned(successor),
+        Ok(true),
+        "the successor's first commit is admitted"
+    );
+    assert_eq!(bridge.can_promise(run), Ok(true));
+}
+
+#[test]
+fn every_outstanding_removal_retires_its_late_promises() {
+    let bridge = Narrated::new();
+    for (scene, ordinal) in [(SceneId(1), NonZeroU64::MIN), (SceneId(2), NonZeroU64::MAX)] {
+        assert!(bridge.retiring(&[scene], None, RetirementLane::Scenes, ordinal));
+    }
+    let late = Assignment {
+        session: 1,
+        output: OutputGeneration(4),
+        run: RunId(8),
+        segment: SegmentId(0),
+        step: StepRef {
+            scene: SceneId(1),
+            index: 0,
+        },
+    };
+    assert!(bridge.promised(late));
+    assert!(bridge.announce(late));
+    bridge.run_end(late.run);
+    assert_eq!(
+        bridge.assignment(draw_key(late)),
+        Err(()),
+        "the first marker's victim never paints"
+    );
+}
