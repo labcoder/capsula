@@ -70,6 +70,8 @@ use windows::launch_detached;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use windows::pipe::test_pair;
 #[cfg(windows)]
+pub use windows::presence;
+#[cfg(windows)]
 pub use windows::{data_dir, keyboard_ticks, session_id};
 
 #[cfg(not(windows))]

@@ -72,6 +72,18 @@ pub enum PresenceError {
     HostWatch,
 }
 
+#[cfg(windows)]
+impl From<kumochi_shell_core::platform::presence::WindowError> for PresenceError {
+    fn from(error: kumochi_shell_core::platform::presence::WindowError) -> Self {
+        use kumochi_shell_core::platform::presence::WindowError;
+
+        match error {
+            WindowError::NotWin32 => Self::NotWin32,
+            WindowError::Os(error) => Self::Os(error),
+        }
+    }
+}
+
 /// The ordinary frontend selected by the platform.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Frontend {

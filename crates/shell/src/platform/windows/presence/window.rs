@@ -3,8 +3,9 @@ use std::rc::Rc;
 
 use async_channel::Sender;
 use gpui_kit::{Bounds, Pixels};
+use kumochi_shell_core::platform::presence::place;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWM_WINDOW_CORNER_PREFERENCE, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
@@ -15,14 +16,13 @@ use windows::Win32::UI::Shell::{
     DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, HWND_TOPMOST,
-    MA_NOACTIVATE, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, WINDOW_EX_STYLE, WM_CANCELMODE,
-    WM_CAPTURECHANGED, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDOWN,
-    WM_XBUTTONUP, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
-    XBUTTON1, XBUTTON2,
+    GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetWindowLongPtrW, MA_NOACTIVATE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
+    SetWindowPos, WINDOW_EX_STYLE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_DPICHANGED, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP, WS_CAPTION, WS_EX_APPWINDOW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, XBUTTON1, XBUTTON2,
 };
 
 use super::super::{overlay_input, screen_watch};
@@ -30,6 +30,8 @@ use super::{
     PresenceError, PresenceEvent, PresenceSurface, performance_counter, send, struct_size,
 };
 use crate::platform::input::{self, Button};
+
+pub(super) use kumochi_shell_core::platform::presence::hide;
 
 /// Identifies Kumochi's hover subclass on presence windows.
 const HOVER_SUBCLASS_ID: usize = 0xca5;
@@ -234,12 +236,6 @@ pub(crate) fn hide_presence_window(window: &mut impl HasWindowHandle) -> Result<
     Ok(hide(hwnd_of(window)?)?)
 }
 
-pub(super) fn hide(hwnd: HWND) -> windows::core::Result<()> {
-    let flags = SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
-    // SAFETY: `hwnd` is live; it is hidden without being moved, sized or activated.
-    unsafe { SetWindowPos(hwnd, None, 0, 0, 0, 0, flags) }
-}
-
 pub(super) fn window_life(hwnd: HWND) -> Result<Rc<Cell<bool>>, PresenceError> {
     let mut data = 0;
     // SAFETY: the current GPUI Window owns hwnd; only this module installs this subclass/id.
@@ -314,16 +310,7 @@ pub(crate) fn cursor_position() -> Result<[i32; 2], PresenceError> {
     if let Some(at) = crate::platform::cursor_fixture::get() {
         return at.map_err(|()| PresenceError::NotWin32);
     }
-    let mut point = POINT::default();
-    // SAFETY: `point` is writable for the call.
-    unsafe { GetCursorPos(&raw mut point) }?;
-    Ok([point.x, point.y])
-}
-
-fn place(hwnd: HWND, [x, y, width, height]: [i32; 4]) -> windows::core::Result<()> {
-    let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
-    // SAFETY: `hwnd` is this thread's live window.
-    unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, width, height, flags) }
+    Ok(kumochi_shell_core::platform::presence::cursor_position()?)
 }
 
 pub(in crate::platform::windows) fn hwnd_of(

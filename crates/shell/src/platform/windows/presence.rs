@@ -9,9 +9,9 @@ mod window;
 mod tests;
 
 use async_channel::Sender;
-use windows::Win32::System::Performance::QueryPerformanceCounter;
 
 pub(crate) use crate::platform::{PresenceError, PresenceEvent, PresenceLabels, PresenceSurface};
+pub(crate) use kumochi_shell_core::platform::presence::performance_counter;
 
 pub(crate) use capture::{Affinity, exclude_window, restore_window_affinity, window_affinity};
 pub(super) use focus::process_of;
@@ -22,16 +22,6 @@ pub(crate) use window::{
     work_area,
 };
 pub(super) use window::{foreground_owns_escape, hwnd_of};
-
-/// The performance counter, the clock `PresentMon`'s `--qpc_time` reports in.
-pub(crate) fn performance_counter() -> i64 {
-    let mut counter = 0;
-    // SAFETY: `counter` is writable; the call can't fail on Windows XP or later.
-    if let Err(error) = unsafe { QueryPerformanceCounter(&raw mut counter) } {
-        tracing::debug!(%error, "can't read the performance counter");
-    }
-    counter
-}
 
 /// Queues an event for the UI thread; the queue is unbounded, so this never blocks.
 pub(super) fn send(events: &Sender<PresenceEvent>, event: PresenceEvent) {

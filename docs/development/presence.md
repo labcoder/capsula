@@ -183,7 +183,9 @@ a local refusal hides the retained error and its recovery controls without repla
 shown on the dock or in Tasks. The composer renders that choice; a queued recovery action must
 also recheck that its notice still wins. Notice strings stay in the catalog.
 Neither surface uses GPUI's normal title bar. Native creation, styles, placement and lifetime
-live under `platform/windows`; Rust view code handles no raw window pointers.
+live under `platform/windows`; the raw place, hide, pointer, clock and capture calls are in
+shell-core's `platform/windows/presence`, with no UI framework. Rust view code handles no raw
+window pointers.
 
 The nine positions are calculated from the primary display's physical work area, not its
 entire screen. Logical dimensions are converted using the dock's scale factor. The panel
