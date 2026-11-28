@@ -386,6 +386,16 @@ impl OutputOwner {
             .is_some_and(|(_, owner)| owner.talk_back == Some(true))
     }
 
+    /// Whether the brain acknowledged this pair's Conducted registration to speak. It never
+    /// waits: a busy owner answers false, so a polling caller asks again on its next tick.
+    pub fn try_queued_narrating(&self, session: u64) -> bool {
+        self.try_lock().is_ok_and(|mut state| {
+            state.queue(session).is_some_and(|(_, owner)| {
+                owner.ready() && owner.talk_back == Some(true) && owner.narrated.is_some()
+            })
+        })
+    }
+
     #[expect(
         clippy::fn_params_excessive_bools,
         reason = "the wire preference is a boolean"

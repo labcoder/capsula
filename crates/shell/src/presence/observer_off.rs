@@ -22,7 +22,7 @@ impl Global for Observer {}
 
 impl Observer {
     #[cfg(debug_assertions)]
-    pub(super) fn take_draw_fixture(_: &mut App) -> Option<&'static str> {
+    pub(super) fn take_draw_fixture(_: &mut App) -> Option<(&'static str, bool)> {
         None
     }
 
