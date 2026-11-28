@@ -3,7 +3,8 @@
 `crates/shell-nsh` (package `kumochi-shell-nsh`) is the shell Kumochi is moving to: the same
 job as the GPUI shell in `crates/shell`, built on NativeShell instead of GPUI. For now it starts
 the way the GPUI shell does, holds the same lock and log, links to its brain and follows the link's
-state in an empty NativeShell app with a hidden window. It draws nothing and plays nothing.
+state in a NativeShell app with a hidden window, which it binds by role. It draws nothing and plays
+nothing.
 
 It is not the app that ships. Kumochi's shell binary stays `kumochi`, built from the GPUI
 shell. The Mac Dev bundle (`cargo xtask mac-bundle`) and the third-party notices both select
@@ -79,7 +80,7 @@ with fixed text and exit 1; no argument value reaches the log or an error.
 
 ## The app
 
-The app is a Rust root with an empty view. Its main window is created hidden, with no taskbar entry,
+The app is a Rust root whose view holds only the invisible marker (below). Its main window is created hidden, with no taskbar entry,
 under the app id `SHELL_APP_ID` (`ai.kumochi.dev.shell`, `ai.kumochi.gate.shell`; release's
 `ai.kumochi.shell` stays unused while it's refused) and the title `DISPLAY_NAME`. NativeShell's
 image cache is off. The root runs on NativeShell's engine thread and does everything below in its
@@ -89,8 +90,9 @@ person dismisses NativeShell's error dialog first, which ends it with 1. Mountin
 disarm the backstop: only an open connection does.
 
 This crate writes no log on the engine thread, since a log write can block and the engine thread
-still has work that frees the lock. Its two logs there, a link that couldn't start and a refused
-scene refusal, are written on the blocking pool.
+still has work that frees the lock. Its three logs there are written on the blocking pool: a link
+that couldn't start, a refused scene refusal, and `the hidden window's bind answered` (below).
+Nothing on the UI thread logs.
 
 ## Theme and tokens
 
@@ -156,12 +158,53 @@ the framework. What it does with each event:
   settings and account state arrive unasked on connect and owe no reply, and the rest answer flows
   this shell never starts.
 
-When the event channel ends, the pump asks for quit. Neither the pump nor the reducer logs, and
-no log carries a frame's content.
+When the event channel ends, the pump retires the binding (below) and asks for quit. Neither the
+pump nor the reducer logs, and no log carries a frame's content.
+
+**Two routes.** Beside the link's events the pump takes the native route's `NativeEvent`s: the
+UI thread's receipts, `Due` when a request's deadline comes, and `Quitting`. When both routes
+have events, they take turns: one native event, then the link's next batch, so a flood on either
+can't hold back the other, a link state or a quit included. Only the link's end ends the pump;
+the native senders the root keeps never hold a dead link open, and the native route's end only
+stops its reads. There is no timer or tick in the pump: a deadline arrives as `Due`.
 
 A reconnect repeats the credential read and the brain launch that the start limit exists for, and
 the link's own attempt deadline can't interrupt them, so with no flag `Reconnecting` arms the
 attempt limit again until the next open `Connected`.
+
+## The hidden window's binding
+
+Before `run_app`, `platform::run` fixes the roles' `Report`
+([presence.md](presence.md#roles-and-surface-bindings)): `Surfaces` is available, since the
+binding below is its backend, and `Pointer`, `Dock`, `Tray` and `Keys` report
+`Unavailable(NoBackend)`. It registers one native component on `AppOptions::components`, the
+marker, and the root mounts it at 0x0: a disabled, untitled window of its own class that
+NativeShell makes a child of the root's window, the hidden main window, as it mounts the root.
+The pin shows a component's window only when its view has a non-empty visible rectangle, so the
+marker is never shown, takes no input and covers no pixel, and nothing changes the main window's
+styles or visibility.
+
+When the pump starts, the reducer asks the bind (`presence::surface::Binding` for the dock's
+slot) with `ANSWER` (1 s) to answer, and the root runs it on the UI thread with
+`run_on_main_thread`. That runs after the mount's batch, so the marker has its parent by then.
+On the UI thread the bind takes the marker's immediate parent and keeps it as the dock's surface
+only if it's a top-level window of this thread and process. It never searches: a missing marker
+answers `Gone`, and a marker that isn't a child of a top-level window, or one of another thread or
+process, answers `Refused`. No title, enumeration, foreground or class is consulted. The marker's
+own procedure is its live-child witness: when Windows destroys it, the binding ends and its
+handle is never used again.
+
+A short task the root owns waits for each answer and hands it to the pump, sending `Due` first
+if the deadline comes before it. An answer that never comes back (the closure dropped or
+panicked) arrives as `Lost`. A late answer still arrives and counts for nothing. The binding's
+rules are in presence.md: one bind, only the matching receipt before its deadline, a failure is
+final, and the retire is queued behind the bind and stays owed until it is confirmed.
+
+The bind's answer is logged once, as `the hidden window's bind answered` with two fields: `kind`,
+one of `done`, `refused`, `gone` or `lost`, and `ms`, the whole milliseconds from posting the
+bind to its answer reaching the waiting task. A bind whose deadline comes first logs `kind`
+`late` when `Due` is sent, and its late answer logs nothing. The line carries no handle, id or
+other value; the retire logs nothing.
 
 ## Quit
 
@@ -175,7 +218,12 @@ channel's end, and a link that couldn't start. The first ask goes on and later a
 3. It waits for `finish_quit` on NativeShell's blocking pool, since that can take 13 s and quit
    hooks get 200 ms. A link that never started has nothing to wait for. However that wait
    ends, a failed blocking task included, the quit goes on, and nothing is logged for it.
-4. It calls NativeShell's `quit()`, once.
+4. It retires the binding while the UI thread still pumps: it sends the pump `Quitting`, and
+   the pump retires the binding and lets the quit go on once nothing is owed; a pump that has
+   ended retired it as it ended. Then a no-op on the UI thread runs after the retire. Both waits
+   end within `ANSWER` of the ask, inside the 1.8 s the grace keeps spare, and the quit goes on
+   however they end.
+5. It calls NativeShell's `quit()`, once.
 
 With `--quit-after-ms`, `main` takes the deadline from taking the lock. The app can't carry an
 instant in its props, which take numbers, so the engine samples the milliseconds left when it
@@ -241,6 +289,10 @@ machine stretches them.
 - A close press or a quit request that arrives before the root has registered its listeners isn't
   guaranteed to be intercepted: it can close the app without the ordered quit, and with
   `close_on_press` off an early close press can simply be ignored.
+- The marker and the bind are unproved at run time: the order of the mount's batch and the
+  bind's closure, `SetParent` of the marker and the parent checks are read from the pin, not run.
+  The tests drive the binding's machine, the two routes and the quit's waits without a window.
+- `ANSWER` is a budget, not a measurement: no UI-thread round trip has been measured.
 - The tests run the reducer on `Session::detached` and `LinkHandle::detached()` with
   `record_controls()`: they show its credit and refusals and that quit is asked once. `Quitting`
   on the wire, a real reconnect and a real kill are left to the native session.
