@@ -112,6 +112,18 @@ cargo build --release --locked --offline -p xtask -p kumochi-shell -p kumochi-br
 "$target/release/xtask.exe" draw-timing "$transcript" --prebuilt "$shell_sha" "$brain_sha"
 ```
 
+For a narrated trial, add `--narrated <fps> <models-dir>` before `--prebuilt`, where
+`<models-dir>` holds an installed `spoken-replies` folder. Run it at 144 and at 60, then
+summarize each cap's trials on their own, as
+[narrated drawing timing](input.md#narrated-drawing-timing) describes. The 60 cap leaves a
+144 Hz display at 144 Hz and draws at 48 fps:
+
+```bash
+"$target/release/xtask.exe" draw-timing "$transcript" --narrated 144 "$models" --prebuilt "$shell_sha" "$brain_sha"
+"$target/release/xtask.exe" draw-timing summarize "$run144a/skew.txt" "$run144b/skew.txt"
+"$target/release/xtask.exe" draw-timing summarize "$run60a/skew.txt" "$run60b/skew.txt"
+```
+
 Record and verify the three same-build image hashes as above, including the driver.
 The result still ends at [accepted overlay paint](input.md#offline-drawing-timing);
 the replay uses no provider and this command doesn't match presents.
