@@ -16,6 +16,7 @@ use kumochi_protocol::message::{
 use super::fixture::{
     Attended, PATIENCE, attended_prepared, attended_with, next, patient, queued_named_run_as,
 };
+use super::policy::{Offered, STOP_RETRY, SpeakerStops, Told};
 use super::{LinkEvent, LinkHandle, LinkStart, Session, Shared};
 use crate::presenter::{DrawKey, Effect, Presenter, fixture};
 use crate::speaker::conductor::{Assignment, View};
@@ -347,13 +348,20 @@ impl Pair {
             .stop(self.run, Instant::now())
             .expect("the scripted pair holds");
         self.settle(effects);
-        assert_eq!(
-            self.link
+        let mut stops = SpeakerStops::default();
+        stops.push((), self.run, Told::Brain);
+        while let Some(((), run, _)) = stops.front() {
+            let stopped = self
+                .link
                 .handle
                 .output()
-                .stop(self.session.generation(), self.run),
-            Ok(())
-        );
+                .stop(self.session.generation(), run);
+            match stops.offered(stopped, || self.link.handle.audio_session()) {
+                Offered::Next => assert_eq!(stopped, Ok(())),
+                Offered::Retry { .. } => std::thread::sleep(STOP_RETRY),
+                Offered::End(()) => panic!("Esc's stop found the owner busy on every try"),
+            }
+        }
         loop {
             match self.link.next_control() {
                 ControlToBrain::SpeechStopped { run, .. } if run == self.run => return,
