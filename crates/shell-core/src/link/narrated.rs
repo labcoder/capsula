@@ -421,7 +421,7 @@ impl Narrated {
     }
 
     /// Whether the worker applied `assignment`'s binding, or a decision already took it.
-    #[cfg(test)]
+    #[cfg(all(windows, debug_assertions, any(test, feature = "test-support")))]
     pub(super) fn applied(&self, assignment: Assignment) -> bool {
         let state = self.state.lock().expect("an unpoisoned bridge");
         state

@@ -3066,6 +3066,20 @@ mod delete_tests;
 #[path = "link_measure_tests.rs"]
 mod measure_tests;
 
+#[cfg(windows)]
+#[cfg(debug_assertions)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the shell's tests use only the two-step scenario")
+)]
+#[expect(
+    clippy::missing_assert_message,
+    reason = "the fixture's asserts are test assertions, built outside cfg(test) for the shell's tests"
+)]
+#[path = "link_conduct_fixture.rs"]
+pub mod conduct_fixture;
+
 #[cfg(test)]
 #[cfg(all(windows, debug_assertions))]
 #[path = "link_conduct_tests.rs"]

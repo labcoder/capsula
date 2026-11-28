@@ -9,7 +9,13 @@ use std::time::Duration;
 use std::time::Instant;
 
 use async_channel::Receiver;
+#[cfg(debug_assertions)]
+use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::message::{AudioSession, Incarnation, IssueSession, ShellTuning};
+#[cfg(debug_assertions)]
+use kumochi_protocol::message::{
+    ControlToBrain, ControlToShell, DataToBrain, Narration, Phase, RunId, RunOrigin, ThreadId,
+};
 
 use super::{Attendance, Connection, Link, LinkEvent, LinkHandle, Session, Shared, start};
 use crate::platform::{PipeClient, test_pair};
@@ -304,7 +310,7 @@ pub(super) fn attended_queued_shared(label: &str, shared: Arc<Shared>) -> Attend
     attended_with(label, shared, Incarnation(1), AudioSession::QueuedRequired)
 }
 
-fn attended_with(
+pub(super) fn attended_with(
     label: &str,
     shared: Arc<Shared>,
     incarnation: Incarnation,
@@ -368,4 +374,143 @@ pub fn connected(event: LinkEvent) -> Session {
         panic!("Connected first, got {event:?}");
     };
     session
+}
+
+#[cfg(debug_assertions)]
+pub(super) fn settings_view() -> kumochi_protocol::message::SettingsView {
+    use kumochi_protocol::message::{AssistantName, SettingsView};
+    SettingsView {
+        assistant_name: AssistantName::new("Cloud").expect("valid"),
+        user_name: None,
+        onboarded: true,
+        onboarding_from: kumochi_protocol::message::OnboardingStep::Welcome,
+        main_thread: ThreadId(9),
+        max_frame_rate: kumochi_protocol::message::MaxFrameRate::AUTOMATIC,
+        default_model: None,
+        dock_position: kumochi_protocol::message::DockPosition::TopCenter,
+        show_in_taskbar: false,
+        talk_back: false,
+        stt_unload: kumochi_protocol::message::SttUnload::Kept,
+        hold_to_talk: kumochi_protocol::message::DEFAULT_HOLD_TO_TALK,
+        screen_holds: kumochi_protocol::message::DEFAULT_SCREEN_HOLDS,
+        show_screen: kumochi_protocol::message::DEFAULT_SHOW_SCREEN,
+        shortcut: kumochi_protocol::message::ShortcutView::Default,
+    }
+}
+
+#[cfg(debug_assertions)]
+pub(super) fn run_state(
+    run: u64,
+    thread: ThreadId,
+    phase: Phase,
+    origin: Option<RunOrigin>,
+) -> ControlToShell {
+    ControlToShell::RunState {
+        origin,
+        run: RunId(run),
+        thread,
+        phase,
+        error: None,
+    }
+}
+
+#[cfg(debug_assertions)]
+pub(super) fn queued_registration(
+    control: &PipeClient,
+    shared: &Shared,
+) -> kumochi_protocol::message::OutputGeneration {
+    let narration = if shared.narrated {
+        Narration::Conducted
+    } else {
+        Narration::Plain
+    };
+    frame::write(
+        &mut &*control,
+        &ControlToShell::Settings {
+            view: kumochi_protocol::message::SettingsView {
+                talk_back: true,
+                ..settings_view()
+            },
+            answer: false,
+        },
+        Pipe::Control,
+    )
+    .expect("talk-back settings written");
+    match frame::read(&mut &*control, Pipe::Control).expect("read registration") {
+        Some(ControlToBrain::QueuedAudioOutput(24_000, output, declared))
+            if declared == narration =>
+        {
+            output
+        }
+        other => panic!("a 24 kHz queued registration, got {other:?}"),
+    }
+}
+
+#[cfg(debug_assertions)]
+pub(super) fn acknowledge_queued(
+    control: &PipeClient,
+    output: kumochi_protocol::message::OutputGeneration,
+) {
+    frame::write(
+        &mut &*control,
+        &ControlToShell::QueuedAudioRegistered(output),
+        Pipe::Control,
+    )
+    .expect("registered");
+    frame::write(&mut &*control, &ControlToShell::Ping, Pipe::Control).expect("ping");
+    assert_eq!(
+        frame::read(&mut &*control, Pipe::Control).expect("peer reads Pong"),
+        Some(ControlToBrain::Pong),
+        "the control reader has handled the prior ACK"
+    );
+}
+
+#[cfg(debug_assertions)]
+pub(super) fn queued_text(turn: u32, text: &str) -> DataToBrain {
+    DataToBrain::TextSubmit {
+        turn,
+        thread: Some(ThreadId(1)),
+        screen: kumochi_protocol::message::ScreenChoice::None,
+        text: text.into(),
+    }
+}
+
+#[cfg(debug_assertions)]
+pub(super) fn queued_named_run(
+    link: &Attended,
+    events: &std::sync::mpsc::Receiver<LinkEvent>,
+) -> (Session, kumochi_protocol::message::OutputGeneration) {
+    let session = connected(next(events));
+    let output = queued_registration(&link.control, &link.handle.shared);
+    acknowledge_queued(&link.control, output);
+    let text = queued_text(1, "old owner");
+    assert!(
+        link.handle.send_data(&session, text.clone()),
+        "the old pair admits its first turn"
+    );
+    assert_eq!(
+        frame::read(&mut &*link.data, Pipe::Data).expect("the old data pipe"),
+        Some(text),
+        "the old peer sees the exact typed submit"
+    );
+    frame::write(
+        &mut &link.control,
+        &run_state(
+            7,
+            ThreadId(1),
+            Phase::Thinking,
+            Some(RunOrigin::Typed { turn: 1 }),
+        ),
+        Pipe::Control,
+    )
+    .expect("the old peer names the accepted turn");
+    assert!(
+        matches!(next(events), LinkEvent::Settings { .. }),
+        "settings preceded the run"
+    );
+    assert!(
+        matches!(next(events), LinkEvent::RunState { run: RunId(7), .. }),
+        "the Shell bound the old worker"
+    );
+    (session, output)
 }
