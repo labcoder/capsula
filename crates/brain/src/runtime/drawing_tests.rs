@@ -461,31 +461,46 @@ async fn a_live_frame_waits_behind_a_paced_recovery_larger_than_the_watermark() 
 
 #[tokio::test]
 async fn a_stopped_run_s_run_end_follows_its_own_scene_s_snapshot_when_that_scene_recovers_first() {
-    stopped_run_beside_a_dense_scene("gate-own-first", false).await;
+    Box::pin(stopped_run_beside_a_dense_scene(
+        "gate-own-first",
+        First::Own,
+    ))
+    .await;
 }
 
 #[tokio::test]
 async fn a_shut_gate_s_scene_is_fed_before_an_earlier_dense_scene_so_run_end_skips_its_tail() {
-    stopped_run_beside_a_dense_scene("gate-dense-first", true).await;
+    Box::pin(stopped_run_beside_a_dense_scene(
+        "gate-dense-first",
+        First::Dense,
+    ))
+    .await;
+}
+
+/// Which scene recovery describes first.
+#[derive(PartialEq)]
+enum First {
+    Own,
+    Dense,
 }
 
 /// A stopped run's frames wait for its own scene's snapshot, which the feed takes first while the
 /// gate is shut, then the dense scene's snapshot advances one chunk per pass; a frame for the
 /// dense scene waits behind its own gate.
-async fn stopped_run_beside_a_dense_scene(label: &str, dense_first: bool) {
+async fn stopped_run_beside_a_dense_scene(label: &str, first: First) {
     use super::super::Registration;
     use crate::coordinator::Effect;
     use kumochi_protocol::message::{OutputGeneration, SegmentId, SpeechPromise};
 
     let scratch = Scratch::new(label);
     let dense = dense_steps();
-    let stored: [&[Arc<kumochi_scene::Step>]; 2] = if dense_first {
+    let stored: [&[Arc<kumochi_scene::Step>]; 2] = if first == First::Dense {
         [&dense, &[]]
     } else {
         [&[], &dense]
     };
     let (mut brain, scenes) = typed_brain_with_scenes(&scratch, None, &stored);
-    let (own, unrelated) = if dense_first {
+    let (own, unrelated) = if first == First::Dense {
         (scenes[1], scenes[0])
     } else {
         (scenes[0], scenes[1])
