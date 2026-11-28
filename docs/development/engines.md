@@ -823,8 +823,8 @@ sequenceDiagram
 - **What it reads.** Only a 200 head is read: 401 or 403 is `AuthRequired`, other 4xx and 5xx
   are `Refused`, and any other status, or a head without framing, is `Protocol`. The body may
   reach 1 MiB and not one byte more. A body that ends before its declared length is `Truncated`.
-  Serde reads only `data[].id`, from objects at both levels (a positional array or a repeated
-  member is `Protocol`), and counts every entry against 64 as it reads, before any is skipped or
+  Serde reads only `data[].id`, from objects at both levels (a positional array, or a repeated
+  `data` or `id`, is `Protocol`), and counts every entry against 64 as it reads, before any is skipped or
   repeated. An empty id or one over 256 bytes is skipped, and a repeated id is kept
   once. A missing `data`, a non-string id or malformed JSON is `Protocol`. The model counts as
   listed only by its exact id, so Ollama's `local-model:latest` doesn't list `local-model`.
