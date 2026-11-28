@@ -1188,7 +1188,7 @@ async fn a_replaced_local_server_is_retired_before_its_replacement_is_heard() {
     brain
         .set_local_server(Some((endpoint, model.clone(), ConnectionTag(5))))
         .expect("set");
-    let old = brain.local.as_ref().expect("a server").fence.clone();
+    let old = brain.local.server.as_ref().expect("a server").fence.clone();
     assert!(old.open());
     assert_owned_refusal(&mut brain, ConnectionKind::LocalChat, model_unavailable()).await;
     assert!(asks_to_send(&brain, Some(ConnectionTag(5)), &model).await);
@@ -1199,10 +1199,16 @@ async fn a_replaced_local_server_is_retired_before_its_replacement_is_heard() {
         .set_local_server(Some((endpoint, model, ConnectionTag(9))))
         .expect("replaced");
     assert!(!old.open(), "the old server is retired");
-    let new = brain.local.as_ref().expect("the new server").fence.clone();
+    let new = brain
+        .local
+        .server
+        .as_ref()
+        .expect("the new server")
+        .fence
+        .clone();
     assert!(new.open());
     brain.set_local_server(None).expect("removed");
     assert!(!new.open(), "a removed server is retired");
-    assert!(brain.local.is_none());
+    assert!(brain.local.server.is_none());
     brain.close().await;
 }
