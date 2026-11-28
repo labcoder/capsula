@@ -1423,6 +1423,9 @@ async fn a_turn_on_a_recovered_scene_queues_its_snapshot_before_the_promise() {
         },
     );
     assert_eq!(step_landed(&mut brain, &mut link).await, scene);
+    while Brain::feeds(&link) {
+        brain.queue_recovery(&mut link).expect("snapshot");
+    }
     let order: Vec<_> = all_frames(&queue)
         .into_iter()
         .filter_map(|frame| match frame {

@@ -312,9 +312,7 @@ async fn delivered_final_recovery_chunk_starts_the_crash_guard_clock() {
     brain.close().await;
 }
 
-#[tokio::test]
-async fn delivered_membership_stays_armed_while_recovery_cannot_finish_queueing() {
-    let scratch = Scratch::new("typed-crash-queued-wiring");
+fn dense_steps() -> Vec<Arc<kumochi_scene::Step>> {
     let mut put = vec![serde_json::json!({"chart":{"id":"c","kind":"line","box":[0,0,100,100]}})];
     let mut patches = Vec::new();
     for series in 0..8 {
@@ -334,6 +332,118 @@ async fn delivered_membership_stays_armed_while_recovery_cannot_finish_queueing(
             .expect("dense recovery update"),
         ));
     }
+    extra
+}
+
+#[tokio::test]
+async fn a_live_frame_waits_behind_a_paced_recovery_larger_than_the_watermark() {
+    use super::super::{DATA_CAP, Registration, recovery::Recovery};
+    use crate::coordinator::Effect;
+    use kumochi_protocol::message::{
+        OutputGeneration, SegmentId, SegmentStart, SpeechPromise, StepRef,
+    };
+
+    let scratch = Scratch::new("gated-recovery");
+    let (mut brain, scene) = typed_brain_with_steps(&scratch, None, &dense_steps());
+    let (out, _controls) = mpsc::channel(64);
+    let queue = RefCell::new(DataQueue::new(window()));
+    let ready = Notify::new();
+    let mut tap = Tap::from_env();
+    let registration = std::cell::Cell::new(Registration::Awaiting);
+    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    link.registration = Some(&registration);
+    link.recovery = brain.describe(&mut link).expect("membership");
+    let run = RunId(5);
+    let step = StepRef { scene, index: 41 };
+    let output_generation = OutputGeneration(3);
+    let live = vec![
+        Effect::Data(DataToShell::SceneStepCommit {
+            run,
+            scene,
+            index: step.index,
+            step: (*stored_step("live", "live")).clone(),
+            speech: Some(SpeechPromise {
+                output_generation,
+                segment: SegmentId(0),
+            }),
+        }),
+        Effect::Data(DataToShell::SegmentQueued {
+            run,
+            segment: SegmentId(0),
+            step: Some(step),
+            start: SegmentStart::Speech,
+            output_generation,
+        }),
+    ];
+    brain.apply(live, Some(&mut link)).expect("live frames");
+    assert!(
+        queue.borrow().bytes() < DATA_CAP,
+        "the live frames pull no snapshot in with them"
+    );
+    while Brain::feeds(&link) {
+        brain.queue_recovery(&mut link).expect("chunk");
+    }
+    assert!(
+        link.recovery.as_ref().is_some_and(Recovery::pending),
+        "nothing written, so the watermark pauses recovery"
+    );
+    brain
+        .apply(vec![Effect::Revoke { run }], Some(&mut link))
+        .expect("stop while deferred");
+    let mut seen = Vec::new();
+    loop {
+        {
+            let mut queue = queue.borrow_mut();
+            queue.grant(u32::MAX);
+            while let Some(bytes) = queue.pop(std::time::Instant::now()) {
+                seen.push(
+                    frame::read::<DataToShell>(&mut bytes.as_slice(), Pipe::Data)
+                        .expect("data frame")
+                        .expect("whole data frame"),
+                );
+                queue.wrote();
+            }
+        }
+        if !Brain::feeds(&link) {
+            break;
+        }
+        while Brain::feeds(&link) {
+            brain.queue_recovery(&mut link).expect("chunk");
+        }
+    }
+    let order: Vec<_> = seen
+        .iter()
+        .filter_map(|message| match message {
+            DataToShell::SceneSnapshotV1 { chunk } if chunk.scene == scene => {
+                Some(("snapshot", chunk.ordinal, chunk.last))
+            }
+            DataToShell::SceneStepCommit { scene: owner, .. } if *owner == scene => {
+                Some(("commit", 0, false))
+            }
+            DataToShell::SegmentQueued { run: owner, .. } if *owner == run => {
+                Some(("announcement", 0, false))
+            }
+            _ => None,
+        })
+        .collect();
+    let chunks = order.len() - 1;
+    assert!(chunks > 1, "a multi-chunk snapshot");
+    let expected: Vec<_> = (0..chunks)
+        .map(|at| ("snapshot", u16::try_from(at).unwrap(), at + 1 == chunks))
+        .chain([("commit", 0, false)])
+        .collect();
+    assert_eq!(
+        order, expected,
+        "every chunk, then the promise; Stop dropped the deferred announcement"
+    );
+    assert_eq!(queue.borrow().bytes(), 0);
+    brain.close().await;
+}
+
+#[tokio::test]
+async fn delivered_membership_stays_armed_while_recovery_cannot_finish_queueing() {
+    let scratch = Scratch::new("typed-crash-queued-wiring");
+    let extra = dense_steps();
     let (mut brain, scene) = typed_brain_with_steps(&scratch, None, &extra);
     let snapshot = brain
         .coordinator

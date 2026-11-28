@@ -49,6 +49,8 @@ pub(crate) enum Owner {
     Presentation,
     /// A frame nothing revokes, such as the model catalog.
     Marker,
+    /// Holds every later frame behind the snapshot chunks recovery still owes.
+    Gate,
 }
 
 pub(crate) struct DataQueue {
@@ -56,6 +58,7 @@ pub(crate) struct DataQueue {
     pages: Vec<Admitted>,
     token: u64,
     writing: Option<Owner>,
+    gated: bool,
     /// The memory the queued frames hold.
     bytes: usize,
     credit: usize,
@@ -98,6 +101,7 @@ impl DataQueue {
             pages: Vec::new(),
             token: 0,
             writing: None,
+            gated: false,
             bytes: 0,
             credit,
             window,
@@ -113,6 +117,47 @@ impl DataQueue {
     pub(crate) fn push(&mut self, owner: Owner, frame: Vec<u8>) {
         self.bytes += frame.len() + ENTRY;
         self.frames.push_back((owner, frame));
+    }
+
+    /// Holds this and every later frame until [`DataQueue::open`].
+    pub(super) fn gate(&mut self) {
+        if !std::mem::replace(&mut self.gated, true) {
+            self.push(Owner::Gate, Vec::new());
+        }
+    }
+
+    /// A snapshot chunk goes ahead of the gate, so it precedes the live frames held behind it.
+    pub(super) fn push_ahead(&mut self, owner: Owner, frame: Vec<u8>) {
+        let at = self
+            .frames
+            .iter()
+            .position(|(held, _)| *held == Owner::Gate)
+            .unwrap_or(self.frames.len());
+        self.bytes += frame.len() + ENTRY;
+        self.frames.insert(at, (owner, frame));
+    }
+
+    /// Recovery owes nothing more, so the held frames may go.
+    pub(super) fn open(&mut self) {
+        if std::mem::take(&mut self.gated) {
+            self.retain(|owner| *owner != Owner::Gate);
+        }
+    }
+
+    pub(super) fn gated(&self) -> bool {
+        self.gated
+    }
+
+    /// The memory queued ahead of the gate, which paces recovery.
+    pub(super) fn ahead(&self) -> usize {
+        if !self.gated {
+            return self.bytes;
+        }
+        self.frames
+            .iter()
+            .take_while(|(owner, _)| *owner != Owner::Gate)
+            .map(|(_, frame)| frame.len() + ENTRY)
+            .sum()
     }
 
     pub(crate) fn push_review(&mut self, frame: Vec<u8>) -> Result<(), super::Full> {
@@ -363,7 +408,11 @@ impl DataQueue {
             let (_, frame) = self.frames.pop_front()?;
             self.bytes -= frame.len() + ENTRY;
         }
-        let len = self.frames.front()?.1.len();
+        let (owner, frame) = self.frames.front()?;
+        if *owner == Owner::Gate {
+            return None;
+        }
+        let len = frame.len();
         self.waiting_since.get_or_insert(now);
         if len > self.credit {
             return None;

@@ -1328,7 +1328,7 @@ impl Brain {
             let send_due = self.next_send_deadline();
             let take_engine = link.queue.borrow().bytes() < DATA_CAP;
             let take_turns = self.admits_turn(&link);
-            let feed = take_engine && link.recovery.as_ref().is_some_and(Recovery::pending);
+            let feed = Self::feeds(&link);
             let input = select_connection!(WATCH_FATAL, [
                 cause = poll_fn(|cx| fence.expect("active pair has a fence").poll_fatal(
                     wake.as_mut().map(Pin::as_mut).expect("enabled fatal arm has a wake"),
@@ -1632,8 +1632,18 @@ impl Brain {
         }
         if !link.recovery.as_ref().is_some_and(Recovery::pending) {
             self.crashes.queued(std::time::Instant::now());
+            link.queue.borrow_mut().open();
+            link.ready.notify_one();
         }
         Ok(())
+    }
+
+    /// Recovery feeds while chunks are owed or its gate is still shut, paced by the bytes ahead
+    /// of the gate.
+    fn feeds(link: &Link<'_, '_>) -> bool {
+        let queue = link.queue.borrow();
+        queue.ahead() < DATA_CAP
+            && (queue.gated() || link.recovery.as_ref().is_some_and(Recovery::pending))
     }
 
     /// When the soonest granted send's deadline passes.
@@ -1873,16 +1883,13 @@ impl Brain {
                     {
                         continue;
                     }
-                    while let Some(shell) = link.as_deref_mut()
+                    if let Some(shell) = link.as_deref_mut()
                         && shell
                             .recovery
                             .as_ref()
                             .is_some_and(|recovery| recovery.owes(&message))
                     {
-                        if self.queue_recovery(shell).is_err() {
-                            full = true;
-                            link = None;
-                        }
+                        shell.queue.borrow_mut().gate();
                     }
                     if let Some(shell) = link.as_deref_mut()
                         && shell.data(&message).is_err()
@@ -2485,6 +2492,11 @@ impl<'a, 't> Link<'a, 't> {
         };
         if matches!(message, DataToShell::IssueReview { .. }) {
             self.queue.borrow_mut().push_review(frame)?;
+        } else if matches!(
+            message,
+            DataToShell::SceneSnapshot { .. } | DataToShell::SceneSnapshotV1 { .. }
+        ) {
+            self.queue.borrow_mut().push_ahead(owner, frame);
         } else {
             self.queue.borrow_mut().push(owner, frame);
         }

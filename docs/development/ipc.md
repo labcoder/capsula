@@ -1295,9 +1295,13 @@ scene that the shell cannot prepare is refused through `SceneFailed` and cleared
 not cut through a stale run's `StepFailed` observation.
 
 The data FIFO orders removal of an evicted scene before the next scene's header and first
-step. Recovery queues one snapshot chunk per loop turn, but a live frame or speech announcement
-for a scene whose chunks are still owed first queues the recovery through that scene's last
-chunk, so a recovered scene's snapshot always precedes its live frames and promises. Live scene headers, steps, snapshot chunks, cut acknowledgements and call-end frames are
+step. Recovery queues one snapshot chunk per loop turn while the bytes queued ahead of it stay
+under the data watermark. A live frame or speech announcement for a scene whose chunks are still
+owed shuts a gate in the FIFO: it and every later frame wait behind the gate, the remaining
+chunks go in ahead of it, and the gate opens once recovery owes nothing more. So a recovered
+scene's snapshot always precedes its live frames and promises. Held frames count toward the
+watermark that pauses the engine and new turns, and Stop, scene revocation and retirement treat
+them like any other queued frame. Live scene headers, steps, snapshot chunks, cut acknowledgements and call-end frames are
 scene-owned, not run-owned: Stop never revokes them. A durable step whose store acknowledgement
 arrives after Stop still travels before the cut acknowledgement. `ScenesRemoved` remains the
 non-revocable FIFO removal marker, so clearing the scene cannot discard the removal itself.
