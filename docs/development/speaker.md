@@ -161,7 +161,9 @@ not unassigned. The worker narrates one step at a time: the bridge hands it the 
 after the previous one ended, was fenced or was revoked, and a revoked predecessor is fenced
 before its successor starts. The local command goes first and its wire decision follows, so a
 full worker mailbox defers the bridge to its next wake without publishing anything, and a run
-whose speaker input isn't installed yet waits for the install's wake. A queued pair prepared as
+whose speaker input isn't installed yet waits for the install's wake. An Allow whose run the
+brain revokes, or whose exact `RunEnd` arrives, before it reaches the worker is dropped without
+a decision, and the pair stays up; a failed command or wire decision still ends it. A queued pair prepared as
 `Conducted` selects the adapter, and the Windows connected launcher prepares that pair.
 
 ## The output owner

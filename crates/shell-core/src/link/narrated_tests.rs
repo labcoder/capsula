@@ -204,3 +204,117 @@ fn wire_replacement_fences_only_the_victim_and_keeps_its_exact_metadata() {
         assert_eq!(bridge.assignment(next_key), Ok(None));
     }
 }
+
+/// Four retiring scenes fill the absence table. B's promise waits for the presenter to consume
+/// their retirement, then B keeps its fallback through `RunEnd` and the next run's rollover.
+#[test]
+fn a_full_absence_table_keeps_the_unbound_step_s_fallback_through_run_end_and_rollover() {
+    let bridge = Narrated::new();
+    let old = DrawKey {
+        run: RunId(7),
+        scene: SceneId(1),
+        index: 0,
+    };
+    for scene in 1..=4 {
+        for index in 0..64 {
+            assert_eq!(
+                bridge.unassigned(DrawKey {
+                    scene: SceneId(scene),
+                    index,
+                    ..old
+                }),
+                Ok(true)
+            );
+        }
+    }
+    let b = Assignment {
+        session: 1,
+        output: OutputGeneration(4),
+        run: RunId(8),
+        segment: SegmentId(0),
+        step: StepRef {
+            scene: SceneId(5),
+            index: 0,
+        },
+    };
+    assert!(bridge.retiring(
+        &[SceneId(1), SceneId(2), SceneId(3), SceneId(4)],
+        Some(b.step.scene),
+        RetirementLane::Scenes,
+        NonZeroU64::MIN
+    ));
+    let mut consumed = false;
+    while !bridge.can_promise(b.run).unwrap() {
+        assert!(!consumed, "only the retirement frees B's slot");
+        bridge.retirement_consumed(RetirementLane::Scenes);
+        consumed = true;
+    }
+    assert!(bridge.promised(b));
+    assert!(bridge.announce(b));
+    bridge.run_end(b.run);
+    if !consumed {
+        bridge.retirement_consumed(RetirementLane::Scenes);
+    }
+    assert_eq!(
+        bridge.assignment(draw_key(b)),
+        Ok(None),
+        "B shows on its authored timing"
+    );
+    bridge.state.lock().unwrap().handed_off = true;
+    let c = Assignment {
+        run: RunId(9),
+        step: StepRef {
+            scene: b.step.scene,
+            index: 1,
+        },
+        ..b
+    };
+    assert!(bridge.can_promise(c.run).unwrap());
+    assert!(bridge.promised(c));
+    assert_eq!(
+        bridge.assignment(draw_key(b)),
+        Ok(None),
+        "the fallback outlives the rollover"
+    );
+}
+
+#[test]
+fn a_removed_scene_s_unbound_step_never_falls_back() {
+    for marker_first in [false, true] {
+        let bridge = Narrated::new();
+        let b = Assignment {
+            session: 1,
+            output: OutputGeneration(4),
+            run: RunId(8),
+            segment: SegmentId(0),
+            step: StepRef {
+                scene: SceneId(5),
+                index: 0,
+            },
+        };
+        let removal = |bridge: &Narrated| {
+            assert!(bridge.retiring(
+                &[b.step.scene],
+                None,
+                RetirementLane::Scenes,
+                NonZeroU64::MIN
+            ));
+        };
+        if marker_first {
+            removal(&bridge);
+        }
+        assert!(bridge.promised(b));
+        assert!(bridge.announce(b));
+        if !marker_first {
+            removal(&bridge);
+        }
+        bridge.run_end(b.run);
+        assert_eq!(
+            bridge.assignment(draw_key(b)),
+            Err(()),
+            "a removed step never paints"
+        );
+        bridge.retirement_consumed(RetirementLane::Scenes);
+        assert_eq!(bridge.assignment(draw_key(b)), Err(()));
+    }
+}

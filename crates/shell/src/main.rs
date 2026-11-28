@@ -133,9 +133,9 @@ fn ordinary_link(
 #[cfg(all(test, windows, debug_assertions))]
 #[test]
 fn the_ordinary_launch_conducts_two_narrated_steps() {
-    let (events, _receiver) = async_channel::unbounded();
+    let (events, receiver) = async_channel::unbounded();
     let prepared = ordinary_link(events).expect("the ordinary link prepares");
-    link::conduct_fixture::conducts_two_steps("ordinary-two-steps", prepared);
+    link::conduct_fixture::conducts_two_steps("ordinary-two-steps", prepared, receiver);
 }
 
 fn run_connected(flags: presence::Launch) -> ExitCode {

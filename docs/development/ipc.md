@@ -136,11 +136,15 @@ per pair across runs, so a removed step's Discard waits for the earlier receipt.
 for an announced speech step ends the pair unless the Shell has already enqueued that step's
 local Allow; empty finals, Plain PCM and a stopped run's drain pass. An exact `RunEnd` or the
 worker's exit settles every step whose decision hasn't gone out, without sending one. Such a
-step that nobody bound and nothing stopped or removed keeps its authored timing. A run stopped
+step that nobody bound and nothing stopped or removed keeps its authored timing. A step reserves
+that fallback's slot when it's promised, so a promise waits for the presenter to consume a scene
+retirement rather than lose the fallback, and the fallback outlasts the next run's first promise
+until its scene retires. A removal or replacement retires its scenes' existing and later promises,
+so they never fall back. A run stopped
 by Esc or by the brain's revoke releases its narration at its exact `RunEnd` without waiting
 for a UI pass.
-An explicitly stopped run's commit can still reach the reader after the next run
-has been named or stopped. The commit goes to the stopped scene mirror; a matching
+An explicitly stopped run's commit, after Esc or the brain's revoke alike, can still reach the
+reader after the next run has been named or stopped. The commit goes to the stopped scene mirror; a matching
 announcement returns credit once without binding or sending a speech decision. The
 pair keeps at most one stopped predecessor until the data reader sees that run's
 `RunEnd` or the pair closes. A commit can arrive on its own if Stop revoked the

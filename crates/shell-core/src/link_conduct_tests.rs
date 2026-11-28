@@ -1,12 +1,19 @@
 //! Several promised steps of one conducted run, through an attended pair and its scripted peer.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::{DataToShell, SceneId, SegmentId, SegmentStart, SpeechDecision};
+use kumochi_protocol::message::{
+    ControlToBrain, ControlToShell, DataToShell, SceneId, SegmentId, SegmentStart, SpeechDecision,
+};
 
 use super::LinkEvent;
 use super::conduct_fixture::{Pair, allow, key};
 use super::fixture::PATIENCE;
+use super::narrated::BEFORE_ALLOW;
+use super::output::hold_input_installs;
+use crate::presenter::fixture;
 use crate::speaker::conductor::{Assignment, View};
 use crate::speaker::queued::hold_fake_opens;
 
@@ -193,6 +200,12 @@ fn only_allowed_speech_takes_sound_while_empty_finals_plain_and_draining_pass() 
             pair.closed();
             continue;
         }
+        let marker = DataToShell::SceneBegin {
+            scene: SceneId(9),
+            header: fixture::header(),
+        };
+        pair.send(&marker);
+        pair.delivered(&marker);
         assert!(pair.decisions().is_empty());
         assert!(pair.session.open(), "{case} PCM keeps the pair");
     }
@@ -216,7 +229,7 @@ fn a_slow_first_open_keeps_a_plain_reply_s_first_sample() {
         start: SegmentStart::Plain,
         output_generation: pair.output,
     });
-    pair.sound(0, marked_line(2_400));
+    pair.sound(0, marked_line(4_800));
     std::thread::sleep(Duration::from_millis(300));
     drop(opening);
     let (_device, first) = pair.first_sound();
@@ -238,8 +251,15 @@ fn an_eligible_step_keeps_its_first_sample_through_a_slow_first_open() {
     allow(&mut pair, a);
     pair.taken(a);
     let opening = hold_fake_opens();
-    pair.sound(0, marked_line(2_400));
-    std::thread::sleep(Duration::from_millis(300));
+    pair.sound(0, marked_line(4_800));
+    let held = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < held {
+        assert!(
+            pair.paint().is_empty(),
+            "A waits for its keyed onset, not silent timing, while the device opens"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
     drop(opening);
     let (mut device, first) = pair.first_sound();
     assert_eq!(
@@ -256,5 +276,112 @@ fn an_eligible_step_keeps_its_first_sample_through_a_slow_first_open() {
         std::thread::sleep(Duration::from_millis(2));
     }
     assert_eq!(shown, [key(a)], "A's first paint is accepted once");
+    assert!(pair.session.open());
+}
+
+#[test]
+fn a_stop_or_run_end_that_lands_before_the_gate_drops_the_allow_and_keeps_the_pair() {
+    for case in ["revoked", "ended"] {
+        let mut pair = Pair::new(&format!("conduct-allow-race-{case}"));
+        let a = pair.assignment(SceneId(1), 0);
+        pair.begin(a.step.scene);
+        pair.promise(a);
+        let raced = Arc::new(AtomicBool::new(false));
+        let (shared, session, ran) = (
+            Arc::clone(&pair.link.handle.shared),
+            pair.session.generation(),
+            Arc::clone(&raced),
+        );
+        BEFORE_ALLOW.set(Some(Box::new(move || {
+            let landed = if case == "revoked" {
+                shared.output.revoke_queued(session, a.run)
+            } else {
+                shared.output.end_queued_run(session, a.run)
+            };
+            assert!(landed, "{case} lands between the pass and the gate");
+            ran.store(true, Ordering::Release);
+        })));
+        pair.wake();
+        let deadline = Instant::now() + PATIENCE;
+        while !raced.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline, "A's pass reaches the gate");
+            pair.update();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            pair.decisions().is_empty(),
+            "the raced Allow publishes no decision"
+        );
+        pair.run_end();
+        let deadline = Instant::now() + PATIENCE;
+        while !pair
+            .link
+            .handle
+            .shared
+            .output
+            .queued_hold_ready(pair.session.generation())
+        {
+            assert!(
+                Instant::now() < deadline,
+                "the exact RunEnd admits a fresh speaking Hold"
+            );
+            pair.update();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(pair.session.open(), "{case} before the gate keeps the pair");
+    }
+}
+
+#[test]
+fn a_brain_stopped_run_drains_its_retained_commits_behind_a_typed_successor() {
+    let mut pair = Pair::new("conduct-revoked-predecessor");
+    let (a, retained) = (
+        pair.assignment(SceneId(1), 0),
+        pair.assignment(SceneId(2), 1),
+    );
+    pair.begin(a.step.scene);
+    pair.begin(retained.step.scene);
+    pair.promise(a);
+    pair.reply(&ControlToShell::SpeechRevoked { run: a.run });
+    loop {
+        match pair.link.next_control() {
+            ControlToBrain::SpeechStopped { run, .. } if run == a.run => break,
+            ControlToBrain::SpeechDecision(..) => panic!("a revoked run sends no decision"),
+            _ => {}
+        }
+    }
+    pair.next_run(2);
+    let commit = Pair::commit(retained);
+    pair.send(&commit);
+    pair.delivered(&commit);
+    let end = DataToShell::RunEnd { run: a.run };
+    pair.send(&end);
+    pair.delivered(&end);
+    assert!(pair.decisions().is_empty());
+    assert!(
+        pair.session.open(),
+        "the retained commit drains behind the successor without a disconnect"
+    );
+}
+
+#[test]
+fn the_input_install_wakes_a_narration_its_only_earlier_pass_deferred() {
+    let mut pair = Pair::new("conduct-install-wake");
+    pair.esc();
+    pair.run_end();
+    let installs = hold_input_installs();
+    pair.name_run(2);
+    let a = pair.assignment(SceneId(1), 0);
+    pair.begin(a.step.scene);
+    pair.promise(a);
+    pair.wake();
+    assert_eq!(
+        pair.steps(),
+        [(a, false, false)],
+        "the only pass before the install finds no input and narrates nothing"
+    );
+    drop(installs);
+    pair.named();
+    allow(&mut pair, a);
     assert!(pair.session.open());
 }

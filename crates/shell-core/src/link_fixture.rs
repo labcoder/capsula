@@ -17,7 +17,9 @@ use kumochi_protocol::message::{
     ControlToBrain, ControlToShell, DataToBrain, Narration, Phase, RunId, RunOrigin, ThreadId,
 };
 
-use super::{Attendance, Connection, Link, LinkEvent, LinkHandle, Session, Shared, start};
+use super::{
+    Attendance, Connection, Link, LinkEvent, LinkHandle, LinkStart, Session, Shared, start,
+};
 use crate::platform::{PipeClient, test_pair};
 
 /// How long a test waits for anything before it fails.
@@ -172,7 +174,7 @@ fn authenticated_with_output(
     use crate::platform::{handshake_pair, open};
     let (sender, events) = async_channel::unbounded();
     let (output, playback) = mpsc::sync_channel(1);
-    shared.fake_playback = Some(output);
+    shared.fake_playback = output.into();
     let link = Link {
         brain: std::env::current_exe().expect("the fixture shares the test image"),
         session: id,
@@ -316,10 +318,6 @@ pub(super) fn attended_with(
     incarnation: Incarnation,
     audio: AudioSession,
 ) -> Attended {
-    let (control, shell_control) = pair(&format!("{label}-control"));
-    let (data, shell_data) = pair(&format!("{label}-data"));
-    control.set_timeout(Some(PATIENCE));
-    data.set_timeout(Some(PATIENCE));
     let (sender, events) = async_channel::unbounded();
     let link = Link {
         brain: PathBuf::new(),
@@ -327,7 +325,20 @@ pub(super) fn attended_with(
         audio,
         shared,
     };
-    let (handle, start) = start(link, sender);
+    attended_prepared(label, start(link, sender), events, incarnation)
+}
+
+/// Attends a prepared link's own start, handle and event receiver against the scripted peer.
+pub(super) fn attended_prepared(
+    label: &str,
+    (handle, start): (LinkHandle, LinkStart),
+    events: Receiver<LinkEvent>,
+    incarnation: Incarnation,
+) -> Attended {
+    let (control, shell_control) = pair(&format!("{label}-control"));
+    let (data, shell_data) = pair(&format!("{label}-data"));
+    control.set_timeout(Some(PATIENCE));
+    data.set_timeout(Some(PATIENCE));
     let connection = Connection {
         control: Arc::new(shell_control),
         data: Arc::new(shell_data),
@@ -419,11 +430,24 @@ pub(super) fn queued_registration(
     control: &PipeClient,
     shared: &Shared,
 ) -> kumochi_protocol::message::OutputGeneration {
-    let narration = if shared.narrated {
+    queued_registration_as(control, declared(shared))
+}
+
+#[cfg(debug_assertions)]
+fn declared(shared: &Shared) -> Narration {
+    if shared.narrated {
         Narration::Conducted
     } else {
         Narration::Plain
-    };
+    }
+}
+
+/// The pair's talk-back registration, which must declare `narration` on the wire.
+#[cfg(debug_assertions)]
+pub(super) fn queued_registration_as(
+    control: &PipeClient,
+    narration: Narration,
+) -> kumochi_protocol::message::OutputGeneration {
     frame::write(
         &mut &*control,
         &ControlToShell::Settings {
@@ -480,8 +504,17 @@ pub(super) fn queued_named_run(
     link: &Attended,
     events: &std::sync::mpsc::Receiver<LinkEvent>,
 ) -> (Session, kumochi_protocol::message::OutputGeneration) {
+    queued_named_run_as(link, events, declared(&link.handle.shared))
+}
+
+#[cfg(debug_assertions)]
+pub(super) fn queued_named_run_as(
+    link: &Attended,
+    events: &std::sync::mpsc::Receiver<LinkEvent>,
+    narration: Narration,
+) -> (Session, kumochi_protocol::message::OutputGeneration) {
     let session = connected(next(events));
-    let output = queued_registration(&link.control, &link.handle.shared);
+    let output = queued_registration_as(&link.control, narration);
     acknowledge_queued(&link.control, output);
     let text = queued_text(1, "old owner");
     assert!(

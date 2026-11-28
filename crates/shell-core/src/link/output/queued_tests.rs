@@ -9,8 +9,7 @@ use kumochi_protocol::message::{
 
 use super::super::{Output, Retirement};
 use super::{
-    Active, Delivery, LOCAL_QUIET, NarratedReservation, OutputOwner, Queued, RECEIPT_QUEUED,
-    Speech, StopOrigin,
+    Active, Delivery, LOCAL_QUIET, NarratedReservation, OutputOwner, Queued, RECEIPT_QUEUED, Speech,
 };
 use crate::link::{
     Attendance, HANDSHAKE_TIMEOUT, Shared, narrated::Narrated, queued::MetadataFrame,
@@ -155,7 +154,7 @@ fn a_speaking_hold_needs_the_previous_runs_queued_receipt_not_its_local_quiet() 
         input: None,
         proof: Arc::clone(&proof),
         delivery: None,
-        locally_stopped: false,
+        stop_accepted: false,
         run_end_by: None,
         speech: Speech::new(async_channel::bounded(1).0),
     });
@@ -214,7 +213,7 @@ fn bound(proof: u8) -> Active {
         input: None,
         proof: Arc::new(AtomicU8::new(proof)),
         delivery: Some(Delivery::default()),
-        locally_stopped: false,
+        stop_accepted: false,
         run_end_by: None,
         speech: Speech::new(async_channel::bounded(1).0),
     }
@@ -268,7 +267,7 @@ fn the_narration_gate_waits_for_input_and_room_and_only_an_enqueued_allow_admits
     let mut queued = 0;
     let full = loop {
         match owner.narrated_gate(Command::Narrate(a), || true) {
-            Ok(()) => queued += 1,
+            Ok(true) => queued += 1,
             refused => break refused,
         }
     };
@@ -307,7 +306,7 @@ fn the_narration_gate_waits_for_input_and_room_and_only_an_enqueued_allow_admits
             published = true;
             true
         }),
-        Ok(())
+        Ok(true)
     );
     assert!(published);
     assert_eq!(
@@ -358,10 +357,7 @@ fn a_hold_after_esc_before_the_first_promise_waits_for_that_runs_run_end() {
     let mut state = owner.lock();
     let queued = state.queued.as_mut().expect("the pair");
     queued.active = Some(bound(LOCAL_QUIET | RECEIPT_QUEUED));
-    assert!(
-        queued.stop(RunId(1), StopOrigin::Local),
-        "Esc stops the run"
-    );
+    assert!(queued.stop(RunId(1)), "Esc stops the run");
     drop(state);
     let hold = || owner.lock().queued_hold().is_some();
     let late = Instant::now() + HANDSHAKE_TIMEOUT;
@@ -387,7 +383,7 @@ fn narrated_shared() -> (
     let (device, opened) = mpsc::sync_channel(1);
     let shared = Arc::new(Shared {
         narrated: true,
-        fake_playback: Some(device),
+        fake_playback: device.into(),
         ..Shared::default()
     });
     let pair = shared.output.begin_queued(
@@ -443,10 +439,7 @@ fn a_typed_successor_keeps_the_stopped_runs_run_end_bound() {
     let mut state = owner.lock();
     let queued = state.queued.as_mut().expect("the pair");
     queued.active = Some(bound(LOCAL_QUIET | RECEIPT_QUEUED));
-    assert!(
-        queued.stop(RunId(1), StopOrigin::Local),
-        "Esc stops the run"
-    );
+    assert!(queued.stop(RunId(1)), "Esc stops the run");
     drop(state);
     let late = Instant::now() + HANDSHAKE_TIMEOUT;
     assert!(

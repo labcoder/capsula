@@ -3577,7 +3577,7 @@ fn assert_silent_speech_refused(label: &str, at: SilentSpeechAt) {
     let link = attended_queued_shared(
         label,
         Arc::new(Shared {
-            fake_playback: Some(device),
+            fake_playback: device.into(),
             prime_fake_playback: std::sync::atomic::AtomicBool::new(true),
             ..Shared::default()
         }),
@@ -3782,7 +3782,7 @@ fn queued_replacement_with_unproved_quiet_needs_retry_without_clearing_debt() {
     let link = attended_queued_shared(
         "queued-debt-old",
         Arc::new(Shared {
-            fake_playback: Some(device),
+            fake_playback: device.into(),
             ..Shared::default()
         }),
     );
@@ -3828,7 +3828,7 @@ fn queued_stop_with_a_late_fade_allows_a_fresh_hold_and_typed_turn() {
     let link = attended_queued_shared(
         "queued-stop-deadline-old",
         Arc::new(Shared {
-            fake_playback: Some(device),
+            fake_playback: device.into(),
             ..Shared::default()
         }),
     );
@@ -4247,7 +4247,7 @@ fn refused_queued_progress(label: &str) -> (LinkHandle, Session, FixturePlayback
     let link = attended_queued_shared(
         label,
         Arc::new(Shared {
-            fake_playback: Some(device),
+            fake_playback: device.into(),
             ..Shared::default()
         }),
     );
@@ -5934,7 +5934,7 @@ fn an_in_flight_old_promise_drains_only_once_after_the_next_named_run() {
             &format!("late-queued-{at:?}-{stop_successor}"),
             Arc::new(Shared {
                 narrated: true,
-                fake_playback: Some(device),
+                fake_playback: device.into(),
                 ..Shared::default()
             }),
         );

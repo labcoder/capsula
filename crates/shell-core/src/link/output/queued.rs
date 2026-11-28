@@ -43,12 +43,6 @@ pub(in crate::link) enum NarratedReservation {
     Drained,
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum StopOrigin {
-    Local,
-    Brain,
-}
-
 pub(in crate::link) type PlaybackStop = arc_swap::ArcSwapOption<(RunId, StopSignal)>;
 
 pub(in crate::link) struct Queued {
@@ -101,7 +95,7 @@ struct Active {
     input: Option<Input>,
     proof: Arc<AtomicU8>,
     delivery: Option<Delivery>,
-    locally_stopped: bool,
+    stop_accepted: bool,
     run_end_by: Option<Instant>,
     speech: Speech,
 }
@@ -167,7 +161,7 @@ impl Queued {
         self.wake();
     }
 
-    pub(super) fn stop(&mut self, run: RunId, origin: StopOrigin) -> bool {
+    pub(super) fn stop(&mut self, run: RunId) -> bool {
         let Some(active) = self.active.as_mut().filter(|active| run <= active.id) else {
             return false;
         };
@@ -180,7 +174,7 @@ impl Queued {
             .get_or_insert(Instant::now() + HANDSHAKE_TIMEOUT);
         let accepted = active.input.as_ref().is_none_or(Input::stop);
         if accepted && let Some(bridge) = &self.narrated {
-            active.locally_stopped |= matches!(origin, StopOrigin::Local);
+            active.stop_accepted = true;
             bridge.stop(run);
         }
         self.wake();
@@ -295,7 +289,7 @@ impl OutputOwner {
     /// `Busy` on contention.
     pub fn stop_locally(&self, session: u64, run: RunId) -> Result<(), Denied> {
         if let Some((_, owner)) = self.try_lock()?.queue(session) {
-            owner.stop(run, StopOrigin::Local);
+            owner.stop(run);
         }
         Ok(())
     }
@@ -579,7 +573,7 @@ impl OutputOwner {
             owner.pending = None;
             self.hold_released.store(false, Ordering::Release);
             owner.retire();
-            if let Some(old) = owner.active.take().filter(|old| old.locally_stopped)
+            if let Some(old) = owner.active.take().filter(|old| old.stop_accepted)
                 && let Some(delivery) = old.delivery
             {
                 owner.predecessor = Some((old.id, delivery, old.run_end_by));
@@ -596,7 +590,7 @@ impl OutputOwner {
                 input: None,
                 proof: Arc::clone(&proof),
                 delivery: (!silent && owner.narrated.is_some() && !ended).then(Delivery::default),
-                locally_stopped: false,
+                stop_accepted: false,
                 run_end_by: None,
                 speech: speech.clone(),
             });
@@ -669,6 +663,8 @@ impl OutputOwner {
                 fake,
             )
         };
+        #[cfg(all(test, windows, debug_assertions))]
+        drop(hold_input_installs());
         result.is_ok_and(|input| self.install_queued_input(session, run, input))
     }
 
@@ -737,11 +733,12 @@ impl OutputOwner {
         drop(self.state.lock());
     }
 
+    /// `Ok(false)`: the exact run stopped or ended first, so nothing was enqueued or published.
     pub(in crate::link) fn narrated_gate(
         &self,
         command: Command,
         before: impl FnOnce() -> bool,
-    ) -> Result<(), super::Denied> {
+    ) -> Result<bool, super::Denied> {
         use super::Denied;
 
         let a = match command {
@@ -755,14 +752,17 @@ impl OutputOwner {
             .filter(|(output, owner)| *output == a.output && owner.ready())
             .ok_or(Denied::Stale)?;
         if !matches!(command, Command::Allow(_)) && a.run <= owner.stopped {
-            return Ok(());
+            return Ok(true);
         }
         let stopped = owner.stopped;
         let active = owner
             .active
             .as_mut()
-            .filter(|active| active.id == a.run && a.run > stopped)
+            .filter(|active| active.id == a.run)
             .ok_or(Denied::Lost)?;
+        if a.run <= stopped {
+            return Ok(false);
+        }
         let input = active.input.as_ref().ok_or(Denied::Opening)?;
         match input.command(command) {
             Ok(()) => {}
@@ -779,7 +779,7 @@ impl OutputOwner {
         {
             *allowed = true;
         }
-        before().then_some(()).ok_or(Denied::Lost)
+        before().then_some(true).ok_or(Denied::Lost)
     }
 
     pub(in crate::link) fn queued_feed(
@@ -851,7 +851,7 @@ impl OutputOwner {
     pub(in crate::link) fn revoke_queued(&self, session: u64, run: RunId) -> bool {
         self.lock()
             .speech_queue(session)
-            .is_some_and(|(_, owner)| owner.stop(run, StopOrigin::Brain))
+            .is_some_and(|(_, owner)| owner.stop(run))
     }
 
     pub(in crate::link) fn queued_terminal(&self, session: u64, run: RunId) {
@@ -913,11 +913,22 @@ impl OutputOwner {
     }
 }
 
+#[cfg(all(test, windows, debug_assertions))]
+static INSTALLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Holds every bound run's speaker input short of its install until the guard drops.
+#[cfg(all(test, windows, debug_assertions))]
+pub(in crate::link) fn hold_input_installs() -> std::sync::MutexGuard<'static, ()> {
+    INSTALLING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(any(test, feature = "test-support"))]
 fn fake_queued_output(shared: &Weak<Shared>) -> Option<crate::speaker::queued::FakeOutput> {
     let owner = shared.upgrade()?;
     Some(crate::speaker::queued::FakeOutput {
-        sender: owner.fake_playback.clone()?,
+        sender: owner.fake_playback.get()?.clone(),
         prime: owner.prime_fake_playback.swap(false, Ordering::AcqRel),
     })
 }

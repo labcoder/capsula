@@ -17,6 +17,13 @@ use crate::speaker::conductor::{Picture, PictureState, RouteStamp, View};
 use crate::speaker::queued::Command;
 use crate::speaker::queued::{DrawingIo, Ordered, OwnerExit};
 
+#[cfg(all(test, windows, debug_assertions))]
+thread_local! {
+    /// Runs once on this thread just before its next Allow takes the output gate.
+    pub(super) static BEFORE_ALLOW: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 #[derive(Debug)]
 struct Pair {
     io: Weak<SessionIo>,
@@ -67,7 +74,7 @@ pub(crate) struct Narrated {
 #[derive(Debug, Default)]
 struct State {
     entries: Vec<Entry>,
-    replaced_before_promise: [Option<SceneId>; MAX_VISIBLE_SCENES],
+    retired_before_promise: [Option<SceneId>; MAX_VISIBLE_SCENES],
     absences: Absences,
     wake: Option<Arc<RunWake>>,
     handed_off: bool,
@@ -148,22 +155,24 @@ impl State {
             .filter(|&at| self.entries[at].announced)
     }
 
+    /// Absence keys held, plus the one each unsettled step reserved for its fallback.
+    fn reserved(&self) -> usize {
+        self.absences.keys.len() + self.entries.iter().filter(|e| !e.settled).count()
+    }
+
     /// Exact `RunEnd` or worker exit: no decision that hasn't gone out is sent any more. A step
-    /// nobody bound and nothing stopped or removed falls back to its authored timing.
-    fn settle(&mut self, stopped: impl Fn(RunId) -> bool) {
+    /// nobody bound and nothing stopped or removed falls back to its authored timing, in the
+    /// absence slot it reserved when it was promised.
+    fn settle(&mut self, consumed: [u64; 2], stopped: impl Fn(RunId) -> bool) {
         let bound = self.view.map(|view| view.binding.assignment);
         let Self {
             entries, absences, ..
         } = self;
+        absences.reclaim(consumed);
         let stopped = entries.first().is_some_and(|e| stopped(e.assignment.run));
         for entry in entries.iter_mut().filter(|e| !e.sent && !e.settled) {
             entry.settled = true;
-            // shortcut: a full absence table loses the fallback; reclaim on retirement if seen.
-            if !stopped
-                && !entry.retired
-                && bound != Some(entry.assignment)
-                && absences.keys.len() < MAX_VISIBLE_SCENES * MAX_STEPS
-            {
+            if !stopped && !entry.retired && bound != Some(entry.assignment) {
                 absences.keys.push(Absence {
                     key: draw_key(entry.assignment),
                     retired_by: None,
@@ -216,6 +225,9 @@ fn draw_key(a: Assignment) -> DrawKey {
         index: a.step.index,
     }
 }
+
+/// Every visible step's authored fallback, held until its scene's retirement is consumed.
+const FALLBACKS: usize = MAX_VISIBLE_SCENES * MAX_STEPS;
 
 pub(super) fn valid_key(key: DrawKey) -> bool {
     usize::try_from(key.index).is_ok_and(|index| index < MAX_STEPS)
@@ -286,7 +298,7 @@ impl Narrated {
                 .is_some_and(|e| e.assignment.run == run)
         {
             self.wire_ended.store(run.0, Ordering::Release);
-            state.settle(|run| self.stopped(run));
+            state.settle(self.consumed(), |run| self.stopped(run));
             if self.stopped(run) && !state.handed_off {
                 state.handed_off = true;
                 self.unpark_reader();
@@ -316,21 +328,46 @@ impl Narrated {
         })
     }
 
+    /// `Ok(false)` waits for the previous run's handoff, or for an ordered retirement to free the
+    /// absence slot the promise reserves.
     pub(super) fn can_promise(&self, run: RunId) -> Result<bool, ()> {
         if self.closing() {
             return Err(());
         }
-        let state = self.state.lock().map_err(|_| ())?;
-        Ok(state
-            .entries
-            .first()
-            .map(|e| e.assignment)
-            .is_none_or(|old| {
-                run <= old.run
-                    || self.stopped(old.run)
-                    || self.wire_ended.load(Ordering::Acquire) != old.run.0
-                    || state.handed_off
-            }))
+        let mut state = self.state.lock().map_err(|_| ())?;
+        let same = match state.entries.first().map(|e| e.assignment.run) {
+            Some(old) if old == run => true,
+            Some(old) => {
+                if !(run < old
+                    || self.stopped(old)
+                    || self.wire_ended.load(Ordering::Acquire) != old.0
+                    || state.handed_off)
+                {
+                    return Ok(false);
+                }
+                false
+            }
+            None => false,
+        };
+        if self.stopped(run) {
+            return Ok(true);
+        }
+        state.absences.reclaim(self.consumed());
+        let reserved = if same {
+            state.reserved()
+        } else {
+            state.absences.keys.len()
+        };
+        if reserved < FALLBACKS {
+            return Ok(true);
+        }
+        state
+            .absences
+            .keys
+            .iter()
+            .any(|key| key.retired_by.is_some())
+            .then_some(false)
+            .ok_or(())
     }
 
     pub(super) fn handoff(&self, session: &Session, presenter: &mut Presenter) {
@@ -469,7 +506,7 @@ impl Narrated {
                         }
                         *state = State {
                             absences: std::mem::take(&mut state.absences),
-                            replaced_before_promise: state.replaced_before_promise,
+                            retired_before_promise: state.retired_before_promise,
                             unacked: state.unacked,
                             worker: state.worker.take(),
                             ..State::default()
@@ -484,7 +521,7 @@ impl Narrated {
                     }));
                     self.current.store(assignment.run.0, Ordering::Release);
                 }
-                let retired = state.replaced_before_promise.contains(&Some(key.scene));
+                let retired = state.retired_before_promise.contains(&Some(key.scene));
                 state.entries.push(Entry {
                     assignment,
                     announced: false,
@@ -528,11 +565,11 @@ impl Narrated {
             return false;
         }
         self.state.lock().is_ok_and(|mut state| {
-            if successor.is_some() {
+            if matches!(lane, RetirementLane::Scenes) && !scenes.is_empty() {
                 for entry in &mut state.entries {
                     entry.retired |= scenes.contains(&entry.assignment.step.scene);
                 }
-                state.replaced_before_promise = std::array::from_fn(|at| scenes.get(at).copied());
+                state.retired_before_promise = std::array::from_fn(|at| scenes.get(at).copied());
             }
             state.absences.reclaim(self.consumed());
             for entry in &mut state.absences.keys {
@@ -562,7 +599,7 @@ impl Narrated {
         {
             return Err(());
         }
-        if state.absences.keys.len() == MAX_VISIBLE_SCENES * MAX_STEPS {
+        if state.reserved() >= FALLBACKS {
             return state
                 .absences
                 .keys
@@ -645,15 +682,22 @@ impl Narrated {
         );
     }
 
-    /// `Ok(false)` waits: contention retries on the busy path, a missing input on its install.
+    /// `Ok(false)` waits: contention retries on the busy path, a missing input on its install, and
+    /// a run that stopped or ended first publishes nothing.
     fn offer_gate(
         &self,
         link: &LinkHandle,
         command: Command,
         before: impl FnOnce() -> bool,
     ) -> Result<bool, ()> {
+        #[cfg(all(test, windows, debug_assertions))]
+        if matches!(command, Command::Allow(_))
+            && let Some(race) = BEFORE_ALLOW.take()
+        {
+            race();
+        }
         match link.shared.output.narrated_gate(command, before) {
-            Ok(()) => Ok(true),
+            Ok(sent) => Ok(sent),
             Err(Denied::Busy) => {
                 self.busy.store(true, Ordering::Release);
                 Ok(false)
@@ -902,7 +946,7 @@ impl<F: FnMut() + Send + 'static, E: FnMut(bool) + Send + 'static> DrawingIo for
             && !self.bridge.stopped(self.run)
         {
             state.worker_ended = true;
-            state.settle(|run| self.bridge.stopped(run));
+            state.settle(self.bridge.consumed(), |run| self.bridge.stopped(run));
             self.bridge.notify(&state);
         }
         (self.exit)(refused);

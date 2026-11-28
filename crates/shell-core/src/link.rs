@@ -652,7 +652,7 @@ struct Shared {
     #[cfg(any(test, feature = "test-support"))]
     hold_text_writer: std::sync::atomic::AtomicU8,
     #[cfg(any(test, feature = "test-support"))]
-    fake_playback: Option<std::sync::mpsc::SyncSender<speaker::queued::FixturePlayback>>,
+    fake_playback: OnceLock<std::sync::mpsc::SyncSender<speaker::queued::FixturePlayback>>,
     #[cfg(any(test, feature = "test-support"))]
     prime_fake_playback: AtomicBool,
     #[cfg(any(test, feature = "test-support"))]

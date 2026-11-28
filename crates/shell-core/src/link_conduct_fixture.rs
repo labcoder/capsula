@@ -13,7 +13,9 @@ use kumochi_protocol::message::{
     SpeechDecision, SpeechDispatch, SpeechPcm, SpeechPromise, StepRef, ThreadId,
 };
 
-use super::fixture::{Attended, PATIENCE, attended_with, next, patient, queued_named_run};
+use super::fixture::{
+    Attended, PATIENCE, attended_prepared, attended_with, next, patient, queued_named_run_as,
+};
 use super::{LinkEvent, LinkHandle, LinkStart, Session, Shared};
 use crate::presenter::{DrawKey, Effect, Presenter, fixture};
 use crate::speaker::conductor::{Assignment, View};
@@ -36,15 +38,23 @@ impl Pair {
         Self::with(label, AudioSession::QueuedRequired, Narration::Conducted)
     }
 
-    /// The pair a prepared link selects, attended against the scripted peer instead of a brain.
-    fn attend(label: &str, (handle, start): (LinkHandle, LinkStart)) -> Self {
-        drop(handle);
-        let narration = if start.link.shared.narrated {
-            Narration::Conducted
-        } else {
-            Narration::Plain
-        };
-        Self::with(label, start.link.audio, narration)
+    /// A prepared link itself, with its own handle and events, attended against the scripted peer
+    /// and a fake device instead of a brain; its talk-back registration must declare Conducted.
+    fn attend(
+        label: &str,
+        (handle, start): (LinkHandle, LinkStart),
+        events: async_channel::Receiver<LinkEvent>,
+    ) -> Self {
+        let serial = serialize_playback();
+        let (device, playback) = mpsc::sync_channel(1);
+        start
+            .link
+            .shared
+            .fake_playback
+            .set(device)
+            .expect("the prepared link has no device yet");
+        let link = attended_prepared(label, (handle, start), events, Incarnation(1));
+        Self::attended(link, serial, playback, Narration::Conducted)
     }
 
     fn with(label: &str, audio: AudioSession, narration: Narration) -> Self {
@@ -54,14 +64,23 @@ impl Pair {
             label,
             Arc::new(Shared {
                 narrated: narration == Narration::Conducted,
-                fake_playback: Some(device),
+                fake_playback: device.into(),
                 ..Shared::default()
             }),
             Incarnation(1),
             audio,
         );
+        Self::attended(link, serial, playback, narration)
+    }
+
+    fn attended(
+        link: Attended,
+        serial: std::sync::MutexGuard<'static, ()>,
+        playback: mpsc::Receiver<FixturePlayback>,
+        narration: Narration,
+    ) -> Self {
         let events = patient(link.events.clone());
-        let (session, output) = queued_named_run(&link, &events);
+        let (session, output) = queued_named_run_as(&link, &events, narration);
         let mut presenter = fixture::presenter();
         presenter.connected(session.generation());
         let effects = presenter
@@ -215,19 +234,30 @@ impl Pair {
         self.announce(a);
     }
 
+    /// One final chunk of at most 2,400 samples.
     pub(crate) fn pcm(&self, segment: u32, samples: usize) {
-        self.sound(segment, vec![9; samples]);
+        self.chunk(segment, 0, vec![9; samples], Some(samples));
     }
 
+    /// A line as legal 100 ms chunks, then the empty final that ends its segment.
     pub(crate) fn sound(&self, segment: u32, samples: Vec<i16>) {
-        let last = Some(u32::try_from(samples.len()).expect("the scripted pair holds"));
+        let total = samples.len();
+        let mut chunks: Vec<Vec<i16>> = samples.chunks(2_400).map(<[i16]>::to_vec).collect();
+        chunks.push(Vec::new());
+        for (seq, chunk) in (0..).zip(chunks) {
+            let last = chunk.is_empty().then_some(total);
+            self.chunk(segment, seq, chunk, last);
+        }
+    }
+
+    fn chunk(&self, segment: u32, seq: u32, samples: Vec<i16>, last: Option<usize>) {
         self.send(&DataToShell::SpeechPcm(SpeechPcm {
             run: self.run,
             segment: SegmentId(segment),
             output_generation: self.output,
-            seq: 0,
+            seq,
             samples,
-            last,
+            last: last.map(|total| u32::try_from(total).expect("the scripted pair holds")),
         }));
     }
 
@@ -366,6 +396,12 @@ impl Pair {
 
     /// The next typed turn, named as the next run.
     pub(crate) fn next_run(&mut self, turn: u32) {
+        self.name_run(turn);
+        self.named();
+    }
+
+    /// Names the next typed turn's run without waiting for the reader to bind it.
+    pub(crate) fn name_run(&mut self, turn: u32) {
         let text = DataToBrain::TextSubmit {
             turn,
             thread: Some(ThreadId(1)),
@@ -382,6 +418,10 @@ impl Pair {
             phase: Phase::Thinking,
             error: None,
         });
+    }
+
+    /// The reader bound the named run.
+    pub(crate) fn named(&self) {
         loop {
             match self.event() {
                 LinkEvent::RunState { run, .. } if run == self.run => return,
@@ -478,21 +518,21 @@ pub(crate) fn allow(pair: &mut Pair, a: Assignment) {
     }
 }
 
-/// Plays a prepared link's pair through two narrated steps of one reply against the scripted
-/// peer, the way the ordinary launch would speak them.
+/// Plays a prepared link, with its own handle and event receiver, through two narrated steps of
+/// one reply against the scripted peer, the way the ordinary launch would speak them.
 ///
 /// # Panics
-/// Panics unless the link is conducted and B's Allow waits for A's exact receipt, each step's own
-/// line reaches the device in order with one first paint each, and the exact `RunEnd` admits a
-/// fresh speaking Hold.
-pub fn conducts_two_steps(label: &str, prepared: (LinkHandle, LinkStart)) {
+/// Panics unless the link registers Conducted on the wire, B's Allow waits for A's exact receipt,
+/// each step's own line reaches the device in order with one first paint each, and the exact
+/// `RunEnd` admits a fresh speaking Hold.
+pub fn conducts_two_steps(
+    label: &str,
+    prepared: (LinkHandle, LinkStart),
+    events: async_channel::Receiver<LinkEvent>,
+) {
     const A: i16 = 8_192;
     const B: i16 = 24_576;
-    assert!(
-        prepared.1.link.shared.narrated,
-        "the link was prepared for conducted narration"
-    );
-    let mut pair = Pair::attend(label, prepared);
+    let mut pair = Pair::attend(label, prepared, events);
     let (a, b) = (
         pair.assignment(SceneId(1), 0),
         pair.assignment(SceneId(2), 1),
@@ -503,7 +543,7 @@ pub fn conducts_two_steps(label: &str, prepared: (LinkHandle, LinkStart)) {
     pair.promise(b);
     pair.wake();
     allow(&mut pair, a);
-    pair.sound(0, vec![A; 2_400]);
+    pair.sound(0, vec![A; 4_800]);
     let mut device = pair
         .playback
         .recv_timeout(PATIENCE)
@@ -532,7 +572,7 @@ pub fn conducts_two_steps(label: &str, prepared: (LinkHandle, LinkStart)) {
         "the receipt releases exactly B's Allow"
     );
     pair.taken(b);
-    pair.sound(1, vec![B; 2_400]);
+    pair.sound(1, vec![B; 4_800]);
     let deadline = Instant::now() + PATIENCE;
     while !shown.contains(&key(b)) || heard.last() != Some(&(f32::from(B) / 32_768.0).to_bits()) {
         assert!(Instant::now() < deadline, "B plays and shows");
