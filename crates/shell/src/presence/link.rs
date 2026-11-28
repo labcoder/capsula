@@ -680,6 +680,14 @@ impl Presence {
         if self.draw_voice.is_none() && super::Observer::draw_narrated(cx) {
             self.start_draw_voice(cx);
         }
+        if self
+            .draw_voice
+            .as_ref()
+            .is_some_and(|(deadline, ..)| cx.background_executor().now() >= *deadline)
+        {
+            self.expire_draw_fixture(cx);
+            return;
+        }
         let Some(session) = self.session.clone() else {
             self.poll_draw_voice(cx);
             return;
@@ -716,34 +724,37 @@ impl Presence {
     /// A narrated fixture also waits for this session's Spoken replies and acknowledged Conducted
     /// registration, so its first sentence can speak. Its deadline runs on its own: once
     /// [`DRAW_FIXTURE_VOICE`] passes, a prompt still held is dropped and the shell quits,
-    /// failing the trial, whether or not any pair is admitting turns.
+    /// failing the trial, whether or not any pair is admitting turns. A look at or after the
+    /// deadline drops it the same way, so a pair ready at the cutoff can't beat the timer.
     #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
     fn start_draw_voice(&mut self, cx: &mut Context<'_, Self>) {
+        let deadline = cx.background_executor().now() + DRAW_FIXTURE_VOICE;
         let expiry = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(DRAW_FIXTURE_VOICE).await;
-            let _gone = this.update(cx, |this, cx| {
-                if this.draw_fixture.take().is_some() {
-                    tracing::warn!(
-                        "the narrated drawing timing fixture's voice wasn't ready in time"
-                    );
-                    this.quit(cx);
-                }
-            });
+            let _gone = this.update(cx, |this, cx| this.expire_draw_fixture(cx));
         });
-        self.draw_voice = Some((expiry, None));
+        self.draw_voice = Some((deadline, expiry, None));
+    }
+
+    #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
+    fn expire_draw_fixture(&mut self, cx: &mut Context<'_, Self>) {
+        if self.draw_fixture.take().is_some() {
+            tracing::warn!("the narrated drawing timing fixture's voice wasn't ready in time");
+            self.quit(cx);
+        }
     }
 
     /// Looks again after [`DRAW_FIXTURE_POLL`] while a narrated prompt waits; each look takes
     /// no lock it would wait for.
     #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
     fn poll_draw_voice(&mut self, cx: &mut Context<'_, Self>) {
-        let Some((_, poll @ None)) = &mut self.draw_voice else {
+        let Some((_, _, poll @ None)) = &mut self.draw_voice else {
             return;
         };
         *poll = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(DRAW_FIXTURE_POLL).await;
             let _gone = this.update(cx, |this, cx| {
-                if let Some((_, poll)) = &mut this.draw_voice {
+                if let Some((_, _, poll)) = &mut this.draw_voice {
                     *poll = None;
                 }
                 this.submit_draw_fixture(cx);
