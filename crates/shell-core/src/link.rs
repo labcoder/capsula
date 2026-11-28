@@ -3065,3 +3065,8 @@ mod delete_tests;
 #[cfg(all(test, windows))]
 #[path = "link_measure_tests.rs"]
 mod measure_tests;
+
+#[cfg(test)]
+#[cfg(all(windows, debug_assertions))]
+#[path = "link_conduct_tests.rs"]
+mod conduct_tests;

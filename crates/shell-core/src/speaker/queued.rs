@@ -31,6 +31,8 @@ mod tests;
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use worker::FakeOutput;
+#[cfg(test)]
+pub(crate) use worker::unattended;
 pub(crate) use worker::{
     Command, DrawingIo, Input, Ordered, OwnerExit, StopSignal, spawn, spawn_plain,
 };
@@ -63,6 +65,10 @@ impl Packet {
             pcm,
             credit: Credit { origin, bytes },
         }
+    }
+
+    pub(crate) fn sound(&self) -> bool {
+        !self.pcm.samples.is_empty()
     }
 }
 

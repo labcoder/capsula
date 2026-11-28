@@ -213,11 +213,112 @@ fn bound(proof: u8) -> Active {
         id: RunId(1),
         input: None,
         proof: Arc::new(AtomicU8::new(proof)),
-        delivery: Some(Delivery::Unpromised),
+        delivery: Some(Delivery::default()),
         locally_stopped: false,
         run_end_by: None,
         speech: Speech::new(async_channel::bounded(1).0),
     }
+}
+
+#[test]
+fn the_narration_gate_waits_for_input_and_room_and_only_an_enqueued_allow_admits_sound() {
+    use super::super::Denied;
+    use crate::speaker::conductor::Binding;
+    use crate::speaker::queued::{Command, Packet, unattended};
+    use kumochi_protocol::message::SpeechPcm;
+
+    let owner = narrated();
+    let Output::Queued(output) = owner.lock().output else {
+        panic!("a queued pair");
+    };
+    let a = Assignment {
+        session: 1,
+        output,
+        run: RunId(1),
+        segment: SegmentId(0),
+        step: StepRef {
+            scene: SceneId(1),
+            index: 0,
+        },
+    };
+    let binding = Binding {
+        assignment: a,
+        nonce: 1,
+    };
+    owner.lock().queued.as_mut().expect("the pair").active = Some(bound(0));
+    for frame in [MetadataFrame::Commit, MetadataFrame::Announcement] {
+        assert!(matches!(
+            owner.narrated_metadata(a, frame),
+            Ok(NarratedReservation::Reserved)
+        ));
+    }
+    assert_eq!(
+        owner.narrated_gate(Command::Narrate(a), || true),
+        Err(Denied::Opening),
+        "a missing input is pending, not lost"
+    );
+    let (input, commands, _packets) = unattended();
+    owner
+        .lock()
+        .queued
+        .as_mut()
+        .and_then(|q| q.active.as_mut())
+        .expect("run 1")
+        .input = Some(input);
+    let mut queued = 0;
+    let full = loop {
+        match owner.narrated_gate(Command::Narrate(a), || true) {
+            Ok(()) => queued += 1,
+            refused => break refused,
+        }
+    };
+    assert_eq!((queued, full), (16, Err(Denied::Busy)));
+    let sound = || {
+        Some(Packet::wire(
+            SpeechPcm {
+                run: RunId(1),
+                segment: a.segment,
+                output_generation: output,
+                seq: 0,
+                samples: vec![9; 480],
+                last: None,
+            },
+            1,
+            1_024,
+        ))
+    };
+    let mut published = false;
+    assert_eq!(
+        owner.narrated_gate(Command::Allow(binding), || {
+            published = true;
+            true
+        }),
+        Err(Denied::Busy)
+    );
+    assert!(!published, "a full mailbox publishes no decision");
+    assert_eq!(
+        owner.queued_feed(1, RunId(1), output, a.segment, &mut sound()),
+        Err(()),
+        "sound for an announced step nothing allowed ends the pair"
+    );
+    commands.recv().expect("one queued command");
+    assert_eq!(
+        owner.narrated_gate(Command::Allow(binding), || {
+            published = true;
+            true
+        }),
+        Ok(())
+    );
+    assert!(published);
+    assert_eq!(
+        owner.queued_feed(1, RunId(1), output, a.segment, &mut sound()),
+        Ok(true)
+    );
+    drop(commands);
+    assert_eq!(
+        owner.narrated_gate(Command::Revoke(binding), || true),
+        Err(Denied::Lost)
+    );
 }
 
 #[test]

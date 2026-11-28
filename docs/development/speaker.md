@@ -155,8 +155,12 @@ Missing owner, backend startup failure and worker exit
 are reported to the pair's bridge, which supplies keyed Unavailable when there's no
 onset to preserve. An ordered Applied for the exact binding lets the bridge send
 Allow; only then can that assignment's PCM reach the worker. An unresolved assignment is
-not unassigned. A queued pair prepared as `Conducted` selects the adapter; the ordinary
-launcher prepares `Plain`.
+not unassigned. The worker narrates one step at a time: the bridge hands it the next step only
+after the previous one ended, was fenced or was revoked, and a revoked predecessor is fenced
+before its successor starts. The local command goes first and its wire decision follows, so a
+full worker mailbox defers the bridge to its next wake without publishing anything, and a run
+whose speaker input isn't installed yet waits for the install's wake. A queued pair prepared as
+`Conducted` selects the adapter; the ordinary launcher prepares `Plain`.
 
 ## The output owner
 

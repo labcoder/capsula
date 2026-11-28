@@ -66,22 +66,44 @@ pub(crate) struct Narrated {
 
 #[derive(Debug, Default)]
 struct State {
-    promised: Option<Assignment>,
+    entries: Vec<Entry>,
     replaced_before_promise: [Option<SceneId>; MAX_VISIBLE_SCENES],
-    retired: bool,
     absences: Absences,
-    assignment: Option<Assignment>,
     wake: Option<Arc<RunWake>>,
     handed_off: bool,
     view: Option<ViewLevel>,
-    picture: Option<PictureLevel>,
-    applied: Option<Binding>,
-    decision: Option<SpeechDispatch>,
-    retired_decision: Option<(u64, SpeechDispatch)>,
-    decided: Option<SpeechDecision>,
-    ended: Option<Binding>,
+    unacked: Option<(u64, SpeechDispatch)>,
     worker_ended: bool,
     worker: Option<(RunId, Thread)>,
+}
+
+/// One promised step of the run, in segment order.
+#[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is one independent step fact the bridge reconciles"
+)]
+struct Entry {
+    assignment: Assignment,
+    announced: bool,
+    narrated: bool,
+    retired: bool,
+    picture: Option<PictureLevel>,
+    applied: Option<Binding>,
+    decided: Option<SpeechDecision>,
+    sent: bool,
+    ended: Option<Binding>,
+    fenced: bool,
+    settled: bool,
+}
+
+impl Entry {
+    fn finished(&self) -> bool {
+        self.settled
+            || self.fenced
+            || self.ended.is_some()
+            || self.decided == Some(SpeechDecision::Discard)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -114,22 +136,60 @@ impl Absences {
 }
 
 impl State {
+    fn entry(&mut self, assignment: Assignment) -> Option<&mut Entry> {
+        self.entries.iter_mut().find(|e| e.assignment == assignment)
+    }
+
+    /// The lowest announced step that hasn't settled; only it is narrated or answers lookup.
+    fn head(&self) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|e| !e.finished())
+            .filter(|&at| self.entries[at].announced)
+    }
+
+    /// Exact `RunEnd` or worker exit: no decision that hasn't gone out is sent any more. A step
+    /// nobody bound and nothing stopped or removed falls back to its authored timing.
+    fn settle(&mut self, stopped: impl Fn(RunId) -> bool) {
+        let bound = self.view.map(|view| view.binding.assignment);
+        let Self {
+            entries, absences, ..
+        } = self;
+        let stopped = entries.first().is_some_and(|e| stopped(e.assignment.run));
+        for entry in entries.iter_mut().filter(|e| !e.sent && !e.settled) {
+            entry.settled = true;
+            // shortcut: a full absence table loses the fallback; reclaim on retirement if seen.
+            if !stopped
+                && !entry.retired
+                && bound != Some(entry.assignment)
+                && absences.keys.len() < MAX_VISIBLE_SCENES * MAX_STEPS
+            {
+                absences.keys.push(Absence {
+                    key: draw_key(entry.assignment),
+                    retired_by: None,
+                });
+            }
+        }
+    }
+
     fn picture_for(&self, view: Option<ViewLevel>) -> Option<PictureLevel> {
-        let ended = self.ended.or_else(|| {
-            view.filter(|view| {
-                self.worker_ended && Some(view.binding.assignment) == self.assignment
-            })
-            .map(|view| view.binding)
-        });
-        ended.map_or(self.picture, |binding| {
-            let pending_onset = view
-                .is_some_and(|level| level.binding == binding && level.view == View::Eligible)
-                && self.picture.is_some_and(|level| {
+        let view = view?;
+        let entry = self
+            .entries
+            .iter()
+            .find(|e| e.assignment == view.binding.assignment)?;
+        let ended = entry
+            .ended
+            .or((self.worker_ended || entry.settled).then_some(view.binding));
+        ended.map_or(entry.picture, |binding| {
+            let pending_onset = view.binding == binding
+                && view.view == View::Eligible
+                && entry.picture.is_some_and(|level| {
                     level.binding == binding
                         && matches!(level.state, PictureState::Owned(Picture::At(_)))
                 });
             if pending_onset {
-                self.picture
+                entry.picture
             } else {
                 Some(PictureLevel {
                     binding,
@@ -219,10 +279,31 @@ impl Narrated {
     }
 
     pub(super) fn run_end(&self, run: RunId) {
-        if let Ok(state) = self.state.lock()
-            && state.promised.is_some_and(|a| a.run == run)
+        if let Ok(mut state) = self.state.lock()
+            && state
+                .entries
+                .first()
+                .is_some_and(|e| e.assignment.run == run)
         {
             self.wire_ended.store(run.0, Ordering::Release);
+            state.settle(|run| self.stopped(run));
+            if self.stopped(run) && !state.handed_off {
+                state.handed_off = true;
+                self.unpark_reader();
+            }
+            self.notify(&state);
+        }
+    }
+
+    fn unpark_reader(&self) {
+        if let Some(reader) = self.pair.get().and_then(|pair| pair.reader.get()) {
+            reader.unpark();
+        }
+    }
+
+    /// The run's speaker input exists now, so a deferred narration can be offered again.
+    pub(super) fn input_installed(&self) {
+        if let Ok(state) = self.state.lock() {
             self.notify(&state);
         }
     }
@@ -240,12 +321,16 @@ impl Narrated {
             return Err(());
         }
         let state = self.state.lock().map_err(|_| ())?;
-        Ok(state.promised.is_none_or(|old| {
-            run <= old.run
-                || self.stopped(old.run)
-                || self.wire_ended.load(Ordering::Acquire) != old.run.0
-                || state.handed_off
-        }))
+        Ok(state
+            .entries
+            .first()
+            .map(|e| e.assignment)
+            .is_none_or(|old| {
+                run <= old.run
+                    || self.stopped(old.run)
+                    || self.wire_ended.load(Ordering::Acquire) != old.run.0
+                    || state.handed_off
+            }))
     }
 
     pub(super) fn handoff(&self, session: &Session, presenter: &mut Presenter) {
@@ -254,22 +339,23 @@ impl Narrated {
             return;
         }
         if let Ok(mut state) = self.try_state()
-            && state.promised.is_some_and(|a| a.run.0 == run)
+            && state
+                .entries
+                .first()
+                .is_some_and(|e| e.assignment.run.0 == run)
             && !state.handed_off
             && (self.stopped(RunId(run))
-                || state.retired && (state.assignment.is_none() || state.decided.is_some())
-                || (state.decided != Some(SpeechDecision::Allow)
-                    || state.ended.is_some()
-                    || state.worker_ended)
-                    && !state.retired
+                || state
+                    .entries
+                    .iter()
+                    .all(|e| e.settled || e.sent && (e.finished() || state.worker_ended))
                     && state
-                        .assignment
-                        .is_none_or(|a| presenter.conductor_handoff(a)))
+                        .entries
+                        .iter()
+                        .all(|e| presenter.conductor_handoff(e.assignment)))
         {
             state.handed_off = true;
-            if let Some(reader) = self.pair.get().and_then(|pair| pair.reader.get()) {
-                reader.unpark();
-            }
+            self.unpark_reader();
         }
     }
 
@@ -313,14 +399,35 @@ impl Narrated {
     pub(super) fn idle(&self) -> bool {
         self.state
             .try_lock()
-            .is_ok_and(|state| state.promised.is_none() || state.handed_off)
+            .is_ok_and(|state| state.entries.is_empty() || state.handed_off)
     }
 
     /// `idle` that waits out contention, where a refusal would end the pair.
     pub(super) fn wait_idle(&self) -> bool {
         self.state
             .lock()
-            .is_ok_and(|state| state.promised.is_none() || state.handed_off)
+            .is_ok_and(|state| state.entries.is_empty() || state.handed_off)
+    }
+
+    /// Each promised step with whether it was narrated and fenced.
+    #[cfg(test)]
+    pub(super) fn steps(&self) -> Vec<(Assignment, bool, bool)> {
+        let state = self.state.lock().expect("an unpoisoned bridge");
+        state
+            .entries
+            .iter()
+            .map(|e| (e.assignment, e.narrated, e.fenced))
+            .collect()
+    }
+
+    /// Whether the worker applied `assignment`'s binding, or a decision already took it.
+    #[cfg(test)]
+    pub(super) fn applied(&self, assignment: Assignment) -> bool {
+        let state = self.state.lock().expect("an unpoisoned bridge");
+        state
+            .entries
+            .iter()
+            .any(|e| e.assignment == assignment && (e.applied.is_some() || e.sent))
     }
 
     #[cfg(test)]
@@ -343,33 +450,54 @@ impl Narrated {
                 if state.absences.contains(key) {
                     return false;
                 }
-                if let Some(old) = state.promised {
-                    if old.run >= assignment.run
-                        || (!self.stopped(old.run)
-                            && (self.wire_ended.load(Ordering::Acquire) != old.run.0
-                                || !state.handed_off))
-                    {
-                        return false;
+                match state.entries.first().map(|e| e.assignment.run) {
+                    Some(run) if run == assignment.run => {
+                        if state.entries.iter().any(|e| {
+                            draw_key(e.assignment) == key
+                                || e.assignment.segment >= assignment.segment
+                        }) {
+                            return false;
+                        }
                     }
-                    let debt = state.decision.map(|key| (old.session, key));
-                    if debt.is_some() && state.retired_decision.is_some() {
-                        return false;
+                    Some(old) => {
+                        if old > assignment.run
+                            || (!self.stopped(old)
+                                && (self.wire_ended.load(Ordering::Acquire) != old.0
+                                    || !state.handed_off))
+                        {
+                            return false;
+                        }
+                        *state = State {
+                            absences: std::mem::take(&mut state.absences),
+                            replaced_before_promise: state.replaced_before_promise,
+                            unacked: state.unacked,
+                            worker: state.worker.take(),
+                            ..State::default()
+                        };
                     }
-                    *state = State {
-                        absences: std::mem::take(&mut state.absences),
-                        replaced_before_promise: state.replaced_before_promise,
-                        retired_decision: debt.or(state.retired_decision),
-                        worker: state.worker.take(),
-                        ..State::default()
-                    };
+                    None => {}
                 }
-                state.retired = state.replaced_before_promise.contains(&Some(key.scene));
-                state.promised = Some(assignment);
-                state.wake = Some(Arc::new(RunWake {
-                    run: assignment.run,
-                    pending: AtomicBool::new(false),
-                }));
-                self.current.store(assignment.run.0, Ordering::Release);
+                if state.entries.is_empty() {
+                    state.wake = Some(Arc::new(RunWake {
+                        run: assignment.run,
+                        pending: AtomicBool::new(false),
+                    }));
+                    self.current.store(assignment.run.0, Ordering::Release);
+                }
+                let retired = state.replaced_before_promise.contains(&Some(key.scene));
+                state.entries.push(Entry {
+                    assignment,
+                    announced: false,
+                    narrated: false,
+                    retired,
+                    picture: None,
+                    applied: None,
+                    decided: None,
+                    sent: false,
+                    ended: None,
+                    fenced: false,
+                    settled: false,
+                });
                 true
             })
     }
@@ -401,12 +529,10 @@ impl Narrated {
         }
         self.state.lock().is_ok_and(|mut state| {
             if successor.is_some() {
-                if let Some(assignment) = state.promised.filter(|a| !self.stopped(a.run)) {
-                    state.retired |= scenes.contains(&assignment.step.scene);
-                } else {
-                    state.replaced_before_promise =
-                        std::array::from_fn(|at| scenes.get(at).copied());
+                for entry in &mut state.entries {
+                    entry.retired |= scenes.contains(&entry.assignment.step.scene);
                 }
+                state.replaced_before_promise = std::array::from_fn(|at| scenes.get(at).copied());
             }
             state.absences.reclaim(self.consumed());
             for entry in &mut state.absences.keys {
@@ -431,7 +557,9 @@ impl Narrated {
         }
         let mut state = self.state.lock().map_err(|_| ())?;
         state.absences.reclaim(self.consumed());
-        if state.promised.is_some_and(|a| draw_key(a) == key) || state.absences.contains(key) {
+        if state.entries.iter().any(|e| draw_key(e.assignment) == key)
+            || state.absences.contains(key)
+        {
             return Err(());
         }
         if state.absences.keys.len() == MAX_VISIBLE_SCENES * MAX_STEPS {
@@ -455,10 +583,13 @@ impl Narrated {
             if self.stopped(assignment.run) {
                 return true;
             }
-            if state.promised != Some(assignment) || state.assignment.is_some() {
+            let Some(entry) = state.entries.iter_mut().find(|e| !e.announced) else {
+                return false;
+            };
+            if entry.assignment != assignment {
                 return false;
             }
-            state.assignment = Some(assignment);
+            entry.announced = true;
             self.notify(&state);
             true
         })
@@ -467,17 +598,13 @@ impl Narrated {
     pub(super) fn taken(&self, session: u64, key: SpeechDispatch) -> bool {
         self.state.lock().is_ok_and(|mut state| {
             if state
-                .retired_decision
+                .unacked
                 .take_if(|debt| *debt == (session, key))
-                .is_some()
-            {
-                return true;
-            }
-            if state.assignment.is_none_or(|a| a.session != session) || state.decision != Some(key)
+                .is_none()
             {
                 return false;
             }
-            state.decision = None;
+            self.notify(&state);
             true
         })
     }
@@ -487,14 +614,25 @@ impl Narrated {
             return Err(());
         }
         let state = self.try_state()?;
-        if let Some(assignment) = state
-            .assignment
-            .filter(|&a| !state.retired && !state.handed_off && draw_key(a) == key)
-        {
-            Ok(Some(assignment))
-        } else {
-            state.absences.contains(key).then_some(None).ok_or(())
+        if state.absences.contains(key) {
+            return Ok(None);
         }
+        let head = state.head();
+        state
+            .entries
+            .iter()
+            .enumerate()
+            .find(|(at, e)| {
+                draw_key(e.assignment) == key
+                    && !e.retired
+                    && !state.handed_off
+                    && (head == Some(*at)
+                        || state
+                            .view
+                            .is_some_and(|view| view.binding.assignment == e.assignment))
+            })
+            .map(|(_, e)| Some(e.assignment))
+            .ok_or(())
     }
 
     pub(crate) fn attach(self: &Arc<Self>, presenter: &mut Presenter) {
@@ -507,6 +645,7 @@ impl Narrated {
         );
     }
 
+    /// `Ok(false)` waits: contention retries on the busy path, a missing input on its install.
     fn offer_gate(
         &self,
         link: &LinkHandle,
@@ -519,10 +658,15 @@ impl Narrated {
                 self.busy.store(true, Ordering::Release);
                 Ok(false)
             }
+            Err(Denied::Opening) => Ok(false),
             Err(_) => Err(()),
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass reconciles removal, the presenter's view, activation and decisions"
+    )]
     pub(crate) fn update(
         &self,
         link: &LinkHandle,
@@ -536,45 +680,52 @@ impl Narrated {
         }) {
             return Err(());
         }
-        self.drain_reports(session, presenter)?;
-        let view = presenter.conductor_view(now);
+        self.drain_reports(session, presenter);
+        let mut view = presenter.conductor_view(now);
         let picture = {
             let Ok(mut state) = self.try_state() else {
                 return Ok(());
             };
-            let Some(assignment) = state.assignment.filter(|a| {
-                session.open() && a.session == session.generation() && !state.handed_off
+            let Some(run) = state.entries.first().map(|e| e.assignment.run).filter(|_| {
+                session.open()
+                    && state.entries[0].assignment.session == session.generation()
+                    && !state.handed_off
             }) else {
                 return Ok(());
             };
-            if self.stopped(assignment.run) {
+            if self.stopped(run) {
                 if let Some(level) = state.view.take() {
                     presenter.conductor_fence(level.binding);
                 }
                 return Ok(());
             }
-            state.retired |=
-                presenter.conductor_removed(session.generation(), assignment.step.scene);
-            let removed = state.retired;
-            let view = if removed {
-                if let Some(level) = view {
-                    presenter.conductor_fence(level.binding);
+            for entry in &mut state.entries {
+                entry.retired |=
+                    presenter.conductor_removed(session.generation(), entry.assignment.step.scene);
+            }
+            if let Some(level) = view
+                && state
+                    .entry(level.binding.assignment)
+                    .is_some_and(|e| e.retired)
+            {
+                presenter.conductor_fence(level.binding);
+                view = None;
+            }
+            let ended = self.wire_ended.load(Ordering::Acquire) == run.0;
+            for at in 0..state.entries.len() {
+                let entry = &state.entries[at];
+                if !entry.retired || entry.decided.is_some() || entry.settled {
+                    continue;
                 }
-                None
-            } else {
-                view
-            };
-            let ended = self.wire_ended.load(Ordering::Acquire) == assignment.run.0;
-            if (state.view.is_none() || ended) && state.decided.is_none() && removed {
-                if !self.offer_gate(link, Command::RevokeSource(assignment), || true)? {
+                if entry.narrated
+                    && !self.offer_gate(link, Command::RevokeSource(entry.assignment), || true)?
+                {
                     return Ok(());
                 }
-                if !Self::decide(&mut state, session, assignment, SpeechDecision::Discard) {
-                    return Err(());
-                }
+                state.entries[at].decided = Some(SpeechDecision::Discard);
             }
             if ended {
-                let picture = (!removed).then(|| state.picture_for(view)).flatten();
+                let picture = state.picture_for(view);
                 drop(state);
                 presenter.conductor_picture(Ok(picture), now);
                 return Ok(());
@@ -591,29 +742,41 @@ impl Narrated {
             }
             if state.view != view {
                 state.view = view;
-                if let Some((_, owner)) = state
-                    .worker
-                    .as_ref()
-                    .filter(|(run, _)| *run == assignment.run)
+                if let Some((_, owner)) = state.worker.as_ref().filter(|(worker, _)| *worker == run)
                 {
                     owner.unpark();
                 }
             }
-            let allow = state.applied.filter(|&binding| {
-                view.is_some_and(|view| view.binding == binding && view.view == View::Eligible)
-            });
-            if let Some(binding) = allow {
-                if !self.offer_gate(link, Command::Allow(binding), || {
-                    Self::decide(
-                        &mut state,
-                        session,
-                        binding.assignment,
-                        SpeechDecision::Allow,
-                    )
-                })? {
-                    return Ok(());
+            if let Some(at) = state.head() {
+                let head = state.entries[at].assignment;
+                if !state.entries[at].narrated {
+                    if !self.offer_gate(link, Command::Narrate(head), || true)? {
+                        return Ok(());
+                    }
+                    state.entries[at].narrated = true;
                 }
-                state.applied = None;
+                let allow = state.entries[at].applied.filter(|&binding| {
+                    view.is_some_and(|view| view.binding == binding && view.view == View::Eligible)
+                });
+                if let Some(binding) = allow
+                    && state.unacked.is_none()
+                    && state.entries[..at].iter().all(|e| e.sent)
+                {
+                    if !self.offer_gate(link, Command::Allow(binding), || {
+                        Self::decide(&mut state, at, session, SpeechDecision::Allow)
+                    })? {
+                        return Ok(());
+                    }
+                    state.entries[at].applied = None;
+                }
+            }
+            if state.unacked.is_none()
+                && let Some(at) = state.entries.iter().position(|e| !e.sent && !e.settled)
+                && state.entries[at].announced
+                && state.entries[at].decided == Some(SpeechDecision::Discard)
+                && !Self::decide(&mut state, at, session, SpeechDecision::Discard)
+            {
+                return Err(());
             }
             state.picture_for(view)
         };
@@ -621,12 +784,13 @@ impl Narrated {
         Ok(())
     }
 
-    fn drain_reports(&self, session: &Session, presenter: &mut Presenter) -> Result<(), ()> {
+    fn drain_reports(&self, session: &Session, presenter: &mut Presenter) {
         while let Ok(mut state) = self.try_state() {
             if !session.open()
                 || state
-                    .assignment
-                    .is_none_or(|a| a.session != session.generation())
+                    .entries
+                    .first()
+                    .is_none_or(|e| e.assignment.session != session.generation())
             {
                 break;
             }
@@ -638,47 +802,33 @@ impl Narrated {
                 | Ordered::Fenced(binding)
                 | Ordered::Ended { binding, .. } => binding,
             };
-            if state.assignment != Some(binding.assignment) || self.stopped(binding.assignment.run)
-            {
+            if self.stopped(binding.assignment.run) {
                 continue;
             }
+            let Some(entry) = state.entry(binding.assignment) else {
+                continue;
+            };
+            entry.applied = None;
             match event {
-                Ordered::Applied(_) => {
-                    state.applied = Some(binding);
-                }
+                Ordered::Applied(_) => entry.applied = Some(binding),
                 Ordered::Fenced(_) => {
-                    state.applied = None;
-                    let accepted = state.decided.is_some()
-                        || Self::decide(
-                            &mut state,
-                            session,
-                            binding.assignment,
-                            SpeechDecision::Discard,
-                        );
+                    entry.fenced = true;
+                    entry.decided.get_or_insert(SpeechDecision::Discard);
                     drop(state);
                     presenter.conductor_fence(binding);
-                    if !accepted {
-                        return Err(());
-                    }
                 }
-                Ordered::Ended { .. } => {
-                    state.applied = None;
-                    state.ended = Some(binding);
-                }
+                Ordered::Ended { .. } => entry.ended = Some(binding),
             }
         }
-        Ok(())
     }
 
-    fn decide(
-        state: &mut State,
-        session: &Session,
-        assignment: Assignment,
-        decision: SpeechDecision,
-    ) -> bool {
-        let key = dispatch(assignment);
-        state.decision = Some(key);
-        state.decided = Some(decision);
+    /// Sends entry `at`'s decision, the pair's one unacknowledged decision.
+    fn decide(state: &mut State, at: usize, session: &Session, decision: SpeechDecision) -> bool {
+        let entry = &mut state.entries[at];
+        let key = dispatch(entry.assignment);
+        entry.decided = Some(decision);
+        entry.sent = true;
+        state.unacked = Some((entry.assignment.session, key));
         session
             .io
             .control
@@ -731,11 +881,11 @@ impl<F: FnMut() + Send + 'static, E: FnMut(bool) + Send + 'static> DrawingIo for
 
     fn picture(&mut self, key: Binding, level: Option<PictureLevel>) {
         if self.run == key.assignment.run
-            && let Ok(mut state) = self.bridge.state.lock()
-            && state.assignment == Some(key.assignment)
             && !self.bridge.stopped(key.assignment.run)
+            && let Ok(mut state) = self.bridge.state.lock()
+            && let Some(entry) = state.entry(key.assignment)
         {
-            state.picture = level;
+            entry.picture = level;
             self.bridge.notify(&state);
         }
     }
@@ -745,10 +895,14 @@ impl<F: FnMut() + Send + 'static, E: FnMut(bool) + Send + 'static> DrawingIo for
         if refused {
             (self.event_failure)();
         } else if let Ok(mut state) = self.bridge.state.lock()
-            && state.assignment.is_some_and(|a| a.run == self.run)
+            && state
+                .entries
+                .first()
+                .is_some_and(|e| e.assignment.run == self.run)
             && !self.bridge.stopped(self.run)
         {
             state.worker_ended = true;
+            state.settle(|run| self.bridge.stopped(run));
             self.bridge.notify(&state);
         }
         (self.exit)(refused);
@@ -758,7 +912,12 @@ impl<F: FnMut() + Send + 'static, E: FnMut(bool) + Send + 'static> DrawingIo for
         let Ok(state) = self.bridge.state.lock() else {
             return false;
         };
-        if state.assignment.is_none_or(|a| a.run != self.run) || self.bridge.stopped(self.run) {
+        if state
+            .entries
+            .first()
+            .is_none_or(|e| e.assignment.run != self.run)
+            || self.bridge.stopped(self.run)
+        {
             return true;
         }
         if self.bridge.send.try_send(event).is_err() {
@@ -836,7 +995,7 @@ mod tests {
         assert!(bridge.promised(old));
         assert!(bridge.announce(old));
         let receipt = dispatch(old);
-        bridge.state.lock().unwrap().decision = Some(receipt);
+        bridge.state.lock().unwrap().unacked = Some((old.session, receipt));
         bridge.stop(old.run);
         assert_eq!(bridge.assignment(draw_key(old)), Err(()));
         assert!(bridge.promised(new));

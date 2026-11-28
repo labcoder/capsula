@@ -4028,7 +4028,7 @@ fn queued_no_source_disconnect_allows_retry_before_or_after_wire_quiet() {
     }
 }
 
-fn queued_named_run(
+pub(super) fn queued_named_run(
     link: &Attended,
     events: &std::sync::mpsc::Receiver<LinkEvent>,
 ) -> (Session, kumochi_protocol::message::OutputGeneration) {
@@ -6377,7 +6377,11 @@ fn an_in_flight_old_promise_drains_only_once_after_the_next_named_run() {
     }
 }
 
-fn queued_pair_closed(link: thread::JoinHandle<bool>, control: &PipeClient, data: &PipeClient) {
+pub(super) fn queued_pair_closed(
+    link: thread::JoinHandle<bool>,
+    control: &PipeClient,
+    data: &PipeClient,
+) {
     let (done, joined) = std::sync::mpsc::channel();
     thread::spawn(move || {
         let _finished = done.send(link.join().expect("the attended link didn't panic"));

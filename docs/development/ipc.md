@@ -126,6 +126,18 @@ fences the victim assignment at the data reader; a busy output owner defers the
 Discard without lifting that fence. Stop alone revokes run output, not the scene
 boundary. A durable `SceneCutApplied` to zero is terminal and stays after the
 commits it names; a cut that keeps paint is not terminal.
+A run can promise several speech steps, and several commit and announcement pairs can precede
+the first PCM. The Shell records each commit and announcement as it arrives, in segment order,
+so later metadata never waits on an earlier step's audio. Only the lowest announced step that
+hasn't settled goes to the worker and answers the presenter's lookup; a later promised step
+stays unresolved. Decisions leave in segment order, each once, with at most one unacknowledged
+per pair across runs, so a removed step's Discard waits for the earlier receipt. Nonempty PCM
+for an announced speech step ends the pair unless the Shell has already enqueued that step's
+local Allow; empty finals, Plain PCM and a stopped run's drain pass. An exact `RunEnd` or the
+worker's exit settles every step whose decision hasn't gone out, without sending one. Such a
+step that nobody bound and nothing stopped or removed keeps its authored timing. A run stopped
+by Esc or by the brain's revoke releases its narration at its exact `RunEnd` without waiting
+for a UI pass.
 An explicitly stopped run's commit can still reach the reader after the next run
 has been named or stopped. The commit goes to the stopped scene mirror; a matching
 announcement returns credit once without binding or sending a speech decision. The
@@ -134,7 +146,7 @@ pair keeps at most one stopped predecessor until the data reader sees that run's
 announcement before the writer started it. The next typed intent keeps its draft
 while both slots are occupied; neither quiet nor a different run's marker releases
 the predecessor. For a natural end, the exact data `RunEnd` and settled drawing binding
-release the single narration slot for the next reply. That releases the audio binding, not an
+release the run's narration for the next reply. That releases the audio binding, not an
 already installed frame or its outstanding paint receipt. Decision receipts remain on the
 control pipe. Link preparation takes the narration mode explicitly; the ordinary launcher
 prepares `Plain` on its queued-required session, so it never selects the narrated adapter.
