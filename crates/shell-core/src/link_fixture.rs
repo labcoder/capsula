@@ -425,7 +425,7 @@ pub(super) fn run_state(
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(test, debug_assertions))]
 pub(super) fn queued_registration(
     control: &PipeClient,
     shared: &Shared,
@@ -433,7 +433,7 @@ pub(super) fn queued_registration(
     queued_registration_as(control, declared(shared))
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(test, debug_assertions))]
 fn declared(shared: &Shared) -> Narration {
     if shared.narrated {
         Narration::Conducted
@@ -499,7 +499,7 @@ pub(super) fn queued_text(turn: u32, text: &str) -> DataToBrain {
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(test, debug_assertions))]
 pub(super) fn queued_named_run(
     link: &Attended,
     events: &std::sync::mpsc::Receiver<LinkEvent>,

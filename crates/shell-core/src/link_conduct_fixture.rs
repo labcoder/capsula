@@ -240,7 +240,7 @@ impl Pair {
     }
 
     /// A line as legal 100 ms chunks, then the empty final that ends its segment.
-    pub(crate) fn sound(&self, segment: u32, samples: Vec<i16>) {
+    pub(crate) fn sound(&self, segment: u32, samples: &[i16]) {
         let total = samples.len();
         let mut chunks: Vec<Vec<i16>> = samples.chunks(2_400).map(<[i16]>::to_vec).collect();
         chunks.push(Vec::new());
@@ -543,7 +543,7 @@ pub fn conducts_two_steps(
     pair.promise(b);
     pair.wake();
     allow(&mut pair, a);
-    pair.sound(0, vec![A; 4_800]);
+    pair.sound(0, &[A; 4_800]);
     let mut device = pair
         .playback
         .recv_timeout(PATIENCE)
@@ -572,7 +572,7 @@ pub fn conducts_two_steps(
         "the receipt releases exactly B's Allow"
     );
     pair.taken(b);
-    pair.sound(1, vec![B; 4_800]);
+    pair.sound(1, &[B; 4_800]);
     let deadline = Instant::now() + PATIENCE;
     while !shown.contains(&key(b)) || heard.last() != Some(&(f32::from(B) / 32_768.0).to_bits()) {
         assert!(Instant::now() < deadline, "B plays and shows");

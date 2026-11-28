@@ -229,7 +229,7 @@ fn a_slow_first_open_keeps_a_plain_reply_s_first_sample() {
         start: SegmentStart::Plain,
         output_generation: pair.output,
     });
-    pair.sound(0, marked_line(4_800));
+    pair.sound(0, &marked_line(4_800));
     std::thread::sleep(Duration::from_millis(300));
     drop(opening);
     let (_device, first) = pair.first_sound();
@@ -251,7 +251,7 @@ fn an_eligible_step_keeps_its_first_sample_through_a_slow_first_open() {
     allow(&mut pair, a);
     pair.taken(a);
     let opening = hold_fake_opens();
-    pair.sound(0, marked_line(4_800));
+    pair.sound(0, &marked_line(4_800));
     let held = Instant::now() + Duration::from_millis(300);
     while Instant::now() < held {
         assert!(
