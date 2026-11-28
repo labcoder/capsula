@@ -229,6 +229,7 @@ impl Coordinator {
         };
         // A run this connection started and already released still owes its decision receipt.
         if let Input::SpeechDecision(key, _) = input
+            && self.narration == Some(Narration::Conducted)
             && self.find(run).is_err()
             && (self.session_start..=self.last_run).contains(&run)
             && self

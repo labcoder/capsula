@@ -257,6 +257,36 @@ fn a_decision_for_a_released_run_of_this_connection_is_acknowledged() {
 }
 
 #[test]
+fn a_late_decision_for_a_released_run_on_a_plain_output_stays_stale() {
+    let mut core = fresh();
+    core.register_queued_output(RATE, OutputGeneration(1), Narration::Plain)
+        .unwrap();
+    core.handle(Input::SpokenReplies { loaded: true }).unwrap();
+    core.handle(Input::Turn {
+        turn: 1,
+        thread: None,
+        text: "hi".into(),
+    })
+    .unwrap();
+    admit(&mut core, R);
+    queue_drawing(&mut core, 0);
+    finish(&mut core);
+    core.handle(Input::Stop {
+        run: R,
+        revealed: Vec::new(),
+    })
+    .unwrap();
+    core.handle(stopped(None)).unwrap();
+    core.handle(Input::RunStored { run: R }).unwrap();
+    assert_eq!(core.ending_runs(), 0);
+    assert_eq!(
+        core.handle(Input::SpeechDecision(dispatch(0), SpeechDecision::Allow)),
+        Err(Stale),
+        "only a conducted output owes a late receipt"
+    );
+}
+
+#[test]
 fn discarded_closed_head_enters_the_next_wait_then_completes() {
     let mut core = queued();
     queue_drawing(&mut core, 0);
