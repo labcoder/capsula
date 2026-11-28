@@ -576,10 +576,8 @@ impl Narrated {
         }
         self.state.lock().is_ok_and(|mut state| {
             state.absences.reclaim(self.consumed());
-            if matches!(lane, RetirementLane::Scenes) {
-                for entry in &mut state.entries {
-                    entry.retired |= scenes.contains(&entry.assignment.step.scene);
-                }
+            for entry in &mut state.entries {
+                entry.retired |= scenes.contains(&entry.assignment.step.scene);
             }
             state.live.retain(|scene| !scenes.contains(scene));
             for entry in &mut state.absences.keys {

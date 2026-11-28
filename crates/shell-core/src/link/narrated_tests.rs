@@ -415,6 +415,34 @@ fn a_zero_cut_releases_membership_and_retires_its_scene_s_late_promise() {
     );
 }
 
+/// A zero cut, from a failed step for example, before a natural `RunEnd` retires the unbound
+/// promise, so it keeps no fallback.
+#[test]
+fn a_zero_cut_retires_an_existing_unbound_promise_before_run_end() {
+    let bridge = Narrated::new();
+    let a = Assignment {
+        session: 1,
+        output: OutputGeneration(4),
+        run: RunId(8),
+        segment: SegmentId(0),
+        step: StepRef {
+            scene: SceneId(1),
+            index: 0,
+        },
+    };
+    bridge.began(a.step.scene).unwrap();
+    assert!(bridge.promised(a));
+    assert!(bridge.announce(a));
+    assert!(bridge.retiring(&[a.step.scene], None, RetirementLane::Cut, NonZeroU64::MIN));
+    bridge.run_end(a.run);
+    assert_eq!(
+        bridge.assignment(draw_key(a)),
+        Err(()),
+        "a cut step never paints"
+    );
+    assert_eq!(bridge.reserved(), 0, "and reserves no fallback");
+}
+
 #[test]
 fn every_outstanding_removal_retires_its_late_promises() {
     let bridge = Narrated::new();
