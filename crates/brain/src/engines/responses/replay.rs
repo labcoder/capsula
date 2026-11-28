@@ -27,6 +27,12 @@ const STAGED: [&str; 3] = [
     r#"{"step":{"id":"timing-second","put":[{"shape":{"id":"timing-b","kind":"rect","box":[210,380,35,35],"enter":"none"}}]}}"#,
     r#"{"step":{"id":"timing-third","start":{"after":"timing-second","ms":200},"put":[{"shape":{"id":"timing-c","kind":"rect","box":[300,380,35,35],"enter":"none"}}]}}"#,
 ];
+/// Fixed speech for the spoken recipe's timing steps; fixture text, not user content.
+const SPOKEN: [&str; 3] = [
+    "The first mark appears now.",
+    "A second mark joins it.",
+    "The third mark ends the row.",
+];
 const COMPLETED: &str = "data: {\"type\":\"response.completed\"}\n\n";
 
 #[cfg(feature = "test-support")]
@@ -47,8 +53,17 @@ pub(crate) struct Replay {
 
 impl Replay {
     pub(crate) fn new(receipt: &Arc<Observation>) -> io::Result<Self> {
+        Self::receipted(receipt, Recipe::Plain)
+    }
+
+    /// The narrated trial's replay: each timing step starts with its own fixed speech.
+    pub(crate) fn spoken(receipt: &Arc<Observation>) -> io::Result<Self> {
+        Self::receipted(receipt, Recipe::Spoken)
+    }
+
+    fn receipted(receipt: &Arc<Observation>, recipe: Recipe) -> io::Result<Self> {
         Ok(Self {
-            recipe: Arc::new(Wire::drawing(Recipe::Plain)?),
+            recipe: Arc::new(Wire::drawing(recipe)?),
             #[cfg(feature = "test-support")]
             later: None,
             followup: None,
@@ -217,6 +232,7 @@ impl Engine for Replay {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Recipe {
     Plain,
+    Spoken,
     #[cfg(feature = "test-support")]
     Narrated,
     #[cfg(feature = "test-support")]
@@ -270,15 +286,12 @@ impl Wire {
         };
         delta(&format!("{{\"records\":[{},", begin.get()), None);
         #[cfg(feature = "test-support")]
-        let narrated = recipe != Recipe::Plain;
+        let narrated = matches!(recipe, Recipe::Narrated | Recipe::Replacement);
         #[cfg(feature = "test-support")]
         let replacing = recipe == Recipe::Replacement;
         #[cfg(not(feature = "test-support"))]
-        let Recipe::Plain = recipe;
-        #[cfg(not(feature = "test-support"))]
-        let narrated = false;
-        #[cfg(not(feature = "test-support"))]
-        let replacing = false;
+        let (narrated, replacing) = (false, false);
+        let spoken = recipe == Recipe::Spoken;
         let mut records = [
             (0, recorded.get()),
             (1, STAGED[0]),
@@ -298,6 +311,10 @@ impl Wire {
             }
             if narrated && index == 1 {
                 record["step"]["start"] = Value::String("speech".into());
+                delta(&record.to_string(), Some(index));
+            } else if spoken && index != 0 {
+                record["step"]["start"] = Value::String("speech".into());
+                record["step"]["say"] = Value::String(SPOKEN[index - 1].into());
                 delta(&record.to_string(), Some(index));
             } else {
                 delta(data, Some(index));
@@ -443,7 +460,7 @@ impl AsyncWrite for ReplayIo {
 
 #[cfg(test)]
 mod tests {
-    use super::{DrawStage, RECORDED, REPLAY_STEPS, Recipe, STAGED, Wire};
+    use super::{DrawStage, RECORDED, REPLAY_STEPS, Recipe, SPOKEN, STAGED, Wire};
 
     #[test]
     fn staged_step_has_new_pixels_in_the_first_sample() {
@@ -514,6 +531,55 @@ mod tests {
         assert!(
             visible(&frame, "timing-a"),
             "the independent entrance remains at 150 ms"
+        );
+    }
+
+    #[test]
+    fn the_spoken_recipe_starts_each_timing_step_with_its_own_speech() {
+        let wire = Wire::drawing(Recipe::Spoken).unwrap();
+        assert_eq!(wire.marks.len(), 5);
+        let end = wire
+            .bytes
+            .windows(4)
+            .position(|span| span == b"\r\n\r\n")
+            .unwrap();
+        let mut reader = crate::connections::model::sse::Reader::default();
+        let mut round = crate::engines::responses::Round::default();
+        reader
+            .feed(&wire.bytes[end + 4..], &mut |event| round.event(event))
+            .unwrap();
+        let args = round
+            .take()
+            .into_iter()
+            .find_map(|event| match event {
+                crate::engines::TurnEvent::ToolCallReady { args, .. } => Some(args),
+                _ => None,
+            })
+            .expect("replay maps to one complete draw");
+        crate::dispatch::validate_draw(args.as_bytes()).expect("the spoken draw validates");
+        let records: serde_json::Value = serde_json::from_str(&args).unwrap();
+        let steps: Vec<_> = records["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|record| record.get("step"))
+            .map(|step| {
+                (
+                    step["id"].as_str().unwrap(),
+                    step.get("start").cloned(),
+                    step.get("say").and_then(serde_json::Value::as_str),
+                )
+            })
+            .collect();
+        let speech = Some(serde_json::Value::from("speech"));
+        assert_eq!(
+            steps,
+            [
+                (REPLAY_STEPS[0], None, None),
+                (REPLAY_STEPS[1], speech.clone(), Some(SPOKEN[0])),
+                (REPLAY_STEPS[2], speech.clone(), Some(SPOKEN[1])),
+                (REPLAY_STEPS[3], speech, Some(SPOKEN[2])),
+            ]
         );
     }
 

@@ -457,8 +457,21 @@ fn draw_engine() -> Result<Selected, BrainError> {
             "drawing replay needs a fresh gate receipt",
         ))
     })?;
-    let replay =
-        engines::responses::replay::Replay::new(observation).map_err(BrainError::Fixture)?;
+    let spoken = match std::env::var(kumochi_protocol::constants::DRAW_NARRATED_ENV) {
+        Err(std::env::VarError::NotPresent) => false,
+        Ok(value) if value == "1" => true,
+        _ => {
+            return Err(BrainError::Fixture(io::Error::other(
+                "the narrated drawing replay accepts only 1",
+            )));
+        }
+    };
+    let replay = if spoken {
+        engines::responses::replay::Replay::spoken(observation)
+    } else {
+        engines::responses::replay::Replay::new(observation)
+    }
+    .map_err(BrainError::Fixture)?;
     Ok(Selected::DrawReplay(Box::new(replay)))
 }
 
