@@ -10,10 +10,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::WindowError;
 
 /// A window's display affinity before capture exclusion, with the destruction witness of the
-/// window it was read from. Excluding and restoring refuse any witness but the snapshot's. A
-/// destroyed window refuses a snapshot and an exclusion, and a restore leaves it alone. None of
-/// them can tell whether a handle and a witness belong to the same window: the caller reads both
-/// from that window's owner for every call.
+/// window it was read from. A snapshot and an exclusion refuse a destroyed window; restoring a
+/// destroyed snapshot does nothing and reports success. An exclusion, and a restore of a live
+/// snapshot, refuse any witness but the snapshot's. None of them can tell whether a handle and a
+/// witness belong to the same window: the caller reads both from that window's owner for every
+/// call.
 #[derive(Debug)]
 pub struct Affinity {
     value: u32,
