@@ -1337,6 +1337,10 @@ async fn a_conducted_registration_promises_the_step_and_times_a_later_pump() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "a real run makes the scene, reconnects and draws on it again"
+)]
 async fn a_turn_on_a_recovered_scene_queues_its_snapshot_before_the_promise() {
     use crate::voice::pump::Pump;
     use crate::voice::tts::{Engine, TtsError, TtsHandle};
