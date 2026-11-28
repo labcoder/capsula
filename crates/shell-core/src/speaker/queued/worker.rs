@@ -114,17 +114,29 @@ impl Input {
         self.command(Command::Stop).is_ok()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the crate's own tests call it")
+    )]
     pub(crate) fn narrate(&self, assignment: Assignment) -> Result<(), TrySendError<Command>> {
         self.command(Command::Narrate(assignment))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the crate's own tests call it")
+    )]
     pub(crate) fn allow(&self, binding: Binding) -> bool {
         self.command(Command::Allow(binding)).is_ok()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the crate's own tests call it")
+    )]
     pub(crate) fn revoke(&self, binding: Binding) -> bool {
         self.command(Command::Revoke(binding)).is_ok()
     }
@@ -188,7 +200,11 @@ impl<F: FnMut(bool) + Send + 'static> DrawingIo for Plain<F> {
 }
 
 /// An input whose worker never drains it, so a test sees its mailbox fill.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "only the crate's own tests call it")
+)]
 pub(crate) fn unattended() -> (Input, Receiver<Command>, Receiver<Packet>) {
     let (commands, pending) = mpsc::sync_channel(COMMANDS);
     let (packets, data) = mpsc::sync_channel(1);

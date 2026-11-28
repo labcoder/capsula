@@ -525,6 +525,13 @@ impl OutputOwner {
         Ok(())
     }
 
+    /// Whether the queued pair `session` still waits for its registration receipt.
+    pub(in crate::link) fn awaiting_registration(&self, session: u64) -> bool {
+        self.lock()
+            .queue(session)
+            .is_some_and(|(_, owner)| owner.ack.is_some())
+    }
+
     pub(in crate::link) fn acknowledge_queued(
         &self,
         session: u64,
@@ -673,8 +680,15 @@ impl OutputOwner {
                 fake,
             )
         };
-        #[cfg(all(test, windows, debug_assertions))]
-        drop(hold_input_installs());
+        #[cfg(all(windows, debug_assertions))]
+        #[cfg(any(test, feature = "test-support"))]
+        if INSTALLS_HELD.load(std::sync::atomic::Ordering::Acquire) {
+            drop(
+                INSTALLING
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+        }
         result.is_ok_and(|input| self.install_queued_input(session, run, input))
     }
 
@@ -923,12 +937,24 @@ impl OutputOwner {
     }
 }
 
-#[cfg(all(test, windows, debug_assertions))]
+#[cfg(all(windows, debug_assertions))]
+#[cfg(any(test, feature = "test-support"))]
 static INSTALLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Raised only by a crate test's hold, so no other build takes the install barrier.
+#[cfg(all(windows, debug_assertions))]
+#[cfg(any(test, feature = "test-support"))]
+static INSTALLS_HELD: AtomicBool = AtomicBool::new(false);
+
 /// Holds every bound run's speaker input short of its install until the guard drops.
-#[cfg(all(test, windows, debug_assertions))]
+#[cfg(all(windows, debug_assertions))]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "only the crate's own tests hold the barrier")
+)]
 pub(in crate::link) fn hold_input_installs() -> std::sync::MutexGuard<'static, ()> {
+    INSTALLS_HELD.store(true, std::sync::atomic::Ordering::Release);
     INSTALLING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

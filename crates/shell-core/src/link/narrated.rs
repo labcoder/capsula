@@ -17,7 +17,8 @@ use crate::speaker::conductor::{Picture, PictureState, RouteStamp, View};
 use crate::speaker::queued::Command;
 use crate::speaker::queued::{DrawingIo, Ordered, OwnerExit};
 
-#[cfg(all(test, windows, debug_assertions))]
+#[cfg(all(windows, debug_assertions))]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     /// Runs once on this thread just before its next Allow takes the output gate.
     pub(super) static BEFORE_ALLOW: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
@@ -452,7 +453,11 @@ impl Narrated {
     }
 
     /// Each promised step with whether it was narrated and fenced.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the crate's own tests call it")
+    )]
     pub(super) fn steps(&self) -> Vec<(Assignment, bool, bool)> {
         let state = self.state.lock().expect("an unpoisoned bridge");
         state
@@ -463,7 +468,8 @@ impl Narrated {
     }
 
     /// Whether the worker applied `assignment`'s binding, or a decision already took it.
-    #[cfg(all(windows, debug_assertions, any(test, feature = "test-support")))]
+    #[cfg(all(windows, debug_assertions))]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn applied(&self, assignment: Assignment) -> bool {
         let state = self.state.lock().expect("an unpoisoned bridge");
         state
@@ -472,12 +478,20 @@ impl Narrated {
             .any(|e| e.assignment == assignment && (e.applied.is_some() || e.sent))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the crate's own tests call it")
+    )]
     pub(super) fn reserved(&self) -> usize {
         self.state.lock().expect("an unpoisoned bridge").reserved()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the crate's own tests call it")
+    )]
     pub(super) fn hold_state(&self) -> impl Sized + '_ {
         self.state.lock().expect("an unpoisoned bridge")
     }
@@ -711,7 +725,8 @@ impl Narrated {
         command: Command,
         before: impl FnOnce() -> bool,
     ) -> Result<bool, ()> {
-        #[cfg(all(test, windows, debug_assertions))]
+        #[cfg(all(windows, debug_assertions))]
+        #[cfg(any(test, feature = "test-support"))]
         if matches!(command, Command::Allow(_))
             && let Some(race) = BEFORE_ALLOW.take()
         {
