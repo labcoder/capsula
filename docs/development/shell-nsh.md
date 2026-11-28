@@ -200,11 +200,12 @@ marker. The bind takes the marker's immediate parent as the dock's surface only 
 recorded parent and a top-level window of this thread and process. It never searches: a missing or
 destroyed marker answers `Gone`, and one never given its props, moved to another window since,
 under a window that isn't top-level, or of another thread or process answers `Refused`. No title,
-enumeration, foreground or class is consulted. A marker binds once: after a bind or a retire it
-refuses.
+enumeration, foreground or class is consulted. A marker binds once: after any bind it refuses.
+A successful bind records its surface in the marker's record, and only a retire for that surface,
+or the marker's destruction, clears it; any other retire answers `Done` and changes nothing.
 
-The marker's record on the UI thread is this module's witness. It holds the marker's window until
-Windows destroys it, and the one marker's place until its Rust owner drops, so no second marker
+The marker's record on the UI thread is this module's witness. It holds the marker's window and
+its binding until Windows destroys it, and the one marker's place until its Rust owner drops, so no second marker
 gets a window, even after the first one's window is gone. Its procedure ignores a close sent from
 anywhere else, so only its owner's drop destroys it on the normal path. The witness guards only
 this module's own reads: the framework keeps its own copy of the handle and hides that window as

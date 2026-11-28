@@ -2,14 +2,15 @@
 //! window of its own class that `NativeShell` makes a child of the root's window. The marker keeps
 //! the parent it has when the framework first hands it its props, which the pin does in the same
 //! batch straight after adopting it; the bind takes that parent as the dock's window only while it
-//! is still the marker's immediate parent and a top-level window of this thread and process.
-//! Nothing else finds it. Nothing here shows, moves or styles a window.
+//! is still the marker's immediate parent and a top-level window of this thread and process, and
+//! records the surface it bound until that surface's retire or the marker's destruction. Nothing
+//! else finds it. Nothing here shows, moves or styles a window.
 
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use kumochi_shell_core::presence::surface::{Failure, Op, Outcome, Receipt, Request};
+use kumochi_shell_core::presence::surface::{Failure, Op, Outcome, Receipt, Request, SurfaceId};
 use nsh_core::JsonValue;
 use nsh_platform_windows::{Components, NativeComponent};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
@@ -42,8 +43,10 @@ struct Life {
     window: Option<HWND>,
     /// Its parent when it took its first props, right after the framework adopted it.
     adopted: Option<HWND>,
-    /// A bind or a retire was asked of it: a marker binds once at most.
+    /// A bind was asked of it: a marker binds once at most.
     used: bool,
+    /// The surface its bind bound, until that surface retires or the window goes.
+    bound: Option<SurfaceId>,
 }
 
 thread_local! {
@@ -58,29 +61,35 @@ pub(super) fn register(components: &Components) {
 /// Applies `request` on the UI thread and answers it, once.
 pub(super) fn apply(request: Request) -> Receipt {
     let outcome = match request.op {
-        Op::Bind => bind(),
+        Op::Bind => bind(request.surface),
         Op::Retire => {
-            spend();
+            retire(request.surface);
             Outcome::Done
         }
     };
     request.answer(outcome)
 }
 
-/// Uses the marker up, and returns its life as it was.
-fn spend() -> Option<Life> {
-    let life = LIFE.get()?;
-    LIFE.set(Some(Life { used: true, ..life }));
-    Some(life)
+/// Forgets the binding if `surface` holds it; any other retire changes nothing.
+fn retire(surface: SurfaceId) {
+    if let Some(life) = LIFE.get()
+        && life.bound == Some(surface)
+    {
+        LIFE.set(Some(Life {
+            bound: None,
+            ..life
+        }));
+    }
 }
 
-/// Binds the marker's immediate parent, once, if it is still the parent the marker was adopted
-/// under and a top-level window of this thread and process. A missing marker is gone, never
-/// searched for.
-fn bind() -> Outcome {
-    let Some(life) = spend() else {
+/// Binds `surface` to the marker's immediate parent, once, if it is still the parent the marker
+/// was adopted under and a top-level window of this thread and process. A missing marker is gone,
+/// never searched for.
+fn bind(surface: SurfaceId) -> Outcome {
+    let Some(life) = LIFE.get() else {
         return Outcome::Failed(Failure::Gone);
     };
+    LIFE.set(Some(Life { used: true, ..life }));
     let Some(marker) = life.window else {
         return Outcome::Failed(Failure::Gone);
     };
@@ -106,6 +115,11 @@ fn bind() -> Outcome {
     if thread != current || process != std::process::id() {
         return Outcome::Failed(Failure::Refused);
     }
+    LIFE.set(Some(Life {
+        used: true,
+        bound: Some(surface),
+        ..life
+    }));
     Outcome::Done
 }
 
@@ -152,6 +166,7 @@ impl Marker {
                 window: made,
                 adopted: None,
                 used: false,
+                bound: None,
             }));
         }
         Self(made)
@@ -214,8 +229,9 @@ impl Drop for Marker {
 }
 
 /// The marker's procedure. Only its owner's drop destroys it, so a close from anywhere else does
-/// nothing; if Windows destroys it anyway, with its parent, its life loses the window and nothing
-/// here uses the handle after, while the life keeps the one marker's place until its owner drops.
+/// nothing; if Windows destroys it anyway, with its parent, its life loses the window and its
+/// binding and nothing here uses the handle after, while the life keeps the one marker's place
+/// until its owner drops.
 extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if message == WM_CLOSE {
         return LRESULT(0);
@@ -226,6 +242,7 @@ extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
     {
         LIFE.set(Some(Life {
             window: None,
+            bound: None,
             ..life
         }));
     }
@@ -314,34 +331,67 @@ mod tests {
         apply(request).outcome
     }
 
+    /// The surface the marker's record holds.
+    fn bound() -> Option<SurfaceId> {
+        LIFE.get().and_then(|life| life.bound)
+    }
+
+    /// `request`, addressed to another life of its slot.
+    fn elsewhere(request: Request) -> Request {
+        Request {
+            surface: SurfaceId {
+                slot: Slot::Dock,
+                life: 9,
+            },
+            ..request
+        }
+    }
+
     #[test]
-    fn a_marker_still_under_its_adopter_binds_once() {
+    fn a_bind_records_its_surface_until_its_retire() {
         let parent = Window::top_level();
         let _marker = adopted(parent.0);
-        let (bind, _) = requests();
+        let (bind, retire) = requests();
+        assert_eq!(bound(), None);
         assert_eq!(outcome(bind), Outcome::Done);
+        assert_eq!(bound(), Some(bind.surface));
+        assert_eq!(outcome(retire), Outcome::Done);
+        assert_eq!(bound(), None);
         assert_eq!(
             outcome(bind),
             Outcome::Failed(Failure::Refused),
             "one bind a marker"
         );
+        assert_eq!(bound(), None);
     }
 
     #[test]
-    fn a_marker_moved_to_another_top_level_window_is_refused() {
+    fn a_retire_for_another_life_leaves_the_binding() {
+        let parent = Window::top_level();
+        let _marker = adopted(parent.0);
+        let (bind, retire) = requests();
+        assert_eq!(outcome(bind), Outcome::Done);
+        assert_eq!(outcome(elsewhere(retire)), Outcome::Done);
+        assert_eq!(bound(), Some(bind.surface));
+    }
+
+    #[test]
+    fn a_retire_for_an_unknown_surface_leaves_a_fresh_marker_able_to_bind() {
+        let parent = Window::top_level();
+        let _marker = adopted(parent.0);
+        let (bind, retire) = requests();
+        assert_eq!(outcome(elsewhere(retire)), Outcome::Done);
+        assert_eq!(outcome(bind), Outcome::Done);
+        assert_eq!(bound(), Some(bind.surface));
+    }
+
+    #[test]
+    fn a_marker_moved_to_another_top_level_window_is_refused_and_records_nothing() {
         let (first, second) = (Window::top_level(), Window::top_level());
         let marker = adopted(first.0);
         move_under(marker.window().expect("the one marker"), second.0);
         assert_eq!(outcome(requests().0), Outcome::Failed(Failure::Refused));
-    }
-
-    #[test]
-    fn a_retired_marker_never_binds() {
-        let parent = Window::top_level();
-        let _marker = adopted(parent.0);
-        let (bind, retire) = requests();
-        assert_eq!(outcome(retire), Outcome::Done);
-        assert_eq!(outcome(bind), Outcome::Failed(Failure::Refused));
+        assert_eq!(bound(), None);
     }
 
     #[test]
@@ -362,13 +412,21 @@ mod tests {
         let parent = Window::top_level();
         let marker = adopted(parent.0);
         let window = marker.window().expect("the one marker");
+        let (bind, _) = requests();
+        assert_eq!(outcome(bind), Outcome::Done);
         // SAFETY: a message to this thread's live window, handled before the call returns.
         unsafe { SendMessageW(window, WM_CLOSE, None, None) };
         // SAFETY: a read of a handle this test holds.
         let alive = unsafe { IsWindow(Some(window)) }.as_bool();
         assert!(alive, "a close from elsewhere");
+        assert_eq!(bound(), Some(bind.surface));
         // SAFETY: this thread's live window, destroyed as its parent's end would.
         unsafe { DestroyWindow(window) }.expect("destroyed");
+        assert_eq!(
+            LIFE.get().map(|life| (life.window, life.bound)),
+            Some((None, None)),
+            "its end clears the binding and keeps its place"
+        );
         assert_eq!(outcome(requests().0), Outcome::Failed(Failure::Gone));
         assert_eq!(
             Marker::new().window(),
