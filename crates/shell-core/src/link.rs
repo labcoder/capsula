@@ -1001,6 +1001,24 @@ impl LinkHandle {
             })
     }
 
+    /// [`Self::admits_text`] without waiting: a busy outbox or output owner answers false.
+    pub fn try_admits_text(&self, session: &Session) -> bool {
+        if self.worker.is_none() {
+            return false;
+        }
+        self.audio_session() == AudioSession::Legacy
+            || session.open()
+                && self.shared.outbox.try_lock().is_ok_and(|outbox| {
+                    outbox.as_ref().is_some_and(|outbox| {
+                        !outbox.pipe.is_aborted()
+                            && outbox.generation == session.generation
+                            && session.alive.load(Ordering::Acquire)
+                            && outbox.queued_input.hold.is_none()
+                            && self.shared.output.try_queued_turn_ready(session.generation)
+                    })
+                })
+    }
+
     /// A queued pair the brain hasn't acknowledged the audio registration of: its turns wait for
     /// [`LinkEvent::TextReady`], which comes by the pair's startup deadline or the pair ends.
     pub fn awaits_text_ready(&self, session: &Session) -> bool {

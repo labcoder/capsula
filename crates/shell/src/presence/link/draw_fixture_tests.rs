@@ -1,9 +1,10 @@
 use super::Presence;
-use crate::link::{Batch, LinkEvent, fixture};
+use crate::link::{Batch, LinkEvent, LinkState, fixture};
 use crate::platform::work_area_fixture;
 use crate::presence::test_fixture;
 use gpui_kit::{Entity, TestAppContext};
 use kumochi_protocol::message::Phase;
+use std::time::Duration;
 
 const PROMPT: &str = "Draw the timing fixture.";
 
@@ -88,4 +89,35 @@ fn a_quit_before_the_ready_event_applies_sends_no_draw_replay_prompt(cx: &mut Te
     assert!(pipe.handle.begin_quit());
     apply(&owner, ready, cx);
     owner.read_with(cx, |owner, _| assert_eq!(owner.draw_fixture, Some(PROMPT)));
+}
+
+#[gpui::test]
+fn a_narrated_prompt_whose_pair_goes_away_is_dropped_and_quits_at_its_deadline(
+    cx: &mut TestAppContext,
+) {
+    let _area = work_area_fixture::set([0, 0, 2560, 1400]);
+    let owner = test_fixture::presence(cx);
+    let (pipe, _events, _ready) = settled_pair(&owner, cx);
+    owner.update(cx, |owner, cx| owner.start_draw_voice(cx));
+    apply(&owner, LinkEvent::State(LinkState::Reconnecting), cx);
+    cx.background_executor
+        .advance_clock(super::DRAW_FIXTURE_VOICE - Duration::from_millis(1));
+    cx.run_until_parked();
+    owner.read_with(cx, |owner, _| {
+        assert_eq!(owner.session.as_ref().map(|s| s.generation()), None);
+        assert_eq!(
+            owner.draw_fixture,
+            Some(PROMPT),
+            "the deadline hasn't passed"
+        );
+    });
+    assert!(!pipe.handle.is_quitting());
+    cx.background_executor
+        .advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    owner.read_with(cx, |owner, _| assert_eq!(owner.draw_fixture, None));
+    assert!(
+        pipe.handle.is_quitting(),
+        "the trial's shell was asked to quit"
+    );
 }
