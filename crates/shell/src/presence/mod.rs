@@ -162,9 +162,9 @@ struct Presence {
     /// The drawing replay's prompt, held until the pair admits turns.
     #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
     draw_fixture: Option<&'static str>,
-    /// When a narrated fixture stops waiting for its session's Conducted voice, and the poll.
+    /// A narrated fixture's wait for its session's Conducted voice: its deadline, and the poll.
     #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
-    draw_voice: Option<(std::time::Instant, Option<Task<()>>)>,
+    draw_voice: Option<(Task<()>, Option<Task<()>>)>,
     chat_notice: crate::chat_notice::ChatNotice,
     events: Sender<PresenceEvent>,
     /// The channel's receiving end, for a drop's drains.
