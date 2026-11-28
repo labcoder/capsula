@@ -193,6 +193,10 @@ impl Queued {
 
     /// A turn needs the registration answered, the previous run's receipt and nothing reserved;
     /// while the mic is captured, only a silent pair takes one.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the microphone's capture state is a boolean"
+    )]
     fn admits_turn(&self, capturing: bool) -> bool {
         (!capturing || self.talk_back != Some(true))
             && self.ready()
