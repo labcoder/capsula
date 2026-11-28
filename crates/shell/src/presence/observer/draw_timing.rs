@@ -63,9 +63,8 @@ impl DrawFixture {
         }
     }
 
-    /// The draft, and whether its submission waits for this session's Conducted voice.
-    pub(super) fn take(&mut self) -> Option<(&'static str, bool)> {
-        std::mem::take(&mut self.pending).then_some(("Draw the timing fixture.", self.narrated))
+    pub(super) fn take(&mut self) -> Option<&'static str> {
+        std::mem::take(&mut self.pending).then_some("Draw the timing fixture.")
     }
 }
 
@@ -481,7 +480,8 @@ mod tests {
         for (narrated, expected) in [(None, false), (Some("1"), true)] {
             let mut fixture =
                 DrawFixture::new(Identity::GATE, &launch, Some("draw"), narrated).unwrap();
-            assert_eq!(fixture.take(), Some(("Draw the timing fixture.", expected)));
+            assert_eq!(fixture.narrated(), expected);
+            assert_eq!(fixture.take(), Some("Draw the timing fixture."));
             assert_eq!(fixture.take(), None);
         }
         for (identity, draw_timing, mode) in [

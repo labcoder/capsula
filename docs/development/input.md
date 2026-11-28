@@ -731,7 +731,8 @@ with the default-off features listed in [Gate identity](gate-identity.md#prebuil
 The release driver checks both siblings and stages verified copies under the owned launch's
 `live/1/bin`. Omitting `--prebuilt` retains the earlier Debug Gate invocation.
 Both forms use the shared gate's isolated launch and cleanup. The
-fixture asks once through the product link after connecting; it sends no keys, clicks
+fixture asks once through the product link, as soon as the pair admits turns: a queued pair
+admits them only after the brain acknowledges its audio registration. It sends no keys, clicks
 or pointer motion. The recorded Responses plot is followed by three labeled synthetic
 steps in the same drawing. The run starts no build. Its trial deadline does not include
 all setup and the shared job's cleanup backstop.
@@ -763,8 +764,9 @@ reads the variable only once it admits the fixture, so it never refuses any othe
 
 The shell submits the narrated fixture only once its own session reports Spoken replies
 ready and the brain has acknowledged its Conducted output registration, so the first sentence
-can speak. It polls every 20 ms without waiting for a lock, checks its 30-second deadline
-before each look, and quits if the deadline passes or the session ends first.
+can speak. Like the Plain fixture it first waits for the pair to admit turns. It then polls
+every 20 ms without waiting for a lock, checks its 30-second deadline before each look, and
+drops the prompt and quits once the deadline passes, failing the trial.
 
 ```mermaid
 sequenceDiagram

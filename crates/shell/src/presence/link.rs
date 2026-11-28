@@ -2,8 +2,12 @@
 
 #[cfg(test)]
 mod dock_tests;
+#[cfg(all(windows, debug_assertions, test))]
+mod draw_fixture_tests;
 #[cfg(test)]
 mod github_tests;
+#[cfg(all(windows, debug_assertions, test))]
+mod text_ready_tests;
 
 use super::{Context, OpenError, Presence, Session, diagnostics};
 use crate::accounts::Receipt;
@@ -19,7 +23,7 @@ use kumochi_protocol::message::{
 use kumochi_scene::deferred::Deferred;
 use std::time::Instant;
 
-/// How long the narrated drawing fixture waits for this session's Conducted voice.
+/// How long a narrated drawing fixture waits for its session's Conducted voice.
 #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
 const DRAW_FIXTURE_VOICE: std::time::Duration = std::time::Duration::from_secs(30);
 #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
@@ -55,9 +59,11 @@ impl Presence {
                     self.retire_issue_review(cx);
                     self.revoke_exclusion(cx);
                     self.session = None;
+                    self.held_submit = None;
                     self.link_state(state, cx);
                 }
                 LinkEvent::Connected(session) => {
+                    self.held_submit = None;
                     self.cancel_voice(cx);
                     self.retire_issue_review(cx);
                     self.settings.update(cx, |state, cx| {
@@ -330,6 +336,11 @@ impl Presence {
                     }
                 }
                 LinkEvent::KeyStage { generation, reply } => self.key_reply(generation, &reply, cx),
+                LinkEvent::TextReady { generation } => {
+                    #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
+                    self.submit_draw_fixture(cx);
+                    self.send_held(generation, cx);
+                }
                 LinkEvent::ModelChoice { reply, .. } => {
                     self.runs.apply_model(&reply, std::time::Instant::now());
                 }
@@ -628,12 +639,7 @@ impl Presence {
         }
         self.runs.settings(view.main_thread);
         #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
-        if let Some(session) = self.session.clone()
-            && let Some((draft, narrated)) = super::Observer::take_draw_fixture(cx)
-        {
-            let deadline = Instant::now() + DRAW_FIXTURE_VOICE;
-            self.submit_draw_fixture(session, draft, narrated.then_some(deadline), cx);
-        }
+        self.submit_draw_fixture(cx);
         if !view.hold_to_talk {
             self.cancel_voice(cx);
         }
@@ -661,56 +667,72 @@ impl Presence {
         }
     }
 
-    /// A narrated fixture waits for its own session's Spoken replies and acknowledged Conducted
-    /// registration, so its first sentence can speak; a voice that misses `deadline`, or a
-    /// session that ends first, quits the trial.
+    /// Sends the drawing replay's one prompt once the pair admits turns: a queued pair's brain
+    /// ends the pair at a turn that comes before it has acknowledged the audio registration.
     #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
-    fn submit_draw_fixture(
-        &mut self,
-        session: Session,
-        draft: &'static str,
-        deadline: Option<Instant>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let generation = session.generation();
-        if self
-            .session
-            .as_ref()
-            .is_none_or(|current| current.generation() != generation)
-        {
-            tracing::warn!("the drawing timing fixture's session ended before its submission");
-            self.quit(cx);
+    fn submit_draw_fixture(&mut self, cx: &mut Context<'_, Self>) {
+        if self.draw_fixture.is_none() {
+            self.draw_fixture = super::Observer::take_draw_fixture(cx);
+        }
+        if self.draw_fixture.is_none() || self.link.is_quitting() {
             return;
         }
-        if let Some(deadline) = deadline {
-            if Instant::now() >= deadline {
-                tracing::warn!("the narrated drawing timing fixture's voice wasn't ready in time");
-                self.quit(cx);
-                return;
-            }
-            if self.settings.read(cx).voice_ready(
-                generation,
-                kumochi_protocol::voice::VoicePart::SpokenReplies,
-            ) && self.link.output().try_queued_narrating(generation)
-            {
-                self.submit_draw_fixture(session, draft, None, cx);
-                return;
-            }
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(DRAW_FIXTURE_POLL).await;
-                let _gone = this.update(cx, |this, cx| {
-                    this.submit_draw_fixture(session, draft, Some(deadline), cx);
-                });
-            })
-            .detach();
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        if !self.link.admits_text(Some(&session)) {
             return;
         }
-        if let Err(refusal) = self
-            .runs
-            .submit(draft, |turn| self.link.send_data(&session, turn))
+        if super::Observer::draw_narrated(cx) && !self.draw_voice_ready(session.generation(), cx) {
+            return;
+        }
+        let Some(draft) = self.draw_fixture.take() else {
+            return;
+        };
+        if let Err(refusal) =
+            self.runs
+                .submit_with_audio(draft, self.link.audio_session(), |turn| {
+                    self.link.send_data(&session, turn)
+                })
         {
             tracing::warn!(?refusal, "drawing timing fixture submission refused");
         }
+    }
+
+    /// A narrated fixture also waits for this session's Spoken replies and acknowledged Conducted
+    /// registration, so its first sentence can speak. It polls without waiting on a lock, and
+    /// once [`DRAW_FIXTURE_VOICE`] passes it drops the prompt and quits, failing the trial.
+    #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
+    fn draw_voice_ready(&mut self, generation: u64, cx: &mut Context<'_, Self>) -> bool {
+        let deadline = self
+            .draw_voice
+            .get_or_insert_with(|| (Instant::now() + DRAW_FIXTURE_VOICE, None))
+            .0;
+        if Instant::now() >= deadline {
+            tracing::warn!("the narrated drawing timing fixture's voice wasn't ready in time");
+            self.draw_fixture = None;
+            self.quit(cx);
+            return false;
+        }
+        if self.settings.read(cx).voice_ready(
+            generation,
+            kumochi_protocol::voice::VoicePart::SpokenReplies,
+        ) && self.link.output().try_queued_narrating(generation)
+        {
+            return true;
+        }
+        if let Some((_, poll @ None)) = &mut self.draw_voice {
+            *poll = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(DRAW_FIXTURE_POLL).await;
+                let _gone = this.update(cx, |this, cx| {
+                    if let Some((_, poll)) = &mut this.draw_voice {
+                        *poll = None;
+                    }
+                    this.submit_draw_fixture(cx);
+                });
+            }));
+        }
+        false
     }
 
     /// Shows the brain's error in both panels and on the connected dock.
