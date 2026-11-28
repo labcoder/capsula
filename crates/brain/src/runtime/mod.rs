@@ -1627,6 +1627,11 @@ impl Brain {
     }
 
     fn queue_recovery(&mut self, link: &mut Link<'_, '_>) -> Result<(), Full> {
+        if let Some(scene) = link.queue.borrow().first_gate()
+            && let Some(recovery) = link.recovery.as_mut()
+        {
+            recovery.prefer(scene);
+        }
         if let Some(chunk) = link.recovery.as_mut().and_then(Recovery::next_chunk) {
             link.data(&chunk)?;
         }

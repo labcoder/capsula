@@ -157,6 +157,17 @@ impl DataQueue {
         self.gated
     }
 
+    /// The scene the first shut gate waits for.
+    pub(super) fn first_gate(&self) -> Option<SceneId> {
+        if !self.gated {
+            return None;
+        }
+        self.frames.iter().find_map(|(owner, _)| match owner {
+            Owner::Gate(scene) => Some(*scene),
+            _ => None,
+        })
+    }
+
     /// The memory queued ahead of the gate, which paces recovery.
     pub(super) fn ahead(&self) -> usize {
         if !self.gated {

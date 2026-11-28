@@ -143,6 +143,22 @@ impl Recovery {
             || self.scenes.iter().any(|(owed, _, _)| *owed == scene)
     }
 
+    /// Puts `scene`'s remaining chunks first, each scene keeping its own order.
+    pub(super) fn prefer(&mut self, scene: SceneId) {
+        if self
+            .drawings
+            .front()
+            .is_some_and(|chunk| chunk.scene != scene)
+        {
+            let (mut first, rest): (VecDeque<_>, VecDeque<_>) = self
+                .drawings
+                .drain(..)
+                .partition(|chunk| chunk.scene == scene);
+            first.extend(rest);
+            self.drawings = first;
+        }
+    }
+
     /// The next chunk: whole steps up to the target, never empty.
     pub(super) fn next_chunk(&mut self) -> Option<DataToShell> {
         if let Some(chunk) = self.drawings.pop_front() {
