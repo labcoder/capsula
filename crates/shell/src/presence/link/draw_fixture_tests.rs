@@ -98,6 +98,11 @@ fn a_narrated_prompt_whose_pair_goes_away_is_dropped_and_quits_at_its_deadline(
     let _area = work_area_fixture::set([0, 0, 2560, 1400]);
     let owner = test_fixture::presence(cx);
     let (pipe, _events, _ready) = settled_pair(&owner, cx);
+    cx.update(|cx| {
+        cx.set_global(crate::presence::PresenceApp {
+            _owner: owner.clone(),
+        });
+    });
     owner.update(cx, |owner, cx| owner.start_draw_voice(cx));
     apply(&owner, LinkEvent::State(LinkState::Reconnecting), cx);
     cx.background_executor
@@ -119,5 +124,39 @@ fn a_narrated_prompt_whose_pair_goes_away_is_dropped_and_quits_at_its_deadline(
     assert!(
         pipe.handle.is_quitting(),
         "the trial's shell was asked to quit"
+    );
+}
+
+#[gpui::test]
+fn a_narrated_prompt_whose_pair_is_ready_at_its_deadline_is_dropped_and_quits(
+    cx: &mut TestAppContext,
+) {
+    let _area = work_area_fixture::set([0, 0, 2560, 1400]);
+    let owner = test_fixture::presence(cx);
+    let (pipe, _events, ready) = settled_pair(&owner, cx);
+    cx.update(|cx| {
+        cx.set_global(crate::presence::PresenceApp {
+            _owner: owner.clone(),
+        });
+    });
+    let submitted = owner.update(cx, |owner, cx| {
+        owner.start_draw_voice(cx);
+        let now = cx.background_executor().now();
+        let (deadline, ..) = owner.draw_voice.as_mut().expect("the wait started");
+        *deadline = now;
+        owner.runs.newest_submission()
+    });
+    apply(&owner, ready, cx);
+    owner.read_with(cx, |owner, _| {
+        assert_eq!(owner.draw_fixture, None);
+        assert_eq!(
+            owner.runs.newest_submission(),
+            submitted,
+            "no turn goes out at the deadline"
+        );
+    });
+    assert!(
+        pipe.handle.is_quitting(),
+        "the look at the deadline asked the trial's shell to quit before its timer ran"
     );
 }
