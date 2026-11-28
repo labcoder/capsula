@@ -49,8 +49,8 @@ pub(crate) enum Owner {
     Presentation,
     /// A frame nothing revokes, such as the model catalog.
     Marker,
-    /// Holds every later frame behind the snapshot chunks recovery still owes.
-    Gate,
+    /// Holds every later frame until recovery no longer owes this scene.
+    Gate(SceneId),
 }
 
 pub(crate) struct DataQueue {
@@ -119,10 +119,15 @@ impl DataQueue {
         self.frames.push_back((owner, frame));
     }
 
-    /// Holds this and every later frame until [`DataQueue::open`].
-    pub(super) fn gate(&mut self) {
-        if !std::mem::replace(&mut self.gated, true) {
-            self.push(Owner::Gate, Vec::new());
+    /// Holds a frame that depends on `scene`, and every later one, until recovery no longer owes it.
+    pub(super) fn gate(&mut self, scene: SceneId) {
+        if !self
+            .frames
+            .iter()
+            .any(|(owner, _)| *owner == Owner::Gate(scene))
+        {
+            self.gated = true;
+            self.push(Owner::Gate(scene), Vec::new());
         }
     }
 
@@ -131,16 +136,20 @@ impl DataQueue {
         let at = self
             .frames
             .iter()
-            .position(|(held, _)| *held == Owner::Gate)
+            .position(|(held, _)| matches!(held, Owner::Gate(_)))
             .unwrap_or(self.frames.len());
         self.bytes += frame.len() + ENTRY;
         self.frames.insert(at, (owner, frame));
     }
 
-    /// Recovery owes nothing more, so the held frames may go.
-    pub(super) fn open(&mut self) {
-        if std::mem::take(&mut self.gated) {
-            self.retain(|owner| *owner != Owner::Gate);
+    /// Opens the gate of every scene recovery no longer owes.
+    pub(super) fn open(&mut self, owed: impl Fn(SceneId) -> bool) {
+        if self.gated {
+            self.retain(|owner| !matches!(owner, Owner::Gate(scene) if !owed(*scene)));
+            self.gated = self
+                .frames
+                .iter()
+                .any(|(owner, _)| matches!(owner, Owner::Gate(_)));
         }
     }
 
@@ -155,7 +164,7 @@ impl DataQueue {
         }
         self.frames
             .iter()
-            .take_while(|(owner, _)| *owner != Owner::Gate)
+            .take_while(|(owner, _)| !matches!(owner, Owner::Gate(_)))
             .map(|(_, frame)| frame.len() + ENTRY)
             .sum()
     }
@@ -409,7 +418,7 @@ impl DataQueue {
             self.bytes -= frame.len() + ENTRY;
         }
         let (owner, frame) = self.frames.front()?;
-        if *owner == Owner::Gate {
+        if matches!(owner, Owner::Gate(_)) {
             return None;
         }
         let len = frame.len();
@@ -448,6 +457,29 @@ mod tests {
 
     const A: Owner = Owner::Run(RunId(1));
     const B: Owner = Owner::Run(RunId(2));
+
+    /// A retirement must precede its victim's promise, so when that promise is ahead of a gate
+    /// the new marker, and an earlier marker held behind the gate, both go ahead of it.
+    #[test]
+    fn a_retirement_ahead_of_a_gate_takes_the_held_markers_with_it() {
+        let now = Instant::now();
+        let mut queue = DataQueue::new(64);
+        queue.push(Owner::SpeechPromise(SceneId(1)), vec![1]);
+        queue.gate(SceneId(2));
+        queue.push(Owner::Presentation, vec![2]);
+        queue.push(A, vec![3]);
+        queue.retire_scenes(&[SceneId(1)], vec![4]);
+        assert_eq!(
+            queue.pop(now),
+            Some(vec![2]),
+            "the held marker keeps its order"
+        );
+        assert_eq!(queue.pop(now), Some(vec![4]));
+        assert_eq!(queue.pop(now), Some(vec![1]));
+        assert_eq!(queue.pop(now), None, "the gate still holds the run's frame");
+        queue.open(|_| false);
+        assert_eq!(queue.pop(now), Some(vec![3]));
+    }
 
     #[test]
     fn review_frames_include_entry_cost_and_never_exceed_the_data_cap() {

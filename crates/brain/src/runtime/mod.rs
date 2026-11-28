@@ -1632,14 +1632,17 @@ impl Brain {
         }
         if !link.recovery.as_ref().is_some_and(Recovery::pending) {
             self.crashes.queued(std::time::Instant::now());
-            link.queue.borrow_mut().open();
-            link.ready.notify_one();
         }
+        let recovery = link.recovery.as_ref();
+        link.queue
+            .borrow_mut()
+            .open(|scene| recovery.is_some_and(|recovery| recovery.owes(scene)));
+        link.ready.notify_one();
         Ok(())
     }
 
-    /// Recovery feeds while chunks are owed or its gate is still shut, paced by the bytes ahead
-    /// of the gate.
+    /// Recovery feeds while chunks are owed or a gate is still shut, paced by the bytes ahead of
+    /// the first gate.
     fn feeds(link: &Link<'_, '_>) -> bool {
         let queue = link.queue.borrow();
         queue.ahead() < DATA_CAP
@@ -1884,12 +1887,12 @@ impl Brain {
                         continue;
                     }
                     if let Some(shell) = link.as_deref_mut()
-                        && shell
+                        && let Some(scene) = shell
                             .recovery
                             .as_ref()
-                            .is_some_and(|recovery| recovery.owes(&message))
+                            .and_then(|recovery| recovery.owed(&message))
                     {
-                        shell.queue.borrow_mut().gate();
+                        shell.queue.borrow_mut().gate(scene);
                     }
                     if let Some(shell) = link.as_deref_mut()
                         && shell.data(&message).is_err()

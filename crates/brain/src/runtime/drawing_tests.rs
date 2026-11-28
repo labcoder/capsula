@@ -50,6 +50,16 @@ fn typed_brain_with_steps(
     fault: Option<&str>,
     extra: &[Arc<kumochi_scene::Step>],
 ) -> (Brain, kumochi_protocol::message::SceneId) {
+    let (brain, scenes) = typed_brain_with_scenes(scratch, fault, &[extra]);
+    (brain, scenes[0])
+}
+
+/// One stored scene per entry, oldest first, each with steps `a` and `b` and then its extra steps.
+fn typed_brain_with_scenes(
+    scratch: &Scratch,
+    fault: Option<&str>,
+    scenes: &[&[Arc<kumochi_scene::Step>]],
+) -> (Brain, Vec<kumochi_protocol::message::SceneId>) {
     let mut store = Store::open(&scratch.db()).expect("store");
     store.recover().expect("recover");
     let main = store.main_thread().expect("main");
@@ -58,47 +68,56 @@ fn typed_brain_with_steps(
     store
         .begin_turn(thread, Some("task"), run, "turn")
         .expect("turn");
-    let header = serde_json::from_value(serde_json::json!({"begin":{"v":1,"scene":"scene","surface":"overlay","alt":"diagram"},"layout_version":2})).expect("header");
-    let Reply::Step(scene) = store
-        .drawing_write(&Write::Step {
-            thread,
-            run,
-            clear: Vec::new(),
-            target: Target::New(header),
-            revision: 1,
-            layout_version: 2,
-            step: stored_step("a", "a"),
-            protected: false,
-        })
-        .expect("first step")
-    else {
-        panic!("step reply")
-    };
-    store
-        .drawing_write(&Write::Step {
-            thread,
-            run,
-            clear: Vec::new(),
-            target: Target::Existing(scene),
-            revision: 2,
-            layout_version: 2,
-            step: stored_step("b", "b"),
-            protected: false,
-        })
-        .expect("second step");
-    for (revision, step) in (3..).zip(extra) {
+    let mut ids = Vec::new();
+    for (at, extra) in scenes.iter().enumerate() {
+        let name = if at == 0 {
+            "scene".to_owned()
+        } else {
+            format!("scene{at}")
+        };
+        let header = serde_json::from_value(serde_json::json!({"begin":{"v":1,"scene":name,"surface":"overlay","alt":"diagram"},"layout_version":2})).expect("header");
+        let Reply::Step(scene) = store
+            .drawing_write(&Write::Step {
+                thread,
+                run,
+                clear: Vec::new(),
+                target: Target::New(header),
+                revision: 1,
+                layout_version: 2,
+                step: stored_step("a", "a"),
+                protected: false,
+            })
+            .expect("first step")
+        else {
+            panic!("step reply")
+        };
         store
             .drawing_write(&Write::Step {
                 thread,
                 run,
                 clear: Vec::new(),
                 target: Target::Existing(scene),
-                revision,
+                revision: 2,
                 layout_version: 2,
-                step: Arc::clone(step),
+                step: stored_step("b", "b"),
                 protected: false,
             })
-            .expect("extra recovery step");
+            .expect("second step");
+        for (revision, step) in (3..).zip(extra.iter()) {
+            store
+                .drawing_write(&Write::Step {
+                    thread,
+                    run,
+                    clear: Vec::new(),
+                    target: Target::Existing(scene),
+                    revision,
+                    layout_version: 2,
+                    step: Arc::clone(step),
+                    protected: false,
+                })
+                .expect("extra recovery step");
+        }
+        ids.push(scene);
     }
     store
         .end_run(thread, run, &[], RunEnd::Done)
@@ -124,7 +143,7 @@ fn typed_brain_with_steps(
             crate::runtime::IssueEpochs::default(),
         )
         .expect("brain"),
-        scene,
+        ids,
     )
 }
 
@@ -437,6 +456,96 @@ async fn a_live_frame_waits_behind_a_paced_recovery_larger_than_the_watermark() 
         "every chunk, then the promise; Stop dropped the deferred announcement"
     );
     assert_eq!(queue.borrow().bytes(), 0);
+    brain.close().await;
+}
+
+/// A stopped run's frames wait only for the scene they depend on, while the unrelated scene's
+/// snapshot advances one chunk per pass; a frame for the unrelated scene waits behind its own gate.
+#[tokio::test]
+async fn a_stopped_run_s_run_end_waits_only_for_its_own_scene_s_snapshot() {
+    use super::super::Registration;
+    use crate::coordinator::Effect;
+    use kumochi_protocol::message::{OutputGeneration, SegmentId, SpeechPromise};
+
+    let scratch = Scratch::new("gate-by-dependency");
+    let (mut brain, scenes) = typed_brain_with_scenes(&scratch, None, &[&[], &dense_steps()]);
+    let (own, unrelated) = (scenes[0], scenes[1]);
+    let (out, _controls) = mpsc::channel(64);
+    let queue = RefCell::new(DataQueue::new(window()));
+    let ready = Notify::new();
+    let mut tap = Tap::from_env();
+    let registration = std::cell::Cell::new(Registration::Awaiting);
+    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    link.registration = Some(&registration);
+    link.recovery = brain.describe(&mut link).expect("membership");
+    let (run, successor) = (RunId(5), RunId(6));
+    let commit = |run, scene, index, speech| {
+        Effect::Data(DataToShell::SceneStepCommit {
+            run,
+            scene,
+            index,
+            step: (*stored_step("live", "live")).clone(),
+            speech,
+        })
+    };
+    let promise = SpeechPromise {
+        output_generation: OutputGeneration(3),
+        segment: SegmentId(0),
+    };
+    let effects = vec![
+        commit(run, own, 2, Some(promise)),
+        Effect::Revoke { run },
+        Effect::Data(DataToShell::RunEnd { run }),
+        Effect::Data(DataToShell::AssistantText {
+            run: successor,
+            delta: "next".to_owned().into(),
+        }),
+        commit(successor, unrelated, 41, None),
+    ];
+    brain.apply(effects, Some(&mut link)).expect("live frames");
+    let mut seen = Vec::new();
+    while Brain::feeds(&link) {
+        brain.queue_recovery(&mut link).expect("chunk");
+        let mut queue = queue.borrow_mut();
+        queue.grant(u32::MAX);
+        while let Some(bytes) = queue.pop(std::time::Instant::now()) {
+            seen.push(
+                frame::read::<DataToShell>(&mut bytes.as_slice(), Pipe::Data)
+                    .expect("data frame")
+                    .expect("whole data frame"),
+            );
+            queue.wrote();
+        }
+    }
+    let order: Vec<_> = seen
+        .iter()
+        .filter_map(|message| match message {
+            DataToShell::SceneSnapshotV1 { chunk } if chunk.scene == own => Some("own snapshot"),
+            DataToShell::SceneSnapshotV1 { .. } => Some("unrelated snapshot"),
+            DataToShell::SceneStepCommit { scene, .. } if *scene == own => Some("own commit"),
+            DataToShell::SceneStepCommit { .. } => Some("unrelated commit"),
+            DataToShell::RunEnd { run: ended } if *ended == run => Some("run end"),
+            DataToShell::AssistantText { .. } => Some("successor"),
+            _ => None,
+        })
+        .collect();
+    let chunks = order
+        .iter()
+        .filter(|kind| **kind == "unrelated snapshot")
+        .count();
+    assert!(
+        chunks > 1,
+        "the unrelated snapshot advances over several passes"
+    );
+    let expected: Vec<_> = ["own snapshot", "own commit", "run end", "successor"]
+        .into_iter()
+        .chain(std::iter::repeat_n("unrelated snapshot", chunks))
+        .chain(["unrelated commit"])
+        .collect();
+    assert_eq!(
+        order, expected,
+        "RunEnd goes once its own scene's snapshot is out, ahead of the unrelated one"
+    );
     brain.close().await;
 }
 

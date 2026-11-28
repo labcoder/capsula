@@ -124,8 +124,8 @@ impl Recovery {
         !self.scenes.is_empty() || !self.drawings.is_empty()
     }
 
-    /// A live frame for a scene whose snapshot is still to go out.
-    pub(super) fn owes(&self, message: &DataToShell) -> bool {
+    /// The scene a live frame depends on, while its snapshot is still to go out.
+    pub(super) fn owed(&self, message: &DataToShell) -> Option<SceneId> {
         let scene = match message {
             DataToShell::SceneStepCommit { scene, .. }
             | DataToShell::SceneCutApplied { scene, .. }
@@ -133,8 +133,12 @@ impl Recovery {
             DataToShell::SegmentQueued {
                 step: Some(step), ..
             } => step.scene,
-            _ => return false,
+            _ => return None,
         };
+        self.owes(scene).then_some(scene)
+    }
+
+    pub(super) fn owes(&self, scene: SceneId) -> bool {
         self.drawings.iter().any(|chunk| chunk.scene == scene)
             || self.scenes.iter().any(|(owed, _, _)| *owed == scene)
     }
