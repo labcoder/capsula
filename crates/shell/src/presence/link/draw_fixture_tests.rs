@@ -103,13 +103,22 @@ fn a_narrated_prompt_whose_pair_goes_away_is_dropped_and_quits_at_its_deadline(
             _owner: owner.clone(),
         });
     });
-    owner.update(cx, |owner, cx| owner.start_draw_voice(cx));
+    owner.update(cx, Presence::start_draw_voice);
     apply(&owner, LinkEvent::State(LinkState::Reconnecting), cx);
-    cx.background_executor
-        .advance_clock(super::DRAW_FIXTURE_VOICE - Duration::from_millis(1));
+    cx.background_executor.advance_clock(
+        super::DRAW_FIXTURE_VOICE
+            .checked_sub(Duration::from_millis(1))
+            .expect("the deadline is longer than a millisecond"),
+    );
     cx.run_until_parked();
     owner.read_with(cx, |owner, _| {
-        assert_eq!(owner.session.as_ref().map(|s| s.generation()), None);
+        assert_eq!(
+            owner
+                .session
+                .as_ref()
+                .map(kumochi_shell_core::link::Session::generation),
+            None
+        );
         assert_eq!(
             owner.draw_fixture,
             Some(PROMPT),

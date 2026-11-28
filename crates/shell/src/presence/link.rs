@@ -731,7 +731,7 @@ impl Presence {
         let deadline = cx.background_executor().now() + DRAW_FIXTURE_VOICE;
         let expiry = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(DRAW_FIXTURE_VOICE).await;
-            let _gone = this.update(cx, |this, cx| this.expire_draw_fixture(cx));
+            let _gone = this.update(cx, Self::expire_draw_fixture);
         });
         self.draw_voice = Some((deadline, expiry, None));
     }
