@@ -99,7 +99,7 @@ impl Reader {
             }
             _ => {
                 if let Some(bridge) = narrated {
-                    self.retirement(bridge, &message)?;
+                    self.membership(bridge, &message)?;
                 }
                 return Ok(Some(message));
             }
@@ -127,8 +127,12 @@ impl Reader {
         Ok(None)
     }
 
-    fn retirement(&mut self, narrated: &Narrated, message: &DataToShell) -> Result<(), ()> {
+    fn membership(&mut self, narrated: &Narrated, message: &DataToShell) -> Result<(), ()> {
         let (scenes, successor, lane) = match message {
+            DataToShell::SceneBegin { scene, .. } => return narrated.began(*scene),
+            DataToShell::SceneSnapshotV1 { chunk } if chunk.ordinal == 0 => {
+                return narrated.began(chunk.scene);
+            }
             DataToShell::ScenesRemoved { scenes } => {
                 (scenes.as_slice(), None, RetirementLane::Scenes)
             }
@@ -142,7 +146,6 @@ impl Reader {
         };
         let pending = &mut self.retirements[lane.slot()];
         let ordinal = pending.checked_add(1).and_then(NonZeroU64::new).ok_or(())?;
-        wait_for(|| narrated.can_retire(scenes.len(), lane))?;
         if !narrated.retiring(scenes, successor, lane, ordinal) {
             return Err(());
         }

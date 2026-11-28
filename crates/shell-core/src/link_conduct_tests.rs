@@ -5,8 +5,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    ControlToBrain, ControlToShell, DataToShell, SceneId, SegmentId, SegmentStart, SpeechDecision,
+    ControlToBrain, ControlToShell, DataToShell, SceneDescriptorV1, SceneId, SegmentId,
+    SegmentStart, SpeechDecision, StepRef,
 };
+use kumochi_scene::text::Bounded;
 
 use super::LinkEvent;
 use super::conduct_fixture::{Pair, allow, key};
@@ -237,6 +239,85 @@ fn a_slow_first_open_keeps_a_plain_reply_s_first_sample() {
         first.to_bits(),
         0.5f32.to_bits(),
         "the reply starts at its first sample"
+    );
+    assert!(pair.session.open());
+}
+
+/// Chunk zero of a recovered snapshot begins its scene for the bridge, so A's later promise
+/// binds and paints; B's scene never began, so its promise is retired and only discarded.
+#[test]
+fn a_promise_after_snapshot_chunk_zero_paints_and_an_unknown_scene_s_is_retired() {
+    let mut pair = Pair::new("conduct-recovered-chunk-zero");
+    let a = Assignment {
+        step: StepRef {
+            scene: SceneId(1),
+            index: 1,
+        },
+        ..pair.assignment(SceneId(1), 0)
+    };
+    let b = pair.assignment(SceneId(2), 1);
+    let scenes =
+        Bounded::new(vec![SceneDescriptorV1::new(a.step.scene, 1, 1, 1).unwrap()]).unwrap();
+    let generation = pair.session.generation();
+    pair.presenter = fixture::presenter();
+    pair.presenter.connected(generation);
+    let effects = pair
+        .presenter
+        .described(generation, &scenes, Instant::now())
+        .unwrap();
+    pair.settle(effects);
+    pair.session.attach_narration(&mut pair.presenter);
+    pair.scene(&fixture::snapshot(a.step.scene, fixture::rect("kept")));
+    pair.promise(a);
+    let commit = Pair::commit(b);
+    pair.send(&commit);
+    pair.delivered(&commit);
+    pair.announce(b);
+    pair.wake();
+    allow(&mut pair, a);
+    pair.taken(a);
+    assert_eq!(
+        pair.decided(),
+        [Pair::decision(b, SpeechDecision::Discard)],
+        "B's unknown scene retired its promise"
+    );
+    pair.sound(0, &marked_line(4_800));
+    let (mut device, _) = pair.first_sound();
+    let deadline = Instant::now() + PATIENCE;
+    let mut shown = Vec::new();
+    while !shown.contains(&key(a)) {
+        assert!(Instant::now() < deadline, "A shows on its keyed onset");
+        device.render(&mut [0.0; 240]);
+        shown.extend(pair.paint());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(shown, [key(a)], "only A paints");
+    assert!(pair.session.open());
+}
+
+/// The marker, the presenter consuming it, a late promise, its empty final and `RunEnd`: the
+/// late step never paints and leaves no fallback in the table.
+#[test]
+fn a_late_promise_after_a_consumed_removal_never_paints_or_reserves_a_fallback() {
+    let mut pair = Pair::new("conduct-late-promise");
+    let late = pair.assignment(SceneId(1), 0);
+    pair.begin(late.step.scene);
+    pair.scene(&DataToShell::ScenesRemoved {
+        scenes: vec![late.step.scene],
+    });
+    let commit = Pair::commit(late);
+    pair.send(&commit);
+    pair.delivered(&commit);
+    pair.announce(late);
+    pair.sound(late.segment.0, &[]);
+    pair.run_end();
+    for _ in 0..3 {
+        assert!(pair.paint().is_empty(), "the late step never paints");
+    }
+    assert_eq!(
+        pair.session.io.narrated.as_ref().unwrap().reserved(),
+        0,
+        "the late step reserves no fallback"
     );
     assert!(pair.session.open());
 }

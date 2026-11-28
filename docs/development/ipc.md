@@ -139,9 +139,12 @@ worker's exit settles every step whose decision hasn't gone out, without sending
 step that nobody bound and nothing stopped or removed keeps its authored timing. A step reserves
 that fallback's slot when it's promised and frees it once it sends a decision, settles or
 retires, so a promise waits for the presenter to consume a scene retirement rather than lose the
-fallback, and the fallback outlasts the next run's first promise until its scene retires. Every
-removal or replacement the presenter hasn't consumed yet retires its scenes' existing and later
-promises, so they never fall back. A run stopped
+fallback, and the fallback outlasts the next run's first promise until its scene retires. The
+data reader keeps the scenes it has seen begin, through `SceneBegin` or a recovered snapshot's
+chunk zero, and not yet seen removed or replaced, at most `MAX_VISIBLE_SCENES` of them. A promise
+for a scene outside that set, including one whose begin the brain dropped unwritten, is retired:
+it never falls back and never paints, and a commit without a promise there reserves nothing.
+A run stopped
 by Esc or by the brain's revoke releases its narration at its exact `RunEnd` without waiting
 for a UI pass.
 An explicitly stopped run's commit, after Esc or the brain's revoke alike, can still reach the

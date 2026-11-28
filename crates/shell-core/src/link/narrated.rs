@@ -75,6 +75,8 @@ pub(crate) struct Narrated {
 struct State {
     entries: Vec<Entry>,
     absences: Absences,
+    /// Scenes the data reader saw begin, or open in a recovered snapshot, and not yet retire.
+    live: Vec<SceneId>,
     wake: Option<Arc<RunWake>>,
     handed_off: bool,
     view: Option<ViewLevel>,
@@ -115,8 +117,6 @@ impl Entry {
 #[derive(Debug, Default)]
 struct Absences {
     keys: Vec<Absence>,
-    /// Removed or replaced scenes whose retirement the presenter hasn't consumed yet.
-    victims: Vec<(SceneId, (RetirementLane, NonZeroU64))>,
     reclaimed: [u64; 2],
 }
 
@@ -137,13 +137,8 @@ impl Absences {
                 |(lane, at): (RetirementLane, NonZeroU64)| at.get() > consumed[lane.slot()];
             self.keys
                 .retain(|entry| entry.retired_by.is_none_or(pending));
-            self.victims.retain(|&(_, by)| pending(by));
             self.reclaimed = consumed;
         }
-    }
-
-    fn retired(&self, scene: SceneId) -> bool {
-        self.victims.iter().any(|&(victim, _)| victim == scene)
     }
 }
 
@@ -478,6 +473,11 @@ impl Narrated {
     }
 
     #[cfg(test)]
+    pub(super) fn reserved(&self) -> usize {
+        self.state.lock().expect("an unpoisoned bridge").reserved()
+    }
+
+    #[cfg(test)]
     pub(super) fn hold_state(&self) -> impl Sized + '_ {
         self.state.lock().expect("an unpoisoned bridge")
     }
@@ -516,6 +516,7 @@ impl Narrated {
                         }
                         *state = State {
                             absences: std::mem::take(&mut state.absences),
+                            live: std::mem::take(&mut state.live),
                             unacked: state.unacked,
                             worker: state.worker.take(),
                             ..State::default()
@@ -530,7 +531,7 @@ impl Narrated {
                     }));
                     self.current.store(assignment.run.0, Ordering::Release);
                 }
-                let retired = state.absences.retired(key.scene);
+                let retired = !state.live.contains(&key.scene);
                 state.entries.push(Entry {
                     assignment,
                     announced: false,
@@ -576,16 +577,10 @@ impl Narrated {
         self.state.lock().is_ok_and(|mut state| {
             state.absences.reclaim(self.consumed());
             if matches!(lane, RetirementLane::Scenes) {
-                if state.absences.victims.len() + scenes.len() > FALLBACKS {
-                    return false;
-                }
                 for entry in &mut state.entries {
                     entry.retired |= scenes.contains(&entry.assignment.step.scene);
                 }
-                state
-                    .absences
-                    .victims
-                    .extend(scenes.iter().map(|&scene| (scene, (lane, ordinal))));
+                state.live.retain(|scene| !scenes.contains(scene));
             }
             for entry in &mut state.absences.keys {
                 if scenes.contains(&entry.key.scene) {
@@ -596,12 +591,14 @@ impl Narrated {
         })
     }
 
-    /// `Ok(false)` waits for the presenter to consume a retirement before more victims fit.
-    pub(super) fn can_retire(&self, scenes: usize, lane: RetirementLane) -> Result<bool, ()> {
+    /// A scene began, or its recovered snapshot opened, at most as many as can be visible.
+    pub(super) fn began(&self, scene: SceneId) -> Result<(), ()> {
         let mut state = self.state.lock().map_err(|_| ())?;
-        state.absences.reclaim(self.consumed());
-        Ok(!matches!(lane, RetirementLane::Scenes)
-            || state.absences.victims.len() + scenes <= FALLBACKS)
+        if state.live.len() == MAX_VISIBLE_SCENES || state.live.contains(&scene) {
+            return Err(());
+        }
+        state.live.push(scene);
+        Ok(())
     }
 
     fn retirement_consumed(&self, lane: RetirementLane) {
@@ -621,6 +618,9 @@ impl Narrated {
             || state.absences.contains(key)
         {
             return Err(());
+        }
+        if !state.live.contains(&key.scene) {
+            return Ok(true);
         }
         if state.reserved() >= FALLBACKS {
             return state

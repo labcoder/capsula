@@ -46,6 +46,7 @@ fn an_empty_contended_pass_rearms_once_and_only_on_its_pair() {
 #[test]
 fn stopped_assignment_loses_authority_but_keeps_its_own_decision_receipt() {
     let bridge = Narrated::new();
+    bridge.began(SceneId(2)).unwrap();
     let old = Assignment {
         session: 1,
         output: OutputGeneration(4),
@@ -83,6 +84,7 @@ fn a_full_absence_table_waits_only_for_an_ordered_retirement() {
         index: 0,
     };
     for scene in 1..=4 {
+        bridge.began(SceneId(scene)).unwrap();
         for index in 0..64 {
             assert_eq!(
                 bridge.unassigned(DrawKey {
@@ -98,13 +100,14 @@ fn a_full_absence_table_waits_only_for_an_ordered_retirement() {
         scene: SceneId(5),
         ..first
     };
-    assert_eq!(bridge.unassigned(next), Err(()));
+    assert_eq!(bridge.began(next.scene), Err(()));
     assert!(bridge.retiring(
         &[first.scene],
         None,
         RetirementLane::Scenes,
         NonZeroU64::MIN
     ));
+    bridge.began(next.scene).unwrap();
     assert_eq!(bridge.unassigned(next), Ok(false));
     assert_eq!(bridge.assignment(first), Ok(None));
     assert_eq!(bridge.unassigned(first), Err(()));
@@ -139,6 +142,7 @@ fn an_applied_removal_does_not_acknowledge_a_held_zero_cut() {
         ..cut
     };
     for key in [cut, removed, live] {
+        bridge.began(key.scene).unwrap();
         assert_eq!(bridge.unassigned(key), Ok(true));
     }
     assert!(bridge.retiring(&[cut.scene], None, RetirementLane::Cut, NonZeroU64::MIN));
@@ -178,6 +182,7 @@ fn wire_replacement_fences_only_the_victim_and_keeps_its_exact_metadata() {
             scene: successor,
             ..old_key
         };
+        bridge.began(old).unwrap();
         if !marker_first {
             assert!(bridge.promised(promised));
             assert!(bridge.announce(promised));
@@ -195,6 +200,7 @@ fn wire_replacement_fences_only_the_victim_and_keeps_its_exact_metadata() {
             RetirementLane::Scenes,
             NonZeroU64::MIN
         ));
+        bridge.began(successor).unwrap();
         if marker_first {
             assert!(bridge.promised(promised));
             assert!(bridge.announce(promised));
@@ -216,6 +222,7 @@ fn a_full_absence_table_keeps_the_unbound_step_s_fallback_through_run_end_and_ro
         index: 0,
     };
     for scene in 1..=4 {
+        bridge.began(SceneId(scene)).unwrap();
         for index in 0..64 {
             assert_eq!(
                 bridge.unassigned(DrawKey {
@@ -243,6 +250,7 @@ fn a_full_absence_table_keeps_the_unbound_step_s_fallback_through_run_end_and_ro
         RetirementLane::Scenes,
         NonZeroU64::MIN
     ));
+    bridge.began(b.step.scene).unwrap();
     let mut consumed = false;
     while !bridge.can_promise(b.run).unwrap() {
         assert!(!consumed, "only the retirement frees B's slot");
@@ -292,6 +300,7 @@ fn a_removed_scene_s_unbound_step_never_falls_back() {
                 index: 0,
             },
         };
+        bridge.began(b.step.scene).unwrap();
         let removal = |bridge: &Narrated| {
             assert!(bridge.retiring(
                 &[b.step.scene],
@@ -325,6 +334,9 @@ fn a_removed_scene_s_unbound_step_never_falls_back() {
 fn a_replaced_scene_s_promises_free_their_reservations_for_the_successor() {
     let bridge = Narrated::new();
     let run = RunId(7);
+    for scene in 1..=4 {
+        bridge.began(SceneId(scene)).unwrap();
+    }
     for scene in 1..=3 {
         for index in 0..64 {
             assert_eq!(
@@ -360,6 +372,7 @@ fn a_replaced_scene_s_promises_free_their_reservations_for_the_successor() {
         RetirementLane::Scenes,
         NonZeroU64::MIN
     ));
+    bridge.began(successor.scene).unwrap();
     bridge.retirement_consumed(RetirementLane::Scenes);
     assert_eq!(
         bridge.unassigned(successor),
@@ -373,6 +386,7 @@ fn a_replaced_scene_s_promises_free_their_reservations_for_the_successor() {
 fn every_outstanding_removal_retires_its_late_promises() {
     let bridge = Narrated::new();
     for (scene, ordinal) in [(SceneId(1), NonZeroU64::MIN), (SceneId(2), NonZeroU64::MAX)] {
+        bridge.began(scene).unwrap();
         assert!(bridge.retiring(&[scene], None, RetirementLane::Scenes, ordinal));
     }
     let late = Assignment {
