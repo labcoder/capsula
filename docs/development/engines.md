@@ -792,10 +792,65 @@ a cloud recovery:
 | `Protocol` | `LocalUnreadable` |
 | `Endpoint`, `Transport`, `Withheld`, `Truncated`, `Backpressure`, `Deadline` | `LocalUnfinished` |
 
-**Before it can be switched on.** A Ready path from an explicit model-list check, a settings
-path, sanitized recordings from each supported server, and the owner's decision on trusting a
-server the user configured: loopback proves where Kumochi sends, not which process listens or
-what it forwards. The settings writer must store each endpoint with its tag, draw a fresh tag
-for a new endpoint (clearing and re-adding one included), and retire the old server before the
-new one is reported, as the test setter does. A moved task's refusal still uses
+## The local server's check
+
+A local server is Ready only after an explicit check (`connections/local/catalog.rs`,
+`runtime/local.rs`). `Brain::check_local_server` takes the server its settings saved (an
+endpoint, a model and the tag the saver keeps for them) or `None` to remove it, and nothing
+calls it while `LOCAL_CHAT` is off.
+
+```mermaid
+sequenceDiagram
+    participant S as Saver (Settings, later)
+    participant B as Brain
+    participant P as Probe task
+    participant L as Local server
+    S->>B: check_local_server(endpoint, model, tag)
+    B->>B: end the previous check; retire another server; report Finding
+    B->>P: spawn under the check's own fence
+    P->>L: GET /v1/models (loopback, no credential)
+    L-->>P: { "data": [ { "id": … } ] }
+    P-->>B: LocalChecked { generation, listed }
+    B->>B: listed: Ready under the tag, the check's fence now the server's
+```
+
+- **The probe.** One `GET /v1/models` with `Accept: application/json`, `Accept-Encoding: identity`
+  and `Connection: close`, and no credential, body or lease. Its connect poll runs inside the
+  check's fence, its I/O goes through `Fenced`, and the whole probe runs in `while_open`, so a
+  revoked fence ends it as `Retired` with the connection closed. One absolute 5 s deadline
+  covers the connect, the write, the head and the body, and is checked again after the parse.
+- **What it reads.** Only a 200 head is read: 401 or 403 is `AuthRequired`, other 4xx and 5xx
+  are `Refused`, and any other status, or a head without framing, is `Protocol`. The body may
+  reach 1 MiB and not one byte more. A body that ends before its declared length is `Truncated`.
+  Serde reads only `data[].id`, and counts every entry against 64 as it reads, before any is
+  skipped or repeated. An empty id or one over 256 bytes is skipped, and a repeated id is kept
+  once. A missing `data`, a non-string id or malformed JSON is `Protocol`. The model counts as
+  listed only by its exact id, so Ollama's `local-model:latest` doesn't list `local-model`.
+  The task returns only whether the model is listed, so no server id reaches an event, a log or
+  an error.
+- **Which servers keep serving.** A check always ends the one before it: it revokes that check's
+  fence and aborts its task.
+  - Removal retires the server and reports `LocalOff`.
+  - A zero tag, or the current server's tag under another endpoint or model, retires the current
+    server and reports `ModelUnavailable`, with no probe.
+  - Another server retires the current one at once and reports `Finding` until the answer.
+  - Only an unchanged server keeps serving while it's checked again.
+- **The answer.** It's taken once, and only for the check still out. A stale or repeated answer,
+  success or failure, changes nothing.
+  - A listed model makes the server Ready under its tag, with the check's fence as its own. An
+    unchanged server keeps its fence and reports nothing new.
+  - An unlisted model (`ModelUnavailable` with Open Settings) or a failed probe (its `Failure`'s
+    error) retires the server.
+  - `quit` and `close` end a check that hasn't answered.
+- **A turn during the check.** While a local route is `Finding`, a turn arrives with no local
+  tag, so its store write refuses it as `LocalOff` with nothing kept.
+
+The fixtures `llama-server-b12774-models.http` and `ollama-0.40.19-models.http` are each server's
+recorded answer, head and body. A check, failure or removal never rewrites a task's binding.
+
+**Before it can be switched on.** A settings path that starts the check, and the owner's
+decision on trusting a server the user configured: loopback proves where Kumochi sends, and a
+listed model proves what the server answers, not which process listens or what it forwards.
+The settings writer must store each endpoint and model with its tag, keep the tag only while
+both are unchanged, and draw a fresh one for any change (clearing and re-adding one included). A moved task's refusal still uses
 `ModelUnavailable`'s account copy, which activation must replace.

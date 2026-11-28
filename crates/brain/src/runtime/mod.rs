@@ -265,7 +265,7 @@ pub(crate) struct Brain {
     round: Option<(RunId, Cancel)>,
     key_round: Option<(BuildKey, Arc<engines::anthropic::live::Live>)>,
     /// The local server the local route answers on; none in a shipped build (`LOCAL_CHAT`).
-    local: Option<local::LocalServer>,
+    local: local::Local,
     /// The key attempts the newest run may still start, kept across its rebuilds.
     key_allowance: engines::anthropic::live::Allowance,
     /// The background job's request, aborted the same way.
@@ -499,7 +499,7 @@ impl Brain {
             engine_events,
             round: None,
             key_round: None,
-            local: None,
+            local: local::Local::default(),
             key_allowance: engines::anthropic::live::Allowance::default(),
             job: None,
             compact_at: crate::jobs::compact_at(config.context_tuning().compact_at),
@@ -670,6 +670,7 @@ impl Brain {
     /// the next start, as after a crash. Reports what each later stage was seen to do.
     pub(crate) async fn quit(mut self, deadline: Instant) -> Shutdown {
         self.settings_owed = Some(settings::Owed::default());
+        self.local.cancel_check();
         self.claude.stop();
         self.offline(Input::ShellLost);
         self.voice_quit();
@@ -747,6 +748,7 @@ impl Brain {
     /// was seen to do.
     pub(crate) async fn close(mut self) -> Shutdown {
         self.settings_owed = Some(settings::Owed::default());
+        self.local.cancel_check();
         let deadline = Instant::now() + close_wait();
         self.voice_quit();
         self.pump_settings_offline();
