@@ -185,9 +185,6 @@ impl<F: FnMut(bool) + Send + 'static> DrawingIo for Plain<F> {
     fn owner_exited(&mut self, exit: OwnerExit) {
         (self.0)(exit == OwnerExit::ReportRefused);
     }
-    fn plain(&self) -> bool {
-        true
-    }
 }
 
 /// An input whose worker never drains it, so a test sees its mailbox fill.
@@ -279,7 +276,6 @@ pub(crate) fn spawn(
         stop: Arc::clone(&stop),
         closed: Arc::clone(&closed),
     };
-    let plain = drawing.plain();
     let drawing = Drawing::new(session, Arc::clone(&closed), drawing);
     #[cfg(not(any(test, feature = "test-support")))]
     let start = backend::spawn;
@@ -300,7 +296,7 @@ pub(crate) fn spawn(
         .name("speaker-owner".into())
         .spawn(move || {
             let mut engine = Engine::new(run, generation);
-            engine.hold_first_open = plain;
+            engine.hold_first_open = true;
             own(
                 &port,
                 (engine, origin),

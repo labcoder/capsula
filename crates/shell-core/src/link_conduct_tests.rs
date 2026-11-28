@@ -17,7 +17,7 @@ use super::tests::queued_named_run;
 use super::{LinkEvent, Session, Shared};
 use crate::presenter::{DrawKey, Effect, Presenter, fixture};
 use crate::speaker::conductor::{Assignment, View};
-use crate::speaker::queued::FixturePlayback;
+use crate::speaker::queued::{FixturePlayback, hold_fake_opens, serialize_playback};
 
 struct Pair {
     link: Attended,
@@ -27,11 +27,13 @@ struct Pair {
     run: RunId,
     presenter: Presenter,
     woken: Cell<bool>,
-    _playback: mpsc::Receiver<FixturePlayback>,
+    playback: mpsc::Receiver<FixturePlayback>,
+    _device: std::sync::MutexGuard<'static, ()>,
 }
 
 impl Pair {
     fn new(label: &str) -> Self {
+        let serial = serialize_playback();
         let (device, playback) = mpsc::sync_channel(1);
         let link = attended_queued_shared(
             label,
@@ -60,7 +62,8 @@ impl Pair {
             run: RunId(7),
             presenter,
             woken: Cell::new(false),
-            _playback: playback,
+            playback,
+            _device: serial,
         };
         pair.settle(effects);
         pair.session.attach_narration(&mut pair.presenter);
@@ -190,14 +193,37 @@ impl Pair {
     }
 
     fn pcm(&self, segment: u32, samples: usize) {
+        self.sound(segment, vec![9; samples]);
+    }
+
+    fn sound(&self, segment: u32, samples: Vec<i16>) {
+        let last = Some(u32::try_from(samples.len()).unwrap());
         self.send(&DataToShell::SpeechPcm(SpeechPcm {
             run: self.run,
             segment: SegmentId(segment),
             output_generation: self.output,
             seq: 0,
-            samples: vec![9; samples],
-            last: Some(u32::try_from(samples).unwrap()),
+            samples,
+            last,
         }));
+    }
+
+    /// The opened device and the first sound its callback plays.
+    fn first_sound(&self) -> (FixturePlayback, f32) {
+        let mut device = self
+            .playback
+            .recv_timeout(PATIENCE)
+            .expect("the device opens");
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            assert!(Instant::now() < deadline, "the callback plays sound");
+            let mut out = [0.0; 240];
+            device.render(&mut out);
+            if let Some(&sample) = out.iter().find(|sample| **sample != 0.0) {
+                return (device, sample);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 
     fn update(&mut self) {
@@ -599,4 +625,65 @@ fn only_allowed_speech_takes_sound_while_empty_finals_plain_and_draining_pass() 
         assert!(pair.decisions().is_empty());
         assert!(pair.session.open(), "{case} PCM keeps the pair");
     }
+}
+
+/// A line whose first sample, 0.5, is the only one at that level.
+fn marked_line(samples: usize) -> Vec<i16> {
+    let mut line = vec![9; samples];
+    line[0] = 16_384;
+    line
+}
+
+#[test]
+fn a_slow_first_open_keeps_a_plain_reply_s_first_sample() {
+    let pair = Pair::new("conduct-slow-open-plain");
+    let opening = hold_fake_opens();
+    pair.send(&DataToShell::SegmentQueued {
+        run: pair.run,
+        segment: SegmentId(0),
+        step: None,
+        start: SegmentStart::Plain,
+        output_generation: pair.output,
+    });
+    pair.sound(0, marked_line(2_400));
+    std::thread::sleep(Duration::from_millis(300));
+    drop(opening);
+    let (_device, first) = pair.first_sound();
+    assert_eq!(
+        first.to_bits(),
+        0.5f32.to_bits(),
+        "the reply starts at its first sample"
+    );
+    assert!(pair.session.open());
+}
+
+#[test]
+fn an_eligible_step_keeps_its_first_sample_through_a_slow_first_open() {
+    let mut pair = Pair::new("conduct-slow-open-step");
+    let a = pair.assignment(SceneId(1), 0);
+    pair.begin(a.step.scene);
+    pair.promise(a);
+    pair.wake();
+    allow(&mut pair, a);
+    pair.taken(a);
+    let opening = hold_fake_opens();
+    pair.sound(0, marked_line(2_400));
+    std::thread::sleep(Duration::from_millis(300));
+    drop(opening);
+    let (mut device, first) = pair.first_sound();
+    assert_eq!(
+        first.to_bits(),
+        0.5f32.to_bits(),
+        "the step's line starts at its first sample"
+    );
+    let deadline = Instant::now() + PATIENCE;
+    let mut shown = Vec::new();
+    while !shown.contains(&key(a)) {
+        assert!(Instant::now() < deadline, "A shows on its keyed onset");
+        device.render(&mut [0.0; 240]);
+        shown.extend(pair.paint());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(shown, [key(a)], "A's first paint is accepted once");
+    assert!(pair.session.open());
 }

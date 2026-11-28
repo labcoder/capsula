@@ -29,6 +29,8 @@ pub use backend::{FixturePlayback, await_fake_disposal, serialize_playback};
 #[cfg(test)]
 mod tests;
 
+#[cfg(all(test, windows))]
+pub(crate) use backend::hold_fake_opens;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use worker::FakeOutput;
 #[cfg(test)]

@@ -22,6 +22,17 @@ pub fn serialize_playback() -> std::sync::MutexGuard<'static, ()> {
     permit
 }
 
+#[cfg(all(test, windows))]
+static OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Holds every fake device open until the guard drops; take it under `serialize_playback`.
+#[cfg(all(test, windows))]
+pub(crate) fn hold_fake_opens() -> std::sync::MutexGuard<'static, ()> {
+    OPENING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Waits for a previous route under the fixture's existing serialization guard.
 pub fn await_fake_disposal() {
     wait_for_playback_disposal(&[&NATIVE, &OCCUPIED]);
@@ -100,6 +111,8 @@ pub(in crate::speaker::queued) fn spawn_fake(
         owner,
         origin,
         move |control, origin| {
+            #[cfg(all(test, windows))]
+            drop(hold_fake_opens());
             control.set_stall(FIXTURE_STALL_MS);
             let (transport, callback) = FakePlayback::try_open(Arc::clone(control), &OCCUPIED)
                 .ok_or(OutputError::Unavailable)?;
