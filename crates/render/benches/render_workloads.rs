@@ -123,12 +123,13 @@ fn upload_at_limits() {
         origin: [0.0, 0.0],
         scale: 1.0,
     };
-    // At least three seconds of uploads, so a once-a-second sampler sees whole intervals.
+    // Three seconds of uploads whatever their pace, so a once-a-second sampler sees whole
+    // intervals; samples are kept only while the store has room.
     const MOST: usize = 32_768;
     let (mut uploads, mut submits) = (Vec::with_capacity(MOST), Vec::with_capacity(MOST));
     let started = Instant::now();
-    let mut run = 0;
-    while uploads.len() < MOST && (run < 72 || started.elapsed() < Duration::from_secs(3)) {
+    let mut run = 0_u32;
+    while run < 72 || started.elapsed() < Duration::from_secs(3) {
         let timer = Instant::now();
         let built = gpu.upload(black_box(&mesh)).expect("the mesh uploads");
         let upload = timer.elapsed();
@@ -140,14 +141,15 @@ fn upload_at_limits() {
             gpu.release_built(built).is_ok(),
             "the device's own geometry"
         );
-        if run >= 8 {
+        if run >= 8 && uploads.len() < MOST {
             uploads.push(upload);
             submits.push(submit);
         }
         run += 1;
     }
+    let active = started.elapsed().as_secs_f64();
     let counts = format!(
-        "vertices={} indices={} pieces={}",
+        "vertices={} indices={} pieces={} runs={run} seconds={active:.3}",
         mesh.vertices().len(),
         mesh.indices().len(),
         mesh.pieces().len()
