@@ -105,6 +105,7 @@ mod host {
             clippy::unnecessary_wraps,
             reason = "Windows' signature, where the system can refuse"
         )]
+        /// A new flag, lowered.
         pub(crate) fn new() -> Option<Self> {
             Some(Self {
                 raised: Mutex::new(false),
@@ -112,6 +113,7 @@ mod host {
             })
         }
 
+        /// Raises the flag and wakes the wait.
         pub(crate) fn raise(&self) {
             *self.raised.lock().unwrap_or_else(PoisonError::into_inner) = true;
             self.ready.notify_one();
@@ -128,10 +130,12 @@ mod host {
             clippy::unnecessary_wraps,
             reason = "Windows' signature, where the system can refuse"
         )]
+        /// A timer with nothing due.
         pub(crate) fn new() -> Option<Self> {
             Some(Self { due: None })
         }
 
+        /// Keeps `due` for the wait, or none.
         pub(crate) fn arm(&mut self, due: Option<Instant>, _: Instant) {
             self.due = due;
         }

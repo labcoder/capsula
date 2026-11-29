@@ -79,7 +79,9 @@ impl Timer {
         Some(Self { handle, due: None })
     }
 
-    /// Sets the timer to fire at `due`, reckoned from `now`, or cancels it for none.
+    /// Sets the timer to fire at `due`, reckoned from `now`, or cancels it for none. A cancel
+    /// leaves a timer that already fired signaled, so the next wait can still answer `Timer` with
+    /// nothing due; the caller takes such a wake as a turn with nothing to do.
     pub(crate) fn arm(&mut self, due: Option<Instant>, now: Instant) {
         if due == self.due {
             return;
@@ -166,6 +168,14 @@ pub(crate) mod probe {
             MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_APP, WM_USER,
         },
     };
+
+    /// Looks at this thread's queue without removing anything, so what is there counts as seen;
+    /// true when a message is there.
+    pub(crate) fn peek() -> bool {
+        let mut message = MSG::default();
+        // SAFETY: `message` is writable, and nothing is removed from the queue.
+        unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_NOREMOVE) }.as_bool()
+    }
 
     /// Posts a message to this thread, for no window, after making sure the thread has a queue.
     pub(crate) fn post() {

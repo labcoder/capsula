@@ -450,7 +450,10 @@ and destroys its compositor target and hidden host itself, on its own queue.
   Windows has it (10, version 1803) and otherwise ticking at the system's rate, about 15 ms.
   `wait` sleeps until the signal, the timer or a message in the thread's queue, seen or not. A
   timer wake forgets the timer's due, so a turn that reads its clock early and asks for the
-  same due again sets the timer again.
+  same due again sets the timer again. A cancel leaves a timer that already fired signaled, so
+  one `Timer` wake can come with nothing due. A `None` from `wait` means the wait itself failed
+  (`WAIT_FAILED`): nothing it watches can be trusted after that, so the stage thread is to
+  end on it.
 - **Messages.** `dispatch` takes every message waiting for the thread whether or not a window
   is open. A wait returns at once for input already seen and not removed, so a message left in
   a host-less queue would make the wait spin. What the host window's procedure notes, a display
