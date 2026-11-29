@@ -381,6 +381,7 @@ fn a_stop_or_run_end_that_lands_before_the_gate_drops_the_allow_and_keeps_the_pa
             };
             assert!(landed, "{case} lands between the pass and the gate");
             ran.store(true, Ordering::Release);
+            false
         })));
         pair.wake();
         let deadline = Instant::now() + PATIENCE;
@@ -443,6 +444,28 @@ fn a_brain_stopped_run_drains_its_retained_commits_behind_a_typed_successor() {
         pair.session.open(),
         "the retained commit drains behind the successor without a disconnect"
     );
+}
+
+/// A pass whose Allow finds the gate busy leaves no message that would wake it again, so the
+/// fixture's pass waits the contention out and passes once more, as the shell's scene pass does.
+#[test]
+fn a_pass_whose_allow_finds_the_gate_busy_still_sends_it() {
+    let mut pair = Pair::new("conduct-busy-pass");
+    let a = pair.assignment(SceneId(1), 0);
+    pair.begin(a.step.scene);
+    pair.promise(a);
+    let busy = Arc::new(AtomicBool::new(false));
+    let found = Arc::clone(&busy);
+    BEFORE_ALLOW.set(Some(Box::new(move || {
+        found.store(true, Ordering::Release);
+        true
+    })));
+    allow(&mut pair, a);
+    assert!(
+        busy.load(Ordering::Acquire),
+        "the head's first Allow finds the gate busy"
+    );
+    assert!(pair.session.open());
 }
 
 #[test]
