@@ -20,8 +20,9 @@ use crate::speaker::queued::{DrawingIo, Ordered, OwnerExit};
 #[cfg(all(windows, debug_assertions))]
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    /// Runs once on this thread just before its next Allow takes the output gate.
-    pub(super) static BEFORE_ALLOW: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+    /// Runs once on this thread just before its next Allow takes the output gate; true finds the
+    /// gate busy instead.
+    pub(super) static BEFORE_ALLOW: std::cell::Cell<Option<Box<dyn FnOnce() -> bool>>> =
         const { std::cell::Cell::new(None) };
 }
 
@@ -731,8 +732,10 @@ impl Narrated {
         #[cfg(any(test, feature = "test-support"))]
         if matches!(command, Command::Allow(_))
             && let Some(race) = BEFORE_ALLOW.take()
+            && race()
         {
-            race();
+            self.busy.store(true, Ordering::Release);
+            return Ok(false);
         }
         match link.shared.output.narrated_gate(command, before) {
             Ok(sent) => Ok(sent),
