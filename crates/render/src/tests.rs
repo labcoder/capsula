@@ -9,6 +9,8 @@ mod fixture;
 mod gpu;
 mod show;
 mod transport;
+#[cfg(windows)]
+mod wait;
 
 use std::{any::Any, sync::Arc};
 

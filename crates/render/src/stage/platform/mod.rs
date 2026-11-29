@@ -1,6 +1,7 @@
 //! What the stage side needs from the system, one set of names on every system: a compositor
-//! visual of the stage thread, the surface wgpu makes on it, and whether Direct3D removed a
-//! device. Every unsafe block of the stage side lives here.
+//! visual of the stage thread, the surface wgpu makes on it, whether Direct3D removed a device,
+//! and the stage thread's wake, timer, wait and messages. Every unsafe block of the stage side
+//! lives here.
 
 #[cfg(windows)]
 #[expect(
@@ -9,10 +10,47 @@
 )]
 mod windows;
 
+#[cfg(not(windows))]
+#[expect(unused_imports, reason = "the stage thread, not yet started")]
+pub(crate) use self::host::{Signal, Timer, dispatch, wait};
+#[cfg(windows)]
+#[cfg_attr(
+    not(test),
+    expect(unused_imports, reason = "the stage thread, not yet started")
+)]
+pub(crate) use self::windows::{Signal, Timer, dispatch, wait};
 #[cfg(windows)]
 pub(crate) use self::windows::{Visual, removed, surface};
 #[cfg(all(test, windows))]
-pub(crate) use self::windows::{remove, swap_chain};
+pub(crate) use self::windows::{probe, remove, swap_chain};
+
+/// What woke the stage thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    any(not(test), not(windows)),
+    expect(dead_code, reason = "the stage thread, not yet started")
+)]
+pub(crate) enum Woke {
+    /// The signal was raised.
+    Signal,
+    /// The timer fired.
+    Timer,
+    /// The thread's queue has a message.
+    Messages,
+}
+
+/// What the thread's host window noted since the last dispatch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(
+    any(not(test), not(windows)),
+    expect(dead_code, reason = "the stage thread, not yet started")
+)]
+pub(crate) struct Seen {
+    /// The display's size or scale may have changed.
+    pub(crate) display: bool,
+    /// The window was destroyed.
+    pub(crate) gone: bool,
+}
 
 /// Without a compositor in this build there is no visual.
 #[cfg(not(windows))]
@@ -41,4 +79,92 @@ pub(crate) fn surface(_: &wgpu::Instance, _: &Visual) -> Option<wgpu::Surface<'s
 #[cfg(not(windows))]
 pub(crate) fn removed(_: &wgpu::Device) -> bool {
     true
+}
+
+/// Off Windows the signal, the timer and the wait are std's, so the stage thread's loop is the
+/// same code, and no window is ever there to note anything.
+#[cfg(not(windows))]
+#[expect(dead_code, reason = "the stage thread, not yet started")]
+mod host {
+    use std::{
+        sync::{Condvar, Mutex, PoisonError},
+        time::Instant,
+    };
+
+    use super::{Seen, Woke};
+
+    /// The stage thread's wake: a raised flag and the condition it is waited on with.
+    pub(crate) struct Signal {
+        raised: Mutex<bool>,
+        ready: Condvar,
+    }
+
+    impl Signal {
+        #[expect(
+            clippy::unnecessary_wraps,
+            reason = "Windows' signature, where the system can refuse"
+        )]
+        pub(crate) fn new() -> Option<Self> {
+            Some(Self {
+                raised: Mutex::new(false),
+                ready: Condvar::new(),
+            })
+        }
+
+        pub(crate) fn raise(&self) {
+            *self.raised.lock().unwrap_or_else(PoisonError::into_inner) = true;
+            self.ready.notify_one();
+        }
+    }
+
+    /// The one due the wait sleeps until.
+    pub(crate) struct Timer {
+        due: Option<Instant>,
+    }
+
+    impl Timer {
+        #[expect(
+            clippy::unnecessary_wraps,
+            reason = "Windows' signature, where the system can refuse"
+        )]
+        pub(crate) fn new() -> Option<Self> {
+            Some(Self { due: None })
+        }
+
+        pub(crate) fn arm(&mut self, due: Option<Instant>, _: Instant) {
+            self.due = due;
+        }
+    }
+
+    /// Sleeps until the signal is raised or the due passes; a timer wake forgets the due.
+    pub(crate) fn wait(signal: &Signal, timer: &mut Timer) -> Option<Woke> {
+        let mut raised = signal.raised.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if std::mem::take(&mut *raised) {
+                return Some(Woke::Signal);
+            }
+            let Some(due) = timer.due else {
+                raised = signal
+                    .ready
+                    .wait(raised)
+                    .unwrap_or_else(PoisonError::into_inner);
+                continue;
+            };
+            let left = due.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                timer.due = None;
+                return Some(Woke::Timer);
+            }
+            raised = signal
+                .ready
+                .wait_timeout(raised, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    /// Nothing: no window exists to note anything.
+    pub(crate) fn dispatch() -> Seen {
+        Seen::default()
+    }
 }

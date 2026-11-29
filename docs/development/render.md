@@ -437,6 +437,28 @@ and a wake, and a later change starts the stage thread behind it.
 - **The wake.** Each send that queues something calls the wake once, after the item is in the
   queue; a refused send calls none.
 
+## The stage thread's wait
+
+The stage thread's side of the system is in `stage/platform`, and on Windows in
+`platform/windows/host.rs`. Nothing calls it yet: a later change starts the stage thread on it.
+It is Win32, not GPUI, because the stage thread needs a message queue and a wait of its own.
+GPUI's windows and their loop belong to the shell's UI thread, while the stage thread makes, uses
+and destroys its compositor target and hidden host itself, on its own queue.
+
+- **The wake and the wait.** `Signal` is an auto-reset event any thread may raise; one wait
+  takes every raise made before it. `Timer` is one waitable timer, high-resolution where
+  Windows has it (10, version 1803) and otherwise ticking at the system's rate, about 15 ms.
+  `wait` sleeps until the signal, the timer or a message in the thread's queue, seen or not. A
+  timer wake forgets the timer's due, so a turn that reads its clock early and asks for the
+  same due again sets the timer again.
+- **Messages.** `dispatch` takes every message waiting for the thread whether or not a window
+  is open. A wait returns at once for input already seen and not removed, so a message left in
+  a host-less queue would make the wait spin. What the host window's procedure notes, a display
+  change or the window's end, comes back from the next dispatch as `Seen`; the window and its
+  procedure come in a later change.
+- **Off Windows** the signal is a flag and a `Condvar`, and the wait sleeps on it until the
+  timer's due, so the stage thread's loop is the same code.
+
 ## The carried wgpu-core
 
 wgpu-core 29.0.4 is carried in `vendor/wgpu-core/`, and `[patch.crates-io]` in `Cargo.toml`
