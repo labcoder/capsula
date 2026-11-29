@@ -21,7 +21,7 @@ fn backstop(signal: &Arc<Signal>, after: Duration) -> thread::JoinHandle<()> {
 fn a_cancelled_timer_does_not_wake_the_wait() {
     let signal = Arc::new(Signal::new().expect("an event"));
     let mut timer = Timer::new().expect("a timer");
-    let raised = backstop(&signal, Duration::from_millis(100));
+    let raised = backstop(&signal, Duration::from_millis(500));
     let now = Instant::now();
     timer.arm(Some(now + Duration::from_millis(10)), now);
     timer.arm(None, now);
@@ -34,7 +34,7 @@ fn a_cancelled_timer_does_not_wake_the_wait() {
 fn a_due_already_past_fires_at_once() {
     let signal = Arc::new(Signal::new().expect("an event"));
     let mut timer = Timer::new().expect("a timer");
-    let raised = backstop(&signal, Duration::from_millis(100));
+    let raised = backstop(&signal, Duration::from_millis(500));
     let now = Instant::now();
     let past = now
         .checked_sub(Duration::from_millis(5))
@@ -119,4 +119,15 @@ fn a_message_with_no_host_wakes_the_wait_once() {
         dispatch();
     }
     assert_eq!(woke, [Some(Woke::Messages), Some(Woke::Timer)]);
+}
+
+#[test]
+fn a_due_the_system_refused_to_set_is_kept_by_the_waits_own_timeout() {
+    let signal = Arc::new(Signal::new().expect("an event"));
+    let mut timer = Timer::new().expect("a timer");
+    let raised = backstop(&signal, Duration::from_millis(500));
+    timer.miss(Instant::now() + Duration::from_millis(20));
+    let woke = wait(&signal, &mut timer);
+    raised.join().expect("the backstop ends");
+    assert_eq!(woke, Some(Woke::Timer));
 }

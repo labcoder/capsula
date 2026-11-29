@@ -64,9 +64,9 @@ pub struct Tick {
     pub interval: Option<Duration>,
 }
 
-/// The host shell's route for events. It is called on the stage thread, must not block and must
-/// keep the order it is given, and it must hold nine events at once: three frames, one each of
-/// barrier, open, retire and tick, an `Ended` and a `Stopped`.
+/// The host shell's route for events. It is called on the stage thread, must not block, must not
+/// allocate once warm and must keep the order it is given, and it must hold nine events at once:
+/// three frames, one each of barrier, open, retire and tick, an `Ended` and a `Stopped`.
 pub trait EventSink: Send + 'static {
     /// Delivers one event.
     ///
@@ -295,7 +295,7 @@ impl Event {
 
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "the stage thread, not yet built, posts them")
+    expect(dead_code, reason = "the stage thread, not yet started, posts them")
 )]
 impl Event {
     /// An event from the stage that reads `from`, with no lease.
@@ -339,7 +339,7 @@ impl Event {
 /// counts only.
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "the stage thread, not yet built, reads them")
+    expect(dead_code, reason = "the stage thread, not yet started, reads them")
 )]
 #[derive(Debug)]
 pub(crate) struct Submission {
@@ -352,7 +352,7 @@ pub(crate) struct Submission {
 /// A request the owner sent; the stage thread answers each with one report.
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "the stage thread, not yet built, reads them")
+    expect(dead_code, reason = "the stage thread, not yet started, reads them")
 )]
 #[derive(Debug)]
 pub(crate) enum Control {
@@ -394,7 +394,7 @@ pub(crate) fn queues(renderer: u64) -> (SyncSender<Submission>, SyncSender<Contr
 
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "the stage thread, not yet built, reads it")
+    expect(dead_code, reason = "the stage thread, not yet started, reads it")
 )]
 impl Inbox {
     /// The oldest queued frame, without waiting.

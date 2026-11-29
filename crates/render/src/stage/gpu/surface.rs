@@ -95,10 +95,10 @@ pub enum Released {
 }
 
 #[cfg_attr(
-    not(all(test, windows)),
+    not(test),
     expect(
         dead_code,
-        reason = "the stage thread's host, not yet built, opens surfaces"
+        reason = "the stage thread, not yet started, opens surfaces"
     )
 )]
 impl Gpu {

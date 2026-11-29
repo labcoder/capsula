@@ -52,7 +52,7 @@ fn software(budget: u64) -> Gpu {
 /// The one device every pixel case draws on, and the lock every device test holds: the software
 /// adapter faults when two devices in one process work on different threads at once. A test
 /// with its own device takes it before opening one, so it is released after that device drops.
-fn shared() -> MutexGuard<'static, Gpu> {
+pub(super) fn shared() -> MutexGuard<'static, Gpu> {
     static DEVICE: OnceLock<Mutex<Gpu>> = OnceLock::new();
     DEVICE
         .get_or_init(|| Mutex::new(software(BUDGET)))

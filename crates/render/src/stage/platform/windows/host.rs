@@ -11,7 +11,7 @@ use windows::{
     Win32::{
         Foundation::{
             CloseHandle, ERROR_CLASS_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT,
-            POINT, WAIT_OBJECT_0, WPARAM,
+            POINT, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
         },
         Graphics::{
             Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo},
@@ -84,11 +84,13 @@ impl Drop for Signal {
 }
 
 /// The stage thread's one timer, armed only while something is due. It keeps the due it was last
-/// set for, so asking again for that due sets nothing; a wake by the timer forgets it. It is
-/// `!Send` by design, through its raw handle: the stage thread makes its own.
+/// set for, so asking again for that due sets nothing; a wake by the timer forgets it. A due the
+/// system refused to set is kept as missed, for the wait's own timeout. It is `!Send` by design,
+/// through its raw handle: the stage thread makes its own.
 pub(crate) struct Timer {
     handle: HANDLE,
     due: Option<Instant>,
+    missed: Option<Instant>,
 }
 
 impl Timer {
@@ -105,17 +107,22 @@ impl Timer {
                 unsafe { CreateWaitableTimerExW(None, PCWSTR::null(), 0, TIMER_ALL_ACCESS.0) }
             })
             .ok()?;
-        Some(Self { handle, due: None })
+        Some(Self {
+            handle,
+            due: None,
+            missed: None,
+        })
     }
 
     /// Sets the timer to fire at `due`, reckoned from `now`, or cancels it for none. A cancel
     /// leaves a timer that already fired signaled, so the next wait can still answer `Timer` with
     /// nothing due; the caller takes such a wake as a turn with nothing to do.
     pub(crate) fn arm(&mut self, due: Option<Instant>, now: Instant) {
-        if due == self.due {
+        if due == self.due && self.missed.is_none() {
             return;
         }
         self.due = due;
+        self.missed = None;
         let Some(due) = due else {
             // SAFETY: `self.handle` is an open timer until `Drop` closes it.
             let cancelled = unsafe { CancelWaitableTimer(self.handle) };
@@ -127,9 +134,9 @@ impl Timer {
         // SAFETY: an open timer and a due time that outlives the call; no period, no routine.
         let set =
             unsafe { SetWaitableTimer(self.handle, &raw const relative, 0, None, None, false) };
-        debug_assert!(set.is_ok(), "an open timer can be set");
         if set.is_err() {
             self.due = None;
+            self.missed = Some(due);
         }
     }
 }
@@ -143,22 +150,29 @@ impl Drop for Timer {
 }
 
 /// Sleeps until the signal is raised, the timer fires or this thread's queue has a message, seen
-/// or not. A timer wake forgets the timer's due, so asking for it again sets it again. None when
-/// the wait failed.
+/// or not. A missed due is waited for by the wait's own timeout, to the millisecond, and answers
+/// as the timer. A timer wake forgets the timer's due, so asking for it again sets it again. None
+/// when the wait failed.
 pub(crate) fn wait(signal: &Signal, timer: &mut Timer) -> Option<Woke> {
     let handles = [signal.0, timer.handle];
+    let timeout = timer.missed.map_or(INFINITE, |due| {
+        let left = due.saturating_duration_since(Instant::now()).as_micros();
+        u32::try_from(left.div_ceil(1000)).map_or(INFINITE - 1, |left| left.min(INFINITE - 1))
+    });
     // SAFETY: both handles are open for the length of the call, which only reads the slice.
     let woke = unsafe {
-        MsgWaitForMultipleObjectsEx(Some(&handles), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+        MsgWaitForMultipleObjectsEx(Some(&handles), timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
     };
     let woke = match woke.0.wrapping_sub(WAIT_OBJECT_0.0) {
         0 => Woke::Signal,
         1 => Woke::Timer,
         2 => Woke::Messages,
+        _ if woke == WAIT_TIMEOUT => Woke::Timer,
         _ => return None,
     };
     if woke == Woke::Timer {
         timer.due = None;
+        timer.missed = None;
     }
     Some(woke)
 }
@@ -382,7 +396,8 @@ impl Window {
         let alive = unsafe { IsWindow(Some(hwnd)) }.as_bool();
         // A window closed from outside fails the destroy and is gone: only the read proves it.
         drop(destroyed);
-        SEEN.set(0);
+        // Our own destroy noted the window's end; a display change it didn't note stays.
+        SEEN.set(SEEN.get() & !GONE);
         if alive {
             self.hwnd = Some(hwnd);
         }
@@ -394,25 +409,57 @@ impl Window {
 /// system.
 #[cfg(test)]
 pub(crate) mod probe {
-    use windows::Win32::{
-        Foundation::{HWND, LPARAM, RECT, WPARAM},
-        System::Threading::GetCurrentThreadId,
-        UI::{
-            HiDpi::GetDpiForWindow,
-            WindowsAndMessaging::{
-                GWL_EXSTYLE, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, IsWindow,
-                IsWindowVisible, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW, PostThreadMessageW,
-                SM_CXSCREEN, SM_CYSCREEN, WM_APP, WM_CLOSE, WM_USER,
+    use std::{ptr, time::Instant};
+
+    use kumochi_protocol::constants::OBJECT_PREFIX;
+    use windows::{
+        Win32::{
+            Foundation::{HWND, LPARAM, RECT, WPARAM},
+            System::Threading::GetCurrentThreadId,
+            UI::{
+                HiDpi::GetDpiForWindow,
+                WindowsAndMessaging::{
+                    DestroyWindow, EnumThreadWindows, GWL_EXSTYLE, GetClassNameW, GetSystemMetrics,
+                    GetWindowLongPtrW, GetWindowRect, IsWindow, IsWindowVisible, MSG, PM_NOREMOVE,
+                    PeekMessageW, PostMessageW, PostThreadMessageW, SM_CXSCREEN, SM_CYSCREEN,
+                    SendMessageW, WM_APP, WM_CLOSE, WM_DISPLAYCHANGE, WM_USER,
+                },
             },
         },
+        core::{BOOL, HSTRING},
     };
 
-    use super::Window;
+    use super::{Timer, Window};
+    use crate::stage::Opened;
+
+    impl Timer {
+        /// Leaves the timer as a `SetWaitableTimer` the system refused for `due` leaves it.
+        pub(crate) fn miss(&mut self, due: Instant) {
+            self.due = None;
+            self.missed = Some(due);
+        }
+    }
 
     impl Window {
         /// The window's handle while it has one.
         pub(crate) fn handle(&self) -> Option<HWND> {
             self.hwnd
+        }
+
+        /// Points the window at `hwnd`, a window another thread made, so its destroy fails and it
+        /// still reads as alive; answers the handle it had.
+        pub(crate) fn adopt(&mut self, hwnd: HWND) -> Option<HWND> {
+            self.hwnd.replace(hwnd)
+        }
+
+        /// Lets the visual's target go, so every later blank or attach fails.
+        pub(crate) fn unbind(&mut self) {
+            self.visual.target = None;
+        }
+
+        /// Makes the window remember another display than the one it opened over.
+        pub(crate) fn pretend(&mut self, opened: Opened) {
+            self.opened = opened;
         }
     }
 
@@ -481,5 +528,41 @@ pub(crate) mod probe {
     pub(crate) fn close(hwnd: HWND) {
         // SAFETY: posts a message with no pointers in it.
         unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }.expect("posted");
+    }
+
+    /// How many host windows this thread holds, read from the system.
+    pub(crate) fn hosts() -> usize {
+        extern "system" fn count(hwnd: HWND, seen: LPARAM) -> BOOL {
+            let host = HSTRING::from(format!("{OBJECT_PREFIX}-stage-host"));
+            let mut name = [0_u16; 64];
+            // SAFETY: a window the enumeration passes, and a writable buffer of its own length.
+            let len = unsafe { GetClassNameW(hwnd, &mut name) };
+            if usize::try_from(len).is_ok_and(|len| name[..len] == *host) {
+                let seen = ptr::with_exposed_provenance_mut::<usize>(seen.0.cast_unsigned());
+                // SAFETY: `seen` is the count `hosts` holds alive for the whole enumeration.
+                unsafe { *seen += 1 };
+            }
+            true.into()
+        }
+        let mut seen = 0_usize;
+        let at = LPARAM((&raw mut seen).expose_provenance().cast_signed());
+        // SAFETY: takes nothing and reads this thread's id.
+        let thread = unsafe { GetCurrentThreadId() };
+        // SAFETY: the callback reads class names and counts through `at`, alive for the call.
+        let _all = unsafe { EnumThreadWindows(thread, Some(count), at) };
+        seen
+    }
+
+    /// Destroys a window of this thread whose `Window` no longer holds it; whether it is gone.
+    pub(crate) fn destroy(hwnd: HWND) -> bool {
+        // SAFETY: a window this thread made; the read after it answers whether that worked.
+        let destroyed = unsafe { DestroyWindow(hwnd) };
+        destroyed.is_ok() && !exists(hwnd)
+    }
+
+    /// Sends the window a display change, and returns once its thread has taken it.
+    pub(crate) fn display(hwnd: HWND) {
+        // SAFETY: a message with no pointers in it, to a window that outlives the call.
+        let _answer = unsafe { SendMessageW(hwnd, WM_DISPLAYCHANGE, None, None) };
     }
 }
