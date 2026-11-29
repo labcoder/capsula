@@ -1,5 +1,12 @@
 //! `DirectComposition`'s visual, the surface wgpu makes on it, the removal check a surface's
-//! release makes, and for tests the Direct3D reads and the removal wgpu doesn't wrap.
+//! release makes, the stage thread's wake and wait in `host`, and for tests the Direct3D reads
+//! and the removal wgpu doesn't wrap.
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the stage thread, not yet started")
+)]
+mod host;
 
 use std::fmt;
 
@@ -10,6 +17,10 @@ use windows::{
     },
     core::{IUnknown, Interface},
 };
+
+#[cfg(test)]
+pub(crate) use self::host::probe;
+pub(crate) use self::host::{Signal, Timer, dispatch, wait};
 
 /// A live compositor visual of this thread, with the compositor device that made it. It is in
 /// no tree, so nothing shows it.

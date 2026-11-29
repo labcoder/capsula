@@ -18,12 +18,16 @@ wgpu = { version = "=29.0.4", default-features = false, features = ["std", "park
 
 [target.'cfg(windows)'.dependencies]
 wgpu = { version = "=29.0.4", default-features = false, features = ["dx12"] }
-# The compositor visual a surface presents to, and the Direct3D reads and removal the device
-# tests make, at the version wgpu already locks.
+# The compositor visual a surface presents to, the Direct3D reads and removal the device tests
+# make, and the stage thread's wake, timer and wait, at the version wgpu already locks.
 windows = { version = "0.62", features = [
+    "Win32_Foundation",
     "Win32_Graphics_Direct3D12",
     "Win32_Graphics_DirectComposition",
     "Win32_Graphics_Dxgi",
+    "Win32_Security",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [[bench]]
