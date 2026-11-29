@@ -451,8 +451,9 @@ name (or `--list`), one at a time, on an otherwise idle machine:
   default adapter, paced a millisecond apart for at least 72 draws and three seconds.
 - `copy_labels` times copying thirteen tables at the cell cap, whose labels take several
   batches.
-- `record_frame` times writing one frame of four views at the global object cap and fails if
-  it allocates or frees; the `record_allocations` test checks the same frame in every test run.
+- `record_frame` times writing one frame of four views at the global object cap, for at least
+  1,024 writes and three seconds, and fails if it allocates or frees; the `record_allocations`
+  test checks the same frame in every test run.
 - `upload_at_limits` times uploading that mesh at the caps to the default adapter, and the
   submission that carries its writes, for at least three seconds. Its budget holds about
   forty of the mesh: when the GPU falls behind, an upload answers `Budget`, the loop waits a

@@ -279,6 +279,8 @@ fn copy_labels() {
 
 /// Writing one frame's records for four views at the global object cap.
 fn record_frame() {
+    /// Samples the store holds.
+    const MOST: usize = 32_768;
     let mut budget = GlobalBudget::default();
     let stager = Stager::new();
     let views: Vec<_> = [500, 500, 250, 250]
@@ -299,14 +301,23 @@ fn record_frame() {
     for _ in 0..64 {
         write(&mut buf);
     }
-    let mut samples = Vec::with_capacity(1024);
+    // Three seconds of writes whatever their pace, so a once-a-second sampler sees whole
+    // intervals; samples are kept only while the store has room, so nothing allocates.
+    let mut samples = Vec::with_capacity(MOST);
+    let mut run = 0_u32;
+    let started = Instant::now();
     let ((), [allocations, frees]) = allocation::activity(|| {
-        for _ in 0..1024 {
+        while run < 1024 || started.elapsed() < Duration::from_secs(3) {
             let start = Instant::now();
             write(&mut buf);
-            samples.push(start.elapsed());
+            let took = start.elapsed();
+            if samples.len() < MOST {
+                samples.push(took);
+            }
+            run += 1;
         }
     });
+    let active = started.elapsed().as_secs_f64();
     assert_eq!(allocations, 0, "writing records allocates nothing");
     assert_eq!(frees, 0, "writing records frees nothing");
     let records: usize = buf
@@ -317,6 +328,9 @@ fn record_frame() {
     report(
         "record-four-views",
         &mut samples,
-        &format!("allocations={allocations} frees={frees} records={records}"),
+        &format!(
+            "allocations={allocations} frees={frees} records={records} runs={run} \
+             seconds={active:.3}"
+        ),
     );
 }
