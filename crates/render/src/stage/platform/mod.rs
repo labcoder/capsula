@@ -22,6 +22,10 @@ pub(crate) struct Visual(());
 #[cfg(not(windows))]
 impl Visual {
     /// None: this system has no compositor the stage side presents to.
+    #[expect(
+        dead_code,
+        reason = "the stage thread's host, not yet built, makes visuals"
+    )]
     pub(crate) fn new() -> Option<Self> {
         None
     }

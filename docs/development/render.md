@@ -302,7 +302,8 @@ flowchart TD
 ```
 
 The tests present on the software adapter. A case that removes the device or poisons runs alone
-in a copy of the test binary, because both belong to the process.
+in a copy of the test binary, because both belong to the process. No test reaches a panic inside
+the submission of a draw or a flush while a surface is configured, which poisons too.
 
 ## The carried wgpu-core
 

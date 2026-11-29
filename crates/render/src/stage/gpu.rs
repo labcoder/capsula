@@ -457,12 +457,14 @@ impl Gpu {
     }
 
     /// [`Gpu::submit`] for commands `finish` makes inside the submission's scopes. While a
-    /// surface is configured an uncounted attempt poisons: its release trusts the count.
+    /// surface is configured an attempt that isn't counted poisons, an unwind included.
     fn submit_with(
         &mut self,
         finish: impl FnOnce() -> Option<wgpu::CommandBuffer>,
     ) -> Result<(), GpuFailure> {
         self.usable()?;
+        let mut uncounted =
+            Uncounted((self.surfaces > 0).then(|| (self.device.clone(), self.queue.clone())));
         let submitted = scoped(&self.device, || {
             self.queue.submit(finish());
         });
@@ -470,17 +472,18 @@ impl Gpu {
             .map_err(|failure| self.live().err().unwrap_or(failure))
             .and_then(|()| self.live());
         if let Err(failure) = counted {
-            if self.surfaces == 0 {
-                return Err(failure);
-            }
-            surface::poison(&self.device, &self.queue);
-            return Err(GpuFailure::Poisoned);
+            return Err(if uncounted.0.is_some() {
+                GpuFailure::Poisoned
+            } else {
+                failure
+            });
         }
         self.submitted += 1;
         let (retired, done) = (Arc::clone(&self.retired), self.submitted);
         self.queue.on_submitted_work_done(move || {
             retired.fetch_max(done, Ordering::AcqRel);
         });
+        uncounted.0 = None;
         Ok(())
     }
 
@@ -497,6 +500,19 @@ impl Gpu {
             return Err(GpuFailure::Lost);
         }
         Ok(())
+    }
+}
+
+/// A submission attempted while a surface is configured and not yet counted. Dropped armed, on
+/// a refusal or an unwind out of `Queue::submit`, it poisons: a surface's release trusts the
+/// count.
+struct Uncounted(Option<(wgpu::Device, wgpu::Queue)>);
+
+impl Drop for Uncounted {
+    fn drop(&mut self) {
+        if let Some((device, queue)) = &self.0 {
+            surface::poison(device, queue);
+        }
     }
 }
 

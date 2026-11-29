@@ -16,7 +16,7 @@ pub use input::{Align, BuildInput, Object, Part, Shape, Span};
 #[cfg(test)]
 pub(crate) use mesh::earliest;
 pub use mesh::{Mesh, Piece, Vertex};
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) use platform::Visual;
 
 /// One staged view's geometry, numbered by the stager that staged it.
