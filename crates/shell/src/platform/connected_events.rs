@@ -84,20 +84,7 @@ pub(crate) struct PresenceLabels {
     pub(crate) quit: String,
 }
 
-/// What one mask update did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only the native hit mask emits updates")
-)]
-pub(crate) enum MaskUpdate {
-    /// No pixel changed, so Windows wasn't called.
-    Unchanged,
-    /// Pixels changed in place.
-    Shape,
-    /// The proxy moved or resized, with its pixels, in the same call.
-    Moved,
-}
+pub(crate) use kumochi_shell_core::presence::line::machine::MaskUpdate;
 
 /// What the proxy saw, stamped with the performance counter when it dispatched it.
 #[cfg(any(test, feature = "gate-recorder"))]

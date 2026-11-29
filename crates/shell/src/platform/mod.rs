@@ -157,7 +157,7 @@ pub(crate) fn diagnostic_clock() -> std::io::Result<kumochi_shell::QpcClock> {
 }
 
 #[cfg(windows)]
-pub(crate) use crate::presence::line::machine::{ROW_SPANS, RowSpans};
+pub(crate) use crate::presence::line::machine::RowSpans;
 
 pub(crate) fn connected_overlay_windows() -> Result<OverlayWindows, PresenceError> {
     #[cfg(windows)]
