@@ -9,7 +9,7 @@ Later units add them. No shell uses it, and nothing ships it.
 
 ## Two sides
 
-The renderer works on two threads that share nothing.
+The renderer works on two threads that share no scene memory.
 
 - **The owner side** runs where the presenter runs. `Stager` is the presenter's `Stage`: it
   stages a `RenderCache` for each committed view, which collects the view's shared primitive
@@ -381,9 +381,9 @@ successor is drawn, a delay of at most one build. On main the swap has already h
 
 ## What crosses to the stage thread
 
-The owner and the stage thread share two queues, the leases in them and a wake; the types are
-in `stage/event.rs`, and the handle that sends on the queues and the thread that reads them come
-in later changes.
+The owner and the stage thread share two queues and the leases in them, and in a later change a
+wake; the types are in `stage/event.rs`, and the handle that sends on the queues and the thread
+that reads them come in later changes.
 
 - **Ids.** `HostId`, `RequestId`, `SubmissionId` and the renderer id every lease carries are
   drawn from one process-wide count, so an event from another renderer, a replacement included,
@@ -397,7 +397,7 @@ in later changes.
   `BuildInput`. Neither can be made or cloned outside the crate, and a dropped one is lost to
   its renderer; a dropped batch lease wipes what it copied. Their `Debug` prints counts only.
 - **Events.** An `Event` is a `Report` and the leases it brings home. The host shell's
-  `EventSink` carries events in order without blocking and holds nine at once: three frames,
+  `EventSink` must carry events in order without blocking and hold nine at once: three frames,
   one each of barrier, open, retire and tick, an `Ended` and a `Stopped`.
 - **The stage's end.** `Inbox` holds the receiving ends of two bounded queues: frames, one slot
   per frame buffer (`limits::FRAME_BUFFERS`), and control requests, one slot each for a

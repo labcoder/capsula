@@ -77,7 +77,7 @@ pub struct Tick {
 }
 
 /// The host shell's route for events. It is called on the stage thread, must not block and must
-/// keep the order it is given, and it holds nine events at once: three frames, one each of
+/// keep the order it is given, and it must hold nine events at once: three frames, one each of
 /// barrier, open, retire and tick, an `Ended` and a `Stopped`.
 pub trait EventSink: Send + 'static {
     /// Delivers one event.
@@ -130,8 +130,8 @@ pub enum HostEnd {
 }
 
 /// What the stage thread reports, as plain data. Each control it takes gets exactly one report,
-/// one that changes nothing included: a barrier, an open or a retire its receipt, a tick a
-/// `Tick` or one riding a `Frame`.
+/// one that changes nothing included. A barrier, an open or a retire is answered by its receipt;
+/// a tick by a `Tick` report or by one riding a `Frame`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Report {
     /// A frame was answered, drawn or not.
@@ -153,7 +153,9 @@ pub enum Report {
     Barrier {
         /// The barrier's request.
         request: RequestId,
-        /// Whether the shown list was cut to what it keeps.
+        /// True only when the cut list was presented: the present returned with nothing caught
+        /// and no loss seen after it. False means the cut may not be on screen, as after a cut
+        /// that a loss followed.
         cleared: bool,
     },
     /// An open was taken.
@@ -378,7 +380,7 @@ pub(crate) enum Control {
 #[derive(Debug)]
 pub(crate) struct Inbox {
     pub(crate) frames: Receiver<Submission>,
-    pub(crate) control: Receiver<Control>,
+    pub(crate) controls: Receiver<Control>,
 }
 
 #[cfg_attr(
@@ -393,6 +395,6 @@ impl Inbox {
 
     /// The oldest queued request, without waiting.
     pub(crate) fn control(&self) -> Result<Control, TryRecvError> {
-        self.control.try_recv()
+        self.controls.try_recv()
     }
 }

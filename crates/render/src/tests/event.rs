@@ -8,10 +8,10 @@ use std::{
 
 use kumochi_protocol::message::SceneId;
 
-use super::{cache, contains, label};
+use super::{cache, contains, filler, label};
 use crate::{
-    BatchLease, Cursor, Event, EventSink, FrameLease, HostId, Outcome, Report, RequestId,
-    SubmissionId, Swap, Tick,
+    BatchLease, Cursor, Event, EventSink, FrameLease, GeometryId, HostId, Outcome, Record, Report,
+    RequestId, SubmissionId, Swap, Tick,
     limits::{CONTROL_SLOTS, FRAME_BUFFERS, PICTURES},
     stage::{Control, Inbox, Submission, fresh},
 };
@@ -36,6 +36,18 @@ fn labelled_batch(owner: u64, marker: &str) -> BatchLease {
     input
 }
 
+/// A frame buffer whose one record carries a pose the drawing chose.
+fn posed(owner: u64) -> FrameLease {
+    let mut buf = FrameLease::new(owner);
+    let planted = Record {
+        transform: [-1_234.5, 0.0, 0.0, -678.25, 0.0, 0.0],
+        ..filler(0, 0, 1)
+    };
+    buf.picture(SceneId(1), GeometryId(1), None, |list| list.push(planted))
+        .expect("it fits");
+    buf
+}
+
 fn kept(scene: u64) -> [Option<SceneId>; PICTURES] {
     let mut keep = [None; PICTURES];
     keep[0] = Some(SceneId(scene));
@@ -57,15 +69,11 @@ fn an_event_a_submission_and_a_control_print_kinds_and_counts_and_no_label() {
         taken: Some(1),
         tick: None,
     };
-    let event = Event::frame(
-        report,
-        FrameLease::new(owner),
-        Some(labelled_batch(owner, marker)),
-    );
+    let event = Event::frame(report, posed(owner), Some(labelled_batch(owner, marker)));
     let submission = Submission {
         host,
         id: SubmissionId::next(),
-        buf: FrameLease::new(owner),
+        buf: posed(owner),
         input: Some(labelled_batch(owner, marker)),
     };
     let control = Control::Barrier {
@@ -76,6 +84,7 @@ fn an_event_a_submission_and_a_control_print_kinds_and_counts_and_no_label() {
     let text = format!("text_bytes: {}", marker.len());
     let bytes = format!("{:?}", marker.as_bytes());
     let listed = &bytes[1..bytes.len() - 1];
+    let poses = [-1_234.5_f32, -678.25].map(|n| format!("{:?}", n.to_le_bytes()));
     for (printed, present) in [
         (
             format!("{event:?} {event:#?}"),
@@ -83,14 +92,14 @@ fn an_event_a_submission_and_a_control_print_kinds_and_counts_and_no_label() {
                 "Frame {",
                 "Presented",
                 "FrameLease",
-                "pictures: 0",
+                "pictures: 1, records: 1",
                 "BatchLease",
                 &text,
             ],
         ),
         (
             format!("{submission:?} {submission:#?}"),
-            vec!["Submission", "FrameLease", "BatchLease", &text],
+            vec!["Submission", "pictures: 1, records: 1", "BatchLease", &text],
         ),
         (
             format!("{control:?} {control:#?}"),
@@ -99,10 +108,24 @@ fn an_event_a_submission_and_a_control_print_kinds_and_counts_and_no_label() {
     ] {
         assert!(!printed.contains(marker), "no label as text: {printed}");
         assert!(!printed.contains(listed), "no label as bytes: {printed}");
+        for pose in ["-1234.5", "-678.25"]
+            .into_iter()
+            .chain(poses.iter().map(String::as_str))
+        {
+            assert!(!printed.contains(pose), "no pose {pose} in {printed}");
+        }
         for kind in present {
             assert!(printed.contains(kind), "{kind} in {printed}");
         }
     }
+}
+
+#[test]
+fn every_id_is_drawn_fresh_and_a_later_submission_orders_after() {
+    let [first, second] = [SubmissionId::next(), SubmissionId::next()];
+    assert!(first < second, "{first:?} before {second:?}");
+    assert_ne!(HostId::next(), HostId::next());
+    assert_ne!(RequestId::next(), RequestId::next());
 }
 
 #[test]
@@ -144,7 +167,7 @@ fn an_inbox_hands_back_frames_and_control_in_the_order_sent() {
     let (control, control_in) = sync_channel(CONTROL_SLOTS);
     let inbox = Inbox {
         frames: frames_in,
-        control: control_in,
+        controls: control_in,
     };
     let owner = fresh();
     let host = HostId::next();
