@@ -5,6 +5,7 @@
 use std::time::Instant;
 
 use super::exclusion::machine::Slot;
+use super::geometry::Position;
 use super::role::{Capability, Report, Role};
 
 /// One opened native surface: its slot and a life its owner never reuses, so nothing addressed
@@ -33,6 +34,10 @@ pub enum Op {
     Bind,
     /// Forget the binding: the undo of `Bind`, with no deadline.
     Retire,
+    /// Move the bound window and its hit proxy to the position in the work area, and show both.
+    Place(Position),
+    /// Hide the bound window and its hit proxy in place.
+    Hide,
 }
 
 /// An adapter's one answer to a request.
@@ -58,6 +63,8 @@ pub enum Failure {
     Gone,
     /// The answer never came back: its route ended first.
     Lost,
+    /// Windows refused a step of the change, so the surface may hold part of it.
+    Os,
 }
 
 impl Request {
@@ -169,8 +176,8 @@ impl Binding {
                 self.state = if receipt.outcome == Outcome::Done {
                     State::Retired
                 } else {
-                    // shortcut: a lost retire settles only on its window's destruction; ask it again
-                    // once a retire can fail another way, as PR 6.4's show and hide will.
+                    // shortcut: a lost retire settles only on its window's destruction, since the
+                    // adapter's retire always answers `Done`; ask it again if a retire can ever fail.
                     State::Retiring { surface, id: None }
                 };
                 None
@@ -218,6 +225,19 @@ impl Binding {
         true
     }
 
+    /// Asks `op` of the bound window, under a fresh id: `None` unless the bind was confirmed and
+    /// nothing retires it.
+    pub fn ask(&mut self, op: Op) -> Option<Request> {
+        let State::Bound(surface) = self.state else {
+            return None;
+        };
+        Some(Request {
+            id: RequestId(self.mint()),
+            surface,
+            op,
+        })
+    }
+
     /// Nothing is bound, out or owed, and nothing will be.
     pub fn settled(&self) -> bool {
         matches!(self.state, State::Retired)
@@ -236,7 +256,7 @@ impl Binding {
         }
     }
 
-    /// The next of the lives and ids this binding mints, never reused: it mints at most three.
+    /// The next of the lives and ids this binding mints, never reused.
     fn mint(&mut self) -> u64 {
         self.minted += 1;
         self.minted

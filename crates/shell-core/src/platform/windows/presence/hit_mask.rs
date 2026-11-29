@@ -90,6 +90,13 @@ impl HitMask {
         };
         // SAFETY: selects a bitmap this mask owns into a DC it owns.
         let previous = unsafe { SelectObject(dc, bitmap.into()) };
+        if previous.is_invalid() {
+            // SAFETY: the bitmap was created above and isn't selected.
+            let _deleted = unsafe { DeleteObject(bitmap.into()) };
+            // SAFETY: the DC was created above and holds nothing of ours.
+            let _deleted = unsafe { DeleteDC(dc) };
+            return Err(WindowError::MaskSize);
+        }
         Ok(Self {
             dc,
             bitmap,

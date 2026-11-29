@@ -15,7 +15,7 @@ use super::os_code;
 pub use capture::Affinity;
 pub use hit_mask::HitMask;
 pub use proxy::{Messages, Proxy, proxy_proc};
-pub use window::{cursor_position, hide, place};
+pub use window::{cursor_position, hide, place, primary_work_area, scale, shown, shown_topmost};
 
 /// Why a presence window operation was refused.
 #[derive(thiserror::Error)]

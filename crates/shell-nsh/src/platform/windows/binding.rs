@@ -77,6 +77,8 @@ pub(super) fn apply(request: Request) -> Receipt {
             retire(request.surface);
             Outcome::Done
         }
+        // No dock is wired yet, so a placement is refused.
+        Op::Place(_) | Op::Hide => Outcome::Failed(Failure::Refused),
     };
     request.answer(outcome)
 }
