@@ -24,6 +24,11 @@ pub fn keyboard_ticks() -> u64 {
     unsafe { GetTickCount64() }
 }
 
+/// What a log line or a `Debug` shows of a Win32 failure: its code, never the OS message.
+fn os_code(error: &windows::core::Error) -> impl std::fmt::Display {
+    error.code()
+}
+
 #[cfg(test)]
 #[cfg(feature = "first-light")]
 mod first_light_tests {
