@@ -459,3 +459,42 @@ fn a_typed_successor_keeps_the_stopped_runs_run_end_bound() {
         "its exact RunEnd clears the bound"
     );
 }
+
+#[test]
+fn only_an_acknowledged_conducted_registration_to_speak_is_narrating() {
+    for (narrated, talk_back, acknowledged, expected) in [
+        (true, true, true, true),
+        (true, true, false, false),
+        (true, false, true, false),
+        (false, true, true, false),
+    ] {
+        let owner = OutputOwner::default();
+        assert!(
+            owner
+                .begin_queued(
+                    7,
+                    Arc::new(|| {}),
+                    Instant::now() + Duration::from_secs(5),
+                    || false,
+                    |deadline| {
+                        let mut pair = speaking(deadline);
+                        pair.narrated = narrated.then(|| Arc::new(Narrated::new()));
+                        pair.talk_back = Some(talk_back);
+                        if !acknowledged {
+                            pair.ack = Some(mpsc::sync_channel(1).0);
+                        }
+                        pair
+                    },
+                )
+                .is_some()
+        );
+        assert_eq!(owner.try_queued_narrating(7), expected);
+        assert!(
+            !owner.try_queued_narrating(6),
+            "another pair's registration"
+        );
+        let held = owner.state.lock().unwrap();
+        assert!(!owner.try_queued_narrating(7), "a busy owner never waits");
+        drop(held);
+    }
+}

@@ -1,0 +1,110 @@
+//! Win32 operations on presence windows that every shell shares: placement, hiding, the pointer,
+//! the input clock and capture exclusion. Callers hand in the window and its destruction witness.
+
+mod capture;
+mod window;
+
+use std::fmt;
+
+use windows::Win32::System::Performance::QueryPerformanceCounter;
+
+use super::os_code;
+pub use capture::Affinity;
+pub use window::{cursor_position, hide, place};
+
+/// Why a presence window operation was refused.
+#[derive(thiserror::Error)]
+pub enum WindowError {
+    /// The window is gone, its handle is invalid, or the witness belongs to another window.
+    #[error("not a live Win32 window")]
+    NotWin32,
+    /// A Win32 call failed.
+    #[error("a Win32 call failed")]
+    Os(#[from] windows::core::Error),
+}
+
+/// The kind and the Win32 code only: the OS message is foreign text.
+impl fmt::Debug for WindowError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotWin32 => f.write_str("NotWin32"),
+            Self::Os(error) => write!(f, "Os({})", os_code(error)),
+        }
+    }
+}
+
+/// The performance counter, the clock `PresentMon`'s `--qpc_time` reports in.
+pub fn performance_counter() -> i64 {
+    let mut counter = 0;
+    // SAFETY: `counter` is writable; the call can't fail on Windows XP or later.
+    if let Err(error) = unsafe { QueryPerformanceCounter(&raw mut counter) } {
+        tracing::debug!(code = %os_code(&error), "can't read the performance counter");
+    }
+    counter
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use kumochi_protocol::constants::OBJECT_PREFIX;
+    use windows::Win32::Foundation::{E_FAIL, ERROR_NOT_FOUND};
+    use windows::core::Error;
+
+    use super::{WindowError, os_code};
+
+    #[test]
+    fn win32_failures_show_their_code_and_never_the_os_text() {
+        const SENTINEL: &str = "kumochi-os-text-sentinel";
+        let planted = Error::new(E_FAIL, SENTINEL);
+        assert!(
+            planted.message().contains(SENTINEL),
+            "the marker is the OS text"
+        );
+        assert_eq!(
+            os_code(&planted).to_string(),
+            "0x80004005",
+            "the code alone"
+        );
+        let error = WindowError::Os(planted);
+        let shown = format!("{error} {error:?}");
+        assert_eq!(
+            shown, "a Win32 call failed Os(0x80004005)",
+            "fixed text and the code"
+        );
+        assert!(!shown.contains(SENTINEL), "the OS text reached the error");
+        assert!(
+            !shown.contains(&format!("{:?}", SENTINEL.as_bytes())),
+            "nor its bytes"
+        );
+        let refused = WindowError::NotWin32;
+        assert_eq!(
+            format!("{refused} {refused:?}"),
+            "not a live Win32 window NotWin32",
+            "the kind"
+        );
+
+        // A pipe aborted with nothing under way logs Windows' ERROR_NOT_FOUND.
+        let dir = crate::scratch::dir("os-error-text");
+        let subscriber =
+            crate::logging::file_subscriber(&dir, "os-error-text").expect("a test log");
+        let name = format!(
+            r"\\.\pipe\{OBJECT_PREFIX}-test-{}-os-error-text",
+            std::process::id()
+        );
+        let (_server, client) = crate::platform::test_pair(&name).expect("a test pipe");
+        tracing::subscriber::with_default(subscriber, || client.abort());
+        let log: String = fs::read_dir(&dir)
+            .expect("the test log's folder")
+            .map(|entry| fs::read_to_string(entry.expect("a log file").path()).expect("a log"))
+            .collect();
+        let text = Error::from_hresult(ERROR_NOT_FOUND.to_hresult()).message();
+        assert!(!text.is_empty(), "Windows has a message to leak");
+        assert!(!log.contains(&text), "the OS text reached the log");
+        assert!(
+            log.lines()
+                .any(|line| line.ends_with("no transfer was under way to cancel code=0x80070490")),
+            "the abort logs its code"
+        );
+    }
+}

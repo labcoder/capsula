@@ -1,17 +1,39 @@
-//! What the shell knows of the link and decides from it. No `NativeShell` name appears here, so
-//! it is tested without the framework; `platform` runs it on the engine thread.
+//! What the shell knows of the link and its own windows, and decides from them. No `NativeShell`
+//! name appears here, so it is tested without the framework; `platform` runs it on the engine
+//! thread.
 
 use std::cell::Cell;
-use std::time::Instant;
+use std::future::{Future, poll_fn};
+use std::pin::{Pin, pin};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 
-use async_channel::Receiver;
+use async_channel::{Receiver, RecvError, Sender};
 use kumochi_protocol::message::{AudioSession, ControlToBrain, Narration};
 use kumochi_shell_core::link::{
     self, DrawingText, LinkEvent, LinkHandle, LinkState, Session, batch, scene_naming,
 };
+use kumochi_shell_core::presence::exclusion::machine::Slot;
+use kumochi_shell_core::presence::role::Report;
+use kumochi_shell_core::presence::surface::{
+    Binding, Failure, Outcome, Receipt, Request, SurfaceId,
+};
 use kumochi_shell_core::presenter::{Naming, Refuser};
 
 use super::backstop::{Backstop, Order};
+
+/// How long a request that asks the UI thread for something new waits for its answer, and how
+/// long a quit waits for the binding's retire. Sized from the backstop's grace, which keeps about
+/// 1.8 s spare past the link's quit and `NativeShell`'s quit hooks: a quit's retire fits in it.
+// shortcut: a budget, not a measured bound: no UI-thread round trip has been measured; the native
+// session measures the bind's before anything relies on this number.
+pub(crate) const ANSWER: Duration = Duration::from_secs(1);
+
+/// The turns the pump takes in one poll before it returns once, already woken, so the engine polls
+/// its other tasks (an answer's waiter, a close press, the quit) before more of a backlog: two, one
+/// for each route, so a poll takes at most two of the link's 256-event batches, or one and a
+/// native event.
+const TURNS: usize = 2;
 
 /// What the root does after an event.
 #[derive(Debug)]
@@ -27,7 +49,47 @@ pub(crate) enum Act {
     End(LinkHandle, Session),
 }
 
-/// The link as this shell follows it, owned by the root's pump alone.
+/// What reaches the pump beside the link: the UI thread's answers, their deadlines, the bound
+/// window's end, and the quit.
+#[derive(Debug)]
+pub(crate) enum NativeEvent {
+    /// The UI thread answered a request.
+    Receipt(Receipt),
+    /// A request's answer was due: whatever is still out by now has failed.
+    Due,
+    /// The UI thread saw the bound marker's window destroyed: that surface is gone for good.
+    Destroyed(SurfaceId),
+    /// The one quit began: the binding retires, and the pump drops this once nothing is owed.
+    Quitting(Sender<()>),
+}
+
+/// A request for the UI thread, with its deadline when it asks for something new.
+#[derive(Debug)]
+pub(crate) struct Post {
+    pub(crate) request: Request,
+    pub(crate) due: Option<Instant>,
+}
+
+/// What the pump hands the root beside its acts.
+#[derive(Debug)]
+pub(crate) enum Next {
+    /// A request for the UI thread.
+    Post(Post),
+    /// The bind's first final outcome, for its log line.
+    Bound(Verdict),
+    /// The binding ended with its window while no bind was out, for its log line.
+    Destroyed,
+}
+
+/// How the bind ended, as the reducer decided it, once: its log line's fixed `kind`, and `ms`, the
+/// whole milliseconds from the ask to the decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Verdict {
+    pub(crate) kind: &'static str,
+    pub(crate) ms: u64,
+}
+
+/// The link and the shell's windows as this shell follows them, owned by the root's pump alone.
 #[derive(Debug)]
 pub(crate) struct Shell {
     link: LinkHandle,
@@ -36,6 +98,16 @@ pub(crate) struct Shell {
     scenes: Refuser,
     /// Asked to quit: nobody can press Retry on a shell with no window, so this is final.
     quit: bool,
+    /// The hidden main window, bound as the dock's surface.
+    dock: Binding,
+    /// The begun quit's wait, which ends when this drops: once the binding is settled.
+    quitting: Option<Sender<()>>,
+    /// When the bind was asked.
+    asked: Option<Instant>,
+    /// The bind's outcome, until the pump hands it on.
+    decided: Option<Verdict>,
+    /// The binding ended with its window while no bind was out, until the pump hands it on.
+    ended: bool,
 }
 
 impl Shell {
@@ -45,6 +117,76 @@ impl Shell {
             session: None,
             scenes: Refuser::default(),
             quit: false,
+            dock: Binding::new(Slot::Dock),
+            quitting: None,
+            asked: None,
+            decided: None,
+            ended: false,
+        }
+    }
+
+    /// Asks the UI thread to bind the hidden main window as the dock's surface, if `report` has
+    /// a backend for its role; otherwise nothing is asked, ever.
+    pub(crate) fn start(&mut self, report: Report, now: Instant) -> Option<Post> {
+        let request = self.dock.bind(report, now.checked_add(ANSWER)?).ok()?;
+        self.asked = Some(now);
+        Some(self.post(request))
+    }
+
+    /// Applies one native event at `now`, and says what to ask the UI thread next. A quit's wait
+    /// ends once nothing is bound, out or owed. The event that ends the bind still out decides its
+    /// outcome: `done` only as it binds, `late` once it is due, else the failure it answered or
+    /// `gone` for its window's destruction; a bind the quit retires first decides none.
+    pub(crate) fn native(&mut self, event: NativeEvent, now: Instant) -> Option<Post> {
+        let out = self.dock.due();
+        let decides = !matches!(event, NativeEvent::Quitting(_));
+        let mut answered = None;
+        let next = match event {
+            NativeEvent::Receipt(receipt) => {
+                answered = Some(receipt.outcome);
+                self.dock.receipt(receipt, now)
+            }
+            NativeEvent::Due => self.dock.overdue(now),
+            NativeEvent::Destroyed(surface) => {
+                answered = Some(Outcome::Failed(Failure::Gone));
+                self.ended |= self.dock.destroyed(surface) && out.is_none();
+                None
+            }
+            NativeEvent::Quitting(told) => {
+                self.quitting = Some(told);
+                self.dock.retire()
+            }
+        };
+        if decides
+            && let (Some(due), Some(asked)) = (out, self.asked)
+            && self.dock.due().is_none()
+        {
+            let kind = match answered {
+                Some(outcome) if now < due => answer_kind(outcome),
+                _ => "late",
+            };
+            let ms = now.saturating_duration_since(asked).as_millis();
+            self.decided = Some(Verdict {
+                kind,
+                ms: u64::try_from(ms).unwrap_or(u64::MAX),
+            });
+        }
+        if self.dock.settled() {
+            self.quitting = None;
+        }
+        next.map(|request| self.post(request))
+    }
+
+    /// The binding's retire, for a pump that ends.
+    fn retire(&mut self) -> Option<Post> {
+        let request = self.dock.retire()?;
+        Some(self.post(request))
+    }
+
+    fn post(&self, request: Request) -> Post {
+        Post {
+            request,
+            due: self.dock.due(),
         }
     }
 
@@ -116,30 +258,182 @@ impl Shell {
     }
 }
 
-/// Drains `events` in order for as long as the link sends them, telling `act` what each asks,
-/// then asks for quit when the channel ends. `link` is `None` when it never started.
+/// An answer in time as the fixed kind the bind's log line names.
+pub(crate) fn answer_kind(outcome: Outcome) -> &'static str {
+    match outcome {
+        Outcome::Done => "done",
+        Outcome::Failed(Failure::Refused) => "refused",
+        Outcome::Failed(Failure::Gone) => "gone",
+        Outcome::Failed(Failure::Lost) => "lost",
+    }
+}
+
+/// [`serve`] with no native route and no role wired: the link alone, as it ran before the shell
+/// had windows of its own.
+#[cfg(test)]
 pub(crate) async fn pump(
     link: Option<LinkHandle>,
     events: Receiver<LinkEvent>,
+    act: impl FnMut(Act),
+) {
+    let (_, natives) = async_channel::unbounded();
+    serve(link, events, natives, Report::wired(&[]), act, |_| {}).await;
+}
+
+/// Drains the link's events in order for as long as it sends them, telling `act` what each asks,
+/// and the native events beside them, telling `post` what to ask the UI thread and how the bind
+/// ended; when both routes have one, each takes its turn, and after `TURNS` it lets the engine run
+/// its other tasks. When the link's channel ends the binding retires and the pump asks for quit,
+/// whatever the native route holds; the native route's end only stops its reads. `link` is
+/// `None` when it never started.
+pub(crate) async fn serve(
+    link: Option<LinkHandle>,
+    links: Receiver<LinkEvent>,
+    natives: Receiver<NativeEvent>,
+    report: Report,
     mut act: impl FnMut(Act),
+    mut post: impl FnMut(Next),
 ) {
     let Some(link) = link else {
         act(Act::Quit);
         return;
     };
     let mut shell = Shell::new(link);
-    while let Ok(first) = events.recv().await {
-        let mut ready = batch(first, &events);
-        for event in ready.drain(..) {
-            if let Some(next) = shell.apply(event) {
-                act(next);
+    if let Some(next) = shell.start(report, Instant::now()) {
+        post(Next::Post(next));
+    }
+    let mut natives = Some(natives);
+    let mut turn = Route::Link;
+    let mut ready = 0;
+    loop {
+        match heard(&links, natives.as_ref(), turn, &mut ready).await {
+            Heard::Link(Ok(first)) => {
+                let mut ready = batch(first, &links);
+                for event in ready.drain(..) {
+                    if let Some(next) = shell.apply(event) {
+                        act(next);
+                    }
+                }
+                ready.attribute(ready.capacity() * size_of::<LinkEvent>());
+                turn = Route::Native;
             }
+            Heard::Link(Err(RecvError)) => break,
+            Heard::Native(Ok(event)) => {
+                if let Some(next) = shell.native(event, Instant::now()) {
+                    post(Next::Post(next));
+                }
+                if let Some(verdict) = shell.decided.take() {
+                    post(Next::Bound(verdict));
+                }
+                if std::mem::take(&mut shell.ended) {
+                    post(Next::Destroyed);
+                }
+                turn = Route::Link;
+            }
+            Heard::Native(Err(RecvError)) => natives = None,
         }
-        ready.attribute(ready.capacity() * size_of::<LinkEvent>());
+    }
+    if let Some(next) = shell.retire() {
+        post(Next::Post(next));
     }
     if let Some(next) = shell.closed() {
         act(next);
     }
+}
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one on the stack per event; boxing would allocate for every link event"
+)]
+enum Heard {
+    Link(Result<LinkEvent, RecvError>),
+    Native(Result<NativeEvent, RecvError>),
+}
+
+/// Which route goes first when both have an event.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Route {
+    Link,
+    Native,
+}
+
+/// The next event of either route, `first`'s polled first, each once a wake; `natives` is `None`
+/// once its route has ended. `ready` counts the turns taken since the pump last waited: at
+/// `TURNS` this returns once, already woken, before it polls either route.
+async fn heard(
+    links: &Receiver<LinkEvent>,
+    natives: Option<&Receiver<NativeEvent>>,
+    first: Route,
+    ready: &mut usize,
+) -> Heard {
+    let mut link = pin!(links.recv());
+    let mut native = pin!(natives.map(Receiver::recv));
+    let mut next = |cx: &mut Context<'_>| {
+        if first == Route::Link
+            && let Poll::Ready(event) = link.as_mut().poll(cx)
+        {
+            return Poll::Ready(Heard::Link(event));
+        }
+        if let Some(native) = native.as_mut().as_pin_mut()
+            && let Poll::Ready(event) = native.poll(cx)
+        {
+            return Poll::Ready(Heard::Native(event));
+        }
+        if first == Route::Link {
+            return Poll::Pending;
+        }
+        link.as_mut().poll(cx).map(Heard::Link)
+    };
+    poll_fn(|cx| {
+        if *ready == TURNS {
+            *ready = 0;
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+        let heard = next(cx);
+        match &heard {
+            Poll::Pending => *ready = 0,
+            Poll::Ready(Heard::Link(Ok(_)) | Heard::Native(Ok(_))) => *ready += 1,
+            Poll::Ready(_) => {}
+        }
+        heard
+    })
+    .await
+}
+
+/// `answer`'s output if it ends before `due` does, else `None`, with `answer` left to finish:
+/// how a wait on another thread sees its deadline. Dropped, it leaves `answer` as it was.
+pub(crate) async fn before<T>(
+    mut answer: Pin<&mut impl Future<Output = T>>,
+    due: impl Future<Output = ()>,
+) -> Option<T> {
+    let mut due = pin!(due);
+    poll_fn(|cx| {
+        if let Poll::Ready(output) = answer.as_mut().poll(cx) {
+            return Poll::Ready(Some(output));
+        }
+        due.as_mut().poll(cx).map(|()| None)
+    })
+    .await
+}
+
+/// The quit's wait for the binding's retire, all by one `deadline`: until `settled` ends, as the
+/// pump drops its sender once nothing is owed, then until `barrier()` ends, a no-op it queues on
+/// the UI thread behind the retire. `settled` is `None` when the pump had already ended. A
+/// deadline that ends the first wait skips the second.
+pub(crate) async fn retired<B: Future>(
+    settled: Option<impl Future>,
+    barrier: impl FnOnce() -> B,
+    deadline: impl Future<Output = ()>,
+) {
+    let mut deadline = pin!(deadline);
+    if let Some(settled) = settled {
+        let settled = pin!(settled);
+        if before(settled, deadline.as_mut()).await.is_none() {
+            return;
+        }
+    }
+    let _ran = before(pin!(barrier()), deadline.as_mut()).await;
 }
 
 /// Starts the scene dropper, then the link on `Legacy` with no audio output announced, so the
@@ -198,3 +492,7 @@ impl Quit {
 #[cfg(test)]
 #[path = "shell_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "shell_native_tests.rs"]
+mod native_tests;
