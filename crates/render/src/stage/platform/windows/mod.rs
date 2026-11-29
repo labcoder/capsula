@@ -1,5 +1,5 @@
-//! `DirectComposition`'s visual, the surface wgpu makes on it, and for tests the Direct3D reads and
-//! the removal wgpu doesn't wrap.
+//! `DirectComposition`'s visual, the surface wgpu makes on it, the removal check a surface's
+//! release makes, and for tests the Direct3D reads and the removal wgpu doesn't wrap.
 
 use std::fmt;
 
@@ -55,6 +55,17 @@ pub(crate) fn surface(
     let target = wgpu::SurfaceTargetUnsafe::CompositionVisual(visual.visual.as_raw());
     // SAFETY: the pointer is a live IDCompositionVisual, and wgpu adds its own reference to it.
     unsafe { instance.create_surface_unsafe(target) }.ok()
+}
+
+/// Whether Direct3D reports `device` removed. A device that isn't Direct3D 12's counts as
+/// removed, so a caller that can't tell fails closed.
+pub(crate) fn removed(device: &wgpu::Device) -> bool {
+    // SAFETY: the hal device is only read for its raw device; wgpu keeps owning both.
+    let Some(hal) = (unsafe { device.as_hal::<wgpu::hal::api::Dx12>() }) else {
+        return true;
+    };
+    // SAFETY: takes no arguments and only reads the device's removal state.
+    unsafe { hal.raw_device().GetDeviceRemovedReason() }.is_err()
 }
 
 /// The swap chain's count of presents and its number of buffers, read through wgpu's Direct3D

@@ -1,6 +1,7 @@
 //! Presenting a frame to a compositor surface: a swap chain of two buffers and the multisample
 //! image every draw resolves from. A failure that leaves an image or a submission in doubt
-//! poisons the process, and drawing stays off until the app restarts (docs/development/render.md).
+//! poisons the process, and so does a device lost while a surface is configured, at the surface's
+//! release; drawing stays off until the app restarts (docs/development/render.md).
 
 use std::{
     fmt, mem,
@@ -88,8 +89,8 @@ pub enum Released {
     /// Every counted submission had retired: the surface and its image are dropped and their
     /// charge is back.
     Dropped,
-    /// Poisoned, or work still out after the last poll: the surface is forgotten, its charge
-    /// kept, and the process poisoned.
+    /// Poisoned, the device lost, or work still out after the last poll: the surface is
+    /// forgotten, its charge kept, and the process poisoned.
     Forgotten,
 }
 
@@ -283,8 +284,9 @@ impl Gpu {
     }
 
     /// Drops `surface` once every submission this device counted has retired, polling without
-    /// blocking up to 2,000 times a millisecond apart, about 2 s; otherwise, or once poisoned, it
-    /// forgets the surface, keeps its charge and poisons.
+    /// blocking up to 2,000 times a millisecond apart, about 2 s; otherwise, once poisoned, or
+    /// with the device lost, latched or as Direct3D reports it, it forgets the surface, keeps its
+    /// charge and poisons.
     ///
     /// # Errors
     /// Hands `surface` back untouched when another device made it.
@@ -311,21 +313,28 @@ impl Gpu {
         }
         self.surfaces = self.surfaces.saturating_sub(1);
         for _ in 0..polls {
-            if poisoned() {
+            if poisoned() || self.gone() {
                 break;
             }
             // Main's one poll: a non-blocking poll can't reach wgpu's fatal handler here.
             drop(self.device.poll(wgpu::PollType::Poll));
-            if self.retired.load(Ordering::Acquire) >= self.submitted {
+            if self.retired.load(Ordering::Acquire) >= self.submitted && !self.gone() {
                 surface.raw = None;
                 self.budget.refund(surface.bytes);
                 return Ok(Released::Dropped);
             }
             thread::sleep(Duration::from_millis(1));
         }
+        // shortcut: a loss with a surface up keeps drawing off until restart; OSC-1210 recovers it.
         mem::forget(surface.raw.take());
         surface.poison();
         Ok(Released::Forgotten)
+    }
+
+    /// Whether the device is lost, latched or as Direct3D reports it: unconfiguring a swap chain
+    /// whose device went, or tearing that device down, can crash the process.
+    fn gone(&self) -> bool {
+        self.live().is_err() || platform::removed(&self.device)
     }
 
     /// What the error scopes of `scoped` and both latches showed.

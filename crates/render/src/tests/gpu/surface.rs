@@ -245,39 +245,80 @@ fn a_removal_after_the_take_poisons_and_keeps_every_later_open_off() {
 }
 
 #[test]
-fn a_removal_before_a_frame_is_a_clean_loss_and_a_new_device_presents() {
+fn a_removal_seen_with_a_surface_configured_forgets_it_at_release_and_keeps_every_open_off() {
     in_child(
-        "a_removal_before_a_frame_is_a_clean_loss_and_a_new_device_presents",
+        "a_removal_seen_with_a_surface_configured_forgets_it_at_release_and_keeps_every_open_off",
         || {
             let mut gpu = software(BUDGET);
             let visual = visual();
             let surface = surface(&mut gpu, &visual);
-            let mut mesh = Mesh::new();
-            let (built, buf) = square(&mut gpu, &mut mesh);
+            let (built, buf) = square(&mut gpu, &mut Mesh::new());
             assert_eq!(
                 gpu.present(&surface, &buf, &[&built], ORIGIN),
                 Ok(ONE_DRAWN)
             );
-            assert_eq!(gpu.submitted(), 1, "one frame is out when the device goes");
             gpu.remove();
             assert_eq!(
                 gpu.present(&surface, &buf, &[&built], ORIGIN),
                 Err(GpuFailure::Lost),
                 "the records' write sees the loss"
             );
-            assert!(!Gpu::poisoned(), "a clean loss poisons nothing");
-            assert_eq!(release(&mut gpu, surface), Released::Dropped);
+            assert!(!Gpu::poisoned(), "the loss alone poisons nothing");
+            assert_eq!(release(&mut gpu, surface), Released::Forgotten);
+            assert!(Gpu::poisoned(), "the release decides, and poisons");
             gpu.release_built(built).expect("its own geometry");
             drop(gpu);
+            assert_eq!(Gpu::software(BUDGET).err(), Some(GpuFailure::NoDevice));
+        },
+    );
+}
+
+#[test]
+fn a_removal_nothing_has_seen_still_forgets_the_surface_at_release() {
+    in_child(
+        "a_removal_nothing_has_seen_still_forgets_the_surface_at_release",
+        || {
             let mut gpu = software(BUDGET);
-            let visual = self::visual();
-            let surface = self::surface(&mut gpu, &visual);
-            let (built, buf) = square(&mut gpu, &mut mesh);
+            let visual = visual();
+            let surface = surface(&mut gpu, &visual);
+            let (built, buf) = square(&mut gpu, &mut Mesh::new());
             assert_eq!(
                 gpu.present(&surface, &buf, &[&built], ORIGIN),
                 Ok(ONE_DRAWN)
             );
-            assert_eq!(release(&mut gpu, surface), Released::Dropped);
+            gpu.remove();
+            assert!(!gpu.flagged(), "no call has seen the removal");
+            assert_eq!(release(&mut gpu, surface), Released::Forgotten);
+            assert!(Gpu::poisoned(), "Direct3D's own answer poisons");
+            gpu.release_built(built).expect("its own geometry");
+        },
+    );
+}
+
+#[test]
+fn a_destroyed_device_with_a_surface_configured_forgets_it_at_release() {
+    in_child(
+        "a_destroyed_device_with_a_surface_configured_forgets_it_at_release",
+        || {
+            let mut gpu = software(BUDGET);
+            let visual = visual();
+            let surface = surface(&mut gpu, &visual);
+            let (built, buf) = square(&mut gpu, &mut Mesh::new());
+            assert_eq!(
+                gpu.present(&surface, &buf, &[&built], ORIGIN),
+                Ok(ONE_DRAWN)
+            );
+            gpu.destroy();
+            assert_eq!(
+                gpu.present(&surface, &buf, &[&built], ORIGIN),
+                Err(GpuFailure::Lost)
+            );
+            assert!(
+                gpu.flagged(),
+                "the latch holds a loss Direct3D doesn't report"
+            );
+            assert_eq!(release(&mut gpu, surface), Released::Forgotten);
+            assert!(Gpu::poisoned(), "the latch alone poisons");
             gpu.release_built(built).expect("its own geometry");
         },
     );

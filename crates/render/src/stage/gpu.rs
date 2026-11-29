@@ -64,8 +64,8 @@ pub enum GpuFailure {
     /// doesn't list or a record outside its geometry.
     #[error("a resource or picture that doesn't belong to the draw")]
     Mismatch,
-    /// The device is lost: every later upload, target and draw answers this, and releases still
-    /// take back their slots.
+    /// The device is lost: every later upload, target and draw answers this. Releases of geometry
+    /// and targets still take back their slots; a surface's release forgets it and poisons.
     #[error("the GPU device was lost")]
     Lost,
     /// The surface gave no image, with no loss and no error seen: nothing is held.

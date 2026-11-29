@@ -1,6 +1,6 @@
 //! What the stage side needs from the system, one set of names on every system: a compositor
-//! visual of the stage thread and the surface wgpu makes on it. Every unsafe block of the stage
-//! side lives here.
+//! visual of the stage thread, the surface wgpu makes on it, and whether Direct3D removed a
+//! device. Every unsafe block of the stage side lives here.
 
 #[cfg(windows)]
 #[expect(
@@ -10,7 +10,7 @@
 mod windows;
 
 #[cfg(windows)]
-pub(crate) use self::windows::{Visual, surface};
+pub(crate) use self::windows::{Visual, removed, surface};
 #[cfg(all(test, windows))]
 pub(crate) use self::windows::{remove, swap_chain};
 
@@ -35,4 +35,10 @@ impl Visual {
 #[cfg(not(windows))]
 pub(crate) fn surface(_: &wgpu::Instance, _: &Visual) -> Option<wgpu::Surface<'static>> {
     None
+}
+
+/// True: with no Direct3D on this system, nothing can show the device is still there.
+#[cfg(not(windows))]
+pub(crate) fn removed(_: &wgpu::Device) -> bool {
+    true
 }

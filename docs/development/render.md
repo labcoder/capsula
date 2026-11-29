@@ -134,8 +134,9 @@ stage side's one Direct3D 12 device. Only the stage side names wgpu.
   a draw sets it too when wgpu refuses a write with both error scopes clean: wgpu drops a lost
   device's errors, so nothing else explains it, and an explicit destroy invalidates the device
   before wgpu runs the callback. Every call checks the flag first, and an upload and a draw
-  check it again before they answer, so once it is set every later call answers `Lost`;
-  releases still take back their slots and charges.
+  check it again before they answer, so once it is set every later call answers `Lost`.
+  Releases of geometry and targets still take back their slots and charges; a surface's
+  release forgets it and poisons (below).
 - **Budget.** `Gpu` keeps a budget of requested resource bytes: the sizes its buffers and
   textures ask wgpu for, not measured video memory. The record buffer, 6,000 records of 64
   bytes, is the first charge: it is sized ahead for the most the stage's own lists will hold
@@ -231,7 +232,9 @@ in adapter discovery and the format-capability query (`dx12/adapter.rs` lines 12
 wait fails unexpectedly, or when the last of its waits runs out of memory or times out on a GPU
 that hangs without being removed. These must be closed before a shell hosts the renderer.
 A poison (below) leaves drawing unavailable until the app restarts; OSC-1210 is to contain it to
-one device. Poison can't reach inside `Queue::submit`: when Direct3D 12 runs the command lists
+one device. A device lost once a surface exists poisons too, at that surface's release, so
+drawing stays off until restart after any such loss; recovery in the process is OSC-1210.
+Poison can't reach inside `Queue::submit`: when Direct3D 12 runs the command lists
 and then fails to signal the fence, wgpu-core drops the submission's encoders and temporary
 resources on its way out, before this crate sees the error (`dx12/mod.rs` 1611 to 1617;
 wgpu-core's `device/queue.rs` 1204 to 1224 and 1451 to 1475). That path is `Gpu::draw`'s too,
@@ -242,7 +245,9 @@ swap chain, because a buffer can't be fetched, can leak one handle each time (`d
 Measured with a device removed through `ID3D12Device5::RemoveDevice`, on the software adapter
 and on a hardware one: a removal before a write is refused cleanly, with no view and the loss
 callback fired; a poll, waiting or not, doesn't report a removal; dropping a removed device
-returns.
+returns while no surface was configured on it. With a surface configured when the device was
+removed, releasing that surface and then dropping the device crashed the test process with an
+access violation in 81 of 140 runs on the software adapter.
 
 ## Presenting to a surface
 
@@ -268,24 +273,27 @@ the stage side sits; off Windows the same names exist and `Visual::new` answers 
   and neither latch set after it, which on Direct3D 12 means `IDXGISwapChain::Present` returned
   success: the compositor took the image, which is not ink on the glass. No compositor commit
   happens per frame; a host commits where its visual tree changes. Any answer from Direct3D's
-  present consumes the image, so a loss seen there is clean and answers `Lost`. Anything else
+  present consumes the image, so a loss seen there holds no image and answers `Lost`. Anything else
   caught at the present poisons: on Direct3D 12 every failing `Present` loses the device, so a
   caught error with the device live is one of core's own refusals before the native call, which
   leaves the image in doubt.
 - **Release.** `Gpu::release_surface` polls without blocking, up to 2,000 times a millisecond
   apart, about 2 s, until every submission the device counted has retired by its own callback,
   then drops the surface and gives its charge back (`Released::Dropped`). Otherwise it forgets
-  the surface, keeps the charge and poisons (`Forgotten`). A surface dropped without a release
-  poisons too, since a drop can't prove the GPU is done with it.
+  the surface, keeps the charge and poisons (`Forgotten`). A lost device, latched or reported
+  removed by Direct3D, answers `Forgotten` too: the release checks before each poll and again
+  just before it would drop the surface, since unconfiguring a swap chain whose device was
+  removed, or tearing that device down, can crash the process. A surface dropped without a
+  release poisons too, since a drop can't prove the GPU is done with it.
 - **Poison.** One flag for the process, never cleared, set by whatever leaves an image or a
   submission in doubt: no image with something seen, a latch set after the draw or its
   submission, a submission not counted while a surface is configured, an error caught at the
-  present with the device live, a panic or early return with the image held, and a release
-  whose work didn't retire. It forgets a clone of the device and the queue so wgpu-core never
-  tears them down, `Gpu::open` answers `NoDevice` and every other call `Poisoned`, and a
-  poisoned device is never polled. A loss seen at a clean exit, the records' write or
-  Direct3D's present, doesn't poison: the surface is released, the `Gpu` dropped and a new one
-  opened.
+  present with the device live, a panic or early return with the image held, a release
+  whose work didn't retire, and a device lost while a surface is configured, decided at the
+  surface's release. It forgets a clone of the device and the queue so wgpu-core never tears
+  them down, `Gpu::open` answers `NoDevice` and every other call `Poisoned`, and a poisoned
+  device is never polled. A loss seen at the records' write or Direct3D's present answers
+  `Lost` and doesn't poison there; the surface's release poisons.
 - **Waits.** Taking an image can wait up to 1 s for a free buffer, and Direct3D 12 swallows the
   timeout, so there is no status to act on. A configure first waits, without bound, for every
   earlier submission core tracks. Presenting and configuring wait as long as Direct3D does, and
@@ -306,6 +314,8 @@ flowchart TD
     R -->|nothing seen| K[Ok]
     R -->|loss| L[Lost, consumed]
     R -->|anything else seen| P
+    C -->|loss, at the release| P
+    L -->|at the release| P
 ```
 
 The tests present on the software adapter. A case that removes the device or poisons runs alone
