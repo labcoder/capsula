@@ -28,7 +28,7 @@ use crate::{
 };
 #[cfg(windows)]
 use crate::{
-    Drawn, Failure, FrameBuf, Gpu, HostEnd, View,
+    Drawn, Failure, FrameBuf, Gpu, HostEnd, Swap, View,
     limits::{GPU_BUDGET, MAX_IN_FLIGHT, UPLOADED},
     stage::{Step, TRACE, Woke, probe},
 };
@@ -969,11 +969,16 @@ fn a_host_less_hand_over_allocates_and_frees_nothing_once_warm() {
         round();
     }
     let ((), counts) = super::allocation::activity(|| {
+        drop(std::hint::black_box(Box::new(0_u64)));
         for _ in 0..64 {
             round();
         }
     });
-    assert_eq!(counts, [0, 0], "allocations and frees over 64 rounds");
+    assert_eq!(
+        counts,
+        [1, 1],
+        "the control's one allocation and free alone over 64 rounds"
+    );
 }
 
 #[cfg(windows)]
@@ -1102,6 +1107,54 @@ fn a_barrier_answers_its_frames_unpresented_then_presents_the_cut_once_and_gives
     assert_eq!(
         (again, rig.presents()),
         (vec![(earned(&[Outcome::Presented]), Some(1))], before.0 + 2)
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_barrier_s_swap_keeps_a_picture_its_keep_omits_until_the_swap_s_deadline() {
+    let (mut rig, host, _) = opened();
+    let one = shape(1);
+    let start = Instant::now();
+    let until = start + Duration::from_secs(60);
+    rig.list(host, &[(1, &one, None)], Some(rig.batch(&[&one])));
+    rig.stage.turn(&|| start);
+    let shown = answers(&rig.reports());
+    let presents = rig.presents();
+    let mut replaced = [None; PICTURES];
+    replaced[0] = Some(SceneId(1));
+    let swap = Some(Swap {
+        successor: SceneId(2),
+        replaced,
+        until,
+    });
+    let mut cut = |at: Instant| {
+        let request = RequestId::next();
+        rig.send(Control::Barrier {
+            request,
+            keep: [None; PICTURES],
+            swap,
+        });
+        let turn = rig.stage.turn(&|| at);
+        let cleared = rig.reports()
+            == [Report::Barrier {
+                request,
+                cleared: true,
+            }];
+        (turn, cleared, rig.presents(), rig.free())
+    };
+    let kept = cut(start);
+    let gone = cut(until);
+    assert_eq!(shown, [(earned(&[Outcome::Presented]), Some(1))]);
+    assert_eq!(
+        kept,
+        (Turn::Idle(Some(until)), true, presents + 1, UPLOADED - 1),
+        "before the deadline the swap keeps it, held until the deadline"
+    );
+    assert_eq!(
+        gone,
+        (Turn::Idle(None), true, presents + 2, UPLOADED),
+        "at the deadline it leaves and its geometry goes back"
     );
 }
 
@@ -1442,6 +1495,7 @@ fn a_frame_through_the_stage_allocates_what_a_direct_present_of_it_does() {
     for _ in 0..24 {
         rig.stage.direct().0.settle();
         let (presented, counts) = super::allocation::activity(|| {
+            drop(std::hint::black_box(Box::new(0_u64)));
             let (gpu, surface, slots) = rig.stage.direct();
             let built = slots.iter().flatten().next().expect("the built geometry");
             gpu.present(surface, &buf, &[built], view).is_ok()
@@ -1459,6 +1513,9 @@ fn a_frame_through_the_stage_allocates_what_a_direct_present_of_it_does() {
         let presented = matches!(report, Report::Frame { outcomes, .. } if outcomes == shown);
         staged.push((presented, counts));
     }
+    for (frame, ((_, stage), (_, present))) in staged.iter().zip(&direct).enumerate().skip(8) {
+        eprintln!("A2 frame {frame}: stage {stage:?}, direct present with the control {present:?}");
+    }
     assert!(
         direct[8..]
             .iter()
@@ -1466,10 +1523,15 @@ fn a_frame_through_the_stage_allocates_what_a_direct_present_of_it_does() {
             .all(|(drawn, _)| *drawn),
         "both arms drew every counted frame"
     );
+    let controlled: Vec<_> = staged[8..]
+        .iter()
+        .map(|&(drawn, [allocations, frees])| (drawn, [allocations + 1, frees + 1]))
+        .collect();
     assert_eq!(
-        staged[8..],
+        controlled,
         direct[8..],
-        "frame by frame, once warm: drawn, then allocations and frees"
+        "frame by frame, once warm: drawn, then allocations and frees, the direct arm's control \
+         one more of each"
     );
 }
 
@@ -1512,6 +1574,42 @@ fn a_barrier_whose_present_fails_answers_not_cleared_then_ends_the_host() {
                 ],
                 "the receipt claims no cut, then the host ends"
             );
+        },
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_cut_whose_present_fails_builds_nothing_and_ends_the_host_after_the_answer() {
+    super::gpu::surface::in_child_at(
+        concat!(
+            "tests::turn::",
+            "a_cut_whose_present_fails_builds_nothing_and_ends_the_host_after_the_answer"
+        ),
+        || {
+            let (mut rig, host, _) = opened();
+            let (one, two) = (shape(1), shape(2));
+            rig.list(host, &[(1, &one, None)], Some(rig.batch(&[&one])));
+            rig.turn();
+            let shown = answers(&rig.reports());
+            rig.stage.direct().0.remove();
+            rig.list(host, &[(2, &two, None)], Some(rig.batch(&[&two])));
+            trace();
+            rig.turn();
+            let steps = traced();
+            let reports = rig.reports();
+            assert_eq!(shown, [(earned(&[Outcome::Presented]), Some(1))]);
+            assert_eq!(steps, [Step::Present], "the cut alone, and no upload");
+            assert_eq!(answers(&reports), [(earned(&[Outcome::Dropped]), Some(0))]);
+            assert_eq!(
+                reports.last(),
+                Some(&Report::Ended {
+                    host,
+                    why: HostEnd::Device
+                }),
+                "the host ends after the answer: {reports:?}"
+            );
+            assert_eq!(reports.len(), 2);
         },
     );
 }

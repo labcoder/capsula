@@ -551,7 +551,9 @@ by hand, with the turn's clock passed in.
   configured then fails closed at the retire: the release forgets the surface and poisons.
 - **Geometries go back.** After a barrier, an expiry, a redraw and a frame, every `Built` that
   neither list names is released, so a cut picture holds none of the five slots. A host's end
-  and a retire give every one back, empty both lists and drop the unfinished mesh.
+  and a retire give every one back, empty both lists and drop the unfinished mesh. A frame that
+  unlists a scene leaves its unfinished mesh in place: the mesh is fixed scratch, so it holds
+  nothing more, and the next geometry's first part replaces it.
 - **Allocations.** Once warm, a frame through the stage allocates exactly what part a's direct
   `Gpu::present` of the same list on the same surface does (74 allocations and 43 frees a frame
   on the software adapter with wgpu 29.0.4; recount on each wgpu upgrade), and a host-less
