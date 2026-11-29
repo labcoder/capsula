@@ -347,9 +347,9 @@ clock or touches the GPU, so every rule takes `now` from its caller and runs on 
   from its own geometry.
 - **The swap.** A frame names the swap it waits on: the successor, the scenes it replaces and
   their deadline (`Swap`). `FrameBuf::clear` forgets it.
-- **One rule removes shown entries.** An entry stays if it is named, or if the swap names it and
-  the deadline hasn't passed, when it takes the deadline as its hold; never once its hold has
-  run out, which is `now` at or past it. `Show::expire` names every entry, `Show::unlist` the
+- **One rule removes shown entries.** An entry the swap names stays until the deadline, which
+  it takes as its hold, named or not; another stays if it is named; none once its hold has run
+  out, which is `now` at or past it. `Show::expire` names every entry, `Show::unlist` the
   frame's listing with the frame's swap, and `Show::keep`, a barrier, its keep-list with the
   swap the barrier carries.
 - **Compose** fills the candidate in scene order. For a scene's first listing, the hold is the
@@ -370,10 +370,13 @@ clock or touches the GPU, so every rule takes `now` from its caller and runs on 
 The stage thread's turn (a later change) calls it in one order: `expire` at the top; `keep` at a
 barrier, then the shown list presented; for a frame, `unlist`, the shown list presented first if
 that removed something and a batch rides, the build, `compose` with a fresh `now`, the candidate
-presented with exactly its geometries, then `adopt`, or `clear` and the host ends.
+presented with exactly its geometries, then `adopt`, or `clear` and the host ends. After each
+call the timer is set from `next_expiry`, whatever the call answered: an entry that only took a
+hold answers false.
 
-One difference from main shows: a retirement cancelled after its handoff, by a stop, a clear or
-a successor that fails, names no swap in the next frame, so the old picture is cut before its
+One difference from main shows: a retirement cancelled after its handoff, by a stop, a clear, a
+second replacement before the first successor is drawn or a successor that fails, names no swap
+in the next frame, so the old picture is cut before its
 successor is drawn, a delay of at most one build. On main the swap has already happened then.
 
 ## The carried wgpu-core

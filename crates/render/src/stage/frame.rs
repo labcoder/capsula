@@ -54,7 +54,7 @@ pub struct Picture {
     pub hold: Option<Instant>,
     /// Its first record's place in the frame.
     pub(super) first: u32,
-    pub(super) count: u32,
+    count: u32,
 }
 
 /// A swap in waiting: the replaced pictures stay until the successor is drawn, or until the
@@ -100,7 +100,7 @@ impl FrameBuf {
     }
 
     /// The swap this frame waits on.
-    pub fn swap(&self) -> Option<Swap> {
+    pub(crate) fn swap(&self) -> Option<Swap> {
         self.swap
     }
 
@@ -223,8 +223,8 @@ impl FrameBuf {
         Ok(())
     }
 
-    /// Keeps each picture `kept` answers for, as it answers it, with its records moved down so
-    /// none is left between them. Whether any picture left.
+    /// Keeps each picture `kept` answers for, under the hold it answers, with its records moved
+    /// down so none is left between them. Whether any picture left.
     pub(super) fn retain(&mut self, mut kept: impl FnMut(&Picture) -> Option<Picture>) -> bool {
         let before = self.pictures.len();
         let mut end = 0;
@@ -238,8 +238,9 @@ impl FrameBuf {
             let len = usize::try_from(picture.count).unwrap_or(0);
             self.records.copy_within(start..start + len, end);
             self.pictures[placed] = Picture {
+                hold: stays.hold,
                 first: u32::try_from(end).unwrap_or(u32::MAX),
-                ..stays
+                ..picture
             };
             end += len;
             placed += 1;

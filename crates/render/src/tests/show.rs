@@ -281,6 +281,13 @@ fn a_freeze_never_delivered_still_keeps_the_replaced_picture_until_its_deadline(
     );
     show.compose(&handoff, now, holds(&[], &[]));
     assert_eq!(entry(show.candidate(), 1).hold, Some(until));
+    let mut composed = showing(&[(1, 1, None, 1)], now);
+    composed.compose(&handoff, now, holds(&[], &[]));
+    assert_eq!(
+        entry(composed.candidate(), 1).hold,
+        Some(until),
+        "compose takes the deadline with no unlist first"
+    );
     show.adopt();
     assert_eq!(show.next_expiry(), Some(until));
     assert!(show.expire(until), "it leaves with no further frame");
@@ -309,12 +316,15 @@ fn a_frozen_picture_no_frame_lists_or_swaps_leaves_at_once() {
 fn a_swap_whose_deadline_has_passed_keeps_nothing() {
     let now = Instant::now();
     let until = ms(now, 10);
-    let mut show = showing(&[(1, 1, None, 1)], now);
+    let mut show = showing(&[(1, 1, None, 1), (2, 2, Some(ms(now, 50)), 1)], now);
     assert!(show.unlist(
-        &frame(&[(3, 3, None, 1)], Some(swap(3, &[1], until))),
+        &frame(&[(3, 3, None, 1)], Some(swap(3, &[1, 2], until))),
         until
     ));
-    assert!(show.shown().pictures().is_empty());
+    assert!(
+        show.shown().pictures().is_empty(),
+        "one frozen past the deadline leaves too"
+    );
 }
 
 #[test]
@@ -512,6 +522,11 @@ fn composing_unlisting_expiring_and_adopting_at_the_caps_never_reallocate() {
     let now = Instant::now();
     let mut show = at_the_caps(now);
     let before = show.reservation();
+    assert_eq!(
+        before.map(|[_, pictures, _, records]| [pictures, records]),
+        [[5, 6_000]; 2],
+        "as reserved"
+    );
     let mut reservations = Vec::new();
     let full = frame(
         &[
@@ -561,6 +576,21 @@ fn a_barrier_keeps_its_list_and_the_swaps_pictures_until_the_swaps_deadline() {
     assert_eq!(entry(show.shown(), 2).hold, Some(until));
     assert!(show.keep(&keep, Some(swap(9, &[2], until)), until));
     assert_eq!(scenes(show.shown()), [1], "a passed deadline keeps nothing");
+    keep[0] = Some(SceneId(4));
+    let replaced = Some(swap(9, &[4], until));
+    let mut both = showing(&[(4, 4, None, 1)], now);
+    assert!(!both.keep(&keep, replaced, before(until)));
+    assert_eq!(
+        (scenes(both.shown()), both.next_expiry()),
+        (vec![4], Some(until)),
+        "named and replaced, it takes the deadline"
+    );
+    let mut late = showing(&[(4, 4, None, 1)], now);
+    assert!(late.keep(&keep, replaced, until));
+    assert!(
+        late.shown().pictures().is_empty(),
+        "named, but the deadline has passed"
+    );
 }
 
 #[test]
@@ -621,6 +651,7 @@ fn show_debug_prints_counts_and_no_pose() {
     let mut show = Show::new();
     show.compose(&buf, now, holds(&[1], &[]));
     let printed = format!("{show:?} {show:#?}");
+    assert!(printed.contains("pictures: 1, records: 1"), "{printed}");
     let lists = [
         format!("{:?}", 1_234.5_f32.to_le_bytes()),
         format!("{:?}", 678.25_f32.to_le_bytes()),

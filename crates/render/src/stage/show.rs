@@ -7,7 +7,9 @@
 //! presented always. For a frame, [`Show::unlist`], the shown list presented if it answered true
 //! and a batch rides, the batch built, [`Show::compose`] with a fresh `now`, the candidate
 //! presented with exactly its geometries, then [`Show::adopt`], or [`Show::clear`] and the host
-//! ends. After any of them, each `Built` that [`Show::geometries`] no longer names is released.
+//! ends. After any of them, each `Built` that [`Show::geometries`] no longer names is released,
+//! and the timer is set from [`Show::next_expiry`] whatever the call answered: an entry that only
+//! took a hold answers false.
 //!
 //! A hold is remembered only while its entry lives: a real presenter freezes a scene once.
 
@@ -25,7 +27,8 @@ pub enum Outcome {
     Presented,
     /// Its geometry failed to build, so neither it nor its scene's old entry is drawn.
     Failed(Failure),
-    /// It wasn't drawn: its geometry isn't built, its hold ran out, or the list was full.
+    /// It wasn't drawn: its geometry isn't built, its hold ran out, the list was full, or the frame
+    /// listed its scene before.
     Dropped,
 }
 
@@ -53,13 +56,12 @@ enum Source {
     Shown(usize),
 }
 
-/// An entry chosen for the candidate, and the frame's place it answers for.
+/// An entry chosen for the candidate.
 #[derive(Clone, Copy)]
 struct Member {
     scene: SceneId,
     from: Source,
     hold: Option<Instant>,
-    place: Option<usize>,
 }
 
 impl Show {
@@ -78,8 +80,8 @@ impl Show {
         self.retain(now, None, |_| true)
     }
 
-    /// An entry stays if the frame lists its scene, or if the frame's swap names it and its
-    /// deadline hasn't passed, when it takes the deadline as its hold. Whether anything left.
+    /// An entry the frame's swap names stays until the swap's deadline, which it takes as its
+    /// hold, listed or not; another stays if the frame lists its scene. Whether anything left.
     pub(crate) fn unlist(&mut self, frame: &FrameBuf, now: Instant) -> bool {
         self.retain(now, frame.swap(), |scene| lists(frame, scene))
     }
@@ -120,6 +122,8 @@ impl Show {
             (built(listing.geometry) == Geometry::Built).then_some(swap.successor)
         });
         let mut outcomes = self.fill(frame, now, &built, successor);
+        // shortcut: this fill can place the successor beside the pictures it replaces, which only
+        // raw frames whose pictures pass 1,200 records reach; close it if a presenter can.
         if let Some(scene) = successor
             && !self
                 .next
@@ -188,7 +192,6 @@ impl Show {
                 scene: listing.scene,
                 from,
                 hold,
-                place: matches!(from, Source::Frame(_)).then_some(place),
             });
         }
         for (at, entry) in shown.pictures().iter().enumerate() {
@@ -200,7 +203,6 @@ impl Show {
                     scene: entry.scene,
                     from: Source::Shown(at),
                     hold: kept.hold,
-                    place: None,
                 });
             }
         }
@@ -212,8 +214,9 @@ impl Show {
                 Source::Shown(at) => (&*shown, shown.pictures()[at]),
             };
             let placed = next.carry(from, &picture, member.hold).is_ok();
-            if let Some(outcome) = member.place.and_then(|place| outcomes.get_mut(place))
+            if let Source::Frame(place) = member.from
                 && placed
+                && let Some(outcome) = outcomes.get_mut(place)
             {
                 *outcome = Some(Outcome::Presented);
             }
@@ -252,8 +255,8 @@ impl Show {
         self.next.clear();
     }
 
-    /// The one rule that removes shown entries: one stays under its own hold if `named`, or
-    /// under the swap's deadline if `swap` names it, and never once its hold has run out.
+    /// The one rule that removes shown entries: one `swap` names stays under the swap's deadline,
+    /// `named` or not, another under its own hold if `named`, and never once its hold has run out.
     fn retain(
         &mut self,
         now: Instant,
@@ -261,20 +264,21 @@ impl Show {
         named: impl Fn(SceneId) -> bool,
     ) -> bool {
         self.shown.retain(|entry| {
-            if named(entry.scene) {
-                return (!ran_out(entry.hold, now)).then_some(*entry);
+            if swap.is_some_and(|swap| swap.replaced.contains(&Some(entry.scene))) {
+                return swapped(entry, swap, now);
             }
-            swapped(entry, swap, now)
+            (named(entry.scene) && !ran_out(entry.hold, now)).then_some(*entry)
         })
     }
 }
 
-/// An entry the frame doesn't list as `swap` keeps it, under its own hold or the swap's
-/// deadline, or none when it leaves.
+/// An entry as `swap` keeps it, under its own hold or the swap's deadline, or none when it
+/// leaves.
 fn swapped(entry: &Picture, swap: Option<Swap>, now: Instant) -> Option<Picture> {
     let swap = swap.filter(|swap| swap.replaced.contains(&Some(entry.scene)))?;
-    let hold = entry.hold.or(Some(swap.until));
-    (!ran_out(Some(swap.until), now) && !ran_out(hold, now)).then_some(Picture { hold, ..*entry })
+    let mut kept = *entry;
+    kept.hold = entry.hold.or(Some(swap.until));
+    (!ran_out(Some(swap.until), now) && !ran_out(kept.hold, now)).then_some(kept)
 }
 
 fn lists(frame: &FrameBuf, scene: SceneId) -> bool {
