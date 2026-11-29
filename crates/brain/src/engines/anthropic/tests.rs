@@ -144,10 +144,98 @@ fn interleaved_blocks_keep_exact_call_and_private_thinking_events() {
             TurnEvent::OutputItem {
                 index: 4,
                 item: opaque
-            }
+            },
+            TurnEvent::TextClosed,
         ]
     );
     assert_eq!(m.finish(Ok(Progress::Completed)), Some(Finish::Completed));
+}
+
+#[test]
+fn text_closes_once_its_last_open_text_block_stops() {
+    let mut m = started();
+    start(&mut m, 0, json!({"type":"text", "text":""}));
+    delta(&mut m, 0, json!({"type":"text_delta", "text":"3."}));
+    start(
+        &mut m,
+        1,
+        json!({"type":"tool_use", "id":"a", "name":"not_offered", "input":{}}),
+    );
+    delta(&mut m, 0, json!({"type":"text_delta", "text":"5"}));
+    stop(&mut m, 1);
+    stop(&mut m, 0);
+    assert_eq!(
+        m.take(),
+        vec![
+            TurnEvent::TextDelta("3.".into()),
+            TurnEvent::ToolCallStarted {
+                call: call("a"),
+                name: ToolName::Unknown
+            },
+            TurnEvent::TextDelta("5".into()),
+            TurnEvent::ToolCallReady {
+                call: call("a"),
+                args: "{}".into()
+            },
+            TurnEvent::TextClosed,
+        ]
+    );
+
+    let mut m = started();
+    start(&mut m, 0, json!({"type":"text", "text":""}));
+    delta(&mut m, 0, json!({"type":"text_delta", "text":"a"}));
+    start(&mut m, 1, json!({"type":"text", "text":""}));
+    delta(&mut m, 1, json!({"type":"text_delta", "text":"b"}));
+    stop(&mut m, 0);
+    assert_eq!(
+        m.take(),
+        vec![
+            TurnEvent::TextDelta("a".into()),
+            TurnEvent::TextDelta("b".into())
+        ]
+    );
+    stop(&mut m, 1);
+    send(
+        &mut m,
+        json!({"type":"message_delta", "delta":{"stop_reason":"end_turn"}, "usage":{"output_tokens":7}}),
+    );
+    assert_eq!(m.take(), vec![TurnEvent::TextClosed]);
+    assert_eq!(m.bytes, 64, "only the final usage stays reserved");
+    assert_eq!(m.finish(Ok(Progress::Completed)), Some(Finish::Completed));
+    m.take();
+    assert_eq!(m.bytes, 0);
+}
+
+#[test]
+fn the_recorded_text_and_tool_round_closes_its_text_before_the_tool_starts() {
+    const REPLAY: &[u8] =
+        include_bytes!("../../../fixtures/anthropic/synthetic-text-tool-usage.sse");
+    let mut m = Mapper::default();
+    let read =
+        crate::connections::model::sse::Reader::default().feed(REPLAY, &mut |event| m.event(event));
+    assert_eq!(read, Ok(Progress::More));
+    let mut events = m.take();
+    events.retain(|event| !matches!(event, TurnEvent::Usage(_)));
+    assert_eq!(
+        events,
+        vec![
+            TurnEvent::TextDelta("Hello, ".into()),
+            TurnEvent::TextDelta("wörld 🙂".into()),
+            TurnEvent::TextClosed,
+            TurnEvent::ToolCallStarted {
+                call: call("toolu_synthetic"),
+                name: ToolName::Unknown
+            },
+            TurnEvent::ToolArgsDelta {
+                call: call("toolu_synthetic"),
+                delta: r#"{"query":"synthetic"}"#.into()
+            },
+            TurnEvent::ToolCallReady {
+                call: call("toolu_synthetic"),
+                args: r#"{"query":"synthetic"}"#.into()
+            },
+        ]
+    );
 }
 
 #[test]
@@ -267,7 +355,13 @@ fn empty_initial_text_emits_nothing_until_visible_delta() {
     delta(&mut m, 0, json!({"type":"text_delta", "text":"visible"}));
     stop(&mut m, 0);
     assert_eq!(m.finish(Ok(Progress::Completed)), Some(Finish::Completed));
-    assert_eq!(m.take(), vec![TurnEvent::TextDelta("visible".into())]);
+    assert_eq!(
+        m.take(),
+        vec![
+            TurnEvent::TextDelta("visible".into()),
+            TurnEvent::TextClosed
+        ]
+    );
 }
 
 #[test]
@@ -920,7 +1014,7 @@ fn queued_bytes_include_event_overhead_and_reserved_final_usage_at_exact_limit()
         for _ in 0..15 {
             delta(&mut m, 0, json!({"type":"text_delta", "text":chunk}));
         }
-        let last = "x".repeat(64_448 + extra);
+        let last = "x".repeat(64_384 + extra);
         delta(&mut m, 0, json!({"type":"text_delta", "text":last}));
         if extra == 0 {
             start(
@@ -943,8 +1037,9 @@ fn queued_bytes_include_event_overhead_and_reserved_final_usage_at_exact_limit()
             );
         }
         let mut expected = vec![TurnEvent::TextDelta(chunk); 15];
+        expected.push(TurnEvent::TextDelta(last));
         if extra == 0 {
-            expected.push(TurnEvent::TextDelta(last));
+            expected.push(TurnEvent::TextClosed);
             if with_usage {
                 let whole = Tokens {
                     output: 7,
@@ -969,7 +1064,7 @@ fn zero_byte_deltas_are_bounded_by_fixed_event_overhead() {
     for extra in [0, 1] {
         let mut m = started();
         start(&mut m, 0, json!({"type":"text", "text":""}));
-        for _ in 0..16_383 + extra {
+        for _ in 0..16_382 + extra {
             delta(&mut m, 0, json!({"type":"text_delta", "text":""}));
         }
         stop(&mut m, 0);
@@ -977,8 +1072,9 @@ fn zero_byte_deltas_are_bounded_by_fixed_event_overhead() {
             &mut m,
             json!({"type":"message_delta", "delta":{"stop_reason":"end_turn"}, "usage":{"output_tokens":7}}),
         );
-        let mut expected = vec![TurnEvent::TextDelta(String::new()); 16_383];
+        let mut expected = vec![TurnEvent::TextDelta(String::new()); 16_382 + extra];
         if extra == 0 {
+            expected.push(TurnEvent::TextClosed);
             let whole = Tokens {
                 output: 7,
                 ..Tokens::default()

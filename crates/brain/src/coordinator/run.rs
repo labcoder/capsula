@@ -86,6 +86,7 @@ impl Coordinator {
         let current = self.current(run)?;
         match event {
             TurnEvent::TextDelta(delta) => self.text(key, &delta, effects)?,
+            TurnEvent::TextClosed => {}
             // Charged before anything of the call is kept (D13-M2).
             TurnEvent::ToolCallStarted { .. } if !current.tools.charge(limit) => {
                 self.fail(run, Failure::Budget, effects)?;

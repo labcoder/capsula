@@ -208,6 +208,28 @@ fn a_summary_too_large_for_the_turn_is_rewritten_under_the_run_then_built_again(
 }
 
 #[test]
+fn a_closed_text_item_in_a_summary_round_still_stores_the_summary() {
+    let mut core = compacting();
+    assert_eq!(core.handle(ready(2)), Ok(granted(2)));
+    for event in [
+        TurnEvent::TextDelta(" Short".to_owned()),
+        TurnEvent::TextClosed,
+    ] {
+        assert_eq!(
+            core.handle(engine(super::engine_key(&core, R), event)),
+            Ok(Vec::new())
+        );
+    }
+    assert_eq!(
+        core.handle(engine(
+            super::engine_key(&core, R),
+            TurnEvent::Finished(Finish::Completed)
+        )),
+        Ok(vec![store_summary(2, "Short")])
+    );
+}
+
+#[test]
 fn an_escaped_answer_is_cut_to_the_bytes_its_item_may_add() {
     let mut core = compacting();
     assert_eq!(core.handle(ready(2)), Ok(granted(2)));
