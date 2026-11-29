@@ -20,7 +20,9 @@ use super::launch_detached;
 #[cfg(not(target_os = "macos"))]
 use crate::credential;
 use crate::credential::CredentialError;
-use crate::link::DrawingText;
+#[cfg(target_os = "macos")]
+use crate::instance::FirstTouchError;
+use crate::link::{AtReady, DrawingText, Refusal};
 
 const LINK_LOG_TARGET: &str = concat!(env!("CARGO_CRATE_NAME"), "::link");
 
@@ -78,12 +80,28 @@ pub(crate) enum LinkError {
     #[cfg(target_os = "macos")]
     #[error("the brain child's custody ended")]
     Custody,
+    #[cfg(target_os = "macos")]
+    #[error("first touch refused")]
+    FirstTouch(#[source] FirstTouchError),
     #[error("quitting")]
     Quitting,
     #[error(transparent)]
     Frame(#[from] FrameError),
     #[error(transparent)]
     Io(std::io::Error),
+}
+
+impl LinkError {
+    /// The refusal a link that doesn't relaunch ends on, by kind.
+    pub(crate) fn refusal(&self) -> Refusal {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::FirstTouch(error) => Refusal::FirstTouch(*error),
+            Self::Busy => Refusal::BrainBusy,
+            Self::ConnectExpired => Refusal::Expired,
+            _ => Refusal::Connect,
+        }
+    }
 }
 
 /// An authenticated connection. Dropping it closes both pipes.
@@ -342,6 +360,11 @@ pub(crate) fn connect(
     )]
     quit_parked: impl Fn(&PipeClient),
     text_metrics: impl FnMut(Instant) -> DrawingText,
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(unused_variables, reason = "only the pair has a READY")
+    )]
+    at_ready: Option<&AtReady>,
 ) -> Result<(Connection, Option<super::ChildOwner>), Failed> {
     #[cfg(not(target_os = "macos"))]
     {
@@ -370,19 +393,25 @@ pub(crate) fn connect(
             repair_of,
             deadline,
             text_metrics,
+            at_ready,
         )
         .map(|(connection, owner)| (connection, Some(owner)))
     }
 }
 
 /// Starts a parent-bound brain as the shell's child and connects over its pair, all by
-/// `deadline`: READY, then the instance item from the Keychain, then the initiator. Returns the
-/// connection and the child's owner, which retires the child when dropped.
+/// `deadline`: READY, then `at_ready` when there is one, then the instance item from the
+/// Keychain, then the initiator. Returns the connection and the child's owner, which retires the
+/// child when dropped.
 ///
 /// # Errors
 /// `Quitting` when Quit came first, `Launch` when no child started, `Busy` when the child
 /// exited as another session's brain holds this user's instance, or why the pair failed.
 #[cfg(target_os = "macos")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pair attempt's brain, identity, deadline, metrics and first touch"
+)]
 pub(crate) fn connect_pair(
     brain: &Path,
     word: Arc<super::SpawnWord>,
@@ -391,11 +420,13 @@ pub(crate) fn connect_pair(
     repair_of: Option<IssueSession>,
     deadline: Instant,
     text_metrics: impl FnOnce(Instant) -> DrawingText,
+    at_ready: Option<&AtReady>,
 ) -> Result<(Connection, super::child::ChildOwner), Failed> {
     check_attempt(Some(deadline)).map_err(not_spawned)?;
     connect_pair_with(
         |by| super::macos::start_brain(brain, word, by),
         super::macos::limit_core_dumps,
+        || at_ready.map_or(Ok(()), AtReady::run),
         super::macos::read_instance,
         channel,
         audio,
@@ -405,17 +436,18 @@ pub(crate) fn connect_pair(
     )
 }
 
-/// [`connect_pair`] with its spawn, its core-dump limit and its item read supplied. A failure
-/// after the spawn settles the child before it returns, so no later attempt starts beside it; an
-/// exit with [`BRAIN_EXIT_BUSY`](kumochi_protocol::constants::BRAIN_EXIT_BUSY) is `Busy`. From
-/// the spawn on, custody ending shuts the ends down, so every wait of the attempt returns at once,
-/// and once connected it aborts both legs: a peer that keeps its ends open can't hold either. No
-/// connection is handed over once custody has ended, and a failed attempt shuts its ends down
-/// before it settles.
+/// [`connect_pair`] with its spawn, its core-dump limit, its first touch and its item read
+/// supplied. A failure after the spawn settles the child before it returns, so no later attempt
+/// starts beside it; an exit with [`BRAIN_EXIT_BUSY`](kumochi_protocol::constants::BRAIN_EXIT_BUSY)
+/// is `Busy`, unless first touch refused first, and a transport timeout once the deadline has
+/// passed is `ConnectExpired`. From the spawn on, custody ending shuts the ends
+/// down, so every wait of the attempt returns at once, and once connected it aborts both legs: a
+/// peer that keeps its ends open can't hold either. No connection is handed over once custody has
+/// ended, and a failed attempt shuts its ends down before it settles.
 #[cfg(target_os = "macos")]
 #[expect(
     clippy::too_many_arguments,
-    reason = "the pair attempt's identity, deadline and its three injected platform calls"
+    reason = "the pair attempt's identity, deadline and its four injected platform calls"
 )]
 pub(super) fn connect_pair_with(
     start: impl FnOnce(
@@ -425,6 +457,7 @@ pub(super) fn connect_pair_with(
         super::macos::NotStarted,
     >,
     harden: impl FnOnce() -> std::io::Result<()>,
+    at_ready: impl FnOnce() -> Result<(), FirstTouchError>,
     read_item: impl FnOnce(
         &mut [u8; kumochi_session::SECRET_LEN],
     ) -> Result<(), kumochi_storage::ItemError>,
@@ -470,6 +503,7 @@ pub(super) fn connect_pair_with(
                 deadline,
                 text_metrics,
                 harden,
+                at_ready,
                 read_item,
                 || owner.has_ended(),
             )
@@ -490,13 +524,25 @@ pub(super) fn connect_pair_with(
     match connected {
         Ok(connection) => Ok((connection, owner)),
         Err(error) => {
+            let error = match error {
+                LinkError::Io(error) | LinkError::Frame(FrameError::Io(error))
+                    if error.kind() == std::io::ErrorKind::TimedOut
+                        && Instant::now() >= deadline =>
+                {
+                    LinkError::ConnectExpired
+                }
+                error => error,
+            };
             // The brain sees EOF now, so a child that exits on it is reaped, not killed.
             if let Some(ends) = &held {
                 shut_down(ends);
             }
             let settled = owner.settle();
             let error = match settled {
-                Settled::Reaped(Exit::Code(code)) if code == i32::from(BRAIN_EXIT_BUSY) => {
+                Settled::Reaped(Exit::Code(code))
+                    if code == i32::from(BRAIN_EXIT_BUSY)
+                        && !matches!(error, LinkError::FirstTouch(_)) =>
+                {
                     LinkError::Busy
                 }
                 _ => error,
@@ -527,15 +573,16 @@ fn not_spawned(error: LinkError) -> Failed {
     }
 }
 
-/// Waits for the brain's READY byte, then turns off core dumps with `harden`, then reads the
-/// instance capability with `read_item`, then runs [`over_pair`]. Nothing is written and the item
-/// isn't read until READY arrives, and a wrong byte or the stream ending is `Rejected`. A failed
-/// `harden` is `Harden`, and the item is never read. Once `ended` says custody of the child is
-/// over, the attempt is `Custody` on each side of the item read.
+/// Waits for the brain's READY byte, then turns off core dumps with `harden`, then runs first
+/// touch with `at_ready`, then reads the instance capability with `read_item`, then runs
+/// [`over_pair`]. Nothing is written and the item isn't read until READY arrives, and a wrong byte
+/// or the stream ending is `Rejected`. A failed `harden` is `Harden` and a refused `at_ready` is
+/// `FirstTouch`; neither reads the item. The deadline and custody are checked on each side of
+/// first touch and of the item read, so an answer from either past them doesn't count.
 #[cfg(target_os = "macos")]
 #[expect(
     clippy::too_many_arguments,
-    reason = "the pair attempt's ends, identity, deadline, custody and its two platform calls"
+    reason = "the pair attempt's ends, identity, deadline, custody and its three platform calls"
 )]
 pub(super) fn after_ready(
     ends: super::macos::ShellEnds,
@@ -545,6 +592,7 @@ pub(super) fn after_ready(
     deadline: Instant,
     text_metrics: impl FnOnce(Instant) -> DrawingText,
     harden: impl FnOnce() -> std::io::Result<()>,
+    at_ready: impl FnOnce() -> Result<(), FirstTouchError>,
     read_item: impl FnOnce(
         &mut [u8; kumochi_session::SECRET_LEN],
     ) -> Result<(), kumochi_storage::ItemError>,
@@ -567,9 +615,16 @@ pub(super) fn after_ready(
     }
     // Before the secret exists, so no core dump of this process can hold it.
     harden().map_err(|_| LinkError::Harden)?;
-    let mut secret = super::macos::Secret::zeroed();
     check_attempt(Some(deadline))?;
     in_custody()?;
+    // The shell's own lock and log come before the item, so a refused first touch reads nothing.
+    let touched = at_ready();
+    // Before the fences, so an allocation that stalls past either can't start the read.
+    let mut secret = super::macos::Secret::zeroed();
+    // First touch can outlast the attempt too, so its answer counts only within the fences.
+    check_attempt(Some(deadline))?;
+    in_custody()?;
+    touched.map_err(LinkError::FirstTouch)?;
     let read = read_item(secret.bytes_mut());
     // The Keychain call can outlast the attempt, so its answer counts only within the deadline.
     check_attempt(Some(deadline))?;

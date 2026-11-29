@@ -950,6 +950,8 @@ fn bare_link() -> Link {
         brain: PathBuf::new(),
         session: 0,
         shared: Arc::new(Shared::default()),
+        relaunch: super::Relaunch::Ordinary,
+        at_ready: None,
     }
 }
 

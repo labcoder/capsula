@@ -69,7 +69,7 @@ fn main() -> ExitCode {
             Ok(lock) => lock,
             Err(refused) => return refused.exit_code(),
         };
-        let Some(admitted) = platform::Admitted::start(instance) else {
+        let Ok(admitted) = platform::Admitted::start(instance) else {
             return ExitCode::FAILURE;
         };
         let Some(flags) = startup::logged_flags(launch, || Ok(())) else {
