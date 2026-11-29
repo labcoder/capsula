@@ -133,24 +133,10 @@ impl Job {
                 }
             }
         }
-        let by = Instant::now() + EMPTY_TIMEOUT;
-        loop {
-            let mut running = false;
-            for child in &killed {
-                match child.observe() {
-                    Custody::Reaped(_) => {}
-                    Custody::Running => running = true,
-                    Custody::Lost => return Err(io::ErrorKind::NotFound.into()),
-                }
-            }
-            if !running {
-                return refused.map_or(Ok(()), Err);
-            }
-            if Instant::now() >= by {
-                return Err(io::ErrorKind::TimedOut.into());
-            }
-            std::thread::sleep(POLL);
-        }
+        let settled = settle(killed, Some(Instant::now() + EMPTY_TIMEOUT), |child| {
+            child.observe()
+        });
+        refused.map_or(settled, Err)
     }
 
     /// Starts a worker with piped stdin and stdout, `/dev/null` on stderr, an empty environment
@@ -195,7 +181,7 @@ impl Job {
         });
         state
             .children
-            .retain(|child| !matches!(*lock(&child.status), Custody::Reaped(_)));
+            .retain(|child| !matches!(child.observe(), Custody::Reaped(_)));
         state.children.push(Arc::clone(&child));
         let helper = Helper {
             pid: u32::try_from(pid).map_err(|_| io::ErrorKind::InvalidData)?,
@@ -234,12 +220,40 @@ impl Shared {
                 tracing::warn!(target: env!("CARGO_CRATE_NAME"), "a worker couldn't be ended after its job closed");
             }
         }
-        while children
-            .iter()
-            .any(|child| child.observe() == Custody::Running)
-        {
-            std::thread::sleep(POLL);
+        if settle(children, None, |child| child.observe()).is_err() {
+            tracing::warn!(target: env!("CARGO_CRATE_NAME"), "a worker's custody was lost after its job closed");
         }
+    }
+}
+
+/// Watches every pending child each pass until none runs or `by` passes. A lost child fails the
+/// result without ending the waits on the others.
+fn settle<T>(
+    mut pending: Vec<T>,
+    by: Option<Instant>,
+    observe: impl Fn(&T) -> Custody,
+) -> io::Result<()> {
+    let mut lost = false;
+    loop {
+        pending.retain(|child| match observe(child) {
+            Custody::Running => true,
+            Custody::Reaped(_) => false,
+            Custody::Lost => {
+                lost = true;
+                false
+            }
+        });
+        if pending.is_empty() {
+            return if lost {
+                Err(io::ErrorKind::NotFound.into())
+            } else {
+                Ok(())
+            };
+        }
+        if by.is_some_and(|by| Instant::now() >= by) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        std::thread::sleep(POLL);
     }
 }
 
@@ -282,14 +296,14 @@ impl Helper {
     /// # Errors
     /// `NotFound` when its custody is lost.
     pub fn exits_within(&self, timeout: Duration) -> io::Result<bool> {
-        let by = Instant::now().checked_add(timeout);
+        let start = Instant::now();
         loop {
             match self.child.observe() {
                 Custody::Reaped(_) => return Ok(true),
                 Custody::Lost => return Err(io::ErrorKind::NotFound.into()),
                 Custody::Running => {}
             }
-            let left = by.map_or(POLL, |by| by.saturating_duration_since(Instant::now()));
+            let left = timeout.saturating_sub(start.elapsed());
             if left.is_zero() {
                 return Ok(false);
             }
@@ -353,8 +367,8 @@ fn classify(waited: libc::pid_t, status: libc::c_int, errno: libc::c_int) -> Opt
     })
 }
 
-/// Whether the kernel would reap children itself: SIGCHLD ignored, `SA_NOCLDWAIT`, or a
-/// disposition that can't be read.
+/// Whether anything but this job could reap its children: SIGCHLD ignored or handled,
+/// `SA_NOCLDWAIT`, or a disposition that can't be read.
 fn auto_reaps() -> bool {
     #[cfg(test)]
     if faults::REAPS_ITSELF.get() {
@@ -370,13 +384,14 @@ fn auto_reaps() -> bool {
     reaps_itself(action.sa_sigaction, action.sa_flags)
 }
 
+/// Only the default disposition leaves every status for the job's exact-pid waits.
 fn reaps_itself(handler: libc::sighandler_t, flags: libc::c_int) -> bool {
-    handler == libc::SIG_IGN || flags & libc::SA_NOCLDWAIT != 0
+    handler != libc::SIG_DFL || flags & libc::SA_NOCLDWAIT != 0
 }
 
 fn signal(pid: libc::pid_t) -> io::Result<()> {
     #[cfg(test)]
-    if faults::REFUSE_KILL.get() {
+    if lock(&faults::REFUSED).contains(&pid) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     // SAFETY: a plain signal to a pid this job still holds unreaped, so it can't be reused.
@@ -484,15 +499,18 @@ impl Drop for Attributes {
     }
 }
 
-/// Faults a test sets on its own thread; the reaper thread never sees them.
 #[cfg(test)]
 mod faults {
     use std::cell::Cell;
+    use std::sync::Mutex;
 
     thread_local! {
+        /// Seen only on the thread that sets it; the reaper never sees it.
         pub(super) static REAPS_ITSELF: Cell<bool> = const { Cell::new(false) };
-        pub(super) static REFUSE_KILL: Cell<bool> = const { Cell::new(false) };
     }
+
+    /// Pids whose kill is refused on every thread, the reaper's included.
+    pub(super) static REFUSED: Mutex<Vec<libc::pid_t>> = Mutex::new(Vec::new());
 }
 
 #[cfg(test)]

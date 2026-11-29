@@ -103,7 +103,8 @@ The dormant macOS `Job` keeps custody of leaf workers, the speech workers, which
 descendants. It isn't a kernel tier, and nothing admits it yet: `Job::new` and
 `Job::spawn_piped` return `Unsupported` outside test builds, and worker assembly still asks for
 Kernel. A spawn takes `platform::spawn_lock` and the job's lock, refuses once the job is shut
-down or when SIGCHLD is ignored or `SA_NOCLDWAIT` is set, then `posix_spawn`s `[exe, arg]`. The
+down or unless SIGCHLD has its default disposition without `SA_NOCLDWAIT`, then
+`posix_spawn`s `[exe, arg]`. The
 worker gets the two pipes on 0 and 1, `/dev/null` on 2, no other descriptor, an empty
 environment, `/` as its folder and the brain's process group. The child is registered before
 either lock is released, so a shutdown either refuses the spawn or kills the child.
@@ -114,7 +115,10 @@ as an exit. Every wait and signal for one pid runs under that child's lock, and 
 only while the child is unreaped, after a fresh wait and the SIGCHLD check. Dropping a
 `Helper` leaves the reap with the job. `Job::new` starts the job's reaper thread before any
 child can exist, and fails if the thread can't start. When the last `Job` handle drops, the
-reaper kills every child still running once and waits on each pid until it's reaped or lost.
+reaper kills every child still running once and watches every pid on each pass until each is
+reaped or lost, so one child that survives its kill never holds up another's reap. Each spawn
+first reaps children that exited after their `Helper` was dropped. Exact-pid custody holds
+only while nothing else in the brain waits on these children or changes SIGCHLD.
 `terminate` and `shut_down` report any child that couldn't be killed or wasn't reaped within
 five seconds, never an empty job. A worker stopped when the brain dies can't run a parent watch,
 so this tier makes no parent-death claim.

@@ -1,10 +1,9 @@
 use std::io::{Read as _, Write as _};
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use super::{Custody, Helper, Job, classify, faults, reaps_itself};
+use super::{Custody, Helper, Job, classify, faults, reaps_itself, settle};
 use crate::test_support::Scratch;
 
 const BOUND: Duration = Duration::from_secs(10);
@@ -27,6 +26,38 @@ fn exists(pid: u32) -> bool {
     let pid = libc::pid_t::try_from(pid).expect("a pid fits");
     // SAFETY: signal 0 only checks that the pid exists.
     unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// Refuses the kill of one pid on every thread.
+fn refuse(pid: u32) {
+    let pid = libc::pid_t::try_from(pid).expect("a pid fits");
+    faults::REFUSED.lock().expect("faults").push(pid);
+}
+
+fn allow(pid: u32) {
+    let pid = libc::pid_t::try_from(pid).expect("a pid fits");
+    faults::REFUSED
+        .lock()
+        .expect("faults")
+        .retain(|&other| other != pid);
+}
+
+/// Waits until the child has exited, leaving its status for the job to collect.
+fn exited_within(pid: u32, bound: Duration) -> bool {
+    let id = libc::id_t::try_from(pid).expect("a pid fits");
+    let by = Instant::now() + bound;
+    while Instant::now() < by {
+        // SAFETY: an all-zero siginfo_t is a valid value for waitid to fill.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let options = libc::WEXITED | libc::WNOWAIT | libc::WNOHANG;
+        // SAFETY: `info` is valid for one write; WNOWAIT leaves the status for the job.
+        let seen = unsafe { libc::waitid(libc::P_PID, id, &raw mut info, options) };
+        if seen == 0 && info.si_pid != 0 {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
 }
 
 fn gone_within(pid: u32, bound: Duration) -> bool {
@@ -68,11 +99,37 @@ fn only_an_exit_or_a_fatal_signal_is_a_reap() {
 }
 
 #[test]
+fn a_lost_child_fails_the_wait_without_ending_the_others() {
+    use std::cell::Cell;
+
+    let polls = [Cell::new(0_u32), Cell::new(0)];
+    let settled = settle(vec![0_usize, 1], None, |&child| {
+        let seen = polls[child].get() + 1;
+        polls[child].set(seen);
+        match (child, seen) {
+            (0, _) => Custody::Lost,
+            (_, 3) => Custody::Reaped(0),
+            _ => Custody::Running,
+        }
+    });
+    assert_eq!(
+        settled.expect_err("lost").kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert_eq!([polls[0].get(), polls[1].get()], [1, 3]);
+    let late = settle(vec![()], Some(Instant::now()), |()| Custody::Running);
+    assert_eq!(
+        late.expect_err("timed out").kind(),
+        std::io::ErrorKind::TimedOut
+    );
+}
+
+#[test]
 fn an_ignored_sigchld_or_nocldwait_reaps_children_itself() {
     assert!(!reaps_itself(libc::SIG_DFL, 0));
     assert!(reaps_itself(libc::SIG_IGN, 0));
     assert!(reaps_itself(libc::SIG_DFL, libc::SA_NOCLDWAIT));
-    assert!(!reaps_itself(1234, libc::SA_RESTART));
+    assert!(reaps_itself(1234, libc::SA_RESTART), "a handler may reap");
     assert!(!super::auto_reaps(), "the test process keeps statuses");
 }
 
@@ -96,9 +153,9 @@ fn a_worker_gets_only_its_pipes_and_null_stderr_with_no_environment_in_the_root(
     let (helper, mut pipes) = spawn(&job, &script(&scratch, "fds.sh", &body));
     pipes.stdin.write_all(b"ping\n").expect("write");
     drop(pipes.stdin);
+    assert!(helper.exits_within(BOUND).expect("wait"));
     let mut out = String::new();
     pipes.stdout.read_to_string(&mut out).expect("read");
-    assert!(helper.exits_within(BOUND).expect("wait"));
     assert_eq!(helper.exit_code().expect("code"), 0);
     assert_eq!(out, "ping!");
     drop(foreign);
@@ -167,45 +224,69 @@ fn a_reaped_worker_is_never_signalled_even_by_racing_callers() {
 }
 
 #[test]
+fn the_reaper_reaps_every_child_while_an_earlier_one_survives_its_kill() {
+    let scratch = Scratch::new("mac-job-reaper-order");
+    let sleeper = script(&scratch, "sleep.sh", "exec /bin/sleep 30\n");
+    let job = Job::new().expect("job");
+    let (first, first_pipes) = spawn(&job, &sleeper);
+    let (second, second_pipes) = spawn(&job, &sleeper);
+    let (first, second) = (first.pid(), second.pid());
+    refuse(first);
+    drop((first_pipes, second_pipes, job));
+    let second_gone = gone_within(second, BOUND);
+    let first_alive = exists(first);
+    allow(first);
+    let raw = libc::pid_t::try_from(first).expect("a pid fits");
+    // SAFETY: a plain signal to a child the job still holds unreaped.
+    assert_eq!(unsafe { libc::kill(raw, libc::SIGKILL) }, 0);
+    assert!(second_gone, "the second child was reaped");
+    assert!(first_alive, "the refused kill left the first running");
+    assert!(
+        gone_within(first, BOUND),
+        "the reaper still reaps the first"
+    );
+}
+
+#[test]
+fn a_spawn_reaps_an_exited_child_whose_handle_is_gone() {
+    let scratch = Scratch::new("mac-job-prune");
+    let job = Job::new().expect("job");
+    let (exited, pipes) = spawn(&job, &script(&scratch, "exit.sh", "exit 0\n"));
+    let pid = exited.pid();
+    drop((exited, pipes));
+    assert!(exited_within(pid, BOUND), "the child exited");
+    assert!(exists(pid), "a zombie until someone waits");
+    let (_next, _pipes) = spawn(&job, &script(&scratch, "sleep.sh", "exec /bin/sleep 30\n"));
+    assert!(!exists(pid), "the spawn reaped it");
+    job.terminate().expect("terminate");
+}
+
+#[test]
 fn a_reaper_that_cannot_start_leaves_no_job() {
     let error = Job::start(|_| Err(std::io::Error::other("no thread"))).expect_err("no job");
     assert_eq!(error.to_string(), "no thread");
 }
 
 #[test]
-fn a_shutdown_racing_spawns_either_refuses_them_or_reaps_them() {
+fn a_shutdown_racing_a_spawn_either_refuses_it_or_reaps_it() {
     let scratch = Scratch::new("mac-job-shutdown");
     let sleeper = script(&scratch, "sleep.sh", "exec /bin/sleep 30\n");
+    let arg = sleeper.to_str().expect("UTF-8");
     let job = Job::new().expect("job");
-    let started = AtomicBool::new(false);
-    let (helpers, refusal) = std::thread::scope(|scope| {
-        let spawner = scope.spawn(|| {
-            let mut helpers = Vec::new();
-            for _ in 0..10_000 {
-                match Job::spawn_piped(Path::new(SH), sleeper.to_str().expect("UTF-8"), &[&job]) {
-                    Ok((helper, _)) => helpers.push(helper),
-                    Err(error) => return (helpers, Some(error)),
-                }
-                started.store(true, Ordering::Release);
-            }
-            (helpers, None)
-        });
-        while !started.load(Ordering::Acquire) {
-            std::thread::yield_now();
-        }
+    let (first, _pipes) = spawn(&job, &sleeper);
+    let raced = std::thread::scope(|scope| {
+        let racer = scope.spawn(|| Job::spawn_piped(Path::new(SH), arg, &[&job]));
         job.shut_down().expect("shut down");
-        spawner.join().expect("spawner")
+        racer.join().expect("racer")
     });
     assert!(job.is_shut_down());
-    assert!(!helpers.is_empty());
-    assert_eq!(
-        refusal.expect("a refusal").to_string(),
-        "the job was shut down"
-    );
-    for helper in &helpers {
-        assert!(!exists(helper.pid()), "every registered worker was reaped");
+    assert!(!exists(first.pid()), "the registered worker was reaped");
+    match raced {
+        Ok((raced, _)) => assert!(!exists(raced.pid()), "registered first, so reaped"),
+        Err(error) => assert_eq!(error.to_string(), "the job was shut down"),
     }
-    assert!(Job::spawn_piped(Path::new(SH), "", &[&job]).is_err());
+    let after = Job::spawn_piped(Path::new(SH), arg, &[&job]).expect_err("refused");
+    assert_eq!(after.to_string(), "the job was shut down");
 }
 
 #[test]
@@ -213,10 +294,10 @@ fn a_worker_that_cant_be_killed_is_reported_not_counted_as_ended() {
     let scratch = Scratch::new("mac-job-unkillable");
     let job = Job::new().expect("job");
     let (helper, _pipes) = spawn(&job, &script(&scratch, "sleep.sh", "exec /bin/sleep 30\n"));
-    faults::REFUSE_KILL.set(true);
+    refuse(helper.pid());
     let terminated = job.terminate();
     let shut = job.shut_down();
-    faults::REFUSE_KILL.set(false);
+    allow(helper.pid());
     assert_eq!(
         terminated.expect_err("refused").kind(),
         std::io::ErrorKind::PermissionDenied
