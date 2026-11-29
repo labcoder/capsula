@@ -29,6 +29,7 @@ use kumochi_protocol::voice::VoicePart;
 use kumochi_scene::deferred::Deferred;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::instance::FirstTouchError;
 use crate::platform::microphone::CollectionGate;
 use crate::platform::{self, Connection, HANDSHAKE_TIMEOUT, PipeClient, RETRY_DELAY};
 use crate::presenter::Naming;
@@ -670,6 +671,58 @@ struct Shared {
     spawn: Arc<platform::SpawnWord>,
     /// How Quit ended for the attempt it ended, once the link has settled that attempt's child.
     quit_end: OnceLock<QuitEnd>,
+    /// Why a link that doesn't relaunch ended, first reason only.
+    refusal: OnceLock<Refusal>,
+}
+
+/// Why a link that doesn't relaunch ended: the first refusal it met, by kind. A first touch
+/// refused before Quit is kept beside Quit's own receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// First touch at the child's READY refused.
+    FirstTouch(FirstTouchError),
+    /// The brain exited as another session's brain holds this user's instance.
+    BrainBusy,
+    /// The attempt's deadline passed.
+    Expired,
+    /// Any other connection failure.
+    Connect,
+    /// The connection was lost once connected.
+    Lost,
+}
+
+/// Whether a link starts the brain again on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Relaunch {
+    /// The first loss relaunches; a failure or a repeated loss waits for Retry.
+    Ordinary,
+    /// The first failure or loss ends the link, keeping its [`Refusal`].
+    Never,
+}
+
+/// First touch at READY: the shell's own step once its brain child is ready and the shell is
+/// hardened, before the instance item is read. A refusal ends the attempt with nothing read.
+pub struct AtReady(Box<dyn Fn() -> Result<(), FirstTouchError> + Send + Sync>);
+
+impl AtReady {
+    #[must_use]
+    pub fn new(touch: impl Fn() -> Result<(), FirstTouchError> + Send + Sync + 'static) -> Self {
+        Self(Box::new(touch))
+    }
+
+    /// Runs the step.
+    ///
+    /// # Errors
+    /// Why first touch refused.
+    pub fn run(&self) -> Result<(), FirstTouchError> {
+        (self.0)()
+    }
+}
+
+impl fmt::Debug for AtReady {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AtReady")
+    }
 }
 
 /// One attempt's own receipts: its generation once Connected went out, and whether `Quitting`
@@ -1271,6 +1324,12 @@ impl LinkHandle {
         QuitEnding::Ended(self.shared.quit_end.get().copied())
     }
 
+    /// The refusal a link that doesn't relaunch ended on, once it has.
+    #[must_use]
+    pub fn refusal(&self) -> Option<Refusal> {
+        self.shared.refusal.get().copied()
+    }
+
     /// The control writer's test hold: set 1 and the writer parks unwritten at its next
     /// message, showing 2.
     #[cfg(any(test, feature = "test-support"))]
@@ -1653,6 +1712,8 @@ struct Link {
     session: u32,
     audio: AudioSession,
     shared: Arc<Shared>,
+    relaunch: Relaunch,
+    at_ready: Option<AtReady>,
 }
 
 /// A link that hasn't started connecting, so the UI can arm the keyboard first. Dropping it
@@ -1683,6 +1744,43 @@ pub fn prepare(
     audio: AudioSession,
     narration: Narration,
 ) -> std::io::Result<(LinkHandle, LinkStart)> {
+    prepare_with(events, audio, narration, Relaunch::Ordinary, None)
+}
+
+/// Prepares first light's link: `at_ready` runs at the child's READY, before the instance item
+/// is read, and the first failure or loss ends the link with its [`Refusal`] instead of
+/// relaunching or waiting for Retry.
+///
+/// # Errors
+/// `Unsupported`, before any worker, unless this is the Dev edition on a platform whose pair runs
+/// first touch; otherwise as [`prepare`].
+#[cfg(feature = "first-light")]
+pub fn prepare_first_light(
+    events: Sender<LinkEvent>,
+    at_ready: AtReady,
+) -> std::io::Result<(LinkHandle, LinkStart)> {
+    prepare_with(
+        events,
+        AudioSession::Legacy,
+        Narration::Plain,
+        Relaunch::Never,
+        Some(at_ready),
+    )
+}
+
+fn prepare_with(
+    events: Sender<LinkEvent>,
+    audio: AudioSession,
+    narration: Narration,
+    relaunch: Relaunch,
+    at_ready: Option<AtReady>,
+) -> std::io::Result<(LinkHandle, LinkStart)> {
+    // A link that never relaunches is first light's, so it refuses before any worker elsewhere.
+    if relaunch == Relaunch::Never
+        && !platform::admits_first_light(kumochi_protocol::constants::ProductIdentity::ACTIVE)
+    {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
     // The narration bridge refuses a bounded sender at attendance, which would end it silently.
     if audio == AudioSession::QueuedRequired
         && narration == Narration::Conducted
@@ -1701,6 +1799,8 @@ pub fn prepare(
             narrated: narration == Narration::Conducted,
             ..Shared::default()
         }),
+        relaunch,
+        at_ready,
     };
     Ok(start(link, events))
 }
@@ -1736,6 +1836,27 @@ pub fn prepare_disconnected(events: &Sender<LinkEvent>) -> std::io::Result<LinkH
 pub(crate) fn start_scripted(
     events: Sender<LinkEvent>,
     audio: AudioSession,
+    connect: impl FnMut(
+        &Arc<platform::SpawnWord>,
+        Option<IssueSession>,
+        Instant,
+    ) -> Result<(Connection, Option<platform::ChildOwner>), platform::Failed>
+    + Send
+    + 'static,
+) -> LinkHandle {
+    start_scripted_with(events, audio, Relaunch::Ordinary, connect)
+}
+
+/// [`start_scripted`] with its relaunch policy supplied.
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "only the core's own tests script a link")
+)]
+pub(crate) fn start_scripted_with(
+    events: Sender<LinkEvent>,
+    audio: AudioSession,
+    relaunch: Relaunch,
     mut connect: impl FnMut(
         &Arc<platform::SpawnWord>,
         Option<IssueSession>,
@@ -1749,6 +1870,8 @@ pub(crate) fn start_scripted(
         session: 0,
         audio,
         shared: Arc::new(Shared::default()),
+        relaunch,
+        at_ready: None,
     };
     let (handle, start) = start(link, events);
     let word = Arc::clone(&start.link.shared.spawn);
@@ -1832,6 +1955,7 @@ impl Link {
                     self.quit_parked(control);
                 },
                 &mut text_metrics,
+                self.at_ready.as_ref(),
             )
         });
     }
@@ -1859,6 +1983,11 @@ impl Link {
             let (connection, child) = match connect(repair_of, reconnect_by) {
                 Ok(connected) => connected,
                 Err(failed) if self.quitting() => {
+                    if self.relaunch == Relaunch::Never
+                        && let refusal @ Refusal::FirstTouch(_) = failed.error.refusal()
+                    {
+                        let _first = self.shared.refusal.set(refusal);
+                    }
                     if let Some(child) = failed.child {
                         let _first = self.shared.quit_end.set(QuitEnd {
                             generation: None,
@@ -1869,6 +1998,10 @@ impl Link {
                 }
                 Err(platform::Failed { error, .. }) => {
                     tracing::error!(%error, "can't reach the brain");
+                    if self.relaunch == Relaunch::Never {
+                        self.refuse(events, error.refusal());
+                        return;
+                    }
                     if !wait_for_retry(events, retries) {
                         return;
                     }
@@ -1896,6 +2029,10 @@ impl Link {
             }
             if attended != Attendance::TalkBackChanged {
                 tracing::warn!("lost the brain");
+            }
+            if self.relaunch == Relaunch::Never {
+                self.refuse(events, Refusal::Lost);
+                return;
             }
             let Some(next) = self.after_loss(events, retries, attended, last_loss, previous) else {
                 return;
@@ -1935,6 +2072,13 @@ impl Link {
             return wait_for_retry(events, retries).then_some((LinkState::Connecting, None, None));
         }
         Some((LinkState::Reconnecting, Some(now), None))
+    }
+
+    /// Ends a link that doesn't relaunch on `refusal`, first only. Failed is offered without
+    /// waiting: the refusal is already kept, and a full or unread channel can't hold the thread.
+    fn refuse(&self, events: &Sender<LinkEvent>, refusal: Refusal) {
+        let _first = self.shared.refusal.set(refusal);
+        let _offered = events.try_send(LinkEvent::State(LinkState::Failed));
     }
 
     fn quitting(&self) -> bool {

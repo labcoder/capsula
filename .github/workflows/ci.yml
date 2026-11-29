@@ -132,6 +132,11 @@ jobs:
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
+      - name: Test (first light's link refuses here)
+        run: cargo test -p kumochi-shell-core --features first-light --locked --lib first_light
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
       - run: cargo test -p gpui-pre-windows --locked --lib vsync
         env:
           TEMP: ${{ runner.temp }}

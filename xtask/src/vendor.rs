@@ -1,6 +1,8 @@
 //! `cargo xtask check-vendor`: fails when Cargo stops building a crate in `vendor/` from its copy
 //! there. A dependency bump that asks for another version leaves the `[patch.crates-io]` entry
-//! unused, and Cargo only warns, so the patched behavior would quietly disappear.
+//! unused, and Cargo only warns, so the patched behavior would quietly disappear. A crate that
+//! records its changes as `patch.diff`, a unified diff against the published crate, also fails
+//! unless that diff still applies in reverse to the copy, and wgpu-core fails without its record.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,14 +23,20 @@ pub(crate) fn run() -> Result<()> {
             .with_context(|| format!("reading {}", manifest_path.display()))?;
         let (name, version) = package_id(&manifest)
             .with_context(|| format!("{} names no package and version", manifest_path.display()))?;
+        // GPUI's Linux back end locks wgpu-core 30 too, so the bare name would be ambiguous.
+        let spec = if name == RECORDED {
+            format!("{name}@{version}")
+        } else {
+            name.to_owned()
+        };
         let output = Command::new(&cargo)
-            .args(["pkgid", "--locked", name])
+            .args(["pkgid", "--locked", &spec])
             .current_dir(root)
             .output()
             .context("running cargo pkgid")?;
         ensure!(
             output.status.success(),
-            "Cargo.lock must hold exactly one {name}, built from vendor/: {}",
+            "Cargo.lock must hold exactly one {spec}, built from vendor/: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         );
         let pkgid = String::from_utf8_lossy(&output.stdout);
@@ -50,12 +58,55 @@ pub(crate) fn run() -> Result<()> {
             "Cargo builds {name} {locked}, but vendor/ holds {version}"
         );
         println!("{name} {version}: built from {}", dir.display());
+        if recorded_changes_apply(root, &dir, name)? {
+            println!("{name} {version}: {PATCH} matches the copy");
+        }
         checked += 1;
     }
     if checked == 0 {
         bail!("vendor/ holds no crates");
     }
     Ok(())
+}
+
+/// The vendored crate's changes over the published one, as a unified diff with paths from its root.
+const PATCH: &str = "patch.diff";
+
+/// The crate vendored for its recorded fix, so a copy without `patch.diff` has lost the fix.
+const RECORDED: &str = "wgpu-core";
+
+/// Whether `dir`, the copy of `name`, records its changes, failing when the record no longer
+/// applies in reverse, as when a recorded change is undone or edited, or when [`RECORDED`]'s
+/// record is missing. An edit away from every recorded hunk passes.
+fn recorded_changes_apply(root: &Path, dir: &Path, name: &str) -> Result<bool> {
+    let patch = dir.join(PATCH);
+    if !patch.exists() {
+        ensure!(
+            name != RECORDED,
+            "{} must carry its recorded change as {PATCH} (docs/development/render.md)",
+            dir.display()
+        );
+        return Ok(false);
+    }
+    let relative = dir
+        .strip_prefix(root)
+        .context("a vendored crate lives inside the workspace")?
+        .to_string_lossy()
+        .replace('\\', "/");
+    let output = Command::new("git")
+        .args(["apply", "--reverse", "--check"])
+        .arg(format!("--directory={relative}"))
+        .arg(&patch)
+        .current_dir(root)
+        .output()
+        .context("running git apply")?;
+    ensure!(
+        output.status.success(),
+        "{} no longer describes {relative}: {}",
+        patch.display(),
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(true)
 }
 
 /// The directory and version of a `path+file://` package id, as `cargo pkgid` prints it.
@@ -111,7 +162,7 @@ fn value<'a>(table: &'a str, key: &str) -> Option<&'a str> {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{package_id, path_source};
+    use super::{PATCH, RECORDED, package_id, path_source, recorded_changes_apply};
 
     #[test]
     fn a_path_package_id_gives_its_directory_and_version() {
@@ -157,6 +208,47 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_recorded_diff_must_still_apply_in_reverse() {
+        let root = std::env::temp_dir().join(format!("vendor-patch-{}", std::process::id()));
+        let dir = root.join("vendor").join("crate");
+        std::fs::create_dir_all(dir.join("src")).expect("a scratch crate");
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&root)
+            .status();
+        assert!(git.is_ok_and(|status| status.success()), "git init");
+        let source = dir.join("src").join("lib.rs");
+        assert!(!recorded_changes_apply(&root, &dir, "crate").expect("no record"));
+        std::fs::write(&source, "kept\nchanged\n").expect("the patched file");
+        std::fs::write(
+            dir.join(PATCH),
+            "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,2 @@\n kept\n-original\n+changed\n",
+        )
+        .expect("the record");
+        assert!(recorded_changes_apply(&root, &dir, "crate").expect("the record applies"));
+        std::fs::write(&source, "kept\nedited again\n").expect("an unrecorded edit");
+        assert!(recorded_changes_apply(&root, &dir, "crate").is_err());
+        std::fs::remove_dir_all(&root).expect("the scratch crate goes");
+    }
+
+    #[test]
+    fn a_required_record_must_be_carried() {
+        let root = std::env::temp_dir().join(format!("vendor-required-{}", std::process::id()));
+        let dir = root.join("vendor").join("crate");
+        std::fs::create_dir_all(&dir).expect("a scratch crate");
+        let missing = recorded_changes_apply(&root, &dir, RECORDED).expect_err("a missing record");
+        assert_eq!(
+            missing.to_string(),
+            format!(
+                "{} must carry its recorded change as {PATCH} (docs/development/render.md)",
+                dir.display()
+            )
+        );
+        assert!(!recorded_changes_apply(&root, &dir, "crate").expect("an optional record"));
+        std::fs::remove_dir_all(&root).expect("the scratch crate goes");
     }
 
     #[test]
