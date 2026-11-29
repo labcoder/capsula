@@ -226,6 +226,66 @@ fn the_first_sentence_is_queued_spoken_and_given_the_whole_window() {
 }
 
 #[test]
+fn a_closed_text_item_speaks_its_tail_and_later_text_still_segments() {
+    let mut reply = reply();
+    assert_eq!(run(&mut reply, |r, out| r.text("I'll draw it.", out)), []);
+    assert_eq!(
+        run(&mut reply, Reply::text_closed),
+        [queued(0), speak(0, "I'll draw it."), Speech::Credit(WINDOW)]
+    );
+    assert_eq!(run(&mut reply, Reply::text_closed), []);
+    assert_eq!(run(&mut reply, |r, out| r.text("Done. ", out)), [queued(1)]);
+}
+
+#[test]
+fn a_closed_preamble_is_spoken_while_a_speech_say_after_it_waits_for_its_allow() {
+    let mut reply = Reply::new(RunId(7), RATE, OutputGeneration(1), ReportMode::Queued);
+    run(&mut reply, |r, out| r.text("I'll draw it.", out));
+    assert_eq!(
+        run(&mut reply, Reply::text_closed),
+        [queued(0), speak(0, "I'll draw it."), Speech::Credit(WINDOW)]
+    );
+    let mut out = Vec::new();
+    assert_eq!(reply.reserve_say("Look here.", &mut out), Some(seg(1)));
+    assert_eq!(out, []);
+    let start = SegmentStart::Speech;
+    assert_eq!(
+        run(&mut reply, |r, out| {
+            r.publish_say(seg(1), step(8, 0), start, "Look here.", out);
+        }),
+        [Speech::Queued {
+            segment: seg(1),
+            step: Some(step(8, 0)),
+            start,
+            output_generation: OutputGeneration(1),
+        }]
+    );
+    assert_eq!(
+        run(&mut reply, |r, out| r.done(seg(0), out)),
+        [pcm(0, 0, 0, Some(0))]
+    );
+    assert_eq!(
+        run(&mut reply, |r, out| r
+            .decide(dispatch(1), SpeechDecision::Allow, out)
+            .unwrap()),
+        [Speech::DecisionTaken(dispatch(1)), speak(1, "Look here.")]
+    );
+}
+
+#[test]
+fn a_closed_text_item_after_a_revoke_queues_nothing() {
+    let mut reply = reply();
+    run(&mut reply, |r, out| r.revoke(Revoker::Brain, out));
+    assert_eq!(
+        run(&mut reply, |r, out| {
+            r.text("I'll draw it.", out);
+            r.text_closed(out);
+        }),
+        []
+    );
+}
+
+#[test]
 fn at_most_two_segments_are_spoken_beyond_the_playing_one() {
     let mut reply = reply();
     run(&mut reply, |r, out| r.text("A. B. C. D. ", out));

@@ -353,6 +353,8 @@ pub(crate) fn answer(asks: &Asks, key: SendKey, answer: Answer) {
 pub enum TurnEvent {
     /// More of the visible answer.
     TextDelta(String),
+    /// Every text item the round opened has closed, so the text so far ends on a whole token.
+    TextClosed,
     /// A tool call began; it always comes before the call's first argument delta.
     ToolCallStarted {
         /// The provider's id for the call.
@@ -406,6 +408,7 @@ impl fmt::Debug for TurnEvent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TextDelta(text) => f.debug_tuple("TextDelta").field(&text.len()).finish(),
+            Self::TextClosed => f.write_str("TextClosed"),
             Self::ToolCallStarted { call, name } => f
                 .debug_struct("ToolCallStarted")
                 .field("call", call)
@@ -752,7 +755,10 @@ async fn collect(
             TurnEvent::TextDelta(delta) if text.len() + delta.len() <= limit => {
                 text.push_str(&delta);
             }
-            TurnEvent::OutputItem { .. } | TurnEvent::KeyCall { .. } | TurnEvent::Usage(_) => {}
+            TurnEvent::TextClosed
+            | TurnEvent::OutputItem { .. }
+            | TurnEvent::KeyCall { .. }
+            | TurnEvent::Usage(_) => {}
             TurnEvent::Finished(Finish::Completed) => {
                 break match kind {
                     JobKind::Title => crate::jobs::clean_title(&text).map(JobOutput::Title),
@@ -1029,6 +1035,22 @@ mod tests {
             .await,
             None,
             "one byte over across deltas fails"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_title_job_reads_on_past_a_closed_text_item() {
+        assert_eq!(
+            job_title(
+                vec![
+                    text("Lisbon"),
+                    TurnEvent::TextClosed,
+                    TurnEvent::Finished(Finish::Completed)
+                ],
+                Then::End
+            )
+            .await,
+            Some("Lisbon".to_owned())
         );
     }
 

@@ -226,7 +226,10 @@ impl Coordinator {
             {
                 text.push_str(&delta);
             }
-            TurnEvent::OutputItem { .. } | TurnEvent::KeyCall { .. } | TurnEvent::Usage(_) => {}
+            TurnEvent::TextClosed
+            | TurnEvent::OutputItem { .. }
+            | TurnEvent::KeyCall { .. }
+            | TurnEvent::Usage(_) => {}
             TurnEvent::Finished(Finish::Completed) => {
                 let Some(summary) = fit_summary(text, *allowance) else {
                     return self.fail(run, Failure::Budget, effects);
