@@ -313,7 +313,16 @@ pub(super) fn carry(run: &mut Run, out: Vec<Speech>, effects: &mut Vec<Effect>) 
                 start,
                 output_generation,
             }),
-            Speech::Pcm(pcm) => Effect::Data(DataToShell::SpeechPcm(pcm)),
+            Speech::Pcm(pcm) => {
+                #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
+                if let (Some(samples), Some(receipt)) = (
+                    pcm.last,
+                    crate::connections::model::text_observation::Observation::drawing(),
+                ) {
+                    receipt.mark_speech(id, pcm.segment, samples, rate);
+                }
+                Effect::Data(DataToShell::SpeechPcm(pcm))
+            }
             Speech::DecisionTaken(key) => Effect::Control(ControlToShell::SpeechDecisionTaken(key)),
             Speech::Speak { segment, text } => Effect::Speak {
                 run: id,
