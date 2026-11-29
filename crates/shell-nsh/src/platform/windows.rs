@@ -1,12 +1,23 @@
-//! The shell on Windows: the GPUI shell's start-up, then a `NativeShell` app with one hidden main
-//! window holding only an invisible marker, whose root runs the pump, the one quit and the
-//! binding of that window on the UI thread.
+//! The shell on Windows: the GPUI shell's start-up, then a `NativeShell` app whose one main
+//! window, hidden until placed, is the dock: it holds an invisible marker and the dock's line, and
+//! its root runs the pump, the one quit, and the binding and placements of that window on the UI
+//! thread.
 
 #[expect(
     unsafe_code,
     reason = "makes the marker's window and checks its parent with Win32"
 )]
 mod binding;
+#[cfg_attr(
+    test,
+    expect(
+        unsafe_code,
+        reason = "the tests make and destroy hidden windows of their own"
+    )
+)]
+mod dock;
+#[path = "../dock.rs"]
+mod dock_line;
 
 use std::pin::pin;
 use std::process::ExitCode;
@@ -22,7 +33,7 @@ use kumochi_shell_core::presence::role::{Report, Role};
 use kumochi_shell_core::presence::surface::{Failure, Outcome};
 use kumochi_shell_core::startup::{self, Refused};
 use nsh_core::JsonValue;
-use nsh_core::desktop::MainWindowOptions;
+use nsh_core::desktop::{MainWindowOptions, WindowFrameStyle, WindowLevel, WindowPointerEvents};
 use nsh_core::element::desktop::{main_window, on_quit_request, quit};
 use nsh_core::element::{
     Component, IntoElement, NoEvent, Owner, ParentElement, Props, Scope, Styled, blocking, native,
@@ -50,7 +61,7 @@ struct EmptyAppProps {
     quit_after_ms: Option<u64>,
 }
 
-/// An app with nothing to show yet. Its tasks follow the link, bind its window and quit it once.
+/// The dock's app. Its tasks follow the link, bind its window, place it and quit it once.
 struct EmptyApp;
 
 impl Component for EmptyApp {
@@ -112,7 +123,7 @@ impl Component for EmptyApp {
                 })),
                 Next::Destroyed => drop(blocking(|| {
                     tracing::info!(
-                        "the hidden window's marker was destroyed before its binding retired"
+                        "the hidden window's marker or proxy was destroyed before its binding retired"
                     );
                 })),
             },
@@ -122,13 +133,15 @@ impl Component for EmptyApp {
         }
         // Zero-size, so the pin never shows its window, and with a prop, so the pin hands the marker
         // its first props as it adopts it (docs/development/shell-nsh.md).
-        view().child(
-            native(binding::MARKER)
-                .prop(binding::ADOPTED, JsonValue::Bool(true))
-                .absolute()
-                .w(px(0.0))
-                .h(px(0.0)),
-        )
+        view()
+            .child(
+                native(binding::MARKER)
+                    .prop(binding::ADOPTED, JsonValue::Bool(true))
+                    .absolute()
+                    .w(px(0.0))
+                    .h(px(0.0)),
+            )
+            .child(dock_line::DockLine::element(dock_line::DockLineProps {}))
     }
 }
 
@@ -203,15 +216,39 @@ pub(crate) fn start(
     .map_err(Refused::exit_code)
 }
 
+/// The main window, the dock: hidden until its first placement, frameless, never focused or
+/// activated, above the dock level, click-through, transparent and off the taskbar, and fixed but
+/// for where the shell puts it. The Overlay kind's set, which a main window can't take as a kind.
+fn dock_window() -> MainWindowOptions {
+    let mut window = MainWindowOptions::default();
+    window.default_visible = Some(false);
+    let attributes = &mut window.attributes;
+    // A close press asks the one quit instead of closing at once.
+    attributes.close_on_press = Some(false);
+    attributes.frame = Some(WindowFrameStyle::None);
+    for off in [
+        &mut attributes.resizable,
+        &mut attributes.movable,
+        &mut attributes.minimizable,
+        &mut attributes.maximizable,
+        &mut attributes.focusable,
+        &mut attributes.activate,
+        &mut attributes.taskbar,
+        &mut attributes.shadow,
+    ] {
+        *off = Some(false);
+    }
+    attributes.level = Some(WindowLevel::AboveDock);
+    attributes.pointer_events = Some(WindowPointerEvents::None);
+    attributes.transparent = Some(true);
+    window
+}
+
 /// Runs the app until it quits, then ends the process: 0 when its message loop ended with 0, else 1.
 pub(crate) fn run(deadline: Option<Instant>, backstop: Backstop) -> ExitCode {
     BACKSTOP
         .set(backstop)
         .expect("the app runs once in a process");
-    let mut window = MainWindowOptions::default();
-    window.default_visible = Some(false);
-    // A close press asks the one quit instead of closing at once.
-    window.attributes.close_on_press = Some(false);
     // The engine makes the props as it mounts the root, which can come late: only what's left then,
     // so the quit can trail the deadline by the one commit before the view's timer starts.
     let root = Root::new::<EmptyApp>(move || EmptyAppProps {
@@ -221,7 +258,7 @@ pub(crate) fn run(deadline: Option<Instant>, backstop: Backstop) -> ExitCode {
         }),
     })
     .app_id(constants::SHELL_APP_ID)
-    .main_window(window)
+    .main_window(dock_window())
     .appearance(Look::default().appearance());
     // Read here, on the main thread, since this crate never logs on the engine thread.
     let root = if let Ok(tokens) = theme::tokens() {
@@ -260,6 +297,46 @@ mod tests {
         assert_eq!(
             concat!(env!("CARGO_BIN_NAME"), ".exe"),
             constants::NSH_SHELL_EXE
+        );
+    }
+
+    #[test]
+    fn the_dock_window_is_a_hidden_click_through_overlay_that_never_takes_focus() {
+        let window = dock_window();
+        let a = &window.attributes;
+        assert_eq!(window.default_visible, Some(false));
+        assert_eq!(
+            (
+                a.close_on_press,
+                a.frame,
+                a.level,
+                a.pointer_events,
+                a.transparent
+            ),
+            (
+                Some(false),
+                Some(WindowFrameStyle::None),
+                Some(WindowLevel::AboveDock),
+                Some(WindowPointerEvents::None),
+                Some(true)
+            )
+        );
+        assert_eq!(
+            [
+                a.resizable,
+                a.movable,
+                a.minimizable,
+                a.maximizable,
+                a.focusable,
+                a.activate,
+                a.taskbar,
+                a.shadow
+            ],
+            [Some(false); 8]
+        );
+        assert_eq!(
+            a.closable, None,
+            "the quit's close route is the framework's own"
         );
     }
 

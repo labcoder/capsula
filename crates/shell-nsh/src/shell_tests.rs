@@ -7,6 +7,8 @@ use kumochi_protocol::message::{
 };
 use kumochi_scene::deferred::Deferred;
 use kumochi_scene::text::Bounded;
+use kumochi_shell_core::presence::dock::Shown;
+use kumochi_shell_core::presence::role::Role;
 use kumochi_shell_core::presenter::fixture::{commit_frame, header, rect};
 
 use super::*;
@@ -392,4 +394,109 @@ fn a_quit_with_no_link_quits_at_once() {
         Quit::new(backstop, None).begin(),
         Some(Begun::Now)
     ));
+}
+
+const WIRED: Report = Report::wired(&[Role::Surfaces]);
+
+fn answered(post: &Post) -> NativeEvent {
+    NativeEvent::Receipt(post.request.answer(Outcome::Done))
+}
+
+#[test]
+fn the_settings_place_the_dock_once_bound_and_the_quit_retires_it_at_once() {
+    let now = Instant::now();
+    let mut shell = Shell::new(LinkHandle::detached());
+    let bind = shell.start(WIRED, now).expect("wired");
+    assert!(
+        shell.settings(Position::BottomCenter, now).is_none(),
+        "nothing goes before the bind is confirmed"
+    );
+    let place = shell
+        .native(answered(&bind), now)
+        .expect("the bind's answer brings the place");
+    assert_eq!(
+        (place.request.op, place.due),
+        (Op::Place(Position::BottomCenter), Some(now + ANSWER))
+    );
+    assert!(
+        shell.settings(Position::TopLeft, now).is_none(),
+        "a second change waits for the first's answer"
+    );
+    let next = shell.native(answered(&place), now).expect("then goes");
+    assert_eq!(next.request.op, Op::Place(Position::TopLeft));
+    let (told, settled) = async_channel::bounded(1);
+    let retire = shell
+        .native(NativeEvent::Quitting(told), now)
+        .expect("the quit retires the binding at once");
+    assert_eq!((retire.request.op, retire.due), (Op::Retire, None));
+    assert_eq!(shell.placing.due(), None, "the place out ended");
+    assert!(
+        shell.native(answered(&next), now).is_none(),
+        "the place the quit ended asks nothing"
+    );
+    assert!(!settled.is_closed(), "the quit waits for the retire");
+    assert!(shell.native(answered(&retire), now).is_none());
+    assert!(settled.is_closed(), "settled: the quit goes on");
+}
+
+#[test]
+fn a_quit_from_a_placed_idle_dock_asks_the_retire_and_nothing_else() {
+    let now = Instant::now();
+    let mut shell = Shell::new(LinkHandle::detached());
+    let bind = shell.start(WIRED, now).expect("wired");
+    assert!(shell.native(answered(&bind), now).is_none(), "bound");
+    let place = shell.settings(Position::Center, now).expect("asked");
+    assert!(shell.native(answered(&place), now).is_none(), "placed");
+    assert_eq!(shell.placing.shown(), Shown::At(Position::Center));
+    let (told, settled) = async_channel::bounded(1);
+    let retire = shell
+        .native(NativeEvent::Quitting(told), now)
+        .expect("the retire");
+    assert_eq!((retire.request.op, retire.due), (Op::Retire, None));
+    assert!(
+        shell.settings(Position::TopLeft, now).is_none(),
+        "nothing after the quit"
+    );
+    assert!(shell.native(answered(&retire), now).is_none());
+    assert!(settled.is_closed(), "settled: the quit goes on");
+}
+
+#[test]
+fn a_due_place_fails_through_the_pump_and_a_hide_goes_behind_it() {
+    let now = Instant::now();
+    let mut shell = Shell::new(LinkHandle::detached());
+    let bind = shell.start(WIRED, now).expect("wired");
+    assert!(shell.native(answered(&bind), now).is_none(), "bound");
+    let place = shell.settings(Position::Center, now).expect("asked");
+    assert_eq!(place.due, Some(now + ANSWER));
+    assert!(shell.native(NativeEvent::Due, now).is_none(), "not yet due");
+    let hide = shell
+        .native(NativeEvent::Due, now + ANSWER)
+        .expect("the due place failed");
+    assert_eq!((hide.request.op, hide.due), (Op::Hide, None));
+    assert_eq!(shell.placing.shown(), Shown::Uncertain);
+}
+
+#[test]
+fn the_bound_windows_end_ends_the_placement_out() {
+    let now = Instant::now();
+    let mut shell = Shell::new(LinkHandle::detached());
+    let bind = shell.start(WIRED, now).expect("wired");
+    assert!(shell.native(answered(&bind), now).is_none(), "bound");
+    let place = shell
+        .settings(Position::Center, now)
+        .expect("bound, so asked at once");
+    let surface = place.request.surface;
+    assert!(shell.native(NativeEvent::Destroyed(surface), now).is_none());
+    assert_eq!(shell.placing.due(), None, "nothing waits for the place");
+    assert!(shell.native(answered(&place), now).is_none());
+    assert_eq!(
+        shell.placing.shown(),
+        Shown::Hidden,
+        "its late answer says nothing"
+    );
+    assert!(
+        shell.settings(Position::TopLeft, now).is_none(),
+        "nothing more is asked"
+    );
 }

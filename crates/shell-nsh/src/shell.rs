@@ -13,18 +13,21 @@ use kumochi_protocol::message::{AudioSession, ControlToBrain, Narration};
 use kumochi_shell_core::link::{
     self, DrawingText, LinkEvent, LinkHandle, LinkState, Session, batch, scene_naming,
 };
+use kumochi_shell_core::presence::dock::Dock;
 use kumochi_shell_core::presence::exclusion::machine::Slot;
+use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::role::Report;
 use kumochi_shell_core::presence::surface::{
-    Binding, Failure, Outcome, Receipt, Request, SurfaceId,
+    Binding, Failure, Op, Outcome, Receipt, Request, SurfaceId,
 };
 use kumochi_shell_core::presenter::{Naming, Refuser};
 
 use super::backstop::{Backstop, Order};
 
-/// How long a request that asks the UI thread for something new waits for its answer, and how
-/// long a quit waits for the binding's retire. Sized from the backstop's grace, which keeps about
-/// 1.8 s spare past the link's quit and `NativeShell`'s quit hooks: a quit's retire fits in it.
+/// How long a request that asks the UI thread for something new, a bind or a place, waits for its
+/// answer, and how long a quit waits for the binding's retire; an undo, a hide or a retire, has no
+/// deadline. Sized from the backstop's grace, which keeps about 1.8 s spare past the link's quit
+/// and `NativeShell`'s quit hooks: a quit's one retire fits in it.
 // shortcut: a budget, not a measured bound: no UI-thread round trip has been measured; the native
 // session measures the bind's before anything relies on this number.
 pub(crate) const ANSWER: Duration = Duration::from_secs(1);
@@ -57,7 +60,8 @@ pub(crate) enum NativeEvent {
     Receipt(Receipt),
     /// A request's answer was due: whatever is still out by now has failed.
     Due,
-    /// The UI thread saw the bound marker's window destroyed: that surface is gone for good.
+    /// The UI thread saw the bound marker's window or the dock's proxy destroyed: that surface is
+    /// gone for good.
     Destroyed(SurfaceId),
     /// The one quit began: the binding retires, and the pump drops this once nothing is owed.
     Quitting(Sender<()>),
@@ -77,7 +81,8 @@ pub(crate) enum Next {
     Post(Post),
     /// The bind's first final outcome, for its log line.
     Bound(Verdict),
-    /// The binding ended with its window while no bind was out, for its log line.
+    /// The binding ended with its marker's window or its proxy while no bind was out, for its log
+    /// line.
     Destroyed,
 }
 
@@ -100,6 +105,8 @@ pub(crate) struct Shell {
     quit: bool,
     /// The hidden main window, bound as the dock's surface.
     dock: Binding,
+    /// Where the dock goes, asked of the bound window.
+    placing: Dock,
     /// The begun quit's wait, which ends when this drops: once the binding is settled.
     quitting: Option<Sender<()>>,
     /// When the bind was asked.
@@ -118,6 +125,7 @@ impl Shell {
             scenes: Refuser::default(),
             quit: false,
             dock: Binding::new(Slot::Dock),
+            placing: Dock::new(ANSWER),
             quitting: None,
             asked: None,
             decided: None,
@@ -133,9 +141,18 @@ impl Shell {
         Some(self.post(request))
     }
 
-    /// Applies one native event at `now`, and says what to ask the UI thread next. A quit's wait
-    /// ends once nothing is bound, out or owed. The event that ends the bind still out decides its
-    /// outcome: `done` only as it binds, `late` once it is due, else the failure it answered or
+    /// The connection's settings came with the dock's saved position: the dock goes there once
+    /// its window is bound, and shows nothing before.
+    pub(crate) fn settings(&mut self, position: Position, now: Instant) -> Option<Post> {
+        let request = self.placing.want(position, &mut self.dock, now)?;
+        Some(self.post(request))
+    }
+
+    /// Applies one native event at `now`, and says what to ask the UI thread next. A quit stops
+    /// the placing, so a placement out ends and nothing more is asked, and retires the binding at
+    /// once, behind whatever is already posted; the retire hides the dock and drops its proxy. Its
+    /// wait ends once nothing is bound, out or owed. The event that ends the bind still out decides
+    /// its outcome: `done` only as it binds, `late` once it is due, else the failure it answered or
     /// `gone` for its window's destruction; a bind the quit retires first decides none.
     pub(crate) fn native(&mut self, event: NativeEvent, now: Instant) -> Option<Post> {
         let out = self.dock.due();
@@ -144,16 +161,25 @@ impl Shell {
         let next = match event {
             NativeEvent::Receipt(receipt) => {
                 answered = Some(receipt.outcome);
-                self.dock.receipt(receipt, now)
+                let bound = self.dock.receipt(receipt, now);
+                bound.or_else(|| self.placing.receipt(receipt, &mut self.dock, now))
             }
-            NativeEvent::Due => self.dock.overdue(now),
+            NativeEvent::Due => self
+                .dock
+                .overdue(now)
+                .or_else(|| self.placing.overdue(&mut self.dock, now)),
             NativeEvent::Destroyed(surface) => {
                 answered = Some(Outcome::Failed(Failure::Gone));
-                self.ended |= self.dock.destroyed(surface) && out.is_none();
+                let settled = self.dock.destroyed(surface);
+                if settled {
+                    self.placing.stop();
+                }
+                self.ended |= settled && out.is_none();
                 None
             }
             NativeEvent::Quitting(told) => {
                 self.quitting = Some(told);
+                self.placing.stop();
                 self.dock.retire()
             }
         };
@@ -184,10 +210,12 @@ impl Shell {
     }
 
     fn post(&self, request: Request) -> Post {
-        Post {
-            request,
-            due: self.dock.due(),
-        }
+        let due = match request.op {
+            Op::Bind => self.dock.due(),
+            Op::Place(_) | Op::Hide => self.placing.due(),
+            Op::Retire => None,
+        };
+        Post { request, due }
     }
 
     /// Applies one event, in the order the link sent it, and says what the root must do.
@@ -221,8 +249,8 @@ impl Shell {
                 frame,
                 bytes,
             } => self.frame(generation, scene_naming(&frame), bytes),
-            // Control lists owe no credit, settings and account state come unasked on connect, and
-            // the rest answer flows this shell never starts.
+            // Control lists owe no credit, settings (whose dock position the pump reads) and account
+            // state come unasked on connect, and the rest answer flows this shell never starts.
             _ => None,
         }
     }
@@ -311,6 +339,12 @@ pub(crate) async fn serve(
             Heard::Link(Ok(first)) => {
                 let mut ready = batch(first, &links);
                 for event in ready.drain(..) {
+                    if let LinkEvent::Settings { view, .. } = &event
+                        && let Some(next) =
+                            shell.settings(view.dock_position.into(), Instant::now())
+                    {
+                        post(Next::Post(next));
+                    }
                     if let Some(next) = shell.apply(event) {
                         act(next);
                     }

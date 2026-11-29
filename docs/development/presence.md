@@ -301,7 +301,7 @@ The caller gives each bind its deadline. Once bound, `Binding::ask` mints the bo
   and nothing more is asked. The quit asks no `Hide`: the binding's `Retire` hides the dock and
   drops its proxy.
 
-Nothing answers `Place` or `Hide` yet: `kumochi-nsh` refuses both until it shows the dock.
+Only `kumochi-nsh` uses them yet ([shell-nsh.md](shell-nsh.md#the-dock)).
 
 ## The line and hit testing
 
