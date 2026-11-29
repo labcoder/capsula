@@ -80,7 +80,8 @@ with fixed text and exit 1; no argument value reaches the log or an error.
 
 ## The app
 
-The app is a Rust root whose view holds only the invisible marker (below). Its main window is created hidden, with no taskbar entry,
+The app is a Rust root whose view holds the invisible marker and the dock's line (both below). Its
+main window is the dock: created hidden, with no taskbar entry,
 under the app id `SHELL_APP_ID` (`ai.kumochi.dev.shell`, `ai.kumochi.gate.shell`; release's
 `ai.kumochi.shell` stays unused while it's refused) and the title `DISPLAY_NAME`. NativeShell's
 image cache is off. The root runs on NativeShell's engine thread and does everything below in its
@@ -92,8 +93,11 @@ disarm the backstop: only an open connection does.
 This crate writes no log on the engine thread, since a log write can block and the engine thread
 still has work that frees the lock. Its logs there are written on the blocking pool: a link that
 couldn't start, a refused scene refusal, `the hidden window's bind answered` and `the hidden
-window's marker was destroyed before its binding retired` (both below). Nothing on the UI thread
-logs.
+window's marker or proxy was destroyed before its binding retired` (both below). Nothing on the UI
+thread logs, except `Line`'s failure lines and, as a retire or the marker's end drops the dock,
+the core's proxy and hit mask drops when Windows refuses their cleanup: `can't destroy the dock
+proxy` and `can't unregister the proxy class` with the Win32 code, and `can't delete the hit
+mask's bitmap` and `can't delete the hit mask's DC`, fixed text alone (OSC-1214).
 
 ## Theme and tokens
 
@@ -186,8 +190,8 @@ binding below is its backend, and `Pointer`, `Dock`, `Tray` and `Keys` report
 marker, and the root mounts it at 0x0: a disabled, untitled window of its own class that
 NativeShell makes a child of the root's window, the hidden main window, as it mounts the root.
 The pin shows a component's window only when its view has a non-empty visible rectangle, so the
-marker is never shown, takes no input and covers no pixel, and nothing changes the main window's
-styles or visibility.
+marker is never shown, takes no input and covers no pixel. The binding changes nothing about the
+main window; only the dock's placements (below) move, show and hide it.
 
 When the pump starts, the reducer asks the bind (`presence::surface::Binding` for the dock's
 slot) with `ANSWER` (1 s) to answer, and the root runs it on the UI thread with
@@ -197,7 +201,9 @@ marker by then.
 The marker keeps the parent it was adopted under. The root mounts it with one prop, so the pin
 hands it its props in the mount's own batch on the UI thread, straight after the adoption's
 `SetParent` (the pin's `native::component`, then `native::component_props`), before any closure
-from `run_on_main_thread` can run. Its first `set_prop` records its immediate parent then, once a
+from `run_on_main_thread` can run. Closures don't always run one after another, though: the pin's
+`WM_SIZE` waits up to 16 ms for the engine's layout and runs every closure that arrives meanwhile,
+so one can run inside another's window call. The dock guards for that ([The dock](#the-dock)). Its first `set_prop` records its immediate parent then, once a
 marker. The bind takes the marker's immediate parent as the dock's surface only if it is still that
 recorded parent and a top-level window of this thread and process. It never searches: a missing or
 destroyed marker answers `Gone`, and one never given its props, moved to another window since,
@@ -208,9 +214,12 @@ or the marker's destruction, clears it; any other retire answers `Done` and chan
 When Windows destroys the marker while it holds a binding, its procedure sends the pump
 `Destroyed` with that surface: one `try_send` on the unbounded native route, which never waits
 and logs nothing. The sender reaches the UI thread in a call the root queues before the pump's
-first request. The pump settles the binding, and when no bind was out the root logs `the hidden
-window's marker was destroyed before its binding retired` from the blocking pool, with no field.
-The notice is about the marker's own window: it doesn't show that the main window is gone.
+first request. The dock's proxy sends the same `Destroyed` when its own window is destroyed from
+outside ([The dock](#the-dock)), so either window's end settles the binding and stops the
+placing; the dock may then stay where it is, without its proxy, until the quit. The pump settles
+the binding, and when no bind was out the root logs `the hidden window's marker or proxy was
+destroyed before its binding retired` from the blocking pool, with no field. The notice is about
+the marker's or the proxy's own window: it doesn't show that the main window is gone.
 
 The marker's record on the UI thread is this module's witness. It holds the marker's window and
 its binding until Windows destroys it, and the one marker's place until its Rust owner drops, so no second marker
@@ -239,6 +248,54 @@ the deadline and `late` at or after it, even if `Due` hasn't been heard. A bind 
 before its answer logs nothing. The line carries no handle, id or other value; the retire logs
 nothing.
 
+## The dock
+
+The main window is the dock. It opens with the Overlay kind's attributes, which a main window can't
+take as a kind: no frame, never focusable or activated, `AboveDock` (topmost), click-through,
+transparent, without a shadow or a taskbar entry, and neither resizable, movable, minimizable nor
+maximizable. `closable` keeps its default: the quit's close route doesn't read it. The root's view
+holds the dock's line, the smallest stand-in for the dock's view: `LineFrame::in_slot` at the
+window's own origin, drawn at the window's scale as it mounted, so it covers exactly the device
+pixels the band is cut from at any whole origin.
+
+The connection's settings carry the saved `DockPosition`; the pump hands it to
+`presence::dock::Dock` ([presence.md](presence.md#roles-and-surface-bindings)), which asks
+`Place` once the bind is confirmed. Nothing shows before both. One request is out at a time, a
+placement due by `ANSWER`; a newer position waits for its answer. On the UI thread, `Place` checks that the
+surface is still bound (else `Gone`), makes the core's hit proxy at the first placement, reads the
+primary monitor's work area and the window's DPI fresh, and lets the core's `Line` try up to three
+times in that one turn: the proxy's mask, then the window (`SetWindowPos` topmost, shown, not
+activated, on every placement), then the proxy. A placement counts only once Windows reads both
+windows back as shown and topmost; otherwise the line is closed and the answer is `Os`. A proxy
+that could be neither hidden nor emptied answers `Refused`, which stops the dock for good. The
+proxy's window destroyed from outside is told to the pump as the surface's `Destroyed`, and the next
+placement answers `Gone`.
+
+The window is shown by core's `SetWindowPos`, not by the framework's own first show, so the
+framework draws the line on the `WM_SIZE` and `WM_PAINT` that follow. The line can appear up to one
+frame after the show, and the proxy can take the band up to one frame before the line shows. That
+is accepted: the window is transparent and click-through, so the frame before shows nothing and
+blocks nothing, and the GPUI shell behaves the same (it moves, then paints on the next frame).
+
+A placement that misses its deadline has failed, and a `Hide` goes out behind it unless a newer
+position is wanted. A `Hide` is an undo, so it has no deadline: it stays out until it is answered
+or the surface is gone, its answer counts whenever it comes, and a newer position waits behind it.
+A `Hide` that Windows reads back as still shown answers `Os`, and the dock stays `Uncertain`.
+The quit stops the placing, so a placement out ends and nothing more is asked, and retires the
+binding at once, posted on the UI thread behind anything already posted; it asks no `Hide`.
+`Retire` drops the proxy, whose window goes with it, so it takes no more clicks, hides the dock if
+Windows lets it, and answers `Done`.
+
+A placement's `SetWindowPos` resizes the window, and the pin's `WM_SIZE` can then run a later
+closure inside it, a `Retire` or a newer `Place` or `Hide` among them. So each `Place` and `Hide`
+takes the dock out of its thread-local cell for its turn and holds no borrow across a Windows call.
+A `Place` or `Hide` that finds a turn open answers `Os` and touches nothing. A `Retire` or the
+marker's end inside the turn marks it, and the dock is dropped as the turn ends, never put back:
+its proxy's window goes, and the dock hides unless its marker went. A turn that answers `Refused`
+drops the dock the same way, so a proxy that could be neither hidden nor emptied doesn't keep its
+band. The proxy ignores a `WM_CLOSE` from anywhere, as the marker does. Stack order beyond "both topmost, the proxy last" and the
+panel's anchor come with the first panel.
+
 ## Quit
 
 There is one quit, owned by the root. Every way out asks it: the main window's close press (the
@@ -252,9 +309,10 @@ channel's end, and a link that couldn't start. The first ask goes on and later a
    hooks get 200 ms. A link that never started has nothing to wait for. However that wait
    ends, a failed blocking task included, the quit goes on, and nothing is logged for it.
 4. It retires the binding while the UI thread still pumps (`shell::retired`): it sends the
-   pump `Quitting`, and the pump retires the binding and lets the quit go on once nothing is owed,
-   at once if the window's destruction settles it first; a pump that has ended retired it as it
-   ended. Then a no-op queued on the UI thread after the
+   pump `Quitting`, and the pump stops the dock's placing and asks the retire at once, with no
+   hide before it, since the retire hides the dock itself. It lets the quit go on once nothing is
+   owed, at once if the window's destruction settles it first; a pump that has ended retired it as
+   it ended. Then a no-op queued on the UI thread after the
    retire runs. Both waits share one deadline, `ANSWER` from the start of this step, inside the
    1.8 s the grace keeps spare; a deadline in the first skips the second, and the quit goes on
    however they end. The no-op is a best-effort barrier, not proof that the retire ran.
@@ -329,6 +387,12 @@ machine stretches them.
   two routes, the pump's yield and the quit's waits without a window, and the marker's checks on
   hidden windows of their own.
 - `ANSWER` is a budget, not a measurement: no UI-thread round trip has been measured.
+- A placement that shows the dock is native only: the tests show no window, so they drive the
+  dock's machine, the shell's wiring and the failure paths on hidden windows of their own.
+- The line follows no scale change after the root mounts, and the proxy's mask is sized at the
+  first placement's scale. A placement at a lower DPI cuts its band at the new scale while the view
+  keeps the old one; at a higher DPI the slot outgrows the mask (`MaskSize`), so that placement and
+  every later one fail closed with `Os` until the shell restarts.
 - A lost retire is never asked again: it settles only when its window's destruction is told. That
   notice wakes a waiting pump through `async_channel`, whose wake takes event-listener's short
   internal lock on the UI thread.

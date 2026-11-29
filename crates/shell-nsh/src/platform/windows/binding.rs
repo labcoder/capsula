@@ -4,8 +4,8 @@
 //! batch straight after adopting it; the bind takes that parent as the dock's window only while it
 //! is still the marker's immediate parent and a top-level window of this thread and process, and
 //! records the surface it bound until that surface's retire or the marker's destruction, which it
-//! tells the pump while a surface is bound. Nothing else finds it. Nothing here shows, moves or
-//! styles a window.
+//! tells the pump while a surface is bound. Nothing else finds it. Only the dock's placements,
+//! handed the bound window, show or move it; nothing styles it.
 
 use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
@@ -73,21 +73,42 @@ pub(super) fn watch(notices: Sender<NativeEvent>) {
 pub(super) fn apply(request: Request) -> Receipt {
     let outcome = match request.op {
         Op::Bind => bind(request.surface),
+        Op::Place(position) => super::dock::place(request.surface, position),
+        Op::Hide => super::dock::hide(request.surface),
         Op::Retire => {
             retire(request.surface);
             Outcome::Done
         }
-        // No dock is wired yet, so a placement is refused.
-        Op::Place(_) | Op::Hide => Outcome::Failed(Failure::Refused),
     };
     request.answer(outcome)
 }
 
-/// Forgets the binding if `surface` holds it; any other retire changes nothing.
+/// The window `surface` is bound to, while the marker lives under it.
+pub(super) fn window(surface: SurfaceId) -> Option<HWND> {
+    let life = LIFE.get().filter(|life| life.bound == Some(surface))?;
+    life.window.and(life.adopted)
+}
+
+/// Tells the pump that `surface`'s window is gone, once the root handed over where. A local
+/// already torn down, as the thread ends, means nobody is left to tell.
+pub(super) fn tell_destroyed(surface: SurfaceId) {
+    NOTICES
+        .try_with(|notices| {
+            if let Some(notices) = notices.get() {
+                // Unbounded, so it never waits; a pump that has ended needs nothing.
+                notices.try_send(NativeEvent::Destroyed(surface)).ok();
+            }
+        })
+        .ok();
+}
+
+/// Forgets the binding, and the dock's proxy with it, if `surface` holds it; any other retire
+/// changes nothing.
 fn retire(surface: SurfaceId) {
     if let Some(life) = LIFE.get()
         && life.bound == Some(surface)
     {
+        super::dock::retire(life.window.and(life.adopted));
         LIFE.set(Some(Life {
             bound: None,
             ..life
@@ -253,16 +274,9 @@ extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
         && let Some(life) = LIFE.get()
         && life.window == Some(hwnd)
     {
+        super::dock::forget();
         if let Some(surface) = life.bound {
-            // A local already torn down, as the thread ends, means nobody is left to tell.
-            NOTICES
-                .try_with(|notices| {
-                    if let Some(notices) = notices.get() {
-                        // Unbounded, so it never waits; a pump that has ended needs nothing.
-                        notices.try_send(NativeEvent::Destroyed(surface)).ok();
-                    }
-                })
-                .ok();
+            tell_destroyed(surface);
         }
         LIFE.set(Some(Life {
             window: None,
@@ -279,13 +293,16 @@ mod tests {
     use std::time::Instant;
 
     use async_channel::TryRecvError;
+    use kumochi_shell_core::platform::presence;
     use kumochi_shell_core::presence::exclusion::machine::Slot;
+    use kumochi_shell_core::presence::geometry::Position;
     use kumochi_shell_core::presence::role::{Report, Role};
     use kumochi_shell_core::presence::surface::Binding;
     use windows::Win32::UI::WindowsAndMessaging::{
         GWL_STYLE, IsWindow, SendMessageW, SetParent, SetWindowLongPtrW, WINDOW_STYLE, WS_CHILD,
     };
 
+    use super::super::dock::tests::{alive, inside, made};
     use super::*;
 
     /// A hidden, disabled window of the test's thread, destroyed as it drops.
@@ -417,6 +434,156 @@ mod tests {
         move_under(marker.window().expect("the one marker"), second.0);
         assert_eq!(outcome(requests().0), Outcome::Failed(Failure::Refused));
         assert_eq!(bound(), None);
+    }
+
+    #[test]
+    fn only_the_bound_surface_finds_its_window_and_no_other_life_moves_it() {
+        let parent = Window::top_level();
+        let marker = adopted(parent.0);
+        let (bind, retire) = requests();
+        assert_eq!(window(bind.surface), None, "not yet bound");
+        assert_eq!(outcome(bind), Outcome::Done);
+        assert_eq!(window(bind.surface), Some(parent.0));
+        let other = elsewhere(bind);
+        assert_eq!(window(other.surface), None, "another life");
+        for op in [Op::Place(Position::TopCenter), Op::Hide] {
+            assert_eq!(
+                outcome(Request { op, ..other }),
+                Outcome::Failed(Failure::Gone)
+            );
+        }
+        assert_eq!(outcome(retire), Outcome::Done);
+        assert_eq!(window(bind.surface), None, "retired");
+        drop(marker);
+    }
+
+    #[test]
+    fn a_markers_end_takes_the_docks_proxy_and_is_told_once() {
+        let _turn = super::super::dock::tests::turn();
+        let (notices, told) = async_channel::unbounded();
+        watch(notices);
+        let parent = Window::top_level();
+        let marker = adopted(parent.0);
+        let (bind, _) = requests();
+        assert_eq!(outcome(bind), Outcome::Done);
+        let proxy = super::super::dock::tests::made(bind.surface);
+        // SAFETY: this thread's live window, destroyed from outside the ordered quit.
+        unsafe { DestroyWindow(parent.0) }.expect("destroyed");
+        // SAFETY: a read of a handle this test holds.
+        let alive = unsafe { IsWindow(Some(proxy)) }.as_bool();
+        assert!(!alive, "the proxy went with the marker");
+        assert!(
+            matches!(
+                told.try_recv(),
+                Ok(NativeEvent::Destroyed(surface)) if surface == bind.surface
+            ),
+            "the bound surface's end is told"
+        );
+        assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty), "once");
+        drop(marker);
+        // Before the turn ends, whatever the outcome: the class goes with the proxy's owner.
+        super::super::dock::forget();
+    }
+
+    #[test]
+    fn a_bound_docks_hide_answers_on_a_hidden_window_and_its_retire_takes_the_proxy() {
+        let _turn = super::super::dock::tests::turn();
+        let parent = Window::top_level();
+        let marker = adopted(parent.0);
+        let (bind, retire) = requests();
+        let hide = Request {
+            op: Op::Hide,
+            ..bind
+        };
+        assert_eq!(outcome(hide), Outcome::Failed(Failure::Gone), "not bound");
+        assert_eq!(outcome(bind), Outcome::Done);
+        assert_eq!(outcome(hide), Outcome::Done, "never placed, so hidden");
+        let proxy = super::super::dock::tests::made(bind.surface);
+        assert_eq!(outcome(hide), Outcome::Done);
+        assert!(!presence::shown(parent.0), "still hidden");
+        assert_eq!(outcome(retire), Outcome::Done);
+        // SAFETY: a read of a handle this test holds.
+        let alive = unsafe { IsWindow(Some(proxy)) }.as_bool();
+        assert!(!alive, "the retire took the proxy");
+        drop(marker);
+        // Before the turn ends, whatever the outcome: the class goes with the proxy's owner.
+        super::super::dock::forget();
+    }
+
+    #[test]
+    fn a_retire_inside_a_turn_drops_the_dock_as_the_turn_ends() {
+        let _turn = super::super::dock::tests::turn();
+        let parent = Window::top_level();
+        let marker = adopted(parent.0);
+        let (bind, retire) = requests();
+        assert_eq!(outcome(bind), Outcome::Done);
+        let proxy = made(bind.surface);
+        let ended = inside(bind.surface, parent.0, Outcome::Done, || {
+            assert_eq!(outcome(retire), Outcome::Done);
+            assert!(alive(proxy), "the turn still holds the dock");
+        });
+        assert_eq!(ended, Outcome::Done);
+        assert!(!alive(proxy), "dropped as the turn ended");
+        assert_eq!(bound(), None, "retired");
+        drop(marker);
+    }
+
+    #[test]
+    fn a_markers_end_inside_a_turn_drops_the_dock_as_the_turn_ends() {
+        let _turn = super::super::dock::tests::turn();
+        let parent = Window::top_level();
+        let marker = adopted(parent.0);
+        let (bind, _) = requests();
+        assert_eq!(outcome(bind), Outcome::Done);
+        let proxy = made(bind.surface);
+        let ended = inside(bind.surface, parent.0, Outcome::Done, || {
+            super::super::dock::forget();
+            assert!(alive(proxy), "the turn still holds the dock");
+        });
+        assert_eq!(ended, Outcome::Done);
+        assert!(!alive(proxy), "dropped as the turn ended");
+        drop(marker);
+    }
+
+    #[test]
+    fn a_hide_or_place_inside_a_turn_answers_os_and_leaves_the_dock() {
+        let _turn = super::super::dock::tests::turn();
+        let parent = Window::top_level();
+        let marker = adopted(parent.0);
+        let (bind, _) = requests();
+        assert_eq!(outcome(bind), Outcome::Done);
+        let proxy = made(bind.surface);
+        let hide = Request {
+            op: Op::Hide,
+            ..bind
+        };
+        let place = Request {
+            op: Op::Place(Position::TopCenter),
+            ..bind
+        };
+        let ended = inside(bind.surface, parent.0, Outcome::Done, || {
+            assert_eq!(outcome(hide), Outcome::Failed(Failure::Os), "busy");
+            assert_eq!(outcome(place), Outcome::Failed(Failure::Os), "busy");
+        });
+        assert_eq!(ended, Outcome::Done);
+        assert!(alive(proxy), "the dock went back");
+        assert!(!presence::shown(parent.0), "nothing was shown");
+        assert_eq!(outcome(hide), Outcome::Done, "the next turn has it");
+        drop(marker);
+    }
+
+    #[test]
+    fn a_refused_turn_drops_the_dock_and_its_proxy() {
+        let _turn = super::super::dock::tests::turn();
+        let parent = Window::top_level();
+        let marker = adopted(parent.0);
+        let (bind, _) = requests();
+        assert_eq!(outcome(bind), Outcome::Done);
+        let proxy = made(bind.surface);
+        let refused = Outcome::Failed(Failure::Refused);
+        assert_eq!(inside(bind.surface, parent.0, refused, || {}), refused);
+        assert!(!alive(proxy), "a proxy that may take clicks goes");
+        drop(marker);
     }
 
     #[test]
