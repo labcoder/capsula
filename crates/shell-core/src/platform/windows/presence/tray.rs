@@ -1,0 +1,347 @@
+//! The tray icon on an owner window and its menu: the icon lives from `add` until the window's
+//! `WM_NCDESTROY` or `forget`, comes back after Explorer restarts, and the menu returns a pick
+//! that the owner turns into its own event.
+
+use std::cell::Cell;
+use std::fmt;
+
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::Shell::{
+    NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION, NIN_SELECT,
+    NINF_KEY, NOTIFY_ICON_MESSAGE, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CheckMenuRadioItem, CreatePopupMenu, DestroyMenu, GetForegroundWindow, HICON,
+    HMENU, MENU_ITEM_FLAGS, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, PostMessageW,
+    RegisterWindowMessageW, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    TrackPopupMenuEx, WM_APP, WM_CONTEXTMENU, WM_NCDESTROY, WM_NULL,
+};
+use windows::core::{HSTRING, w};
+
+use super::super::os_code;
+use super::{WindowError, struct_size};
+
+/// The tray's callback message to the owner window.
+pub const TRAY_MESSAGE: u32 = WM_APP + 1;
+/// The only icon an owner window puts in the tray.
+const TRAY_ID: u32 = 1;
+/// Menu commands: positions are `1..=9`, so 0 stays "nothing picked".
+const RETRY_COMMAND: usize = 10;
+/// See [`RETRY_COMMAND`].
+const QUIT_COMMAND: usize = 11;
+
+/// Sends one notification-area request and says whether the shell took it.
+type Notify = fn(NOTIFY_ICON_MESSAGE, &NOTIFYICONDATAW) -> bool;
+
+/// What one menu shows, borrowed from the owner for as long as the menu is open.
+#[derive(Debug)]
+pub struct TrayMenu<'a> {
+    /// The title of the submenu that holds `positions`.
+    pub position_menu: &'a str,
+    /// The nine dock positions, in the order [`TrayPick::Position`] indexes.
+    pub positions: &'a [String; 9],
+    /// The Retry item.
+    pub retry: &'a str,
+    /// The Quit item.
+    pub quit: &'a str,
+    /// The position to check, `0..9`.
+    pub position: usize,
+    /// Retry is greyed out, and refused, unless this is set.
+    pub retry_enabled: bool,
+}
+
+/// What the user picked from the menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrayPick {
+    /// One of the nine positions, `0..9`.
+    Position(usize),
+    /// Retry, only while it was enabled.
+    Retry,
+    /// Quit.
+    Quit,
+}
+
+/// What [`TrayIcon::on_message`] made of one of the owner window's messages.
+#[derive(Debug)]
+pub enum TrayMessage {
+    /// Not the tray's: the owner handles it.
+    NotTray,
+    /// The tray's, with nothing to answer: leave it to default processing.
+    Seen,
+    /// The menu ran: what was picked, if anything. Answer the message with 0.
+    Answered(Result<Option<TrayPick>, WindowError>),
+    /// Explorer restarted and the icon was added again, or refused. Default processing follows.
+    ReAdded(Result<(), WindowError>),
+}
+
+/// The owner window's tray icon. Only the window's thread touches it; the owner calls
+/// [`forget`](Self::forget) before the window goes, and the drop is a backstop.
+pub struct TrayIcon {
+    data: NOTIFYICONDATAW,
+    /// Explorer broadcasts this after it restarts, when every tray icon must be added again.
+    taskbar_created: u32,
+    /// Set from a successful `add` until `forget`.
+    added: Cell<bool>,
+    notify: Notify,
+}
+
+impl TrayIcon {
+    /// Adds the icon to `hwnd` with `tooltip`, cut to what Windows shows, and opts into
+    /// version 4 callbacks, which report keyboard use too.
+    ///
+    /// # Errors
+    /// Fails when the shell refuses the icon or its version; a refused version removes the icon.
+    pub fn add(hwnd: HWND, icon: HICON, tooltip: &str) -> Result<Self, WindowError> {
+        Self::add_with(hwnd, icon, tooltip, shell_notify)
+    }
+
+    fn add_with(
+        hwnd: HWND,
+        icon: HICON,
+        tooltip: &str,
+        notify: Notify,
+    ) -> Result<Self, WindowError> {
+        let mut data = NOTIFYICONDATAW {
+            cbSize: struct_size::<NOTIFYICONDATAW>(),
+            hWnd: hwnd,
+            uID: TRAY_ID,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP,
+            uCallbackMessage: TRAY_MESSAGE,
+            hIcon: icon,
+            ..Default::default()
+        };
+        data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+        let tip = tooltip.encode_utf16().take(data.szTip.len() - 1);
+        for (slot, unit) in data.szTip.iter_mut().zip(tip) {
+            *slot = unit;
+        }
+        // SAFETY: plain call with a NUL-terminated literal; 0 only means no re-add.
+        let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+        let tray = Self {
+            data,
+            taskbar_created,
+            added: Cell::new(false),
+            notify,
+        };
+        tray.register()?;
+        tray.added.set(true);
+        Ok(tray)
+    }
+
+    /// Answers the owner window's `message` when it's the tray's: the icon's callback opens
+    /// the menu built by `menu`, Explorer's restart adds the icon back, and `WM_NCDESTROY`
+    /// forgets it while the handle still names the window. `destroyed` is the window's
+    /// destruction witness, which the menu's nested message loop may set.
+    pub fn on_message<'a>(
+        &self,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        destroyed: &Cell<bool>,
+        menu: impl FnOnce() -> TrayMenu<'a>,
+    ) -> TrayMessage {
+        match route(message, lparam, self.taskbar_created) {
+            Route::NotTray => TrayMessage::NotTray,
+            Route::Destroyed => {
+                self.forget();
+                TrayMessage::Seen
+            }
+            Route::ReAdd if self.added.get() => TrayMessage::ReAdded(self.register()),
+            Route::Seen | Route::ReAdd => TrayMessage::Seen,
+            Route::Menu => TrayMessage::Answered(
+                pick(self.data.hWnd, &menu(), signed_words(wparam.0), destroyed)
+                    .map_err(WindowError::from),
+            ),
+        }
+    }
+
+    /// Removes the icon once; from then on the icon is inert, and neither a re-add nor the drop
+    /// touches the handle again.
+    pub fn forget(&self) {
+        if self.added.replace(false) && !(self.notify)(NIM_DELETE, &self.data) {
+            tracing::debug!("the tray icon was already gone");
+        }
+    }
+
+    fn register(&self) -> Result<(), WindowError> {
+        if !(self.notify)(NIM_ADD, &self.data) {
+            return Err(WindowError::Tray);
+        }
+        if !(self.notify)(NIM_SETVERSION, &self.data) {
+            if !(self.notify)(NIM_DELETE, &self.data) {
+                tracing::warn!("can't remove the partially initialized tray icon");
+            }
+            return Err(WindowError::Tray);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for TrayIcon {
+    fn drop(&mut self) {
+        self.forget();
+    }
+}
+
+/// The window and whether the icon is still added; the tooltip is the owner's text.
+impl fmt::Debug for TrayIcon {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TrayIcon")
+            .field("hwnd", &self.data.hWnd)
+            .field("added", &self.added.get())
+            .finish_non_exhaustive()
+    }
+}
+
+fn shell_notify(message: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> bool {
+    // SAFETY: `data` is valid for the call and names this process's own icon.
+    unsafe { Shell_NotifyIconW(message, data) }.as_bool()
+}
+
+/// Which of the tray's jobs a message is.
+#[derive(Debug, PartialEq, Eq)]
+enum Route {
+    NotTray,
+    Seen,
+    Menu,
+    ReAdd,
+    Destroyed,
+}
+
+fn route(message: u32, lparam: LPARAM, taskbar_created: u32) -> Route {
+    let event = u32::try_from(lparam.0 & 0xFFFF).unwrap_or(0);
+    match message {
+        TRAY_MESSAGE if [NIN_SELECT, NIN_SELECT | NINF_KEY, WM_CONTEXTMENU].contains(&event) => {
+            Route::Menu
+        }
+        TRAY_MESSAGE => Route::Seen,
+        WM_NCDESTROY => Route::Destroyed,
+        _ if message == taskbar_created && message != 0 => Route::ReAdd,
+        _ => Route::NotTray,
+    }
+}
+
+/// The signed low and high words Win32 packs into one parameter.
+fn signed_words(value: usize) -> [i32; 2] {
+    let word = |shift: u32| {
+        u16::try_from((value >> shift) & 0xFFFF)
+            .unwrap_or(0)
+            .cast_signed()
+    };
+    [i32::from(word(0)), i32::from(word(16))]
+}
+
+/// Owns a popup menu and destroys it, with any submenu attached to it.
+#[derive(Debug)]
+struct Menu(HMENU);
+
+impl Menu {
+    fn new() -> windows::core::Result<Self> {
+        // SAFETY: plain call; the guard owns the result.
+        Ok(Self(unsafe { CreatePopupMenu() }?))
+    }
+
+    fn append(&self, flags: MENU_ITEM_FLAGS, id: usize, label: &str) -> windows::core::Result<()> {
+        // SAFETY: the menu is live and the label outlives the call.
+        unsafe { AppendMenuW(self.0, flags, id, &HSTRING::from(label)) }
+    }
+}
+
+impl Drop for Menu {
+    fn drop(&mut self) {
+        // SAFETY: the menu is live and owned only by this guard.
+        if let Err(error) = unsafe { DestroyMenu(self.0) } {
+            tracing::debug!(code = %os_code(&error), "can't destroy a menu");
+        }
+    }
+}
+
+/// Shows the menu at `[x, y]` and returns what the user picked, if anything. Once `destroyed`
+/// is set, the handle is left alone.
+fn pick(
+    hwnd: HWND,
+    labels: &TrayMenu<'_>,
+    [x, y]: [i32; 2],
+    destroyed: &Cell<bool>,
+) -> windows::core::Result<Option<TrayPick>> {
+    let menu = Menu::new()?;
+    let positions = Menu::new()?;
+    for (index, label) in labels.positions.iter().enumerate() {
+        positions.append(MF_STRING, index + 1, label)?;
+    }
+    if let Some(selected) = checked(labels.position) {
+        // SAFETY: the submenu owns command IDs 1 through 9, and flag 0 selects by command ID.
+        unsafe { CheckMenuRadioItem(positions.0, 1, 9, selected, 0) }?;
+    }
+    menu.append(
+        MF_POPUP,
+        positions.0.0.expose_provenance(),
+        labels.position_menu,
+    )?;
+    // The parent menu destroys the submenu from here on.
+    std::mem::forget(positions);
+    menu.append(MF_SEPARATOR, 0, "")?;
+    menu.append(retry_flags(labels), RETRY_COMMAND, labels.retry)?;
+    menu.append(MF_STRING, QUIT_COMMAND, labels.quit)?;
+
+    // SAFETY: reads the foreground handle without transferring ownership.
+    let previous = unsafe { GetForegroundWindow() };
+    // Without the foreground, the menu wouldn't close when the user clicks elsewhere.
+    // SAFETY: `hwnd` is this thread's live window.
+    if !unsafe { SetForegroundWindow(hwnd) }.as_bool() {
+        tracing::debug!("the tray menu didn't get the foreground");
+    }
+    let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON;
+    // SAFETY: the menu and `hwnd` are live; it returns the picked command, 0 for none.
+    let command = unsafe { TrackPopupMenuEx(menu.0, flags.0, x, y, hwnd, None) }.0;
+    let pick = picked(labels, usize::try_from(command).unwrap_or(0));
+    // The menu's loop ran the owner's messages, which may have destroyed the window.
+    if destroyed.get() {
+        return Ok(pick);
+    }
+    // Lets the menu close cleanly on the next click, as Win32 tray menus need.
+    // SAFETY: `hwnd` is live, as its witness isn't set; WM_NULL does nothing.
+    if let Err(error) = unsafe { PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0)) } {
+        tracing::debug!(code = %os_code(&error), "can't nudge the tray menu closed");
+    }
+    // A click elsewhere already chose a new foreground; never override that choice.
+    // SAFETY: reads the current foreground handle.
+    let current = unsafe { GetForegroundWindow() };
+    if current == hwnd && previous != hwnd && !previous.is_invalid() {
+        // SAFETY: this only requests restoration of the foreground we temporarily replaced.
+        if !unsafe { SetForegroundWindow(previous) }.as_bool() {
+            tracing::debug!("can't restore focus after the tray menu");
+        }
+    }
+    Ok(pick)
+}
+
+/// The command a menu returned, as a pick; a Retry while it's disabled picks nothing.
+fn picked(menu: &TrayMenu<'_>, command: usize) -> Option<TrayPick> {
+    match command {
+        position @ 1..=9 => Some(TrayPick::Position(position - 1)),
+        RETRY_COMMAND if menu.retry_enabled => Some(TrayPick::Retry),
+        QUIT_COMMAND => Some(TrayPick::Quit),
+        _ => None,
+    }
+}
+
+/// The command to check for `position`, if it's one of the nine.
+fn checked(position: usize) -> Option<u32> {
+    u32::try_from(position)
+        .ok()
+        .filter(|&position| position < 9)
+        .map(|position| position + 1)
+}
+
+fn retry_flags(menu: &TrayMenu<'_>) -> MENU_ITEM_FLAGS {
+    if menu.retry_enabled {
+        MF_STRING
+    } else {
+        MF_STRING | MF_GRAYED
+    }
+}
+
+#[cfg(test)]
+#[path = "tray_tests.rs"]
+mod tests;

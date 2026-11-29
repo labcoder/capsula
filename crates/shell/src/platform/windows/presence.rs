@@ -32,6 +32,7 @@ pub(super) fn send(events: &Sender<PresenceEvent>, event: PresenceEvent) {
 }
 
 /// The signed low and high words Win32 packs into one parameter.
+#[cfg(any(test, feature = "gate-recorder"))]
 pub(super) fn signed_words(value: usize) -> [i32; 2] {
     let word = |shift: u32| {
         u16::try_from((value >> shift) & 0xFFFF)

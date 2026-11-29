@@ -1,0 +1,303 @@
+use std::cell::{Cell, RefCell};
+
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::Shell::{
+    NIM_ADD, NIM_DELETE, NIM_SETVERSION, NIN_BALLOONSHOW, NIN_SELECT, NINF_KEY,
+    NOTIFY_ICON_MESSAGE, NOTIFYICONDATAW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    HICON, MF_GRAYED, MF_STRING, WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY,
+};
+
+use super::{
+    Route, TRAY_ID, TRAY_MESSAGE, TrayIcon, TrayMenu, TrayMessage, TrayPick, checked, picked,
+    retry_flags, route,
+};
+use crate::platform::presence::WindowError;
+
+thread_local! {
+    /// Every request `fake` got on this test's thread: the request, the window and the icon.
+    static CALLS: RefCell<Vec<(NOTIFY_ICON_MESSAGE, HWND, u32)>> = const { RefCell::new(Vec::new()) };
+    /// The one request `fake` refuses.
+    static REFUSE: Cell<Option<NOTIFY_ICON_MESSAGE>> = const { Cell::new(None) };
+}
+
+/// Stands in for the notification area, so no test shows a real icon.
+fn fake(message: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> bool {
+    CALLS.with_borrow_mut(|calls| calls.push((message, data.hWnd, data.uID)));
+    REFUSE.get() != Some(message)
+}
+
+fn owner() -> HWND {
+    HWND(std::ptr::without_provenance_mut(0x1234))
+}
+
+/// The requests since the last call, each checked to name the owner's own icon.
+fn taken() -> Vec<NOTIFY_ICON_MESSAGE> {
+    CALLS
+        .take()
+        .into_iter()
+        .map(|(message, hwnd, id)| {
+            assert_eq!((hwnd, id), (owner(), TRAY_ID), "only the owner's own icon");
+            message
+        })
+        .collect()
+}
+
+fn add(refuse: Option<NOTIFY_ICON_MESSAGE>) -> Result<TrayIcon, WindowError> {
+    REFUSE.set(refuse);
+    TrayIcon::add_with(owner(), HICON::default(), "Kumochi", fake)
+}
+
+/// Labels no test reads.
+static NO_LABELS: [String; 9] = [const { String::new() }; 9];
+
+/// A menu with Retry enabled.
+fn enabled() -> TrayMenu<'static> {
+    TrayMenu {
+        position_menu: "",
+        positions: &NO_LABELS,
+        retry: "",
+        quit: "",
+        position: 0,
+        retry_enabled: true,
+    }
+}
+
+fn disabled() -> TrayMenu<'static> {
+    TrayMenu {
+        retry_enabled: false,
+        ..enabled()
+    }
+}
+
+fn no_menu<'a>() -> TrayMenu<'a> {
+    panic!("this message opens no menu")
+}
+
+fn send(tray: &TrayIcon, message: u32) -> TrayMessage {
+    tray.on_message(message, WPARAM(0), LPARAM(0), &Cell::new(false), no_menu)
+}
+
+/// The version 4 callback's `lParam`: the icon in the high word, the event in the low one.
+fn callback(event: u32) -> LPARAM {
+    LPARAM(isize::try_from((TRAY_ID << 16) | event).expect("fits a parameter"))
+}
+
+#[test]
+fn a_cancelled_menu_picks_nothing() {
+    assert_eq!(
+        picked(&enabled(), 0),
+        None,
+        "a dismissed menu, Retry enabled"
+    );
+    assert_eq!(
+        picked(&disabled(), 0),
+        None,
+        "a dismissed menu, Retry disabled"
+    );
+}
+
+#[test]
+fn each_of_the_nine_positions_maps_exactly() {
+    let commands = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+    for (position, command) in commands.into_iter().enumerate() {
+        assert_eq!(
+            picked(&enabled(), command),
+            Some(TrayPick::Position(position)),
+            "command {command}"
+        );
+        assert_eq!(
+            picked(&disabled(), command),
+            Some(TrayPick::Position(position)),
+            "command {command} without Retry"
+        );
+        assert_eq!(
+            checked(position),
+            u32::try_from(command).ok(),
+            "position {position}"
+        );
+    }
+    assert_eq!(checked(9), None, "one past the ninth position");
+    assert_eq!(checked(usize::MAX), None, "far past it");
+    for command in [0, 10, 11, 12] {
+        assert!(
+            !matches!(picked(&enabled(), command), Some(TrayPick::Position(_))),
+            "command {command} is no position"
+        );
+    }
+    assert_eq!(picked(&enabled(), 12), None, "an unknown command");
+}
+
+#[test]
+fn a_disabled_retry_cannot_execute() {
+    assert_eq!(picked(&disabled(), 10), None, "a disabled Retry");
+    assert_eq!(
+        picked(&enabled(), 10),
+        Some(TrayPick::Retry),
+        "an enabled Retry"
+    );
+    assert_eq!(
+        picked(&disabled(), 11),
+        Some(TrayPick::Quit),
+        "Quit is always there"
+    );
+    assert_eq!(
+        retry_flags(&disabled()),
+        MF_STRING | MF_GRAYED,
+        "greyed when disabled"
+    );
+    assert_eq!(retry_flags(&enabled()), MF_STRING, "plain when enabled");
+}
+
+#[test]
+fn a_partial_add_unwinds() {
+    let result = add(Some(NIM_SETVERSION));
+    assert!(
+        matches!(result, Err(WindowError::Tray)),
+        "the tray's refusal"
+    );
+    assert_eq!(
+        taken(),
+        [NIM_ADD, NIM_SETVERSION, NIM_DELETE],
+        "the icon is removed once, and the drop sends nothing more"
+    );
+}
+
+#[test]
+fn a_refused_add_sends_nothing_more() {
+    let result = add(Some(NIM_ADD));
+    assert!(
+        matches!(result, Err(WindowError::Tray)),
+        "the tray's refusal"
+    );
+    assert_eq!(taken(), [NIM_ADD], "no version and no removal");
+}
+
+#[test]
+fn a_forgotten_icon_is_removed_once_and_never_again() {
+    let tray = add(None).expect("an icon");
+    assert_eq!(taken(), [NIM_ADD, NIM_SETVERSION], "added with its version");
+    tray.forget();
+    assert_eq!(taken(), [NIM_DELETE], "removed");
+    tray.forget();
+    assert!(
+        matches!(send(&tray, tray.taskbar_created), TrayMessage::Seen),
+        "no re-add once forgotten"
+    );
+    assert!(
+        matches!(send(&tray, WM_NCDESTROY), TrayMessage::Seen),
+        "the window's end"
+    );
+    drop(tray);
+    assert_eq!(taken(), [], "nothing after the first removal");
+
+    let kept = add(None).expect("an icon");
+    assert_eq!(taken(), [NIM_ADD, NIM_SETVERSION], "added with its version");
+    drop(kept);
+    assert_eq!(
+        taken(),
+        [NIM_DELETE],
+        "the drop removes an icon nobody forgot"
+    );
+}
+
+#[test]
+fn the_icon_routes_only_its_own_messages() {
+    let created = WM_APP + 0x200;
+    for event in [NIN_SELECT, NIN_SELECT | NINF_KEY, WM_CONTEXTMENU] {
+        assert_eq!(
+            route(TRAY_MESSAGE, callback(event), created),
+            Route::Menu,
+            "event {event:#x} opens the menu"
+        );
+    }
+    for event in [NIN_BALLOONSHOW, WM_MOUSEMOVE, WM_LBUTTONUP] {
+        assert_eq!(
+            route(TRAY_MESSAGE, callback(event), created),
+            Route::Seen,
+            "event {event:#x} opens nothing"
+        );
+    }
+    assert_eq!(
+        route(created, LPARAM(0), created),
+        Route::ReAdd,
+        "Explorer's restart"
+    );
+    assert_eq!(
+        route(0, LPARAM(0), 0),
+        Route::NotTray,
+        "an unregistered restart message"
+    );
+    assert_eq!(
+        route(WM_NCDESTROY, LPARAM(0), created),
+        Route::Destroyed,
+        "the window's end"
+    );
+    assert_eq!(
+        route(WM_APP + 2, LPARAM(0), created),
+        Route::NotTray,
+        "the owner's"
+    );
+
+    let tray = add(None).expect("an icon");
+    assert_eq!(taken(), [NIM_ADD, NIM_SETVERSION], "added with its version");
+    assert!(
+        matches!(send(&tray, WM_APP + 2), TrayMessage::NotTray),
+        "the owner's message"
+    );
+    assert!(
+        matches!(send(&tray, WM_NCDESTROY), TrayMessage::Seen),
+        "the window's end"
+    );
+    assert_eq!(taken(), [NIM_DELETE], "forgotten while the window exists");
+    drop(tray);
+    assert_eq!(taken(), [], "and never removed again");
+}
+
+#[test]
+fn explorer_restart_adds_the_icon_back_once() {
+    let tray = add(None).expect("an icon");
+    assert_ne!(tray.taskbar_created, 0, "Windows registered TaskbarCreated");
+    assert_eq!(taken(), [NIM_ADD, NIM_SETVERSION], "added with its version");
+    assert!(
+        matches!(
+            send(&tray, tray.taskbar_created),
+            TrayMessage::ReAdded(Ok(()))
+        ),
+        "added back"
+    );
+    assert_eq!(
+        taken(),
+        [NIM_ADD, NIM_SETVERSION],
+        "added back with its version"
+    );
+    REFUSE.set(Some(NIM_ADD));
+    assert!(
+        matches!(
+            send(&tray, tray.taskbar_created),
+            TrayMessage::ReAdded(Err(WindowError::Tray))
+        ),
+        "a refused re-add is reported"
+    );
+    assert_eq!(taken(), [NIM_ADD], "and adds nothing else");
+    REFUSE.set(None);
+    tray.forget();
+    assert_eq!(taken(), [NIM_DELETE], "the icon still counted as added");
+    assert!(
+        matches!(send(&tray, tray.taskbar_created), TrayMessage::Seen),
+        "no re-add once forgotten"
+    );
+    drop(tray);
+    assert_eq!(taken(), [], "nothing after the removal");
+}
+
+#[test]
+fn tray_failures_show_their_kind_and_never_the_os_text() {
+    let error = WindowError::Tray;
+    assert_eq!(
+        format!("{error} {error:?}"),
+        "the tray refused the icon Tray",
+        "fixed text and the kind"
+    );
+}

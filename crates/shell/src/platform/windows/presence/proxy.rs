@@ -1,8 +1,4 @@
-mod tray;
-
-use std::cell::Cell;
-#[cfg(any(test, feature = "gate-recorder"))]
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
 use async_channel::Sender;
@@ -10,17 +6,14 @@ use async_channel::Sender;
 use kumochi_shell_core::platform::presence::HitMask;
 #[cfg(test)]
 pub(super) use kumochi_shell_core::platform::presence::proxy_proc;
-use kumochi_shell_core::platform::presence::{Messages, Proxy};
+use kumochi_shell_core::platform::presence::{
+    Messages, Proxy, TrayIcon, TrayMenu, TrayMessage, TrayPick,
+};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::Shell::{
-    NIM_DELETE, NIN_SELECT, NINF_KEY, NOTIFYICONDATAW, Shell_NotifyIconW,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
-    HICON, IDI_APPLICATION, LoadIconW, RegisterWindowMessageW, WM_CLOSE, WM_CONTEXTMENU,
-    WM_DISPLAYCHANGE, WM_LBUTTONDOWN, WM_MOUSEMOVE,
+    IDI_APPLICATION, LoadIconW, WM_CLOSE, WM_DISPLAYCHANGE, WM_LBUTTONDOWN, WM_MOUSEMOVE,
 };
-use windows::core::w;
 
 use super::super::keyboard::{self, EscapeHotkey, Keys};
 #[cfg(any(test, feature = "gate-recorder"))]
@@ -29,28 +22,46 @@ use super::super::observer::ProxyHandle;
 use super::super::{screen_watch, taskbar};
 use super::capture::Affinity;
 use super::window::Hover;
-use super::{
-    PresenceError, PresenceEvent, PresenceLabels, performance_counter, send, signed_words,
-    struct_size,
-};
+use super::{PresenceError, PresenceEvent, PresenceLabels, performance_counter, send};
 #[cfg(any(test, feature = "gate-recorder"))]
 use crate::platform::Observe;
 use crate::platform::{Deliver, MaskUpdate};
-use tray::{TRAY_ID, TRAY_MESSAGE, add_tray, pick_from_tray_menu};
 
 /// What the proxy's window procedure reads. Only the UI thread touches it.
 struct ProxyState {
     labels: PresenceLabels,
     keys: Keys,
     hover: Hover,
-    icon: HICON,
-    /// Explorer broadcasts this after it restarts, when every tray icon must be added again.
-    taskbar_created: u32,
+    /// Set once the icon is added, straight after the proxy's window exists.
+    tray: OnceCell<TrayIcon>,
     position: Cell<usize>,
     retry_enabled: Cell<bool>,
     /// Set only by `--gate-observer`.
     #[cfg(any(test, feature = "gate-recorder"))]
     observe: OnceCell<Observe>,
+}
+
+impl ProxyState {
+    fn menu(&self) -> TrayMenu<'_> {
+        TrayMenu {
+            position_menu: &self.labels.position_menu,
+            positions: &self.labels.positions,
+            retry: &self.labels.retry,
+            quit: &self.labels.quit,
+            position: self.position.get(),
+            retry_enabled: self.retry_enabled.get(),
+        }
+    }
+}
+
+impl From<TrayPick> for PresenceEvent {
+    fn from(pick: TrayPick) -> Self {
+        match pick {
+            TrayPick::Position(position) => Self::Position(position),
+            TrayPick::Retry => Self::Retry,
+            TrayPick::Quit => Self::Quit,
+        }
+    }
 }
 
 /// The tray icon and the dock's hit-test proxy: an invisible, non-activating per-pixel-alpha
@@ -61,7 +72,6 @@ pub(crate) struct PresenceNative {
     /// Declared first, so the proxy's window is destroyed before the taskbar button's.
     proxy: Proxy,
     taskbar: taskbar::TaskbarButton,
-    tray: bool,
     /// Raw Input and its lifecycle notifications are registered.
     keyboard: bool,
     state: *const ProxyState,
@@ -87,14 +97,11 @@ impl PresenceNative {
     ) -> Result<Self, PresenceError> {
         // SAFETY: loads a shared system icon, which is never destroyed.
         let icon = unsafe { LoadIconW(None, IDI_APPLICATION) }?;
-        // SAFETY: plain call with a NUL-terminated literal; 0 only means no re-add.
-        let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         let state = Rc::new(ProxyState {
             labels,
             keys: Keys::default(),
             hover: Hover::new(events.clone()),
-            icon,
-            taskbar_created,
+            tray: OnceCell::new(),
             position: Cell::new(1),
             retry_enabled: Cell::new(false),
             #[cfg(any(test, feature = "gate-recorder"))]
@@ -106,15 +113,14 @@ impl PresenceNative {
             messages(Rc::clone(&state)),
         )?;
         // Every field Drop cleans up starts empty, so a failure below undoes only what was done.
-        let mut native = Self {
+        let native = Self {
             proxy,
             taskbar: taskbar::TaskbarButton::new(events),
-            tray: false,
             keyboard: false,
             state: Rc::into_raw(state),
         };
-        add_tray(native.proxy.hwnd(), native.state())?;
-        native.tray = true;
+        let tray = TrayIcon::add(native.proxy.hwnd(), icon, &native.state().labels.tooltip)?;
+        native.state().tray.get_or_init(|| tray);
         Ok(native)
     }
 
@@ -258,8 +264,7 @@ impl PresenceNative {
             labels,
             keys: Keys::default(),
             hover: Hover::new(events.clone()),
-            icon: HICON::default(),
-            taskbar_created: 0,
+            tray: OnceCell::new(),
             position: Cell::new(1),
             retry_enabled: Cell::new(false),
             #[cfg(any(test, feature = "gate-recorder"))]
@@ -272,7 +277,6 @@ impl PresenceNative {
                 messages(Rc::clone(&state)),
             ),
             taskbar: taskbar::TaskbarButton::new(events),
-            tray: false,
             keyboard: false,
             state: Rc::into_raw(state),
         })
@@ -284,17 +288,8 @@ impl Drop for PresenceNative {
         if self.keyboard {
             keyboard::disarm(self.proxy.hwnd(), &self.state().keys);
         }
-        if self.tray {
-            let data = NOTIFYICONDATAW {
-                cbSize: struct_size::<NOTIFYICONDATAW>(),
-                hWnd: self.proxy.hwnd(),
-                uID: TRAY_ID,
-                ..Default::default()
-            };
-            // SAFETY: `data` is valid for the call and names our own icon.
-            if !unsafe { Shell_NotifyIconW(NIM_DELETE, &raw const data) }.as_bool() {
-                tracing::debug!("the tray icon was already gone");
-            }
+        if let Some(tray) = self.state().tray.get() {
+            tray.forget();
         }
         // Fields drop after this body, `proxy` first, and its callback keeps the state until the
         // proxy's window is gone.
@@ -320,6 +315,28 @@ fn messages(state: Rc<ProxyState>) -> Messages {
             send(&state.hover.events, PresenceEvent::Escape);
             return Some(LRESULT(0));
         }
+        if let Some(tray) = state.tray.get() {
+            match tray.on_message(message, wparam, lparam, &state.hover.destroyed, || {
+                state.menu()
+            }) {
+                TrayMessage::NotTray => {}
+                TrayMessage::Seen => return None,
+                TrayMessage::Answered(answer) => {
+                    match answer {
+                        Ok(Some(pick)) => send(&state.hover.events, PresenceEvent::from(pick)),
+                        Ok(None) => {}
+                        Err(error) => tracing::warn!(?error, "the tray menu failed"),
+                    }
+                    return Some(LRESULT(0));
+                }
+                TrayMessage::ReAdded(result) => {
+                    if let Err(error) = result {
+                        tracing::warn!(?error, "can't add the tray icon back");
+                    }
+                    return None;
+                }
+            }
+        }
         match message {
             WM_LBUTTONDOWN => {
                 let qpc = click_qpc.unwrap_or(0);
@@ -330,26 +347,10 @@ fn messages(state: Rc<ProxyState>) -> Messages {
                 send(&state.hover.events, PresenceEvent::Quit);
                 return Some(LRESULT(0));
             }
-            TRAY_MESSAGE => {
-                let event = u32::try_from(lparam.0 & 0xFFFF).unwrap_or(0);
-                if [NIN_SELECT, NIN_SELECT | NINF_KEY, WM_CONTEXTMENU].contains(&event) {
-                    match pick_from_tray_menu(hwnd, &state, signed_words(wparam.0)) {
-                        Ok(Some(event)) => send(&state.hover.events, event),
-                        Ok(None) => {}
-                        Err(error) => tracing::warn!(%error, "the tray menu failed"),
-                    }
-                }
-                return Some(LRESULT(0));
-            }
             WM_MOUSEMOVE | WM_MOUSELEAVE => {
                 state.hover.on_pointer(hwnd, message);
             }
             WM_DISPLAYCHANGE => screen_watch::changed(),
-            _ if message == state.taskbar_created && message != 0 => {
-                if let Err(error) = add_tray(hwnd, &state) {
-                    tracing::warn!(%error, "can't add the tray icon back");
-                }
-            }
             _ => {}
         }
         None

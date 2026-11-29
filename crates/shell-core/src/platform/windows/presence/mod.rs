@@ -1,10 +1,18 @@
 //! Win32 operations on presence windows that every shell shares: placement, hiding, the pointer,
-//! the input clock, capture exclusion and the dock's hit proxy. Callers hand in the window and its
-//! destruction witness.
+//! the input clock, capture exclusion, the dock's hit proxy and the tray icon. Callers hand in the
+//! window and its destruction witness.
 
 mod capture;
 mod hit_mask;
+#[cfg_attr(
+    not(any(test, feature = "test-support")),
+    expect(
+        unreachable_pub,
+        reason = "`proxy_proc` is exported only for the shells' tests"
+    )
+)]
 mod proxy;
+mod tray;
 mod window;
 
 use std::fmt;
@@ -14,7 +22,10 @@ use windows::Win32::System::Performance::QueryPerformanceCounter;
 use super::os_code;
 pub use capture::Affinity;
 pub use hit_mask::HitMask;
-pub use proxy::{Messages, Proxy, proxy_proc};
+#[cfg(any(test, feature = "test-support"))]
+pub use proxy::proxy_proc;
+pub use proxy::{Messages, Proxy};
+pub use tray::{TRAY_MESSAGE, TrayIcon, TrayMenu, TrayMessage, TrayPick};
 pub use window::{cursor_position, hide, place, primary_work_area, scale, shown, shown_topmost};
 
 /// Why a presence window operation was refused.
@@ -26,6 +37,9 @@ pub enum WindowError {
     /// The hit mask was empty, couldn't be allocated, or was smaller than the proxy.
     #[error("the hit mask doesn't fit the proxy")]
     MaskSize,
+    /// The shell refused the tray icon; it gives no code.
+    #[error("the tray refused the icon")]
+    Tray,
     /// A Win32 call failed.
     #[error("a Win32 call failed")]
     Os(#[from] windows::core::Error),
@@ -37,6 +51,7 @@ impl fmt::Debug for WindowError {
         match self {
             Self::NotWin32 => f.write_str("NotWin32"),
             Self::MaskSize => f.write_str("MaskSize"),
+            Self::Tray => f.write_str("Tray"),
             Self::Os(error) => write!(f, "Os({})", os_code(error)),
         }
     }
