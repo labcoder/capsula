@@ -23,7 +23,7 @@ use crate::{
     stage::Visual,
 };
 
-mod surface;
+pub(super) mod surface;
 
 /// Room for every test's resources on the shared device.
 const BUDGET: u64 = 64 * 1024 * 1024;

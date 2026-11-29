@@ -1,7 +1,6 @@
 //! The stage thread: what it holds, one turn of it, and the guard that ends it. It is portable:
 //! the window, the wake and the timer come from `platform`, and every rule about time takes its
-//! clock from the caller. In this part every frame is answered `Dropped`; drawing comes next
-//! (docs/development/render.md).
+//! clock from the caller (docs/development/render.md).
 
 use std::{
     sync::{Arc, mpsc::TryRecvError},
@@ -9,12 +8,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+use kumochi_protocol::message::SceneId;
+
 use super::{
-    Control, Event, EventSink, Gpu, GpuFailure, HostEnd, HostFailure, HostId, Inbox, OpenFailure,
-    Opened, Outcome, Report, RequestId, Submission, Surface, Tick,
+    BuildInput, Built, Control, Cursor, Event, EventSink, Failure, FrameBuf, GeometryId, Gpu,
+    GpuFailure, HostEnd, HostFailure, HostId, Inbox, Mesh, OpenFailure, Opened, Outcome, Report,
+    RequestId, Show, Submission, Surface, Swap, Tick, View,
     platform::{Signal, Timer, Window, Woke, dispatch, refresh, wait},
+    show::Geometry,
 };
-use crate::limits::{GPU_BUDGET, PICTURES};
+use crate::limits::{GPU_BUDGET, MAX_IN_FLIGHT, PICTURES, UPLOADED};
 
 /// What a turn leaves for the loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,11 +38,48 @@ struct Live {
     ended: bool,
 }
 
-/// Everything the stage thread owns. Fields drop in this order: the host before the device, and
-/// the route and the queues last.
+/// What a batch's build left: the parts taken, the geometry whose part failed, and whether the
+/// device failed under an upload.
+struct Took {
+    taken: u32,
+    failed: Option<(GeometryId, Failure)>,
+    lost: bool,
+}
+
+/// A step the stage takes on the device or the window, as a test reads it back.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    Present,
+    Upload,
+    Release,
+    Destroy,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The steps this thread's stage took, recorded only once a test sets it.
+    pub(crate) static TRACE: std::cell::RefCell<Option<Vec<Step>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn step(step: Step) {
+    TRACE.with_borrow_mut(|trace| {
+        if let Some(trace) = trace {
+            trace.push(step);
+        }
+    });
+}
+
+/// Everything the stage thread owns. Fields drop in this order: the host and the geometries
+/// before the device, and the route and the queues last.
 pub(crate) struct Stage {
     live: Option<Live>,
+    slots: [Option<Built>; UPLOADED],
     gpu: Option<Gpu>,
+    show: Show,
+    mesh: Mesh,
     wanted: Option<Tick>,
     slept: bool,
     cut_short: bool,
@@ -86,7 +126,10 @@ impl Stage {
     ) -> Self {
         Self {
             live: None,
+            slots: [const { None }; UPLOADED],
             gpu: None,
+            show: Show::new(),
+            mesh: Mesh::new(),
             wanted: None,
             slept: false,
             cut_short: false,
@@ -104,13 +147,18 @@ impl Stage {
         wait(&self.signal, &mut self.timer)
     }
 
-    /// One turn: the thread's messages, every control in the order sent, then at most one frame,
-    /// then a tick that is due with no frame to ride.
+    /// One turn: the thread's messages, every control in the order sent, the holds that ran out,
+    /// then at most one frame while the device has room for it, then a tick that is due with no
+    /// frame to ride.
     pub(crate) fn turn(&mut self, clock: &impl Fn() -> Instant) -> Turn {
         self.messages();
         while !self.cut_short {
             match self.inbox.control() {
-                Ok(Control::Barrier { request, .. }) => self.barrier(request, clock),
+                Ok(Control::Barrier {
+                    request,
+                    keep,
+                    swap,
+                }) => self.barrier(request, &keep, swap, clock),
                 Ok(Control::Open { request, host }) => self.open(request, host),
                 Ok(Control::Retire { request, host }) => self.retire(request, host),
                 Ok(Control::Tick) => self.want(clock()),
@@ -118,10 +166,15 @@ impl Stage {
                 Err(TryRecvError::Disconnected) => return Turn::End,
             }
         }
+        if !self.cut_short && self.show.expire(clock()) && self.redraw() == Some(false) {
+            self.end(HostEnd::Device);
+        }
+        let full = !self.cut_short && self.full();
         if !self.cut_short
+            && !full
             && let Ok(submission) = self.inbox.frame()
         {
-            self.drop_frame(submission, clock());
+            self.frame(submission, clock);
             return if self.cut_short {
                 Turn::End
             } else {
@@ -134,7 +187,32 @@ impl Stage {
         if self.cut_short {
             return Turn::End;
         }
-        Turn::Idle(self.wanted.map(|tick| tick.at))
+        let retry = full.then(|| clock() + Duration::from_millis(1));
+        let due = [
+            self.wanted.map(|tick| tick.at),
+            self.show.next_expiry(),
+            retry,
+        ];
+        Turn::Idle(due.into_iter().flatten().min())
+    }
+
+    /// Whether the device still has [`MAX_IN_FLIGHT`] submissions unretired after one poll, so
+    /// the turn takes no frame and drops nothing. A poll that finds the device lost ends the host.
+    fn full(&mut self) -> bool {
+        let Some(gpu) = self
+            .gpu
+            .as_mut()
+            .filter(|gpu| gpu.in_flight() >= MAX_IN_FLIGHT)
+        else {
+            return false;
+        };
+        let polled = gpu.poll();
+        let full = gpu.in_flight() >= MAX_IN_FLIGHT;
+        if polled.is_err() {
+            self.end(HostEnd::Device);
+            return false;
+        }
+        full
     }
 
     /// Dispatches this thread's messages, with a host or without. A host whose window went, or
@@ -250,15 +328,24 @@ impl Stage {
         });
     }
 
-    /// Blanks, gives the surface back, destroys the window and reads once that it is gone. A
-    /// window that isn't stays held, so no other opens beside it.
+    /// Blanks, gives the geometries and the surface back, destroys the window and reads once that
+    /// it is gone. A failed blank destroys the window before the release, the strongest blank
+    /// there is, so nothing stays on screen through the release's wait. A window that isn't gone
+    /// stays held, so no other opens beside it.
     fn teardown(&mut self, mut live: Live) -> bool {
         if !live.window.visual().blank() {
+            #[cfg(test)]
+            step(Step::Destroy);
             live.window.destroy();
         }
+        self.give_up();
         if let Some(surface) = live.surface.take() {
+            #[cfg(test)]
+            step(Step::Release);
             self.release(surface);
         }
+        #[cfg(test)]
+        step(Step::Destroy);
         let gone = live.window.destroy();
         if !gone {
             live.ended = true;
@@ -267,8 +354,8 @@ impl Stage {
         gone
     }
 
-    /// The host ends unasked, once: blank, then `Ended`. A failed blank destroys the window; the
-    /// surface waits for the retire.
+    /// The host ends unasked, once: blank, give up its geometries and lists, then `Ended`. A failed
+    /// blank destroys the window; the surface waits for the retire.
     fn end(&mut self, why: HostEnd) {
         let Some(live) = self.live.as_mut().filter(|live| !live.ended) else {
             return;
@@ -278,21 +365,250 @@ impl Stage {
             live.window.destroy();
         }
         let host = live.id;
+        self.give_up();
         self.post(Report::Ended { host, why });
     }
 
+    /// Every geometry goes back to the device, both lists empty and the unfinished mesh is
+    /// dropped.
+    fn give_up(&mut self) {
+        self.show.clear();
+        self.mesh.cancel();
+        self.release_unneeded();
+    }
+
     /// Every queued frame is answered `Dropped` before the receipt, so none is drawn after it.
-    /// Nothing is presented yet, so no cut picture is on screen.
-    fn barrier(&mut self, request: RequestId, clock: &impl Fn() -> Instant) {
+    /// Then the unfinished mesh is dropped, the keep-list and the swap cut the shown list, and the
+    /// cut is presented. With no host to draw to nothing is presented, so `cleared` is false.
+    fn barrier(
+        &mut self,
+        request: RequestId,
+        keep: &[Option<SceneId>; PICTURES],
+        swap: Option<Swap>,
+        clock: &impl Fn() -> Instant,
+    ) {
         while !self.cut_short
             && let Ok(submission) = self.inbox.frame()
         {
             self.drop_frame(submission, clock());
         }
+        self.mesh.cancel();
+        self.show.keep(keep, swap, clock());
+        let shown = self.redraw();
         self.post(Report::Barrier {
             request,
-            cleared: false,
+            cleared: shown == Some(true),
         });
+        if shown == Some(false) {
+            self.end(HostEnd::Device);
+        }
+    }
+
+    /// The host frames can be drawn to: live, not ended, with a surface on a device.
+    fn drawing(&self) -> Option<HostId> {
+        self.live
+            .as_ref()
+            .filter(|live| !live.ended && live.surface.is_some() && self.gpu.is_some())
+            .map(|live| live.id)
+    }
+
+    /// Presents the shown list to the host when it can be drawn to, then gives back the
+    /// geometries no list names. Whether Direct3D took it; none with no host to draw to.
+    fn redraw(&mut self) -> Option<bool> {
+        let shown = self.drawing().map(|_| self.present(Show::shown));
+        self.release_unneeded();
+        shown
+    }
+
+    /// Presents the list `pick` chooses with exactly the geometries it draws from. Whether
+    /// Direct3D took it.
+    fn present(&mut self, pick: fn(&Show) -> &FrameBuf) -> bool {
+        #[cfg(test)]
+        step(Step::Present);
+        let Self {
+            live,
+            slots,
+            gpu,
+            show,
+            ..
+        } = self;
+        let (Some(live), Some(gpu)) = (live.as_ref(), gpu.as_mut()) else {
+            return false;
+        };
+        let Some(surface) = &live.surface else {
+            return false;
+        };
+        let list = pick(show);
+        let view = View {
+            origin: [0.0; 2],
+            scale: live.window.opened().scale,
+        };
+        let mut named = slots.iter().flatten().filter(|built| {
+            list.pictures()
+                .iter()
+                .any(|picture| picture.geometry == built.geometry())
+        });
+        // shortcut: wgpu allocates inside every present (core's command buffer and image, and the
+        // work-done callback part a boxes), so a frame isn't allocation-free; upgrade with wgpu.
+        let Some(first) = named.next() else {
+            return gpu.present(surface, list, &[], view).is_ok();
+        };
+        let mut lent = [first; UPLOADED];
+        let mut used = 1;
+        for (place, built) in lent[1..].iter_mut().zip(named) {
+            *place = built;
+            used += 1;
+        }
+        gpu.present(surface, list, &lent[..used], view).is_ok()
+    }
+
+    /// Gives back each geometry neither list draws from.
+    fn release_unneeded(&mut self) {
+        let Self {
+            slots, gpu, show, ..
+        } = self;
+        for slot in slots {
+            let unneeded =
+                slot.take_if(|built| !show.geometries().any(|id| id == built.geometry()));
+            if let (Some(built), Some(gpu)) = (unneeded, gpu.as_mut()) {
+                // Only another device's geometry comes back, and every one here is this device's.
+                drop(gpu.release_built(built));
+            }
+        }
+    }
+
+    /// One frame for the host it can be drawn to: unlist, present the cut first when a batch
+    /// rides, build, compose, present the candidate, adopt it, give back what no list names and
+    /// answer. A failed present or upload leaves nothing `Presented` and ends the host after the
+    /// answer. A frame for any other host is dropped.
+    fn frame(&mut self, submission: Submission, clock: &impl Fn() -> Instant) {
+        if self.drawing() != Some(submission.host) {
+            return self.drop_frame(submission, clock());
+        }
+        let Submission {
+            host,
+            id,
+            buf,
+            mut input,
+        } = submission;
+        let mut drawn =
+            !(self.show.unlist(&buf, clock()) && input.is_some()) || self.redraw() == Some(true);
+        let mut failed = None;
+        let mut taken = None;
+        if let Some(batch) = input.as_mut() {
+            let took = if drawn {
+                self.build(batch)
+            } else {
+                Took {
+                    taken: 0,
+                    failed: None,
+                    lost: false,
+                }
+            };
+            batch.wipe();
+            drawn &= !took.lost;
+            failed = took.failed;
+            taken = Some(took.taken);
+        }
+        let mut outcomes = dropped(&buf);
+        if drawn {
+            let Self { show, slots, .. } = &mut *self;
+            outcomes = show.compose(&buf, clock(), |geometry| {
+                if slots
+                    .iter()
+                    .flatten()
+                    .any(|built| built.geometry() == geometry)
+                {
+                    return Geometry::Built;
+                }
+                match failed {
+                    Some((id, failure)) if id == geometry => Geometry::Failed(failure),
+                    _ => Geometry::Absent,
+                }
+            });
+            drawn = self.present(Show::candidate);
+        }
+        if drawn {
+            self.show.adopt();
+        } else {
+            for outcome in outcomes.iter_mut().flatten() {
+                if *outcome == Outcome::Presented {
+                    *outcome = Outcome::Dropped;
+                }
+            }
+        }
+        self.release_unneeded();
+        let at = clock();
+        let tick = self.due(at);
+        let report = Report::Frame {
+            host,
+            submission: id,
+            at,
+            outcomes,
+            taken,
+            tick,
+        };
+        let event = Event::frame(&self.inbox, report, buf, input);
+        self.deliver(event);
+        if !drawn {
+            self.end(HostEnd::Device);
+        }
+    }
+
+    /// Builds `batch`'s parts in order and stops at the first it can't take: one that doesn't
+    /// continue what the mesh holds, one with no slot free, or one that fails, which cancels its
+    /// build. A part of a geometry already built is taken and skipped.
+    fn build(&mut self, batch: &BuildInput) -> Took {
+        let mut took = Took {
+            taken: 0,
+            failed: None,
+            lost: false,
+        };
+        for (id, part) in batch.parts() {
+            if self
+                .slots
+                .iter()
+                .flatten()
+                .any(|built| built.geometry() == id)
+            {
+                took.taken += 1;
+                continue;
+            }
+            let Some(free) = self.slots.iter_mut().find(|slot| slot.is_none()) else {
+                break;
+            };
+            if part.from == Cursor::START {
+                self.mesh.begin(id);
+            }
+            let extended = self.mesh.extend(batch).and_then(|()| match part.to {
+                Some(_) => Ok(()),
+                None => self.mesh.finish(),
+            });
+            if let Err(failure) = extended {
+                if failure != Failure::Order {
+                    self.mesh.cancel();
+                    took.failed = Some((id, failure));
+                }
+                break;
+            }
+            if part.to.is_none() {
+                #[cfg(test)]
+                step(Step::Upload);
+                match self.gpu.as_mut().map(|gpu| gpu.upload(&self.mesh)) {
+                    Some(Ok(built)) => *free = Some(built),
+                    Some(Err(GpuFailure::Budget)) => {
+                        took.failed = Some((id, Failure::Budget));
+                        break;
+                    }
+                    _ => {
+                        took.lost = true;
+                        break;
+                    }
+                }
+            }
+            took.taken += 1;
+        }
+        took
     }
 
     /// Answers a frame the stage doesn't draw: each listed picture `Dropped`, the batch wiped with
@@ -304,10 +620,7 @@ impl Stage {
             buf,
             mut input,
         } = submission;
-        let mut outcomes = [None; PICTURES];
-        for outcome in outcomes.iter_mut().take(buf.pictures().len()) {
-            *outcome = Some(Outcome::Dropped);
-        }
+        let outcomes = dropped(&buf);
         let taken = input.as_mut().map(|batch| {
             batch.wipe();
             0
@@ -353,6 +666,15 @@ impl Stage {
     }
 }
 
+/// Every picture `buf` lists answers `Dropped`.
+fn dropped(buf: &FrameBuf) -> [Option<Outcome>; PICTURES] {
+    let mut outcomes = [None; PICTURES];
+    for outcome in outcomes.iter_mut().take(buf.pictures().len()) {
+        *outcome = Some(Outcome::Dropped);
+    }
+    outcomes
+}
+
 #[cfg(all(test, windows))]
 impl Stage {
     /// Puts in the device the stage opens hosts on, before its first open.
@@ -363,6 +685,16 @@ impl Stage {
     /// The held host's window.
     pub(crate) fn window(&mut self) -> Option<&mut Window> {
         self.live.as_mut().map(|live| &mut live.window)
+    }
+
+    /// The device, the host's surface and the geometry slots, for a test to present directly.
+    pub(crate) fn direct(&mut self) -> (&mut Gpu, &Surface, &[Option<Built>; UPLOADED]) {
+        let live = self.live.as_ref().expect("a live host");
+        (
+            self.gpu.as_mut().expect("a device"),
+            live.surface.as_ref().expect("a surface"),
+            &self.slots,
+        )
     }
 }
 

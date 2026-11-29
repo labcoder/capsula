@@ -29,16 +29,18 @@ const ONE_DRAWN: Drawn = Drawn {
 /// exactly that one test ran and passed within the deadline. The parent holds the device lock
 /// while the copy runs, so device work takes turns.
 fn in_child(name: &str, case: impl FnOnce()) {
+    in_child_at(&format!("tests::gpu::surface::{name}"), case);
+}
+
+/// [`in_child`] for the test at `path` from the crate's root, in any module.
+pub(in crate::tests) fn in_child_at(path: &str, case: impl FnOnce()) {
+    let name = path;
     if std::env::var_os(CHILD).is_some() {
         return case();
     }
     let _one_at_a_time = shared();
     let mut copy = Command::new(std::env::current_exe().expect("this test binary"))
-        .args([
-            &format!("tests::gpu::surface::{name}"),
-            "--exact",
-            "--test-threads=1",
-        ])
+        .args([path, "--exact", "--test-threads=1"])
         .env(CHILD, "1")
         .stdout(Stdio::piped())
         .spawn()

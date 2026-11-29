@@ -2,6 +2,12 @@
 //! buffers and wiped after use, no scene memory on the stage side, records in main's order, and
 //! reveal and dashes measured along the source as main's painter measures them.
 
+#[path = "../../scene/tests/support/allocation.rs"]
+#[expect(
+    dead_code,
+    reason = "the shared test allocator includes additional instrumentation"
+)]
+mod allocation;
 mod event;
 mod fixture;
 // Direct3D 12 exists on Windows only; elsewhere `Gpu::open` has its own test.

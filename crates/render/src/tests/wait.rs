@@ -131,3 +131,16 @@ fn a_due_the_system_refused_to_set_is_kept_by_the_waits_own_timeout() {
     raised.join().expect("the backstop ends");
     assert_eq!(woke, Some(Woke::Timer));
 }
+
+#[test]
+fn a_missed_due_cancelled_before_the_wait_leaves_only_the_signal_to_end_it() {
+    let signal = Arc::new(Signal::new().expect("an event"));
+    let mut timer = Timer::new().expect("a timer");
+    let raised = backstop(&signal, Duration::from_millis(300));
+    let now = Instant::now();
+    timer.miss(now + Duration::from_millis(20));
+    timer.arm(None, now);
+    let woke = wait(&signal, &mut timer);
+    raised.join().expect("the backstop ends");
+    assert_eq!(woke, Some(Woke::Signal));
+}

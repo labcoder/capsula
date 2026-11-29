@@ -143,7 +143,7 @@ pub enum Report {
         request: RequestId,
         /// True only when the cut list was presented: the present returned with nothing caught
         /// and no loss seen after it. False means the cut may not be on screen, as after a cut
-        /// that a loss followed.
+        /// that a loss followed, and with no host to draw to, when nothing was presented.
         cleared: bool,
     },
     /// An open was taken.
