@@ -295,10 +295,12 @@ impl fmt::Debug for BatchLease {
     }
 }
 
-/// A report and the leases it brings home. Its `Debug` prints the leases' counts only.
+/// A report and the leases it brings home, stamped with the renderer whose stage made it. Its
+/// `Debug` prints the leases' counts only.
 #[must_use = "settle the event, or its leases are lost"]
 #[derive(Debug)]
 pub struct Event {
+    renderer: u64,
     report: Report,
     frame: Option<FrameLease>,
     input: Option<BatchLease>,
@@ -316,20 +318,34 @@ impl Event {
     expect(dead_code, reason = "the stage thread, not yet built, posts them")
 )]
 impl Event {
-    pub(crate) fn report(report: Report) -> Self {
+    /// An event from the stage that reads `from`, with no lease.
+    pub(crate) fn report(from: &Inbox, report: Report) -> Self {
         Self {
+            renderer: from.renderer,
             report,
             frame: None,
             input: None,
         }
     }
 
-    pub(crate) fn frame(report: Report, frame: FrameLease, input: Option<BatchLease>) -> Self {
+    /// An event from the stage that reads `from`, bringing a frame and its batch home.
+    pub(crate) fn frame(
+        from: &Inbox,
+        report: Report,
+        frame: FrameLease,
+        input: Option<BatchLease>,
+    ) -> Self {
         Self {
+            renderer: from.renderer,
             report,
             frame: Some(frame),
             input,
         }
+    }
+
+    /// The renderer whose stage made it.
+    pub(crate) fn renderer(&self) -> u64 {
+        self.renderer
     }
 
     pub(crate) fn into_parts(self) -> (Report, Option<FrameLease>, Option<BatchLease>) {
@@ -372,13 +388,15 @@ pub(crate) enum Control {
     Tick,
 }
 
-/// The stage thread's end of the owner's two queues: frames, and control requests.
+/// The stage thread's end of the owner's two queues, frames and control requests, and the id of
+/// the renderer that sends on them, which every event it makes carries.
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "the stage thread, not yet built, reads it")
 )]
 #[derive(Debug)]
 pub(crate) struct Inbox {
+    pub(crate) renderer: u64,
     pub(crate) frames: Receiver<Submission>,
     pub(crate) controls: Receiver<Control>,
 }

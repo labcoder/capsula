@@ -2,7 +2,8 @@
 //! gives back, and an inbox that hands back what was queued in the order it was sent.
 
 use std::{
-    sync::mpsc::{TryRecvError, sync_channel},
+    sync::mpsc::{TryRecvError, TrySendError, sync_channel},
+    thread,
     time::Instant,
 };
 
@@ -48,6 +49,17 @@ fn posed(owner: u64) -> FrameLease {
     buf
 }
 
+/// The stage's end of queues nobody sends on, for the renderer `renderer`.
+fn inbox(renderer: u64) -> Inbox {
+    let (_, frames) = sync_channel(FRAME_BUFFERS);
+    let (_, controls) = sync_channel(CONTROL_SLOTS);
+    Inbox {
+        renderer,
+        frames,
+        controls,
+    }
+}
+
 fn kept(scene: u64) -> [Option<SceneId>; PICTURES] {
     let mut keep = [None; PICTURES];
     keep[0] = Some(SceneId(scene));
@@ -69,7 +81,12 @@ fn an_event_a_submission_and_a_control_print_kinds_and_counts_and_no_label() {
         taken: Some(1),
         tick: None,
     };
-    let event = Event::frame(report, posed(owner), Some(labelled_batch(owner, marker)));
+    let event = Event::frame(
+        &inbox(owner),
+        report,
+        posed(owner),
+        Some(labelled_batch(owner, marker)),
+    );
     let submission = Submission {
         host,
         id: SubmissionId::next(),
@@ -126,6 +143,30 @@ fn every_id_is_drawn_fresh_and_a_later_submission_orders_after() {
     assert!(first < second, "{first:?} before {second:?}");
     assert_ne!(HostId::next(), HostId::next());
     assert_ne!(RequestId::next(), RequestId::next());
+    let there = thread::spawn(|| (0..64).map(|_| fresh()).collect::<Vec<_>>())
+        .join()
+        .expect("the other thread mints");
+    let here: Vec<u64> = (0..4).map(|_| fresh()).collect();
+    assert!(
+        here.iter().all(|id| !there.contains(id)),
+        "{here:?} and {there:?}"
+    );
+}
+
+#[test]
+fn an_event_carries_the_renderer_of_the_inbox_it_was_made_through() {
+    let [one, other, lender] = [fresh(), fresh(), fresh()];
+    let [first, second] = [inbox(one), inbox(other)];
+    let tick = Report::Tick(Tick {
+        at: Instant::now(),
+        interval: None,
+    });
+    let stamped = [
+        Event::report(&first, tick),
+        Event::report(&second, tick),
+        Event::frame(&second, tick, FrameLease::new(lender), None),
+    ];
+    assert_eq!(stamped.map(|event| event.renderer()), [one, other, other]);
 }
 
 #[test]
@@ -134,7 +175,7 @@ fn an_event_gives_back_its_report_and_the_leases_it_brought() {
         at: Instant::now(),
         interval: None,
     });
-    let (report, frame, input) = Event::report(tick).into_parts();
+    let (report, frame, input) = Event::report(&inbox(fresh()), tick).into_parts();
     assert_eq!(
         (report, frame.is_none(), input.is_none()),
         (tick, true, true)
@@ -145,6 +186,7 @@ fn an_event_gives_back_its_report_and_the_leases_it_brought() {
         cleared: true,
     };
     let event = Event::frame(
+        &inbox(buffers),
         receipt,
         FrameLease::new(buffers),
         Some(BatchLease::new(batches)),
@@ -162,14 +204,36 @@ fn an_event_gives_back_its_report_and_the_leases_it_brought() {
 }
 
 #[test]
+fn a_fourth_frame_is_handed_back() {
+    let (frames, _taken) = sync_channel(FRAME_BUFFERS);
+    let (owner, host) = (fresh(), HostId::next());
+    let ids: Vec<SubmissionId> = (0..4).map(|_| SubmissionId::next()).collect();
+    let sent: Vec<_> = (ids.iter())
+        .map(|&id| {
+            frames.try_send(Submission {
+                host,
+                id,
+                buf: FrameLease::new(owner),
+                input: None,
+            })
+        })
+        .collect();
+    assert!(matches!(
+        sent.as_slice(),
+        [Ok(()), Ok(()), Ok(()), Err(TrySendError::Full(back))] if back.id == ids[3]
+    ));
+}
+
+#[test]
 fn an_inbox_hands_back_frames_and_control_in_the_order_sent() {
     let (frames, frames_in) = sync_channel(FRAME_BUFFERS);
     let (control, control_in) = sync_channel(CONTROL_SLOTS);
+    let owner = fresh();
     let inbox = Inbox {
+        renderer: owner,
         frames: frames_in,
         controls: control_in,
     };
-    let owner = fresh();
     let host = HostId::next();
     let ids: Vec<SubmissionId> = (0..FRAME_BUFFERS).map(|_| SubmissionId::next()).collect();
     for (at, &id) in ids.iter().enumerate() {
@@ -212,6 +276,13 @@ fn an_inbox_hands_back_frames_and_control_in_the_order_sent() {
             "control {at} fits"
         );
     }
+    assert!(
+        matches!(
+            control.try_send(Control::Tick),
+            Err(TrySendError::Full(Control::Tick))
+        ),
+        "a fifth control is handed back"
+    );
     let taken: Vec<_> = std::iter::from_fn(|| inbox.frame().ok())
         .map(|frame| {
             let input = frame.input.map(|input| input.owner());

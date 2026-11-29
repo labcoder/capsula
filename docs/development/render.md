@@ -386,9 +386,11 @@ wake; the types are in `stage/event.rs`, and the handle that sends on the queues
 that reads them come in later changes.
 
 - **Ids.** `HostId`, `RequestId`, `SubmissionId` and the renderer id every lease carries are
-  drawn from one process-wide count, so an event from another renderer, a replacement included,
-  matches nothing outstanding on this one. An id spent on a refused send is never given back,
-  and a later submission has a larger id.
+  drawn from one process-wide count. Every event carries the id of the renderer whose stage
+  made it, stamped from that stage's `Inbox`, so an event from another renderer, a replacement
+  included, is told apart by that id before its report is read, even a `Tick` or a `Stopped`,
+  which name no request. An id spent on a refused send is never given back, and a later
+  submission has a larger id.
 - **Reports.** `Report` is plain data: a frame answered, with each picture's `Outcome`, the
   parts built when a batch rode and a tick if one was due; a barrier, open or retire receipt; a
   host that ended unasked (`Ended`); the thread ending (`Stopped`); and a tick. The stage
