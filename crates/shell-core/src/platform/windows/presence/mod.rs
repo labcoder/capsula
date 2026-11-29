@@ -25,7 +25,7 @@ pub use hit_mask::HitMask;
 #[cfg(any(test, feature = "test-support"))]
 pub use proxy::proxy_proc;
 pub use proxy::{Messages, Proxy};
-pub use tray::{TRAY_MESSAGE, TrayIcon, TrayMenu, TrayMessage, TrayPick};
+pub use tray::{TrayIcon, TrayMenu, TrayMessage, TrayPick, signed_words};
 pub use window::{cursor_position, hide, place, primary_work_area, scale, shown, shown_topmost};
 
 /// Why a presence window operation was refused.

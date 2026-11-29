@@ -293,11 +293,26 @@ fn explorer_restart_adds_the_icon_back_once() {
 }
 
 #[test]
-fn tray_failures_show_their_kind_and_never_the_os_text() {
+fn the_tray_kind_formats_as_fixed_text() {
     let error = WindowError::Tray;
     assert_eq!(
         format!("{error} {error:?}"),
         "the tray refused the icon Tray",
         "fixed text and the kind"
+    );
+}
+
+#[test]
+fn a_tray_icons_debug_never_shows_its_tooltip() {
+    const SENTINEL: &str = "kumochi-tooltip-sentinel";
+    REFUSE.set(None);
+    let tray = TrayIcon::add_with(owner(), HICON::default(), SENTINEL, fake).expect("an icon");
+    let shown = format!("{tray:?}");
+    assert!(shown.starts_with("TrayIcon {"), "the icon's own Debug");
+    assert!(!shown.contains(SENTINEL), "the tooltip reached Debug");
+    let bytes = format!("{:?}", SENTINEL.as_bytes());
+    assert!(
+        !shown.contains(bytes.trim_start_matches('[').trim_end_matches(']')),
+        "nor its bytes or UTF-16 units"
     );
 }

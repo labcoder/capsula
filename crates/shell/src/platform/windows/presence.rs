@@ -12,6 +12,8 @@ use async_channel::Sender;
 
 pub(crate) use crate::platform::{PresenceError, PresenceEvent, PresenceLabels, PresenceSurface};
 pub(crate) use kumochi_shell_core::platform::presence::performance_counter;
+#[cfg(any(test, feature = "gate-recorder"))]
+pub(super) use kumochi_shell_core::platform::presence::signed_words;
 pub(super) use kumochi_shell_core::platform::presence::struct_size;
 
 pub(crate) use capture::{Affinity, exclude_window, restore_window_affinity, window_affinity};
@@ -29,15 +31,4 @@ pub(super) fn send(events: &Sender<PresenceEvent>, event: PresenceEvent) {
     if events.try_send(event).is_err() {
         tracing::debug!("the UI stopped listening to presence events");
     }
-}
-
-/// The signed low and high words Win32 packs into one parameter.
-#[cfg(any(test, feature = "gate-recorder"))]
-pub(super) fn signed_words(value: usize) -> [i32; 2] {
-    let word = |shift: u32| {
-        u16::try_from((value >> shift) & 0xFFFF)
-            .unwrap_or(0)
-            .cast_signed()
-    };
-    [i32::from(word(0)), i32::from(word(16))]
 }

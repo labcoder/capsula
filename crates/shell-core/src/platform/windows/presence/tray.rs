@@ -22,7 +22,7 @@ use super::super::os_code;
 use super::{WindowError, struct_size};
 
 /// The tray's callback message to the owner window.
-pub const TRAY_MESSAGE: u32 = WM_APP + 1;
+const TRAY_MESSAGE: u32 = WM_APP + 1;
 /// The only icon an owner window puts in the tray.
 const TRAY_ID: u32 = 1;
 /// Menu commands: positions are `1..=9`, so 0 stays "nothing picked".
@@ -222,7 +222,7 @@ fn route(message: u32, lparam: LPARAM, taskbar_created: u32) -> Route {
 }
 
 /// The signed low and high words Win32 packs into one parameter.
-fn signed_words(value: usize) -> [i32; 2] {
+pub fn signed_words(value: usize) -> [i32; 2] {
     let word = |shift: u32| {
         u16::try_from((value >> shift) & 0xFFFF)
             .unwrap_or(0)
