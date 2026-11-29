@@ -310,5 +310,7 @@ name (or `--list`), one at a time, on an otherwise idle machine:
 - `record_frame` times writing one frame of four views at the global object cap and fails if
   it allocates or frees; the `record_allocations` test checks the same frame in every test run.
 - `upload_at_limits` times uploading that mesh at the caps to the default adapter, and the
-  submission that carries its writes, for at least three seconds. It needs a Direct3D 12
-  device.
+  submission that carries its writes, for at least three seconds. Its budget holds about
+  forty of the mesh: when the GPU falls behind, an upload answers `Budget`, the loop waits a
+  millisecond outside the timed spans, and the result line counts the waits. It needs a
+  Direct3D 12 device.

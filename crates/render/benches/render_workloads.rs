@@ -13,7 +13,9 @@ use std::{
 };
 
 use kumochi_protocol::message::SceneId;
-use kumochi_render::{BuildInput, Cursor, FrameBuf, Gpu, Mesh, RenderCache, Stager, View, record};
+use kumochi_render::{
+    BuildInput, Cursor, FrameBuf, Gpu, GpuFailure, Mesh, RenderCache, Stager, View, record,
+};
 use kumochi_scene::GlobalBudget;
 use kumochi_shell_core::presenter::{SceneCache, Stage};
 
@@ -100,8 +102,16 @@ fn mesh_at_limits() {
 }
 
 /// Uploading one view's mesh at the global paint caps to the default adapter, then the
-/// submission that carries its writes: an empty frame drawn into a small image.
+/// submission that carries its writes: an empty frame drawn into a small image. The budget holds
+/// about forty of the mesh, so a GPU that falls behind answers `Budget` and the loop waits for it
+/// outside the timed spans.
 fn upload_at_limits() {
+    /// Samples the store holds.
+    const MOST: usize = 32_768;
+    /// Requested bytes the device may hold.
+    const BUDGET: u64 = 64 << 20;
+    /// Waits for the GPU, a millisecond each, a run makes before it gives up.
+    const WAITS: u32 = 10_000;
     let view = fixture::view(
         "limits",
         &fixture::at_limits(),
@@ -116,7 +126,7 @@ fn upload_at_limits() {
     mesh.begin(cache.id());
     mesh.extend(&input).expect("the view builds");
     mesh.finish().expect("in one batch");
-    let mut gpu = Gpu::open(1 << 30).expect("a Direct3D 12 device");
+    let mut gpu = Gpu::open(BUDGET).expect("a Direct3D 12 device");
     let target = gpu.target(64, 64).expect("a small image");
     let frame = FrameBuf::new();
     let origin = View {
@@ -125,14 +135,21 @@ fn upload_at_limits() {
     };
     // Three seconds of uploads whatever their pace, so a once-a-second sampler sees whole
     // intervals; samples are kept only while the store has room.
-    const MOST: usize = 32_768;
     let (mut uploads, mut submits) = (Vec::with_capacity(MOST), Vec::with_capacity(MOST));
     let started = Instant::now();
-    let mut run = 0_u32;
+    let (mut run, mut waits) = (0_u32, 0_u32);
     while run < 72 || started.elapsed() < Duration::from_secs(3) {
         let timer = Instant::now();
-        let built = gpu.upload(black_box(&mesh)).expect("the mesh uploads");
+        let uploaded = gpu.upload(black_box(&mesh));
         let upload = timer.elapsed();
+        // Released meshes hold the budget until the GPU retires the submissions that read them.
+        if matches!(uploaded, Err(GpuFailure::Budget)) {
+            waits += 1;
+            assert!(waits <= WAITS, "the GPU retires what the loop releases");
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
+        }
+        let built = uploaded.expect("the mesh uploads");
         let timer = Instant::now();
         gpu.draw(&target, &frame, None, &[], origin)
             .expect("the frame draws");
@@ -149,7 +166,8 @@ fn upload_at_limits() {
     }
     let active = started.elapsed().as_secs_f64();
     let counts = format!(
-        "vertices={} indices={} pieces={} runs={run} seconds={active:.3}",
+        "vertices={} indices={} pieces={} runs={run} seconds={active:.3} waits={waits} \
+         wait_bound={WAITS}",
         mesh.vertices().len(),
         mesh.indices().len(),
         mesh.pieces().len()
