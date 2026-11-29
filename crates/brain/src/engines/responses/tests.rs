@@ -1028,3 +1028,50 @@ fn a_call_done_item_is_refused_whole_once_it_would_pass_the_byte_budget() {
         assert_eq!(play(&sse(&events), usize::MAX), expected, "{extra} over");
     }
 }
+
+/// Before and after for the PR: `cargo test --release -p kumochi-brain --lib measure_ -- --ignored
+/// --nocapture` on a quiet Rez under the lock.
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn measure_responses_stream() {
+    let item = json!({"type":"message", "id":"msg_1", "role":"assistant", "content":[]});
+    let delta = format!(
+        "data: {}\n\n",
+        json!({"type":"response.output_text.delta", "item_id":"msg_1", "output_index":0, "content_index":0, "delta":"word "})
+    );
+    let mut bytes =
+        sse(&[json!({"type":"response.output_item.added", "output_index":0, "item":item})]);
+    while bytes.len() < 1 << 20 {
+        bytes.extend_from_slice(delta.as_bytes());
+    }
+    bytes.extend(sse(&[
+        json!({"type":"response.output_item.done", "output_index":0, "item":item}),
+        completed(),
+    ]));
+    let mut times = Vec::new();
+    for _ in 0..200 {
+        let started = std::time::Instant::now();
+        let mut reader = Reader::default();
+        let mut round = Round::default();
+        let mut deltas = 0;
+        for chunk in bytes.chunks(16 * 1024) {
+            reader
+                .feed(chunk, &mut |event| round.event(event))
+                .expect("reads");
+            deltas += round
+                .take()
+                .iter()
+                .filter(|event| matches!(event, TurnEvent::TextDelta(_)))
+                .count();
+        }
+        times.push(started.elapsed());
+        assert!(deltas > 1_000);
+    }
+    times.sort();
+    println!(
+        "responses stream: {} bytes, median {:?}, p95 {:?}",
+        bytes.len(),
+        times[times.len() / 2],
+        times[times.len() * 95 / 100]
+    );
+}

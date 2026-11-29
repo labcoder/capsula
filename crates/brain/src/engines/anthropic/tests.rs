@@ -1136,3 +1136,50 @@ fn final_failure_usage_has_reserved_space_even_after_queue_budget_failure() {
         assert_eq!(m.take(), vec![]);
     }
 }
+
+/// Before and after for the PR: `cargo test --release -p kumochi-brain --lib measure_ -- --ignored
+/// --nocapture` on a quiet Rez under the lock.
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn measure_anthropic_stream() {
+    let start = json!({"type":"content_block_start", "index":0, "content_block":{"type":"text", "text":""}});
+    let delta = format!(
+        "data: {}\n\n",
+        json!({"type":"content_block_delta", "index":0, "delta":{"type":"text_delta", "text":"word "}})
+    );
+    let mut bytes = format!(
+        "data: {}\n\ndata: {start}\n\n",
+        json!({"type":"message_start", "message":{"usage":{}}})
+    )
+    .into_bytes();
+    while bytes.len() < 1 << 20 {
+        bytes.extend_from_slice(delta.as_bytes());
+    }
+    bytes.extend_from_slice(b"data: {\"type\":\"content_block_stop\",\"index\":0}\n\n");
+    let mut times = Vec::new();
+    for _ in 0..200 {
+        let started = std::time::Instant::now();
+        let mut reader = crate::connections::model::sse::Reader::default();
+        let mut m = Mapper::default();
+        let mut deltas = 0;
+        for chunk in bytes.chunks(16 * 1024) {
+            reader
+                .feed(chunk, &mut |event| m.event(event))
+                .expect("reads");
+            deltas += m
+                .take()
+                .iter()
+                .filter(|event| matches!(event, TurnEvent::TextDelta(_)))
+                .count();
+        }
+        times.push(started.elapsed());
+        assert!(deltas > 1_000);
+    }
+    times.sort();
+    println!(
+        "anthropic stream: {} bytes, median {:?}, p95 {:?}",
+        bytes.len(),
+        times[times.len() / 2],
+        times[times.len() * 95 / 100]
+    );
+}
