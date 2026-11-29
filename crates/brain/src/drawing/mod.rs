@@ -299,7 +299,6 @@ impl Author {
     }
 }
 
-/// Work that waits for the store to answer.
 /// Whether held reply text ends where its provider closed its text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextEnd {
@@ -309,6 +308,7 @@ pub enum TextEnd {
     Closed,
 }
 
+/// Work that waits for the store to answer.
 enum Job {
     ReplyText {
         key: BuildKey,
