@@ -11,7 +11,7 @@ use kumochi_protocol::message::{MAX_VISIBLE_SCENES, RunId, SceneId, SpeechDispat
 use kumochi_scene::limits::MAX_STEPS;
 
 use super::{LinkEvent, LinkHandle, Session, SessionIo, Shared, output::Denied};
-use crate::presenter::{DrawKey, Presenter, RetirementLane};
+use crate::presenter::{DrawKey, DrawTiming, Presenter, RetirementLane};
 use crate::speaker::conductor::{Assignment, Binding, PictureLevel, ViewLevel};
 use crate::speaker::conductor::{Picture, PictureState, RouteStamp, View};
 use crate::speaker::queued::Command;
@@ -20,8 +20,9 @@ use crate::speaker::queued::{DrawingIo, Ordered, OwnerExit};
 #[cfg(all(windows, debug_assertions))]
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    /// Runs once on this thread just before its next Allow takes the output gate.
-    pub(super) static BEFORE_ALLOW: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+    /// Runs once on this thread just before its next Allow takes the output gate; true finds the
+    /// gate busy instead.
+    pub(super) static BEFORE_ALLOW: std::cell::Cell<Option<Box<dyn FnOnce() -> bool>>> =
         const { std::cell::Cell::new(None) };
 }
 
@@ -731,8 +732,10 @@ impl Narrated {
         #[cfg(any(test, feature = "test-support"))]
         if matches!(command, Command::Allow(_))
             && let Some(race) = BEFORE_ALLOW.take()
+            && race()
         {
-            race();
+            self.busy.store(true, Ordering::Release);
+            return Ok(false);
         }
         match link.shared.output.narrated_gate(command, before) {
             Ok(sent) => Ok(sent),
@@ -836,6 +839,10 @@ impl Narrated {
                         return Ok(());
                     }
                     state.entries[at].narrated = true;
+                    presenter.observe_link_timing(DrawTiming::Narrate {
+                        key: draw_key(head),
+                        segment: head.segment.0,
+                    });
                 }
                 let allow = state.entries[at].applied.filter(|&binding| {
                     view.is_some_and(|view| view.binding == binding && view.view == View::Eligible)
@@ -850,6 +857,7 @@ impl Narrated {
                         return Ok(());
                     }
                     state.entries[at].applied = None;
+                    presenter.observe_link_timing(DrawTiming::Allowed(draw_key(head)));
                 }
             }
             if state.unacked.is_none()
@@ -899,7 +907,13 @@ impl Narrated {
                     drop(state);
                     presenter.conductor_fence(binding);
                 }
-                Ordered::Ended { .. } => entry.ended = Some(binding),
+                Ordered::Ended { played, .. } => {
+                    entry.ended = Some(binding);
+                    presenter.observe_link_timing(DrawTiming::SpeechEnded {
+                        key: draw_key(binding.assignment),
+                        played,
+                    });
+                }
             }
         }
     }

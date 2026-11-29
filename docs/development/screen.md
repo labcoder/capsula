@@ -133,6 +133,11 @@ Receipts keep the original GPUI handle or native owner and a destruction witness
 HWND as identity. A recycled native number cannot inherit an old window's snapshot. Failed GPUI
 updates retain debt; they are not proof of destruction. Destruction is witnessed by WM_NCDESTROY
 or a successful native-owner DestroyWindow, not by pointer-capture loss or owner Drop.
+The snapshot and the witness checks are shell-core's `Affinity`
+(`platform/windows/presence/capture.rs`), with no UI framework. It compares witnesses, not
+windows, so the recycled-handle refusal also rests on the adapter: the GPUI shell reads each
+handle and its witness from the same owner, the window's hover subclass or the proxy's own
+state, and those still set the witness.
 
 One weak-owner timer carries the full session/input/checked lease-generation key and ends the
 lease after three seconds. CaptureDone/Failed travel with the actual reader's connection

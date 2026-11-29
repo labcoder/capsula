@@ -2,7 +2,7 @@ use kumochi_protocol::message::{
     AssistantName, ErrorKey, MaxFrameRate, PartState, SettingsView, SttUnload, ThreadId, UserError,
     VoiceView,
 };
-use kumochi_protocol::voice::VoicePart::SpeechInput;
+use kumochi_protocol::voice::VoicePart::{SpeechInput, SpokenReplies};
 
 use super::super::{Settings, SettingsOp, Update};
 use crate::strings::Text;
@@ -756,4 +756,30 @@ fn show_screen_waits_for_its_own_answer_and_a_refusal_restores_the_saved_choice(
     assert_eq!(state.show_screen_choice(), Some(false));
     assert_eq!(state.show_screen_error(), None);
     assert_eq!(state.hold_to_talk_choice(), Some(true));
+}
+
+#[test]
+fn spoken_replies_are_ready_only_once_this_session_reports_them() {
+    let mut state = connected();
+    assert!(
+        !state.voice_ready(7, SpokenReplies),
+        "settings arrived before any voice view"
+    );
+    let loading = VoiceView {
+        speech_input: PartState::Ready,
+        spoken_replies: PartState::Loading,
+    };
+    assert!(state.receive_voice(Some(7), 7, loading));
+    assert!(!state.voice_ready(7, SpokenReplies));
+    assert!(!state.receive_voice(Some(7), 6, input_view(PartState::Ready)));
+    assert!(
+        !state.voice_ready(7, SpokenReplies),
+        "an older pair's view changes nothing"
+    );
+    assert!(state.receive_voice(Some(7), 7, input_view(PartState::Ready)));
+    assert!(state.voice_ready(7, SpokenReplies));
+    assert!(
+        !state.voice_ready(8, SpokenReplies),
+        "a later pair hasn't reported"
+    );
 }

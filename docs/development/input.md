@@ -755,6 +755,55 @@ The ordinary gate observer still writes its existing geometry and counters. With
 drawing observation there are presenter option and fresh-paint checks, but no added
 drawing clock reads or file writes. Their cost has not been measured end to end.
 
+#### Narrated drawing hooks
+
+With `KUMOCHI_DRAW_NARRATED=1` beside the Gate draw fixture, the Brain's replay gives its three
+timing steps `start: speech`, each with its own fixed sentence for the local spoken-replies
+voice. The recorded plot stays step 0. The Brain and the shell accept only `1`; the shell
+reads the variable only once it admits the fixture, so it never refuses any other launch.
+
+The shell submits the narrated fixture only once its own session reports Spoken replies
+ready and the brain has acknowledged its Conducted output registration, so the first sentence
+can speak. Like the Plain fixture it first waits for the pair to admit turns. It polls every
+20 ms without waiting for a lock, and its 30-second deadline runs on its own: once it passes,
+a prompt still held is dropped and the shell quits, failing the trial, whether or not a pair
+is admitting turns.
+
+```mermaid
+sequenceDiagram
+    participant Link as Speech link (UI thread)
+    participant Speaker as Speaker worker
+    participant Presenter
+    participant Observer as Gate observer
+    Link->>Observer: draw_narrate (head handed to the speaker)
+    Link->>Speaker: Allow
+    Link->>Observer: draw_allow
+    Speaker-->>Presenter: Picture::At(onset), from the callback anchor
+    Presenter->>Observer: draw_onset (predicted onset, mapped to the counter)
+    Presenter->>Observer: draw_paint (first accepted paint)
+    Speaker-->>Link: Ended (segment over)
+    Link->>Observer: draw_spoken (played or not)
+```
+
+The extra observer rows come from UI-thread hooks on the existing opt-in drawing timing
+observer, and only a narrated fixture's observer writes them; a Plain trial's file keeps the
+rows it always had. The speaker worker and its report channel are untouched, so the first
+admitted PCM isn't observed. `draw_narrate` is the link handing the announced step to the
+speaker as its head. For later steps that waits for the earlier speech, so it isn't the
+announcement's arrival. `draw_onset` maps the conductor's predicted onset from the session
+clock onto the performance counter. It reads the counter, then `Instant::now()`, then the
+counter again, and uses the midpoint. A bracket wider than 100 µs, or a reading that can't
+map, writes a keyed `draw_unmapped` row with the activation's counter instead, so that step
+has no measured onset; the observer's queue-loss count stays for lost records alone.
+`conducted=0` means the step activated on its authored clock, a silent fallback.
+`draw_spoken` is the speaker reporting the step's allowed speech over, its final audio queued.
+Every observer hook sends with a bounded `try_send`, so none of them waits.
+
+The Brain's receipt adds one `speech` row per segment with the samples its final chunk
+carried and the output rate. That mark never waits for the receipt's lock. A mark that finds
+it busy is dropped, and a `speech_lost` row counts it; the rows after the first missing
+segment go too.
+
 ### The hover-only idle session
 
 `hover-gate <path-session.txt>` runs the hover phase alone, with the same transcript, evidence

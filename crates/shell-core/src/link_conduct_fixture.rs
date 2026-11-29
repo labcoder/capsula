@@ -280,12 +280,30 @@ impl Pair {
         }
     }
 
+    /// Passes until no contention is left: a pass that finds the bridge or the output gate busy
+    /// queues nothing that would wake it again, so like the shell's scene pass it waits the
+    /// contention out and passes once more, for at most `PATIENCE`.
     pub(crate) fn update(&mut self) {
-        assert!(self.session.update_narration(
-            &self.link.handle,
-            &mut self.presenter,
-            Instant::now()
-        ));
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            assert!(self.session.update_narration(
+                &self.link.handle,
+                &mut self.presenter,
+                Instant::now()
+            ));
+            let Some(retry) = self.session.retry_narration() else {
+                return;
+            };
+            retry();
+            if !self.session.resumes_narration(&self.session) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "a busy narration pass clears in time"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 
     /// Takes the next narration wake and reconciles it.

@@ -5,6 +5,7 @@ mod credential;
 mod folders;
 pub(super) mod microphone;
 pub(super) mod pipe;
+pub mod presence;
 mod process;
 
 #[cfg(test)]
@@ -21,6 +22,11 @@ pub fn keyboard_ticks() -> u64 {
 
     // SAFETY: the system clock read takes no arguments and writes no memory.
     unsafe { GetTickCount64() }
+}
+
+/// What a log line or a `Debug` shows of a Win32 failure: its code, never the OS message.
+fn os_code(error: &windows::core::Error) -> impl std::fmt::Display {
+    error.code()
 }
 
 #[cfg(test)]

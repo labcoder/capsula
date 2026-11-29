@@ -26,6 +26,11 @@ impl Observer {
         None
     }
 
+    #[cfg(debug_assertions)]
+    pub(super) fn draw_narrated(_: &App) -> bool {
+        false
+    }
+
     /// No observer, and no drawing replay, which needs one.
     ///
     /// # Errors

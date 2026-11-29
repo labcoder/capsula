@@ -183,7 +183,9 @@ a local refusal hides the retained error and its recovery controls without repla
 shown on the dock or in Tasks. The composer renders that choice; a queued recovery action must
 also recheck that its notice still wins. Notice strings stay in the catalog.
 Neither surface uses GPUI's normal title bar. Native creation, styles, placement and lifetime
-live under `platform/windows`; Rust view code handles no raw window pointers.
+live under `platform/windows`; the raw place, hide, pointer, clock and capture calls are in
+shell-core's `platform/windows/presence`, with no UI framework. Rust view code handles no raw
+window pointers.
 
 The nine positions are calculated from the primary display's physical work area, not its
 entire screen. Logical dimensions are converted using the dock's scale factor. The panel
@@ -250,6 +252,40 @@ pass-through styles, dock-above-drawing order and UI-thread activation before pa
 run it only in an approved native window turn. Hidden adapter tests serialize their windows,
 take one owned-handle z-order snapshot per assertion batch and inspect only their own thread's
 activation, so ordinary desktop app switching does not invalidate them.
+
+## Roles and surface bindings
+
+`presence::role` names the five parts the presence asks of its platform: `Surfaces` (paint
+surfaces, their stack order and capture exclusion), `Pointer` (the pointer and the screen
+watch's sources), `Dock` (work area, placement, hit band and mask, typing focus), `Tray` and
+`Keys` (the hold chord and Esc ownership). A shell fixes a `Report` before any window opens,
+one `Capability` per role: `Available` when it has a backend for the role, which only means its
+requests can be asked, or `Unavailable(NoBackend)`. A role that isn't available refuses its
+requests before anything is asked. The Mac's `NotGranted` and a `Refused` reason come with
+their first consumer.
+
+`presence::surface` is a surface's binding to its native window as requests and receipts. A
+`SurfaceId` is one of the exclusion's eight slots and a life its owner never reuses. A
+`Request` (`Bind` or `Retire`) quotes its id and surface, and the adapter on the window's own
+thread answers it once with a `Receipt`: `Done` or a fixed `Failure` (`Refused`, `Gone`, or
+`Lost` when the answer never came back). Nothing in them carries a handle, a title or a foreign
+error. `Binding` is one slot's machine, owned by the presence owner and doing no I/O:
+
+- It binds once. An unavailable role, a second bind or any refusal uses it up.
+- Only the answer to the request still out counts, and only before its deadline; a deadline is
+  reached when the instant equals it. A wrong life, an unknown id or a duplicate changes nothing.
+- A failed or overdue bind is final, and its `Retire` goes out behind it on the same ordered
+  route, since the adapter may still apply the bind. A retire asked while the bind is out is
+  queued the same way.
+- A `Retire` has no deadline. Its own `Done` settles it, or the destruction below; a failed or
+  lost answer leaves it owed, and no timer forgives it.
+- The adapter's word that the surface's window was destroyed settles whatever is bound, out or
+  owed for that surface, since nothing of it is left to undo: a bind out ends failed, and an
+  answer after the word changes nothing. Another life, a binding never asked or one already
+  settled is unchanged.
+
+The caller gives each bind its deadline. Only `kumochi-nsh` uses it yet
+([shell-nsh.md](shell-nsh.md#the-hidden-windows-binding)).
 
 ## The line and hit testing
 
