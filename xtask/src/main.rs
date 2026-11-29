@@ -91,11 +91,11 @@ tasks:
                     no Ready and no feel verdicts
   hold-gate <path-session.txt> [--prebuilt <shell-sha256> <brain-sha256>] [--speech <models-dir> <natives-dir>]
                     hover-gate's opener; AltGr row, --speech adds Listening with the microphone
-  draw-timing <path-session.txt> [--prebuilt] <shell-sha256> <brain-sha256>
-                    one offline paint timing trial (90 seconds plus shared teardown);
-                    use --prebuilt for prepared release Gate replay builds; omit for Debug Gate;
-                    beside the pinned same-build shell and brain, with create-new redirection;
-                    no input, PresentMon, Cargo, sign-in, or service requests
+  draw-timing <path-session.txt> [--narrated <fps> <models-dir>] [--prebuilt] <shell-sha256> <brain-sha256>
+                    one offline paint timing trial (90 s plus teardown); --narrated speaks it at a
+                    frame cap into skew.txt, and draw-timing summarize <skew.txt>... adds trials up;
+                    --prebuilt: release Gate replay builds, else Debug Gate; pinned same-build pair;
+                    create-new redirection; no input, PresentMon, Cargo, sign-in, or service requests
   input-fixture     internal bounded separate-process EDIT/Ready fixture
   input-quiet <seconds>
                     observe raw input on a hidden window for 1..120 seconds;

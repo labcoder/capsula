@@ -129,6 +129,12 @@ stage side's one Direct3D 12 device. Only the stage side names wgpu.
   spins. A device lost while opening answers `NoDevice` too, and so does a pipeline that fails to
   link: wgpu reports that as an internal error, which neither the validation scope nor the
   out-of-memory scope catches, so it reaches the uncaptured-error handler and sets the flag.
+- **Memory blocks.** The device asks wgpu for its small memory blocks
+  (`MemoryHints::MemoryUsage`: 8 MiB for device memory and 4 MiB for host memory, growing to 64
+  and 32). wgpu's default reserves a 128 MiB and a 64 MiB block at the first allocation, before
+  anything is drawn. Measured once on the upload workload below, the small blocks left the
+  median about level and raised the 99th percentile about 1.7 times (0.73 ms to 1.24 ms); the
+  product never uploads that fast, and the frame loop's own measurement decides whether they stay.
 - **Loss.** The device-loss callback and the uncaptured-error handler are installed before any
   resource exists, and both set one sticky flag that carries nothing of the error. An upload or
   a draw sets it too when wgpu refuses a write with both error scopes clean: wgpu drops a lost
@@ -400,3 +406,8 @@ name (or `--list`), one at a time, on an otherwise idle machine:
   batches.
 - `record_frame` times writing one frame of four views at the global object cap and fails if
   it allocates or frees; the `record_allocations` test checks the same frame in every test run.
+- `upload_at_limits` times uploading that mesh at the caps to the default adapter, and the
+  submission that carries its writes, for at least three seconds. Its budget holds about
+  forty of the mesh: when the GPU falls behind, an upload answers `Budget`, the loop waits a
+  millisecond outside the timed spans, and the result line counts the waits. It needs a
+  Direct3D 12 device.
