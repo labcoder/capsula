@@ -292,10 +292,12 @@ impl Line {
         Ok(())
     }
 
-    /// Fails closed and starts fresh. The overlay hides if it can: one that can't shows nothing
-    /// once its line is cleared. The proxy must stop taking clicks, hidden or emptied; when
-    /// neither works, that's the error.
-    fn close<S: Surfaces>(&mut self, surfaces: &mut S) -> Result<(), S::Error> {
+    /// Fails closed and starts fresh, as the last failed attempt does and as a hide asks. The
+    /// overlay hides if it can: one that can't shows nothing once its line is cleared.
+    ///
+    /// # Errors
+    /// The proxy could be neither hidden nor emptied, so it may still take clicks.
+    pub fn close<S: Surfaces>(&mut self, surfaces: &mut S) -> Result<(), S::Error> {
         if let Err(error) = surfaces.hide_overlay() {
             tracing::warn!(%error, "can't hide the dock; its line is cleared instead");
         }
@@ -376,6 +378,24 @@ mod tests {
         assert_eq!(frame.paint, [200, 7, 84, 5]);
         assert_eq!(frame.hit, [200, -5, 84, 29]);
         assert_edges(&frame, [200, -5, 283, 23]);
+    }
+
+    #[test]
+    fn the_line_sits_at_the_same_pixels_of_its_slot_wherever_the_slot_is() {
+        // At 125% the line's 3.75 rows centred in the 26-row slot run 11.125..14.875, which snap
+        // to rows 11..15: four rows, as the dock's view draws them.
+        for (scale, paint) in [
+            (1.0, [1, 9, 56, 3]),
+            (1.25, [1, 11, 70, 4]),
+            (1.5, [1, 13, 84, 5]),
+            (1.75, [1, 15, 98, 6]),
+        ] {
+            let [width, height] = slot(scale);
+            for origin in [0, 7, -1921] {
+                let [x, y, w, h] = LineFrame::in_slot([origin, origin, width, height], scale).paint;
+                assert_eq!([x - origin, y - origin, w, h], paint, "{scale} at {origin}");
+            }
+        }
     }
 
     #[test]

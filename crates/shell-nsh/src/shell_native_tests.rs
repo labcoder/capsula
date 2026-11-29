@@ -35,6 +35,8 @@ fn next_name(next: &Next) -> &'static str {
         Next::Post(post) => match post.request.op {
             Op::Bind => "bind",
             Op::Retire => "retire",
+            Op::Place(_) => "place",
+            Op::Hide => "hide",
         },
         Next::Bound(verdict) => verdict.kind,
         Next::Destroyed => "destroyed",
