@@ -6,6 +6,7 @@ mod fixture;
 // Direct3D 12 exists on Windows only; elsewhere `Gpu::open` has its own test.
 #[cfg(windows)]
 mod gpu;
+mod show;
 
 use std::{any::Any, sync::Arc};
 
@@ -25,6 +26,7 @@ use crate::{
         UPLOADED,
     },
     record,
+    stage::Show,
 };
 
 fn render(cache: &dyn SceneCache) -> &RenderCache {
@@ -191,6 +193,7 @@ fn sampled(mesh: &Mesh, piece: u32, at: [f32; 2]) -> Vec<[f64; 2]> {
 #[test]
 fn fixed_bytes_is_what_the_buffers_reserve_and_lyons_allowance() {
     let reserved = 3 * FrameBuf::new().reserved()
+        + Show::new().reserved()
         + BuildInput::new().reserved()
         + Mesh::new().reserved()
         + UPLOADED * Built::reserved_tables();
@@ -595,7 +598,14 @@ fn no_debug_output_carries_a_label() {
     mesh.extend(&input).expect("it builds");
     let mut buf = FrameBuf::new();
     let mut cache = boxed;
-    record(&mut buf, SceneId(1), &fixture::sample(&view), &mut *cache).expect("it records");
+    record(
+        &mut buf,
+        SceneId(1),
+        None,
+        &fixture::sample(&view),
+        &mut *cache,
+    )
+    .expect("it records");
     let bytes = format!("{:?}", marker.as_bytes());
     let listed = &bytes[1..bytes.len() - 1];
     for printed in [
@@ -660,7 +670,10 @@ fn records_follow_paint_items_range_for_range() {
     let id = render(&*boxed).id();
     let frame = fixture::sample(&view);
     let mut buf = FrameBuf::new();
-    assert_eq!(record(&mut buf, SceneId(7), &frame, &mut *boxed), Ok(true));
+    assert_eq!(
+        record(&mut buf, SceneId(7), None, &frame, &mut *boxed),
+        Ok(true)
+    );
     let [picture] = buf.pictures() else {
         panic!("one picture");
     };
@@ -737,18 +750,24 @@ fn an_empty_frame_lists_nothing_and_a_foreign_cache_is_stale() {
     assert_eq!((mesh.vertices().len(), mesh.indices().len()), (0, 0));
     let mut buf = FrameBuf::new();
     assert_eq!(
-        record(&mut buf, SceneId(1), &fixture::sample(&empty), &mut *boxed),
+        record(
+            &mut buf,
+            SceneId(1),
+            None,
+            &fixture::sample(&empty),
+            &mut *boxed
+        ),
         Ok(false)
     );
     let view = fixture::view("s", &labelled("go"), &mut GlobalBudget::default());
     let frame = fixture::sample(&view);
     assert_eq!(
-        record(&mut buf, SceneId(1), &frame, &mut *boxed),
+        record(&mut buf, SceneId(1), None, &frame, &mut *boxed),
         Err(Failure::Stale)
     );
     let mut other = cache(0, 1, &[]);
     assert_eq!(
-        record(&mut buf, SceneId(1), &frame, &mut other),
+        record(&mut buf, SceneId(1), None, &frame, &mut other),
         Err(Failure::Stale)
     );
     assert!(buf.pictures().is_empty(), "nothing was listed");
@@ -763,7 +782,10 @@ fn records_fill_their_reservation_exactly_and_refuse_past_it() {
     let mut buf = FrameBuf::new();
     buf.fill_records(filler(0, 0, 0), RECORDS - items);
     let reservation = buf.reservation();
-    assert_eq!(record(&mut buf, SceneId(1), &frame, &mut *boxed), Ok(true));
+    assert_eq!(
+        record(&mut buf, SceneId(1), None, &frame, &mut *boxed),
+        Ok(true)
+    );
     assert_eq!(
         buf.reservation(),
         reservation,
@@ -772,7 +794,7 @@ fn records_fill_their_reservation_exactly_and_refuse_past_it() {
     let mut buf = FrameBuf::new();
     buf.fill_records(filler(0, 0, 0), RECORDS - items + 1);
     assert_eq!(
-        record(&mut buf, SceneId(1), &frame, &mut *boxed),
+        record(&mut buf, SceneId(1), None, &frame, &mut *boxed),
         Err(Failure::Build)
     );
     assert!(
@@ -782,7 +804,7 @@ fn records_fill_their_reservation_exactly_and_refuse_past_it() {
     let mut buf = FrameBuf::new();
     for scene in 0..4 {
         assert_eq!(
-            record(&mut buf, SceneId(scene), &frame, &mut *boxed),
+            record(&mut buf, SceneId(scene), None, &frame, &mut *boxed),
             Ok(true)
         );
     }
@@ -793,7 +815,7 @@ fn records_fill_their_reservation_exactly_and_refuse_past_it() {
         .collect();
     let reservation = buf.reservation();
     assert_eq!(
-        record(&mut buf, SceneId(4), &frame, &mut *boxed),
+        record(&mut buf, SceneId(4), None, &frame, &mut *boxed),
         Err(Failure::Build)
     );
     assert_eq!(buf.pictures(), listed, "a fifth picture is refused");
@@ -808,7 +830,13 @@ fn records_fill_their_reservation_exactly_and_refuse_past_it() {
     let empty = fixture::view("e", &[], &mut GlobalBudget::default());
     let mut cache = Stager::new().stage(&empty);
     assert_eq!(
-        record(&mut buf, SceneId(5), &fixture::sample(&empty), &mut *cache),
+        record(
+            &mut buf,
+            SceneId(5),
+            None,
+            &fixture::sample(&empty),
+            &mut *cache
+        ),
         Ok(false),
         "nothing to paint lists nothing, even past four pictures"
     );
@@ -839,7 +867,10 @@ fn a_rect_builds_its_corners_at_the_scale_it_was_charged() {
     );
     let mut boxed = Stager::new().stage(&view);
     let mut buf = FrameBuf::new();
-    assert_eq!(record(&mut buf, SceneId(1), &frame, &mut *boxed), Ok(true));
+    assert_eq!(
+        record(&mut buf, SceneId(1), None, &frame, &mut *boxed),
+        Ok(true)
+    );
     let (mut input, mut mesh) = (BuildInput::new(), Mesh::new());
     build(&mut input, &mut mesh, render(&*boxed)).expect("the rect builds");
     assert_eq!(

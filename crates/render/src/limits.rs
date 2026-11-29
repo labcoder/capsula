@@ -11,16 +11,15 @@ use kumochi_scene::{
 };
 use lyon::tessellation::{FillOptions, LineCap, LineJoin, StrokeOptions};
 
-use crate::stage::{BuildInput, Built, FrameBuf, Mesh};
+use crate::stage::{BuildInput, Built, FrameBuf, Mesh, Show};
 
 /// Pictures in one frame, live and frozen together: main's combined limit.
 pub const PICTURES: usize = MAX_VISIBLE_SCENES;
 /// Records in one frame: both paint passes of every object, and the global object cap holds
 /// across every listed picture, so 2 × 1,500.
 pub const RECORDS: usize = 2 * MAX_GLOBAL_LIVE_OBJECTS;
-/// Records the stage's own lists may hold, and the GPU's record buffer, sized ahead for those
-/// lists, which arrive in a later change: a picture's most, two ranges for each of its 600
-/// objects, in each geometry slot, so 5 × 1,200.
+/// Records each of the stage's lists may hold, and the GPU's record buffer with them: a
+/// picture's most, two ranges for each of its 600 objects, in each geometry slot, so 5 × 1,200.
 pub const STAGE_RECORDS: usize = UPLOADED * 2 * MAX_LIVE_OBJECTS;
 /// Frame buffers handed back and forth; with all of them out, the owner skips a sample.
 pub const FRAME_BUFFERS: usize = 3;
@@ -101,8 +100,10 @@ pub const MITER_LIMIT: f32 = StrokeOptions::DEFAULT_MITER_LIMIT;
 pub const DASH: [f32; 2] = display::DASH;
 
 /// Everything the renderer holds on the CPU outside the presenter's per-scene charge: its
-/// reserved buffers, the uploaded geometries' range tables and lyon's allowance.
+/// reserved buffers, the stage's two lists for its one host, the uploaded geometries' range
+/// tables and lyon's allowance.
 pub const FIXED_BYTES: usize = FRAME_BUFFERS * FrameBuf::BYTES
+    + Show::BYTES
     + BuildInput::BYTES
     + Mesh::BYTES
     + UPLOADED * Built::TABLE_BYTES
