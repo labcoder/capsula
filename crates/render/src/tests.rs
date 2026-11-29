@@ -2,6 +2,7 @@
 //! buffers and wiped after use, no scene memory on the stage side, records in main's order, and
 //! reveal and dashes measured along the source as main's painter measures them.
 
+mod event;
 mod fixture;
 // Direct3D 12 exists on Windows only; elsewhere `Gpu::open` has its own test.
 #[cfg(windows)]
