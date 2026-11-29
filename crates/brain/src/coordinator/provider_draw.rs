@@ -16,6 +16,8 @@ pub(super) struct DrawCall {
     pub(super) key: LedgerKey,
     pub(super) build: Option<BuildKey>,
     pub(super) provider: Option<ProviderCall>,
+    /// It ended with no error once the shell prepared its last step.
+    pub(super) clean: bool,
 }
 
 pub(super) struct ProviderCall {
@@ -51,6 +53,13 @@ impl fmt::Debug for DrawCall {
     }
 }
 
+impl ProviderDraw {
+    /// The call this stream owns drew cleanly; a stream that owns none never did.
+    pub(super) fn clean(&self, draw_calls: &[DrawCall]) -> bool {
+        self.owner.is_some_and(|at| draw_calls[at].clean)
+    }
+}
+
 impl fmt::Debug for ProviderDraw {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProviderDraw")
@@ -62,6 +71,7 @@ impl fmt::Debug for ProviderDraw {
 
 impl DrawCall {
     pub(super) fn ended(&mut self, end: CallEnd) -> Option<(LedgerKey, DrawEnd)> {
+        self.clean = end.error.is_none() && end.confirmed && !end.after_records;
         if let Some(provider) = &mut self.provider {
             provider.stopped = true;
             provider.result = Some(end);

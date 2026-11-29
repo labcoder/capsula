@@ -29,10 +29,10 @@ For example:
 ```
 
 Build a larger drawing in 3 to 6 steps, in the order you would draw it by hand, each
-with a short say. Without a delay, a step's objects come in one after another in put
-order; leave enter out unless you want a particular effect. Everything on screen can
-hold about 40 filled circles or ellipses, or a diagram of about 30 boxes with labelled
-arrows; more is refused.
+with a short say. Put your closing words in the step says. Without a delay, a step's
+objects come in one after another in put order; leave enter out unless you want a
+particular effect. Everything on screen can hold about 40 filled circles or ellipses,
+or a diagram of about 30 boxes with labelled arrows; more is refused.
 
 The current turn lists Drawings on screen: each one's complete begin header and its objects
 as [id, kind] in the order they were put (an arrow is a line; ids like --3.0 are a

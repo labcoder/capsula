@@ -954,6 +954,42 @@ fn a_key_write_refuses_unpaired_calls_before_appending_any_row() {
     }
 }
 
+#[test]
+fn a_key_run_ending_on_a_draw_result_merges_the_next_ask_after_it() {
+    const DRAW: &str = r#"{"type":"tool_use","id":"toolu_1","name":"draw","input":{"records":[]}}"#;
+    let mut world = world("key-round-draw-final");
+    let first = world.start("ask");
+    let draw = ToolUse::stored(DRAW.as_bytes()).expect("a call");
+    keep_calls(&mut world, first, &[draw], &[("toolu_1", "drawn: [a]")]);
+    world
+        .store
+        .end_run(world.main, first, &[], RunEnd::Done)
+        .expect("ended");
+    let next = world.start("next");
+    let built = request(&world, next, 1).request;
+    let Some(InputItem::Message { text: asked, .. }) = built.input.last() else {
+        panic!("the next ask ends the input");
+    };
+    let asked = asked.clone();
+    let (sent, _) = crate::engines::anthropic::encode::body(&built, ConnectionTag(TAG))
+        .expect("the body builds");
+    let body: Value = serde_json::from_slice(sent.sent()).expect("JSON");
+    assert_eq!(
+        body["messages"],
+        json!([
+            {"role":"user","content":[{"type":"text","text":"ask"}]},
+            {"role":"assistant","content":[
+                {"type":"text","text":"Looking."},
+                {"type":"tool_use","id":"toolu_1","name":"draw","input":{"records":[]}},
+            ]},
+            {"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"toolu_1","content":"drawn: [a]"},
+                {"type":"text","text":asked},
+            ]},
+        ])
+    );
+}
+
 #[tokio::test]
 async fn a_run_allowance_outlives_its_owner_and_refuses_the_next_attempt_unsent() {
     use crate::engines::anthropic::live::Allowance;

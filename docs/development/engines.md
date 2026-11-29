@@ -597,8 +597,8 @@ The runtime checks the audit's launch, build and generation whether the audit re
 engine's finish arrives first. A stale audit can keep its existing notice, but not its proof.
 
 A dev build caps its requests with `KUMOCHI_LIVE_BUDGET` (`Budget::from_env`); a release build
-has no cap. Each round is one start; the coordinator's tool loop starts the next (runs.md, "The
-tool loop").
+has no cap. Each round is one start; the coordinator's tool loop starts the next, unless a clean
+draw-only round ended the run (runs.md, "The tool loop").
 
 ## The Claude Code stream
 

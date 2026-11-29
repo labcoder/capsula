@@ -860,6 +860,23 @@ async fn unspoken_line_preserves_reply_order_while_the_drawing_write_is_held() {
             event: TurnEvent::Finished(Finish::Completed),
         },
     );
+    timeout(WAIT, async {
+        while brain.coordinator.current_run().is_some() || brain.coordinator.ending_runs() != 0 {
+            let input = reply(&mut brain).await;
+            apply(&mut brain, &mut link, input);
+        }
+    })
+    .await
+    .expect("the clean draw ends the run");
+    apply(
+        &mut brain,
+        &mut link,
+        Input::Turn {
+            turn: 2,
+            thread: Some(ThreadId(2)),
+            text: "next".into(),
+        },
+    );
     let next = timeout(WAIT, async {
         loop {
             let input = reply(&mut brain).await;

@@ -574,9 +574,14 @@ flowchart LR
   S -->|not yet| W[wait for the last step's ack]
   W --> S
   S -->|yes| C{calls?}
-  C -->|yes, round 8| B[failed budget]
-  C -->|yes| I[RoundItems: text, items, results] -->|RoundStored| N[build the next round]
-  C -->|no, items| F[RoundItems] -->|RoundStored| D[done]
+  C -->|yes, round 8, not only draws| B[failed budget]
+  C -->|yes| K{every call a clean draw?}
+  K -->|no, round 8| B
+  K -->|no| I[RoundItems: text, items, results] -->|RoundStored| N[build the next round]
+  K -->|yes| P[RoundItems] -->|RoundStored| Q{shell refused a step?}
+  Q -->|no| D[done]
+  Q -->|yes| N
+  C -->|no, items| F[RoundItems] -->|RoundStored| D
   C -->|no items| D
 ```
 
@@ -598,6 +603,21 @@ flowchart LR
   The round counter is the build key's: a round that would be the 9th is refused before its build,
   so no ninth ask or send happens. A delete's rebuild keeps `(run, round)` and the counters,
   but drops the withdrawn attempt's response, including its typed key calls.
+- **A clean draw-only round makes no extra recap request.** On `ChatGPT` and the Anthropic key,
+  a round whose every call is a provider `draw` that ended with no error once the shell
+  prepared its last step ends the run: the step says were its closing words, so a clean draw
+  costs one request. Cleanliness is typed, never read from the result text: `DrawCall.clean`
+  is read through the stream's owner, so an ownerless replay answered `Reused` never counts.
+  A call whose text after the records array was ignored isn't clean, so the model reads that.
+  Any other tool, an error, a refusal, an empty or unconfirmed call, or an earlier failure in
+  the run keeps the closing round. `Run.draw_failed` latches any earlier stored draw that
+  wasn't clean, and the drawing's repair bit covers a typed failure in an attempt a delete
+  voided. At the round cap a draw-only round still gets its results: it ends `done` when clean
+  and fails `failed(budget)` otherwise, with no further request. The decision holds until
+  `RoundStored`: a shell refusal latched before it (tools.md, "`draw`") builds the
+  closing round instead, or fails the budget at the cap. The run isn't finishing while it
+  waits, so settlement can't end it under that build, and the run deadline still counts. A
+  refusal after the acknowledgement changes nothing. Claude Code and MCP draws aren't covered.
 - **A round with no calls** is stored too when it has native items, so the final message replays
   natively; `done` waits for its acknowledgement. A round with neither ends the run at once.
 - **A late acknowledgement only confirms storage.** After a Stop, a sign-out, a replacement or the

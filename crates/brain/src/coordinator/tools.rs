@@ -1,6 +1,7 @@
 //! The tool loop: a run's calls and native items, one model round at a time. A round that made
-//! calls is stored with a result for each, and the run's next round is built from the store; a
-//! round that made none is stored and ends the run. Budgets are charged at admission (D13-M2):
+//! calls is stored with a result for each, and the run's next round is built from the store,
+//! unless every call was a clean provider draw, whose says were the closing words; a round that
+//! made none is stored and ends the run. Budgets are charged at admission (D13-M2):
 //! a call before anything of it is kept, a round before its build.
 
 use std::fmt;
@@ -46,6 +47,15 @@ pub struct RoundItems {
     pub(crate) calls: Vec<(CallId, ToolOutput)>,
 }
 
+/// What follows a stored round.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next {
+    Build,
+    Done,
+    /// Done, unless the shell refuses a step before the round's ack.
+    DoneIfDrawn,
+}
+
 /// One of the round's calls: its tool, its arguments once ready, and its answer once it has one.
 pub(super) struct Open {
     pub(super) call: CallId,
@@ -53,6 +63,16 @@ pub(super) struct Open {
     args: Option<String>,
     output: Option<ToolOutput>,
     pub(super) provider: Option<super::provider_draw::ProviderDraw>,
+}
+
+impl Open {
+    fn clean_draw(&self, draw_calls: &[super::provider_draw::DrawCall]) -> bool {
+        self.name == ToolName::Draw
+            && self
+                .provider
+                .as_ref()
+                .is_some_and(|provider| provider.clean(draw_calls))
+    }
 }
 
 /// A run's tool loop.
@@ -69,8 +89,8 @@ pub(super) struct Loop {
     key_calls: Vec<(u32, ToolUse)>,
     pub(super) key_results: Vec<(CallId, ToolOutput)>,
     item_bytes: usize,
-    /// The round being stored, and whether it's the run's last.
-    writing: Option<(u32, bool)>,
+    /// The round being stored, and what follows it.
+    writing: Option<(u32, Next)>,
 }
 
 impl fmt::Debug for Loop {
@@ -184,6 +204,13 @@ impl Loop {
         !self.open.is_empty()
     }
 
+    /// Every call of the round is a provider draw, so the round may end the run.
+    fn draws_only(&self) -> bool {
+        self.open
+            .iter()
+            .all(|open| open.name == ToolName::Draw && open.provider.is_some())
+    }
+
     /// Keeps a native item; false when the round's items are over a request's bound.
     pub(super) fn keep(&mut self, index: u32, item: Opaque) -> bool {
         if self.item_bytes + item.size() > BOUND {
@@ -234,14 +261,15 @@ impl super::Run {
 
 impl Coordinator {
     /// The current run's round completed and its steps are stored: a round with calls is stored
-    /// with their results unless it was the run's last allowed round, a round with only native
+    /// with their results unless it was the run's last allowed round and made a call other than
+    /// a provider draw, a round with only native
     /// items is stored before the run ends, and a round with neither ends it.
     pub(super) fn round_end(&mut self, run: RunId, effects: &mut Vec<Effect>) -> Result<(), Stale> {
         let rounds = self.tuning.rounds;
         let current = self.current(run)?;
         let round = current.build.as_ref().map_or(1, |build| build.key().round);
         let calling = current.tools.calling();
-        if calling && round >= rounds {
+        if calling && round >= rounds && !current.tools.draws_only() {
             return self.fail(run, Failure::Budget, effects);
         }
         if !calling && current.tools.items.is_empty() {
@@ -295,6 +323,8 @@ impl Coordinator {
     ) -> Result<(), Stale> {
         let pending = self.pending_deletes();
         let marks = self.screen_marks == crate::drawing::ScreenMarks::On;
+        let (rounds, refused) = (self.tuning.rounds, self.drawing.shell_refused(run));
+        let repairing = self.drawing.repairing(run);
         let current = self.current(run)?;
         let screen = marks && current.pictured;
         if (current.tools.calling() && !current.tools.dispatched)
@@ -325,6 +355,24 @@ impl Coordinator {
         };
         let round = current.build.as_ref().map_or(1, |build| build.key().round);
         let calling = current.tools.calling();
+        // A clean draw-only round ends the run: its says were the closing words.
+        let closes = calling
+            && current
+                .tools
+                .open
+                .iter()
+                .all(|open| open.clean_draw(&current.draw_calls))
+            && !refused
+            && !current.draw_failed
+            && !repairing;
+        if calling && round >= rounds && !closes {
+            return self.fail(run, Failure::Budget, effects);
+        }
+        current.draw_failed |= current
+            .tools
+            .open
+            .iter()
+            .any(|open| open.name == ToolName::Draw && !open.clean_draw(&current.draw_calls));
         current.finishing = !calling;
         let mut items = std::mem::take(&mut current.tools.items);
         items.sort_by_key(|(index, _)| *index);
@@ -343,7 +391,14 @@ impl Coordinator {
             }
         }
         current.tools.dispatched = false;
-        current.tools.writing = Some((round, !calling));
+        current.tools.writing = Some((
+            round,
+            match (calling, closes) {
+                (false, _) => Next::Done,
+                (true, true) => Next::DoneIfDrawn,
+                (true, false) => Next::Build,
+            },
+        ));
         effects.push(Effect::Store(StoreOp::RoundItems(RoundItems {
             thread: current.thread,
             run,
@@ -369,7 +424,7 @@ impl Coordinator {
 
     /// A round is stored. A late answer for a run that ended only lets the settle pass after
     /// every input write its outcome; otherwise the run's next round is built, or the run ends
-    /// after its last.
+    /// after its last or after a clean draw-only round the shell refused nothing of.
     pub(super) fn round_stored(
         &mut self,
         run: RunId,
@@ -377,17 +432,20 @@ impl Coordinator {
         effects: &mut Vec<Effect>,
     ) -> Result<(), Stale> {
         let found = self.find(run)?;
-        let Some((_, last)) = found.tools.writing.filter(|(writing, _)| *writing == round) else {
+        let Some((_, next)) = found.tools.writing.filter(|(writing, _)| *writing == round) else {
             return Err(Stale);
         };
         found.tools.writing = None;
         if found.ending.is_some() {
             return Ok(());
         }
-        if last {
-            self.complete(run, effects)?;
-        } else {
-            self.build(run, round + 1, effects);
+        match next {
+            Next::Done => self.complete(run, effects)?,
+            Next::DoneIfDrawn if !self.drawing.shell_refused(run) => self.complete(run, effects)?,
+            Next::DoneIfDrawn if round >= self.tuning.rounds => {
+                return self.fail(run, Failure::Budget, effects);
+            }
+            Next::Build | Next::DoneIfDrawn => self.build(run, round + 1, effects),
         }
         Ok(())
     }

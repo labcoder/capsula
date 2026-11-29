@@ -736,6 +736,8 @@ struct Run {
     /// The draw call the engine's steps stream in, once it starts.
     draw: Option<run::DrawArgs>,
     draw_calls: Vec<provider_draw::DrawCall>,
+    /// A stored round held a draw that wasn't clean, so later rounds keep their closing round.
+    draw_failed: bool,
     provider_calls: Vec<crate::dispatch::LedgerKey>,
     /// Why the run failed, for the shell.
     error: Option<UserError>,
@@ -1525,6 +1527,7 @@ impl Coordinator {
             compacted: None,
             draw: None,
             draw_calls: Vec::new(),
+            draw_failed: false,
             provider_calls: Vec::new(),
             error: None,
             ledger: crate::dispatch::Ledger::default(),
