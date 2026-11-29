@@ -3,13 +3,15 @@
 //! the parent it has when the framework first hands it its props, which the pin does in the same
 //! batch straight after adopting it; the bind takes that parent as the dock's window only while it
 //! is still the marker's immediate parent and a top-level window of this thread and process, and
-//! records the surface it bound until that surface's retire or the marker's destruction. Nothing
-//! else finds it. Nothing here shows, moves or styles a window.
+//! records the surface it bound until that surface's retire or the marker's destruction, which it
+//! tells the pump while a surface is bound. Nothing else finds it. Nothing here shows, moves or
+//! styles a window.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+use async_channel::Sender;
 use kumochi_shell_core::presence::surface::{Failure, Op, Outcome, Receipt, Request, SurfaceId};
 use nsh_core::JsonValue;
 use nsh_platform_windows::{Components, NativeComponent};
@@ -22,6 +24,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WNDCLASSEXW, WS_DISABLED, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
+
+use crate::platform::shell::NativeEvent;
 
 /// The marker's component name, which the root mounts.
 pub(super) const MARKER: &str = "shell/marker";
@@ -51,11 +55,18 @@ struct Life {
 
 thread_local! {
     static LIFE: Cell<Option<Life>> = const { Cell::new(None) };
+    /// Where the bound marker's end is told, once the root has handed it over.
+    static NOTICES: OnceCell<Sender<NativeEvent>> = const { OnceCell::new() };
 }
 
 /// Registers the marker with the app's native components.
 pub(super) fn register(components: &Components) {
     components.register(MARKER, Rc::new(|_| Box::new(Marker::new())));
+}
+
+/// Keeps where the bound marker's end is told; the root's one call is queued before its bind.
+pub(super) fn watch(notices: Sender<NativeEvent>) {
+    NOTICES.with(|cell| cell.set(notices)).ok();
 }
 
 /// Applies `request` on the UI thread and answers it, once.
@@ -230,8 +241,8 @@ impl Drop for Marker {
 
 /// The marker's procedure. Only its owner's drop destroys it, so a close from anywhere else does
 /// nothing; if Windows destroys it anyway, with its parent, its life loses the window and its
-/// binding and nothing here uses the handle after, while the life keeps the one marker's place
-/// until its owner drops.
+/// binding, a binding it held is told to the pump, and nothing here uses the handle after, while
+/// the life keeps the one marker's place until its owner drops.
 extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if message == WM_CLOSE {
         return LRESULT(0);
@@ -240,6 +251,17 @@ extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
         && let Some(life) = LIFE.get()
         && life.window == Some(hwnd)
     {
+        if let Some(surface) = life.bound {
+            // A local already torn down, as the thread ends, means nobody is left to tell.
+            NOTICES
+                .try_with(|notices| {
+                    if let Some(notices) = notices.get() {
+                        // Unbounded, so it never waits; a pump that has ended needs nothing.
+                        notices.try_send(NativeEvent::Destroyed(surface)).ok();
+                    }
+                })
+                .ok();
+        }
         LIFE.set(Some(Life {
             window: None,
             bound: None,
@@ -254,6 +276,7 @@ extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
 mod tests {
     use std::time::Instant;
 
+    use async_channel::TryRecvError;
     use kumochi_shell_core::presence::exclusion::machine::Slot;
     use kumochi_shell_core::presence::role::{Report, Role};
     use kumochi_shell_core::presence::surface::Binding;
@@ -435,5 +458,37 @@ mod tests {
         );
         drop(marker);
         assert!(Marker::new().window().is_some(), "freed as its owner drops");
+    }
+
+    #[test]
+    fn only_a_bound_markers_end_tells_the_engine_and_once() {
+        let (notices, told) = async_channel::unbounded();
+        watch(notices);
+        let parent = Window::top_level();
+        let (bind, retire) = requests();
+        let marker = adopted(parent.0);
+        assert_eq!(outcome(bind), Outcome::Done);
+        // SAFETY: this thread's live window, destroyed as its parent's end would.
+        unsafe { DestroyWindow(marker.window().expect("the one marker")) }.expect("destroyed");
+        assert!(
+            matches!(
+                told.try_recv(),
+                Ok(NativeEvent::Destroyed(surface)) if surface == bind.surface
+            ),
+            "the bound surface's end is told"
+        );
+        assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty), "once");
+        drop(marker);
+        let marker = adopted(parent.0);
+        assert_eq!(outcome(bind), Outcome::Done);
+        assert_eq!(outcome(retire), Outcome::Done);
+        // SAFETY: as above.
+        unsafe { DestroyWindow(marker.window().expect("the one marker")) }.expect("destroyed");
+        drop(marker);
+        assert_eq!(
+            told.try_recv().err(),
+            Some(TryRecvError::Empty),
+            "a retired binding's end tells nothing"
+        );
     }
 }

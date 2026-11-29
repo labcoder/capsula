@@ -85,6 +85,9 @@ impl Component for EmptyApp {
         }
         let failed = link.is_none();
         let poster = natives.clone();
+        // Queued before the pump's first request, so the marker's end is told from the bind on.
+        let watcher = natives.clone();
+        drop(run_on_main_thread(move || binding::watch(watcher)));
         let acts = move |act: Act| match act {
             Act::Opened => backstop.tell(Order::Connected(Instant::now())),
             Act::Reconnecting => backstop.tell(Order::Reconnecting(Instant::now())),
@@ -106,6 +109,11 @@ impl Component for EmptyApp {
                 // From the blocking pool, since this crate writes no log on the engine thread.
                 Next::Bound(Verdict { kind, ms }) => drop(blocking(move || {
                     tracing::info!(kind, ms, "the hidden window's bind answered");
+                })),
+                Next::Destroyed => drop(blocking(|| {
+                    tracing::info!(
+                        "the hidden window's marker was destroyed before its binding retired"
+                    );
                 })),
             },
         ));

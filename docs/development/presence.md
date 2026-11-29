@@ -277,8 +277,12 @@ error. `Binding` is one slot's machine, owned by the presence owner and doing no
 - A failed or overdue bind is final, and its `Retire` goes out behind it on the same ordered
   route, since the adapter may still apply the bind. A retire asked while the bind is out is
   queued the same way.
-- A `Retire` has no deadline. It settles only on its own `Done`; a failed or lost answer
-  leaves it owed, and nothing forgives it.
+- A `Retire` has no deadline. Its own `Done` settles it, or the destruction below; a failed or
+  lost answer leaves it owed, and no timer forgives it.
+- The adapter's word that the surface's window was destroyed settles whatever is bound, out or
+  owed for that surface, since nothing of it is left to undo: a bind out ends failed, and an
+  answer after the word changes nothing. Another life, a binding never asked or one already
+  settled is unchanged.
 
 The caller gives each bind its deadline. Only `kumochi-nsh` uses it yet
 ([shell-nsh.md](shell-nsh.md#the-hidden-windows-binding)).

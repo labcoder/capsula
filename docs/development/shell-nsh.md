@@ -90,9 +90,10 @@ person dismisses NativeShell's error dialog first, which ends it with 1. Mountin
 disarm the backstop: only an open connection does.
 
 This crate writes no log on the engine thread, since a log write can block and the engine thread
-still has work that frees the lock. Its three logs there are written on the blocking pool: a link
-that couldn't start, a refused scene refusal, and `the hidden window's bind answered` (below).
-Nothing on the UI thread logs.
+still has work that frees the lock. Its logs there are written on the blocking pool: a link that
+couldn't start, a refused scene refusal, `the hidden window's bind answered` and `the hidden
+window's marker was destroyed before its binding retired` (both below). Nothing on the UI thread
+logs.
 
 ## Theme and tokens
 
@@ -162,7 +163,8 @@ When the event channel ends, the pump retires the binding (below) and asks for q
 pump nor the reducer logs, and no log carries a frame's content.
 
 **Two routes.** Beside the link's events the pump takes the native route's `NativeEvent`s: the
-UI thread's receipts, `Due` when a request's deadline comes, and `Quitting`. When both routes
+UI thread's receipts, `Due` when a request's deadline comes, `Destroyed` when the bound marker's
+window is destroyed, and `Quitting`. When both routes
 have events, they take turns: one native event, then the link's next batch, so a flood on either
 can't hold back the other, a link state or a quit included. After `TURNS` (2) turns in one poll,
 one for each route, the pump returns once, already woken, so the engine polls its other tasks (an
@@ -203,6 +205,12 @@ under a window that isn't top-level, or of another thread or process answers `Re
 enumeration, foreground or class is consulted. A marker binds once: after any bind it refuses.
 A successful bind records its surface in the marker's record, and only a retire for that surface,
 or the marker's destruction, clears it; any other retire answers `Done` and changes nothing.
+When Windows destroys the marker while it holds a binding, its procedure sends the pump
+`Destroyed` with that surface: one `try_send` on the unbounded native route, which never waits
+and logs nothing. The sender reaches the UI thread in a call the root queues before the pump's
+first request. The pump settles the binding, and when no bind was out the root logs `the hidden
+window's marker was destroyed before its binding retired` from the blocking pool, with no field.
+The notice is about the marker's own window: it doesn't show that the main window is gone.
 
 The marker's record on the UI thread is this module's witness. It holds the marker's window and
 its binding until Windows destroys it, and the one marker's place until its Rust owner drops, so no second marker
@@ -219,14 +227,17 @@ deadline sends `Due` instead when the deadline comes first, and the task ends th
 still runs on the UI thread, and the retire the pump then asks is queued behind it. An answer that
 never comes back (the closure dropped or panicked) arrives as `Lost`. The binding's rules are in
 presence.md: one bind, only the matching receipt before its deadline, a failure is final, and the
-retire is queued behind the bind and stays owed until it is confirmed.
+retire is queued behind the bind and stays owed until it is confirmed or the window's destruction
+settles it.
 
 The reducer decides the bind's outcome once, and the root logs it from the blocking pool as `the
 hidden window's bind answered` with two fields: `kind`, and `ms`, the whole milliseconds from the
 ask to the pump's decision. `kind` is `done` only as the binding takes the answer, `late` when
 the deadline fails the bind first, a success already queued included, and `refused`, `gone` or
-`lost` for a failure answered in time. A bind the quit retires before its answer logs nothing. The
-line carries no handle, id or other value; the retire logs nothing.
+`lost` for a failure answered in time. The marker's destruction ending the bind is `gone` before
+the deadline and `late` at or after it, even if `Due` hasn't been heard. A bind the quit retires
+before its answer logs nothing. The line carries no handle, id or other value; the retire logs
+nothing.
 
 ## Quit
 
@@ -241,8 +252,9 @@ channel's end, and a link that couldn't start. The first ask goes on and later a
    hooks get 200 ms. A link that never started has nothing to wait for. However that wait
    ends, a failed blocking task included, the quit goes on, and nothing is logged for it.
 4. It retires the binding while the UI thread still pumps (`shell::retired`): it sends the
-   pump `Quitting`, and the pump retires the binding and lets the quit go on once nothing is owed;
-   a pump that has ended retired it as it ended. Then a no-op queued on the UI thread after the
+   pump `Quitting`, and the pump retires the binding and lets the quit go on once nothing is owed,
+   at once if the window's destruction settles it first; a pump that has ended retired it as it
+   ended. Then a no-op queued on the UI thread after the
    retire runs. Both waits share one deadline, `ANSWER` from the start of this step, inside the
    1.8 s the grace keeps spare; a deadline in the first skips the second, and the quit goes on
    however they end. The no-op is a best-effort barrier, not proof that the retire ran.
@@ -317,6 +329,9 @@ machine stretches them.
   two routes, the pump's yield and the quit's waits without a window, and the marker's checks on
   hidden windows of their own.
 - `ANSWER` is a budget, not a measurement: no UI-thread round trip has been measured.
+- A lost retire is never asked again: it settles only when its window's destruction is told. That
+  notice wakes a waiting pump through `async_channel`, whose wake takes event-listener's short
+  internal lock on the UI thread.
 - The tests run the reducer on `Session::detached` and `LinkHandle::detached()` with
   `record_controls()`: they show its credit and refusals and that quit is asked once. `Quitting`
   on the wire, a real reconnect and a real kill are left to the native session.

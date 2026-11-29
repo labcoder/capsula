@@ -15,7 +15,9 @@ use kumochi_shell_core::link::{
 };
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::role::Report;
-use kumochi_shell_core::presence::surface::{Binding, Failure, Outcome, Receipt, Request};
+use kumochi_shell_core::presence::surface::{
+    Binding, Failure, Outcome, Receipt, Request, SurfaceId,
+};
 use kumochi_shell_core::presenter::{Naming, Refuser};
 
 use super::backstop::{Backstop, Order};
@@ -47,13 +49,16 @@ pub(crate) enum Act {
     End(LinkHandle, Session),
 }
 
-/// What reaches the pump beside the link: the UI thread's answers, their deadlines, and the quit.
+/// What reaches the pump beside the link: the UI thread's answers, their deadlines, the bound
+/// window's end, and the quit.
 #[derive(Debug)]
 pub(crate) enum NativeEvent {
     /// The UI thread answered a request.
     Receipt(Receipt),
     /// A request's answer was due: whatever is still out by now has failed.
     Due,
+    /// The UI thread saw the bound marker's window destroyed: that surface is gone for good.
+    Destroyed(SurfaceId),
     /// The one quit began: the binding retires, and the pump drops this once nothing is owed.
     Quitting(Sender<()>),
 }
@@ -72,6 +77,8 @@ pub(crate) enum Next {
     Post(Post),
     /// The bind's first final outcome, for its log line.
     Bound(Verdict),
+    /// The binding ended with its window while no bind was out, for its log line.
+    Destroyed,
 }
 
 /// How the bind ended, as the reducer decided it, once: its log line's fixed `kind`, and `ms`, the
@@ -99,6 +106,8 @@ pub(crate) struct Shell {
     asked: Option<Instant>,
     /// The bind's outcome, until the pump hands it on.
     decided: Option<Verdict>,
+    /// The binding ended with its window while no bind was out, until the pump hands it on.
+    ended: bool,
 }
 
 impl Shell {
@@ -112,6 +121,7 @@ impl Shell {
             quitting: None,
             asked: None,
             decided: None,
+            ended: false,
         }
     }
 
@@ -125,8 +135,8 @@ impl Shell {
 
     /// Applies one native event at `now`, and says what to ask the UI thread next. A quit's wait
     /// ends once nothing is bound, out or owed. The event that ends the bind still out decides its
-    /// outcome: `done` only as it binds, `late` once it is due, else the failure it answered; a
-    /// bind the quit retires first decides none.
+    /// outcome: `done` only as it binds, `late` once it is due, else the failure it answered or
+    /// `gone` for its window's destruction; a bind the quit retires first decides none.
     pub(crate) fn native(&mut self, event: NativeEvent, now: Instant) -> Option<Post> {
         let out = self.dock.due();
         let decides = !matches!(event, NativeEvent::Quitting(_));
@@ -137,6 +147,11 @@ impl Shell {
                 self.dock.receipt(receipt, now)
             }
             NativeEvent::Due => self.dock.overdue(now),
+            NativeEvent::Destroyed(surface) => {
+                answered = Some(Outcome::Failed(Failure::Gone));
+                self.ended |= self.dock.destroyed(surface) && out.is_none();
+                None
+            }
             NativeEvent::Quitting(told) => {
                 self.quitting = Some(told);
                 self.dock.retire()
@@ -309,6 +324,9 @@ pub(crate) async fn serve(
                 }
                 if let Some(verdict) = shell.decided.take() {
                     post(Next::Bound(verdict));
+                }
+                if std::mem::take(&mut shell.ended) {
+                    post(Next::Destroyed);
                 }
                 turn = Route::Link;
             }
