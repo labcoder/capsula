@@ -220,11 +220,14 @@ answers `NoAdapter`.
 
 **Known limits.** This crate's own calls avoid every wgpu entry that reaches wgpu's fatal
 handler, and the carried wgpu-core (below) reports a device removed under a queue write as lost.
-Two Direct3D failures can still panic inside wgpu, and a release build aborts on panic. wgpu-hal
-unwraps the timestamp frequency while a device opens (`dx12/mod.rs:1653`, reached from
-wgpu-core's `device/resource.rs:652`), so a device removed during `Gpu::open` panics. Dropping
-the device after a submission waits for the GPU and panics when the GPU hangs without being
-removed. Both must be closed before a shell hosts the renderer.
+Other Direct3D failures can still panic inside wgpu, and a release build aborts on panic. Known
+examples: wgpu-hal unwraps the timestamp frequency while a device opens (`dx12/mod.rs:1653`,
+reached from wgpu-core's `device/resource.rs:652`), so a removal that makes that query fail
+panics in `Gpu::open`, while one caught as the queue is built returns an error. It also unwraps
+in adapter discovery and the format-capability query (`dx12/adapter.rs` lines 121 to 128 and
+1099 to 1108). Dropping the device after a submission waits for the GPU, and panics when that
+last wait runs out of memory, fails unexpectedly, or times out on a GPU that hangs without being
+removed. These must be closed before a shell hosts the renderer.
 
 Measured with a device removed through `ID3D12Device5::RemoveDevice`, on the software adapter
 and on a hardware one: a removal before a write is refused cleanly, with no view and the loss
@@ -234,14 +237,17 @@ returns.
 ## The carried wgpu-core
 
 wgpu-core 29.0.4 is carried in `vendor/wgpu-core/`, and `[patch.crates-io]` in `Cargo.toml`
-builds wgpu from it. Upstream, the first queue write or mapped buffer's unmap after a submission
-begins the queue's pending-writes command list with an `unwrap`, so a device removed under an
-open write panicked inside wgpu. The copy returns that failure instead: the
-device is lost, its loss callback fires, and wgpu reports the write as failed.
-`crates/render/tests/device_removal.rs` removes the device under an open write and fails on the
-published crate. The whole change is `vendor/wgpu-core/patch.diff`, a diff against the published
-crate, and `cargo xtask check-vendor` fails unless it still applies in reverse to the copy. The
-copy keeps its published bytes on every checkout (`.gitattributes`), so the diff always applies.
+builds wgpu from it. Upstream, the first queue write after a submission, or the unmap of a buffer
+mapped at creation, whose unmap queues its staging copy, begins the queue's pending-writes command
+list with an `unwrap`, so a device removed under an open write panicked inside wgpu. The copy
+returns that failure instead and loses the device. Dropping the write's view returns nothing and
+wgpu's wrapper swallows the lost-device error, so what the caller sees is the loss callback, and
+the next write gets no view. `crates/render/tests/device_removal.rs` removes the device under an
+open write and fails on the published crate. The whole change is `vendor/wgpu-core/patch.diff`,
+a diff against the published crate. `cargo xtask check-vendor` checks that each recorded change
+is still in the copy and that the copy carries its record; it doesn't compare the rest of the
+copy with upstream. The copy keeps its published bytes on every checkout (`.gitattributes`),
+so the diff always applies.
 Upgrading wgpu means vendoring the matching wgpu-core again and carrying the change over, or
 dropping the copy once upstream returns the error.
 

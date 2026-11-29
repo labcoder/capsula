@@ -4,10 +4,11 @@
 //! read is held until the submission that last reads it retires (docs/development/render.md).
 //!
 //! Known limits: this crate's calls avoid every wgpu entry that reaches wgpu's fatal handler, and
-//! the carried wgpu-core reports a device removed under a queue write as lost. wgpu-hal still
-//! unwraps the timestamp frequency while a device opens, so a removal then panics, and dropping
-//! the device after a submission waits for the GPU and panics on a hang or an unexpected error. A
-//! release build aborts on panic, so both must be closed before a shell hosts the renderer.
+//! the carried wgpu-core reports a device removed under a queue write as lost. Other Direct3D
+//! failures still panic inside wgpu: for example, wgpu-hal unwraps the timestamp frequency while a
+//! device opens, and dropping the device after a submission panics when its last wait runs out of
+//! memory, fails unexpectedly or meets a hang. A release build aborts on panic, so these must be
+//! closed before a shell hosts the renderer.
 
 mod draw;
 

@@ -83,6 +83,10 @@ fn a_removal_under_an_open_write_reports_the_loss_when_the_write_ends() {
         .write_buffer_with(&opened.buffer, 0, SIZE)
         .expect("a view before the removal");
     platform::remove(&opened.device);
+    assert!(
+        !opened.lost(),
+        "nothing reports the loss while the write is open"
+    );
     drop(view);
     assert!(opened.lost(), "ending the write reports the loss");
     assert!(
@@ -98,6 +102,7 @@ fn a_removal_under_an_open_write_reports_the_loss_when_the_write_ends() {
 fn a_removal_before_a_write_gives_no_view_and_reports_the_loss() {
     let opened = Opened::new();
     platform::remove(&opened.device);
+    assert!(!opened.lost(), "nothing reports the loss before the write");
     assert!(
         opened
             .queue
