@@ -534,6 +534,8 @@ building and presenting come in the next.
   `Stopped` with the host and whether its window is gone, stamped through the stage's own
   `Inbox`, unless the route is what failed. An unwind destroys the window only, since a panic
   may have left the device in doubt.
+- **Not checked:** an attach that fails after the surface is made. The target is bound inside
+  `Window::open`, so no test can make the attach refuse.
 - **A forgotten surface.** `Retired { gone }` is about the window. A release that answers
   `Released::Forgotten` poisons the process, and from then on every open, on any renderer,
   answers `Device` until restart, so it needs no report of its own.

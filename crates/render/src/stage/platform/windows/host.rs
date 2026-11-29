@@ -118,7 +118,7 @@ impl Timer {
     /// leaves a timer that already fired signaled, so the next wait can still answer `Timer` with
     /// nothing due; the caller takes such a wake as a turn with nothing to do.
     pub(crate) fn arm(&mut self, due: Option<Instant>, now: Instant) {
-        if due == self.due {
+        if due == self.due && self.missed.is_none() {
             return;
         }
         self.due = due;
@@ -409,20 +409,24 @@ impl Window {
 /// system.
 #[cfg(test)]
 pub(crate) mod probe {
-    use std::time::Instant;
+    use std::{ptr, time::Instant};
 
-    use windows::Win32::{
-        Foundation::{HWND, LPARAM, RECT, WPARAM},
-        System::Threading::GetCurrentThreadId,
-        UI::{
-            HiDpi::GetDpiForWindow,
-            WindowsAndMessaging::{
-                GWL_EXSTYLE, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, IsWindow,
-                IsWindowVisible, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW, PostThreadMessageW,
-                SM_CXSCREEN, SM_CYSCREEN, SendMessageW, WM_APP, WM_CLOSE, WM_DISPLAYCHANGE,
-                WM_USER,
+    use kumochi_protocol::constants::OBJECT_PREFIX;
+    use windows::{
+        Win32::{
+            Foundation::{HWND, LPARAM, RECT, WPARAM},
+            System::Threading::GetCurrentThreadId,
+            UI::{
+                HiDpi::GetDpiForWindow,
+                WindowsAndMessaging::{
+                    EnumThreadWindows, GWL_EXSTYLE, GetClassNameW, GetSystemMetrics,
+                    GetWindowLongPtrW, GetWindowRect, IsWindow, IsWindowVisible, MSG, PM_NOREMOVE,
+                    PeekMessageW, PostMessageW, PostThreadMessageW, SM_CXSCREEN, SM_CYSCREEN,
+                    SendMessageW, WM_APP, WM_CLOSE, WM_DISPLAYCHANGE, WM_USER,
+                },
             },
         },
+        core::{BOOL, HSTRING},
     };
 
     use super::{Timer, Window};
@@ -440,6 +444,11 @@ pub(crate) mod probe {
         /// The window's handle while it has one.
         pub(crate) fn handle(&self) -> Option<HWND> {
             self.hwnd
+        }
+
+        /// Lets the visual's target go, so every later blank or attach fails.
+        pub(crate) fn unbind(&mut self) {
+            self.visual.target = None;
         }
 
         /// Makes the window remember another display than the one it opened over.
@@ -513,6 +522,29 @@ pub(crate) mod probe {
     pub(crate) fn close(hwnd: HWND) {
         // SAFETY: posts a message with no pointers in it.
         unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }.expect("posted");
+    }
+
+    /// How many host windows this thread holds, read from the system.
+    pub(crate) fn hosts() -> usize {
+        extern "system" fn count(hwnd: HWND, seen: LPARAM) -> BOOL {
+            let host = HSTRING::from(format!("{OBJECT_PREFIX}-stage-host"));
+            let mut name = [0_u16; 64];
+            // SAFETY: a window the enumeration passes, and a writable buffer of its own length.
+            let len = unsafe { GetClassNameW(hwnd, &mut name) };
+            if usize::try_from(len).is_ok_and(|len| name[..len] == *host) {
+                let seen = ptr::with_exposed_provenance_mut::<usize>(seen.0.cast_unsigned());
+                // SAFETY: `seen` is the count `hosts` holds alive for the whole enumeration.
+                unsafe { *seen += 1 };
+            }
+            true.into()
+        }
+        let mut seen = 0_usize;
+        let at = LPARAM((&raw mut seen).expose_provenance().cast_signed());
+        // SAFETY: takes nothing and reads this thread's id.
+        let thread = unsafe { GetCurrentThreadId() };
+        // SAFETY: the callback reads class names and counts through `at`, alive for the call.
+        let _all = unsafe { EnumThreadWindows(thread, Some(count), at) };
+        seen
     }
 
     /// Sends the window a display change, and returns once its thread has taken it.

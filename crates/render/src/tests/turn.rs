@@ -520,6 +520,152 @@ fn a_display_change_the_window_notes_is_read_without_a_wait() {
 
 #[cfg(windows)]
 #[test]
+fn an_ended_host_is_not_ended_again_when_its_window_goes() {
+    let (mut rig, host, hwnd) = opened();
+    elsewhere(&mut rig);
+    probe::display(hwnd);
+    rig.turn();
+    let ended = rig.reports();
+    probe::close(hwnd);
+    rig.turn();
+    assert_eq!(
+        (ended, rig.reports(), probe::exists(hwnd)),
+        (
+            vec![Report::Ended {
+                host,
+                why: HostEnd::Display
+            }],
+            Vec::new(),
+            false
+        )
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_blank_that_fails_as_the_host_ends_destroys_the_window() {
+    let (mut rig, host, hwnd) = opened();
+    elsewhere(&mut rig);
+    rig.stage.window().expect("a live host").unbind();
+    probe::display(hwnd);
+    rig.turn();
+    assert_eq!(
+        (rig.reports(), probe::exists(hwnd)),
+        (
+            vec![Report::Ended {
+                host,
+                why: HostEnd::Display
+            }],
+            false
+        )
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_blank_that_fails_at_a_retire_still_leaves_no_window() {
+    let (mut rig, host, hwnd) = opened();
+    rig.stage.window().expect("a live host").unbind();
+    let retire = RequestId::next();
+    rig.send(Control::Retire {
+        request: retire,
+        host,
+    });
+    rig.turn();
+    assert_eq!(
+        (rig.reports(), probe::exists(hwnd)),
+        (
+            vec![Report::Retired {
+                request: retire,
+                host,
+                gone: true
+            }],
+            false
+        )
+    );
+}
+
+/// The attach after the surface can't be made to fail: the target is bound inside
+/// `Window::open`, so only the refused surface is driven here.
+#[cfg(windows)]
+#[test]
+fn a_refused_surface_leaves_no_window_and_open_retire_open_then_succeeds() {
+    let mut rig = rig();
+    let records = crate::Gpu::software(GPU_BUDGET)
+        .expect("Direct3D 12's software adapter")
+        .charged();
+    rig.stage
+        .lend(crate::Gpu::software(records).expect("a device with only its records"));
+    let [refused, open, retire, again] = [(); 4].map(|()| RequestId::next());
+    let hosts = [HostId::next(), HostId::next(), HostId::next()];
+    rig.send(Control::Open {
+        request: refused,
+        host: hosts[0],
+    });
+    rig.turn();
+    let failed = (rig.reports(), probe::hosts(), rig.stage.window().is_none());
+    rig.stage
+        .lend(crate::Gpu::software(GPU_BUDGET).expect("Direct3D 12's software adapter"));
+    rig.send(Control::Open {
+        request: open,
+        host: hosts[1],
+    });
+    rig.send(Control::Retire {
+        request: retire,
+        host: hosts[1],
+    });
+    rig.send(Control::Open {
+        request: again,
+        host: hosts[2],
+    });
+    rig.turn();
+    let cycle: Vec<_> = rig
+        .reports()
+        .into_iter()
+        .map(|report| match report {
+            Report::Opened {
+                request,
+                host,
+                result,
+            } => (request, host, result.is_ok()),
+            Report::Retired {
+                request,
+                host,
+                gone,
+            } => (request, host, gone),
+            other => panic!("only receipts: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        failed,
+        (
+            vec![Report::Opened {
+                request: refused,
+                host: hosts[0],
+                result: Err(crate::OpenFailure {
+                    kind: crate::HostFailure::Device,
+                    gone: true
+                })
+            }],
+            0,
+            true
+        )
+    );
+    assert_eq!(
+        (cycle, probe::hosts()),
+        (
+            vec![
+                (open, hosts[1], true),
+                (retire, hosts[1], true),
+                (again, hosts[2], true)
+            ],
+            1
+        )
+    );
+}
+
+#[cfg(windows)]
+#[test]
 fn a_display_change_sent_while_the_stage_waits_wakes_it_and_is_seen() {
     let (mut rig, host, hwnd) = opened();
     elsewhere(&mut rig);

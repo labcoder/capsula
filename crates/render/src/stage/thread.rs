@@ -148,7 +148,7 @@ impl Stage {
         };
         if seen.gone {
             self.end(HostEnd::Window);
-        } else if (seen.display || slept) && live.window.moved() {
+        } else if !live.ended && (seen.display || slept) && live.window.moved() {
             self.end(HostEnd::Display);
         }
     }
