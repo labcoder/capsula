@@ -333,8 +333,8 @@ impl Coordinator {
                 self.drawing_revoke(scenes, successor, effects);
                 continue;
             }
-            if let Effect::DrawingReplyText { key, text } = effect {
-                self.release_reply_text(key, &text, effects);
+            if let Effect::DrawingReplyText { key, text, end } = effect {
+                self.release_reply_text(key, &text, end, effects);
                 continue;
             }
             if let Effect::Store(StoreOp::ClearScenes { scenes }) = &effect {

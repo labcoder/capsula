@@ -469,6 +469,84 @@ fn scene_failure_keeps_queued_history_open_through_the_worker_final() {
     }
 }
 
+fn text_closed(core: &mut Coordinator) -> Vec<Effect> {
+    core.handle(engine(super::engine_key(core, R), TurnEvent::TextClosed))
+        .expect("current")
+}
+
+/// The effects that queue and speak run R's plain segment `n` of `text` with a whole window.
+fn spoken_segment(n: u32, text: &str) -> Vec<Effect> {
+    vec![
+        Effect::Data(DataToShell::SegmentQueued {
+            run: R,
+            segment: SegmentId(n),
+            step: None,
+            start: kumochi_protocol::message::SegmentStart::Plain,
+            output_generation: OutputGeneration(1),
+        }),
+        Effect::Speak {
+            run: R,
+            segment: SegmentId(n),
+            rate: RATE,
+            text: text.into(),
+        },
+        Effect::Credit {
+            run: R,
+            samples: WINDOW,
+        },
+    ]
+}
+
+#[test]
+fn a_closed_text_item_speaks_its_tail_before_the_next_step_s_say() {
+    let mut core = super::spoken();
+    assert_eq!(
+        say(&mut core, "I'll draw it."),
+        vec![state(R, T, Phase::Answering), text("I'll draw it.")]
+    );
+    assert_eq!(text_closed(&mut core), spoken_segment(0, "I'll draw it."));
+    let mut out = Vec::new();
+    core.current(R).unwrap().reply.as_mut().unwrap().say(
+        StepRef {
+            scene: super::S,
+            index: 0,
+        },
+        "Look here.",
+        &mut out,
+    );
+    assert_eq!(
+        out.first(),
+        Some(&crate::voice::reply::Speech::Queued {
+            segment: SegmentId(1),
+            step: Some(StepRef {
+                scene: super::S,
+                index: 0,
+            }),
+            start: kumochi_protocol::message::SegmentStart::Speech,
+            output_generation: OutputGeneration(1),
+        }),
+        "the say comes after the preamble"
+    );
+}
+
+#[test]
+fn a_tool_start_inside_a_text_item_splits_nothing() {
+    let mut core = super::spoken();
+    say(&mut core, "3.");
+    assert_eq!(
+        core.handle(engine(
+            super::engine_key(&core, R),
+            TurnEvent::ToolCallStarted {
+                call: crate::engines::CallId::new("look").expect("ASCII"),
+                name: crate::engines::ToolName::Unknown,
+            },
+        )),
+        Ok(Vec::new())
+    );
+    assert_eq!(say(&mut core, "5"), vec![text("5")]);
+    assert_eq!(text_closed(&mut core), spoken_segment(0, "3.5"));
+}
+
 #[test]
 fn a_spoken_answer_ends_done_only_after_its_last_segment_played() {
     let mut core = spoken();

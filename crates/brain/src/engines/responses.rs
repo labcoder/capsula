@@ -30,6 +30,9 @@ use crate::context::{BODY_CEILING, BOUND, InputItem, ModelRequest, Role};
 const ROUND_BYTES: usize = 1024 * 1024;
 /// The calls and native items one round may have [guess].
 const ROUND_ITEMS: usize = 64;
+/// shortcut: a guessed bound; a longer message id only leaves its round unclosed, so raise it if
+/// a provider's ids outgrow it.
+const MAX_TEXT_ID: usize = 256;
 
 /// Why no body was built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -200,6 +203,10 @@ pub(crate) struct Round {
     bytes: usize,
     events: Vec<TurnEvent>,
     broken: bool,
+    /// The ids of the announced message items not yet done.
+    texts: Vec<String>,
+    /// Text came that no open announced item accounts for, so no close proves its end.
+    loose: bool,
 }
 
 impl fmt::Debug for Round {
@@ -210,6 +217,8 @@ impl fmt::Debug for Round {
             .field("bytes", &self.bytes)
             .field("events", &self.events.len())
             .field("broken", &self.broken)
+            .field("texts", &self.texts.len())
+            .field("loose", &self.loose)
             .finish()
     }
 }
@@ -250,10 +259,28 @@ impl Round {
         match event.kind() {
             "response.output_text.delta" => {
                 let delta = text(&value["delta"])?;
+                if !value["item_id"]
+                    .as_str()
+                    .is_some_and(|id| self.texts.iter().any(|open| open == id))
+                {
+                    self.loose = true;
+                }
                 self.events.push(TurnEvent::TextDelta(delta.to_owned()));
             }
             "response.output_item.added" if value["item"]["type"] == "function_call" => {
                 self.started(&value["item"])?;
+            }
+            "response.output_item.added" if value["item"]["type"] == "message" => {
+                match value["item"]["id"].as_str() {
+                    Some(id)
+                        if id.len() <= MAX_TEXT_ID
+                            && self.texts.len() < ROUND_ITEMS
+                            && !self.texts.iter().any(|open| open == id) =>
+                    {
+                        self.texts.push(id.to_owned());
+                    }
+                    _ => self.loose = true,
+                }
             }
             "response.function_call_arguments.delta" => {
                 let delta = text(&value["delta"])?;
@@ -332,10 +359,24 @@ impl Round {
         } else {
             None
         };
+        let closed = match (kind == "message").then(|| item["id"].as_str()) {
+            Some(Some(id)) => self.texts.iter().position(|open| open == id),
+            Some(None) => {
+                self.loose = true;
+                None
+            }
+            None => None,
+        };
         let bytes = serde_json::to_vec(item).map_err(|_| Broken)?;
         let size = bytes.len();
         let item = Opaque::new(bytes).map_err(|_| Broken)?;
         self.charge(1, size)?;
+        if let Some(at) = closed {
+            self.texts.swap_remove(at);
+            if self.texts.is_empty() && !self.loose {
+                self.events.push(TurnEvent::TextClosed);
+            }
+        }
         if let Some(at) = ready {
             let call = &mut self.calls[at];
             call.ready = true;

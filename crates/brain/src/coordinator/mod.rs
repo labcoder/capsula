@@ -475,6 +475,8 @@ pub enum Effect {
         key: BuildKey,
         /// Text to release.
         text: Content,
+        /// Whether the provider closed its text after it.
+        end: crate::drawing::TextEnd,
     },
     /// Tell the shell a held recognition's turn is stored, only on the hold's own connection.
     HoldStored(HoldKey),

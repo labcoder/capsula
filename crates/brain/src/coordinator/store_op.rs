@@ -134,7 +134,8 @@ fn unspoken_chat_debug_redacts_text_and_bytes() {
             }),
             super::Effect::DrawingReplyText {
                 key,
-                text: MARKER.into()
+                text: MARKER.into(),
+                end: crate::drawing::TextEnd::Closed,
             },
         ]
     );

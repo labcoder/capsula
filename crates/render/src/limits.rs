@@ -23,6 +23,9 @@ pub const RECORDS: usize = 2 * MAX_GLOBAL_LIVE_OBJECTS;
 pub const STAGE_RECORDS: usize = UPLOADED * 2 * MAX_LIVE_OBJECTS;
 /// Frame buffers handed back and forth; with all of them out, the owner skips a sample.
 pub const FRAME_BUFFERS: usize = 3;
+/// Control requests queued at once: one each of barrier, open, retire and tick, since the
+/// handle sends the next of a kind only once the last one's report is settled.
+pub const CONTROL_SLOTS: usize = 4;
 /// Geometries uploaded at once: one per picture of a frame, and one more uploading in place of
 /// a picture's while that one still draws. Each slot's range tables hold a geometry at the caps.
 pub const UPLOADED: usize = PICTURES + 1;

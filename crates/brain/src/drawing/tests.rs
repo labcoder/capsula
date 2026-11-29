@@ -898,6 +898,50 @@ fn a_frame_another_run_paints_or_a_commit_never_shown_keeps_the_loss() {
     assert!(no_loss(&drawing));
 }
 
+fn held_key() -> crate::coordinator::BuildKey {
+    crate::coordinator::BuildKey {
+        run: RunId(1),
+        round: 1,
+        attempt: 1,
+    }
+}
+
+#[test]
+fn held_text_and_its_close_leave_together_unless_the_run_closed() {
+    for closing in [false, true] {
+        let mut drawing = Drawing::default();
+        let mut store = Store::default();
+        let lookup = drawing
+            .handle(streamed("c", 0, &begin("s", "")))
+            .expect("a fresh begin");
+        assert!(drawing.hold_reply_text(held_key(), "a").effects.is_empty());
+        drawing.close_reply_text(held_key());
+        drawing.close_reply_text(held_key());
+        if closing {
+            drawing.handle(closed(1)).expect("the run closes");
+        }
+        let pending = sent(&lookup).expect("the lookup").1;
+        let out = reply(&mut drawing, &lookup, Ok(store.answer(&pending)));
+        let released: Vec<_> = out
+            .effects
+            .iter()
+            .filter(|effect| matches!(effect, Effect::DrawingReplyText { .. }))
+            .collect();
+        if closing {
+            assert_eq!(released, Vec::<&Effect>::new());
+        } else {
+            assert_eq!(
+                released,
+                [&Effect::DrawingReplyText {
+                    key: held_key(),
+                    text: "a".into(),
+                    end: super::TextEnd::Closed,
+                }]
+            );
+        }
+    }
+}
+
 #[test]
 fn a_run_the_user_ended_drops_its_loss_and_later_failures_stay_silent() {
     let mut drawing = Drawing::default();
@@ -2429,6 +2473,48 @@ fn a_scene_names_its_thread_until_it_leaves() {
     let write = sent(&out).expect("the step").1;
     reply(&mut drawing, &out, Ok(store.answer(&write)));
     assert_eq!(drawing.thread(SceneId(1)), None);
+}
+
+/// A drawing whose queue holds `jobs` jobs behind a pending lookup, none of them held text.
+fn queued(jobs: usize) -> Drawing {
+    let mut drawing = Drawing::default();
+    drawing
+        .handle(streamed("c", 0, &begin("s", "")))
+        .expect("a fresh begin");
+    drawing
+        .handle(streamed("c", 1, &step(&text("a", "x"))))
+        .expect("a step behind the lookup");
+    let stop = || Input::StopScenes {
+        run: RunId(1),
+        cuts: SceneCuts::default(),
+    };
+    for _ in 1..jobs {
+        assert!(drawing.handle(stop()).expect("a stop").effects.is_empty());
+    }
+    assert_eq!(drawing.queue.len(), jobs);
+    drawing
+}
+
+#[test]
+fn a_text_close_below_the_queue_ceiling_is_queued_closed() {
+    let mut drawing = queued(MAX_QUEUED_JOBS - 1);
+    drawing.close_reply_text(held_key());
+    assert_eq!(drawing.queue.len(), MAX_QUEUED_JOBS);
+    assert!(matches!(
+        drawing.queue.back(),
+        Some(super::Job::ReplyText {
+            key,
+            text,
+            end: super::TextEnd::Closed,
+        }) if *key == held_key() && text.is_empty()
+    ));
+}
+
+#[test]
+fn a_text_close_past_the_queue_ceiling_is_skipped_and_breaks_nothing() {
+    let mut drawing = queued(MAX_QUEUED_JOBS);
+    drawing.close_reply_text(held_key());
+    assert_eq!(drawing.queue.len(), MAX_QUEUED_JOBS);
 }
 
 #[test]

@@ -548,11 +548,12 @@ is pinned byte for byte by a test.
 
 | Responses event | Turn event |
 |---|---|
-| `response.output_text.delta` | `TextDelta` |
+| `response.output_text.delta` | `TextDelta`. A delta whose `item_id` isn't an open announced message marks the round loose, so it never emits `TextClosed` |
+| `response.output_item.added`, a `message` | nothing; its id is kept as open, up to 64 ids of at most 256 bytes. A missing, repeated or longer id, or a full list, marks the round loose |
 | `response.output_item.added`, a `function_call` | `ToolCallStarted` with its catalog name, or `Unknown`, before any delta. Both provider mappers share this resolution and preserve the existing `draw` name. Recognition grants no permission: dispatch still checks the run's offers and origin. The provider's item id is mapped to its `call_id` here and never leaves the adapter |
 | `response.function_call_arguments.delta` | `ToolArgsDelta`, tagged with the call id |
 | `response.function_call_arguments.done` | nothing; its arguments must equal the deltas |
-| `response.output_item.done` | for a call, `ToolCallReady` once; then, for every item, `OutputItem` with its `output_index`, for replay |
+| `response.output_item.done` | for a call, `ToolCallReady` once; for a message whose id is open, `TextClosed` when it was the last open one and the round isn't loose (a message without an id marks it loose); then, for every item, `OutputItem` with its `output_index`, for replay |
 | `response.completed` | `Finished(Completed)` |
 | `response.failed`, `response.incomplete`, `error`, a reader cap | `Finished(Failed(Stream(…)))` with the error ledger's meaning |
 
@@ -617,7 +618,7 @@ on:
 
 | Line | Maps to |
 |---|---|
-| `stream_event` `content_block_delta` with `text_delta` | `TextDelta`; text comes only from here, so without `--include-partial-messages` an answer is empty |
+| `stream_event` `content_block_delta` with `text_delta` | `TextDelta`; text comes only from here, so without `--include-partial-messages` an answer is empty. No `TextClosed` is emitted, so a preamble before an MCP draw waits for a say, more text or the run's end |
 | `assistant`, `user`, `system:status`, `system:api_retry` | ignored; `assistant` repeats streamed text. After a pictured seed, a structured `user` image echo fails the stream without returning its payload |
 | `stream_event` `message_start` | one native request; the first one's usage is kept for the prompt-cache decision. A 9th fails the question with `TurnCap` and marks the version's turn cap broken |
 | `result` | `Usage { whole, first_request }`, then `Completed`, `Failed(TurnCap)` for `error_max_turns` (the cap working, not broken), or `Failed(Provider)`; anything after it is ignored |
