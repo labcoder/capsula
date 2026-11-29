@@ -34,6 +34,9 @@ pub const UPLOADED: usize = PICTURES + 1;
 /// and the record buffer, and one surface at 24 bytes a pixel on the largest display accepted,
 /// 7680 by 4320, since one device outlives its hosts.
 pub const GPU_BUDGET: u64 = 64 * 1024 * 1024 + 24 * 7680 * 4320;
+/// Submissions a device may have unretired before the stage thread takes another frame
+/// [proposal]: the swap chain's two images, a present and the submit a short reservation makes.
+pub const MAX_IN_FLIGHT: u64 = 4;
 
 /// Objects in one batch: the global object cap holds across every listed picture.
 pub const INPUT_OBJECTS: usize = MAX_GLOBAL_LIVE_OBJECTS;

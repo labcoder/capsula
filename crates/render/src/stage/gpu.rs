@@ -511,6 +511,33 @@ impl Gpu {
     }
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the stage thread, not yet started, limits frames by them"
+    )
+)]
+impl Gpu {
+    /// Submissions counted and not yet retired.
+    pub(crate) fn in_flight(&self) -> u64 {
+        self.submitted
+            .saturating_sub(self.retired.load(Ordering::Acquire))
+    }
+
+    /// One non-blocking poll, which retires finished work, then the loss check.
+    ///
+    /// # Errors
+    /// [`GpuFailure::Poisoned`] once poisoned; [`GpuFailure::Lost`] when the device is lost, or
+    /// for a poll that fails, which Direct3D 12's can't.
+    pub(crate) fn poll(&mut self) -> Result<(), GpuFailure> {
+        self.usable()?;
+        let polled = self.device.poll(wgpu::PollType::Poll);
+        self.live()?;
+        polled.map(drop).map_err(|_| GpuFailure::Lost)
+    }
+}
+
 /// A submission attempted while a surface is configured and not yet counted. Dropped armed, on
 /// a refusal or an unwind out of `Queue::submit`, it poisons: a surface's release trusts the
 /// count.

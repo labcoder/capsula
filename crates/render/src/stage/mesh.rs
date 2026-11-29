@@ -183,6 +183,12 @@ impl Mesh {
         self.built
     }
 
+    /// Drops the build in progress, so no continuation of it is taken until a part from its first
+    /// primitive begins it again. A finished build stays.
+    pub fn cancel(&mut self) {
+        self.building = None;
+    }
+
     /// Every vertex, in primitive space.
     pub fn vertices(&self) -> &[Vertex] {
         &self.vertices

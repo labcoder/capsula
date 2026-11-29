@@ -499,14 +499,20 @@ and the `Dpi` answer, which needs a thread whose context won't change.
 
 `stage/thread.rs` holds what the stage thread owns, `Stage`, and one `turn` of it. Nothing
 starts the thread yet: `run` is the body a later change spawns, and tests drive a `Stage` built
-by hand, with the turn's clock passed in. In this change every frame is answered `Dropped`;
-building and presenting come in the next.
+by hand, with the turn's clock passed in.
 
-- **One turn.** It dispatches the thread's messages, takes every control in the order sent, then
-  at most one frame, then posts a tick that is due with no frame to ride. A turn that took a
-  frame looks again before waiting; one that found nothing arms the timer for the wanted tick,
-  or disarms it, and waits. The thread ends when the wait answers none, or when the control
-  queue is closed, which std reports only after every control sent before the close.
+- **One turn.** It dispatches the thread's messages, takes every control in the order sent,
+  removes the holds that ran out and presents what is left, then takes at most one frame while
+  the device has room for it, then posts a tick that is due with no frame to ride. A turn that
+  took a frame looks again before waiting; one that found nothing arms the timer for the earlier
+  of the wanted tick and the next hold, or disarms it, and waits. The thread ends when the wait
+  answers none, or when the control queue is closed, which std reports only after every control
+  sent before the close.
+- **In flight.** Before it takes a frame the turn reads the device's unretired submissions. At
+  `limits::MAX_IN_FLIGHT`, 4 (the swap chain's two images, a present and the submit a short
+  reservation makes), it polls once; still at the limit, it takes no frame, drops nothing and
+  waits 1 ms. The owner runs out of frame buffers and stops submitting. Controls still run, so a
+  barrier still drains the queue and a retire still ends the host.
 - **Controls.** Each control taken gets exactly one report.
   - `Open` makes the window and its visual, opens the `Gpu` if there is none, on
     `limits::GPU_BUDGET` (64 MiB and a surface on a 7680 by 4320 display, since the device
@@ -515,19 +521,54 @@ building and presenting come in the next.
     stays held, ended, like a retired one that isn't. An `Open` while a host is held can't come,
     since the handle opens only once the last is proved gone; it would answer `Window` with
     `gone: false`, for the window that is left.
-  - `Retire` blanks, gives the surface back through the device, destroys the window and reads
-    once that it is gone. A window that isn't stays held, so no second one opens beside it. A
-    retire for a host the stage holds no window for touches nothing and answers `gone: true`.
-  - A barrier answers every queued frame `Dropped` before its receipt. Nothing is presented yet,
-    so the receipt is `cleared: false`: the cut is not claimed on screen until a present
-    shows it.
+  - `Retire` blanks, gives the geometries and the surface back through the device, destroys the
+    window and reads once that it is gone. A failed blank destroys the window before the
+    release, so nothing stays on screen through the release's wait of up to about 2 s. A window
+    that isn't gone stays held, so no second one opens beside it. A retire for a host the stage
+    holds no window for touches nothing and answers `gone: true`.
+  - A barrier answers every queued frame `Dropped` before its receipt, drops any unfinished
+    mesh, cuts the shown list to what its keep-list and swap name (the rule a frame's unlisting
+    uses) and presents the cut, an empty one too. `cleared` is true only when that present
+    returned with nothing caught and no loss seen after it. With no host to draw to nothing is
+    presented, so it is false: nothing of ours is on screen to cut, and false is the safe
+    answer.
   - `Tick` wants a tick at the compositor's next refresh, or a sixtieth of a second on.
-- **A dropped frame.** Each listed picture is `Dropped`, a batch that rode is wiped and counted
+- **A frame.** For the host it can draw to, the shown list is cut to what the frame lists (the
+  swap's frozen pictures stay until its deadline), and when something left and a batch rides, the
+  cut is presented first, so a cleared picture never waits for a build. The batch's parts are
+  built in order and the build stops at the first it can't take: a continuation the mesh isn't
+  building, one with no free slot of `limits::UPLOADED`, or a part that fails, which cancels its
+  build. `taken` is that exact prefix; a part of a geometry already built counts and is skipped.
+  The candidate is composed with a fresh clock reading, so a hold that ran out during the build is
+  left out, and presented with exactly the geometries it draws from. Only then is it adopted and
+  `Presented` let stand.
+- **What fails.** lyon's refusal or the mesh's reservation answers `Failed(Build)`, and an upload
+  past the budget `Failed(Budget)`; each for that picture alone. The upload took the geometry's
+  last part, so its geometry is built again only from its first primitive: that last part again
+  is not taken.
+  A failed present, or an upload that answers anything else, leaves nothing `Presented` and ends
+  the host with `Ended { Device }` after the frame's answer. A loss while the surface is
+  configured then fails closed at the retire: the release forgets the surface and poisons.
+- **Geometries go back.** After a barrier, an expiry, a redraw and a frame, every `Built` that
+  neither list names is released, so a cut picture holds none of the five slots. A host's end
+  and a retire give every one back, empty both lists and drop the unfinished mesh. A frame that
+  unlists a scene leaves its unfinished mesh in place: the mesh is fixed scratch, so it holds
+  nothing more, and the next geometry's first part replaces it.
+- **Allocations.** Once warm, a frame through the stage allocates exactly what part a's direct
+  `Gpu::present` of the same list on the same surface does (74 allocations and 43 frees a frame
+  on the software adapter with wgpu 29.0.4; recount on each wgpu upgrade), and a host-less
+  hand-over allocates nothing. Neither count covers the wake and the wait (`Signal`, `wait`,
+  `Timer::arm`), system calls on stack arguments by inspection. wgpu allocates inside every
+  present, so the frame path isn't allocation-free: a known limit, marked `shortcut:` in
+  `present`.
+- **A dropped frame.** A frame for a host that ended or isn't held, and every frame a barrier
+  drains: each listed picture is `Dropped`, a batch that rode is wiped and counted
   `taken: Some(0)`, and both leases come home on the frame's own report, the only report that
   carries leases.
 - **The host's end.** A window that went, or a display that no longer reads as it opened, ends
-  the host once: blank, then `Ended`. A failed blank destroys the window; the surface stays for
-  the retire. The display is read on a change the window noted and once after every wait.
+  the host once: blank, give every geometry back, then `Ended`. A failed blank destroys the
+  window; the surface stays for the retire. The display is read on a change the window noted
+  and once after every wait.
   `HostEnd::Compositor` has no producer yet: the blank is the only commit after open, and a
   failed blank destroys the window instead.
 - **The route.** A refused post is never tried again, and the stage stops acting: the turn takes

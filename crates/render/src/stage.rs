@@ -12,7 +12,7 @@ mod platform;
     not(test),
     expect(
         dead_code,
-        reason = "the stage thread, not yet built, keeps a show per host"
+        reason = "the stage thread, not yet started, keeps a show per host"
     )
 )]
 mod show;
@@ -45,6 +45,8 @@ pub use show::Outcome;
 pub(crate) use show::Show;
 #[cfg(test)]
 pub(crate) use thread::{Stage, Turn};
+#[cfg(all(test, windows))]
+pub(crate) use thread::{Step, TRACE};
 
 /// One staged view's geometry, numbered by the stager that staged it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +95,10 @@ pub enum Failure {
     /// cursor no copy returned or a view its batch already holds.
     #[error("a drawing's batch arrived out of order")]
     Order,
+    /// The geometry's upload passed the GPU budget. The upload took its last part, so a later frame
+    /// builds it only from its first primitive again.
+    #[error("a drawing's geometry passes the GPU budget")]
+    Budget,
 }
 
 /// Appends `value` while `buffer` holds fewer than `cap`, so a reserved buffer never grows.

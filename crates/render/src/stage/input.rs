@@ -166,6 +166,13 @@ impl BuildInput {
         }
     }
 
+    /// Each view's part, in the order the batch holds them.
+    pub fn parts(&self) -> impl Iterator<Item = (GeometryId, Part<'_>)> + '_ {
+        self.views
+            .iter()
+            .filter_map(|view| Some((view.id, self.part(view.id)?)))
+    }
+
     /// The part of the view staged as `id` this batch holds, if any.
     pub fn part(&self, id: GeometryId) -> Option<Part<'_>> {
         let view = self.views.iter().find(|view| view.id == id)?;
