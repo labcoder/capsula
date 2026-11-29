@@ -12,6 +12,12 @@ draw or fade in one after another unless the drawing times them itself. A newly 
 narration goes to Chat if it isn't queued for speech. On Windows, a step timed to its narration
 aims to appear when its sentence is predicted to start playing. If its sound can't play, it
 appears on the drawing's own timing instead.
+
+On ChatGPT or an Anthropic API key, when an answer only draws and every step draws without an
+error, the steps' narration is its closing words: Kumochi doesn't ask the model for a separate
+recap afterwards. A step counts once Kumochi has prepared it, which isn't always the moment it
+paints. If a step fails or is refused while the answer is still going, the model gets another
+turn to fix it or explain.
 Drawings that were on screen come back after Kumochi reconnects. If you stop a drawing, the
 parts that had already finished appearing stay on screen.
 

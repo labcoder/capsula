@@ -341,6 +341,11 @@ sequenceDiagram
   later text in the live reply and in the attempt's unflushed buffer. Chat history reads the
   saved reply; replaying a drawing doesn't emit it again. An assigned segment that later fails
   isn't written as a new Chat line.
+- **What history keeps of says.** An unreserved say is stored as fallback narration, assistant
+  text after its call, so later requests replay it. A reserved say lives only in the call's
+  arguments, and a protected (pictured) Anthropic key call is stored with `records: []`, so its
+  says aren't replayed. When a clean draw-only round ends the run, the says are its closing
+  words (runs.md, "The tool loop").
 - **Drawing timing.** The presenter doesn't estimate narration time for any step, assigned or
   not. A queued pair declares its narration when it registers. A Plain pair has no conductor, so
   a speech-start step's `say` is announced there as an ordinary `Plain` segment with no speech

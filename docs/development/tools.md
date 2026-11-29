@@ -211,6 +211,16 @@ activates (Residency or Validation), or a screen scene skipped after its steps w
 is not reported to the model, and the person sees the existing notice when nothing is left on
 screen.
 
+A result released once the shell answered for the call's last step is confirmed
+(`CallEnd.confirmed`); one released by a tick, an end path or an error, and a call that
+committed no step, isn't. Confirmed means prepared, not necessarily painted. While its run is
+open, a shell refusal of a step the run committed also latches on the run's ledger
+(`Drawing::shell_refused`): a `StepFailed` for its step, the steps that step's failed cut
+drops, read at receipt even when the cut queues behind a write, a failed scene host, and a
+skipped screen scene. A user clear isn't a refusal. The tool loop reads both, with
+`Drawing::repairing`, to decide whether a draw-only round ends the run (runs.md, "The tool
+loop").
+
 An offered provider `draw` instead admits closed records while arguments stream. The same
 dispatcher checks the caller, offered tool and current admitted build before every handoff;
 the 2D record parser runs before the reducer's semantic admission. An open object has no effect.
