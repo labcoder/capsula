@@ -457,10 +457,37 @@ and destroys its compositor target and hidden host itself, on its own queue.
 - **Messages.** `dispatch` takes every message waiting for the thread whether or not a window
   is open. A wait returns at once for input already seen and not removed, so a message left in
   a host-less queue would make the wait spin. What the host window's procedure notes, a display
-  change or the window's end, comes back from the next dispatch as `Seen`; the window and its
-  procedure come in a later change.
+  change or the window's end, comes back from the next dispatch as `Seen`. The procedure passes
+  every message, a paint included, to the default, which validates a paint, so a window marked
+  for painting can't keep the drain going. The hidden host gets no paint at all, so this holds
+  for the shown host a later change makes.
 - **Off Windows** the signal is a flag and a `Condvar`, and the wait sleeps on it until the
   timer's due, so the stage thread's loop is the same code.
+
+## The hidden host
+
+The window half of `platform/windows/host.rs` is the stage thread's one host. Nothing opens
+one yet: a later change opens it from the stage thread's turn.
+
+- **The window.** `Window::open` sets the thread's DPI context to per-monitor-v2 and answers
+  `Dpi` when it doesn't hold. It registers the class, named from `OBJECT_PREFIX`, and accepts
+  only "already exists" as a failure, which a second renderer meets. The window is a popup over
+  the primary monitor's whole rectangle, not its work area, with no redirection bitmap, layered,
+  transparent to input, never activated, topmost and a tool window. It is created hidden and
+  never shown here. A new visual is bound to it as its compositor target, and `attach` and
+  `blank` put that visual in the tree or take it out and commit.
+- **Destroy.** `destroy` destroys the window, reads once whether the handle still names one,
+  and answers gone. Gone is final: the handle is let go, and every later call answers true
+  without touching it, so a window closed from outside, or destroyed twice, stays gone rather
+  than reading as stuck. Not gone keeps the handle, and the thread's end frees the window.
+- **Reads.** `Window::moved` reads the primary monitor again (three system calls), so it is
+  for after a noted change or a wait that slept, not every turn. `refresh` reads the
+  compositor's last vertical blank and answers the next refresh after now and the period.
+- **Off Windows** `Window::open` answers `Window` with nothing left, no window is ever made
+  and `refresh` answers none.
+
+Not checked: whether a hidden window receives `WM_DPICHANGED` (the re-read is the backstop),
+and the `Dpi` answer, which needs a thread whose context won't change.
 
 ## The carried wgpu-core
 

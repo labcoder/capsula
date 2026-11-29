@@ -1,25 +1,54 @@
 //! The stage thread's side of the system on Windows: its wake, its one timer and its one wait,
-//! and the messages it dispatches.
+//! the messages it dispatches, the display and refresh it reads, and the hidden host window.
 
-use std::{cell::Cell, time::Instant};
-
-use windows::{
-    Win32::{
-        Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
-        System::Threading::{
-            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CancelWaitableTimer, CreateEventW,
-            CreateWaitableTimerExW, INFINITE, SetEvent, SetWaitableTimer, TIMER_ALL_ACCESS,
-        },
-        UI::WindowsAndMessaging::{
-            DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
-            PeekMessageW, QS_ALLINPUT,
-        },
-    },
-    core::PCWSTR,
+use std::{
+    cell::Cell,
+    time::{Duration, Instant},
 };
 
-use crate::stage::platform::{Seen, Woke};
+use kumochi_protocol::constants::OBJECT_PREFIX;
+use windows::{
+    Win32::{
+        Foundation::{
+            CloseHandle, ERROR_CLASS_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT,
+            POINT, WAIT_OBJECT_0, WPARAM,
+        },
+        Graphics::{
+            Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo},
+            Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint},
+        },
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
+            Threading::{
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CancelWaitableTimer, CreateEventW,
+                CreateWaitableTimerExW, INFINITE, SetEvent, SetWaitableTimer, TIMER_ALL_ACCESS,
+            },
+        },
+        UI::{
+            HiDpi::{
+                AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+                GetDpiForMonitor, GetThreadDpiAwarenessContext, MDT_EFFECTIVE_DPI,
+                SetThreadDpiAwarenessContext,
+            },
+            WindowsAndMessaging::{
+                CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, IsWindow, MSG,
+                MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW,
+                QS_ALLINPUT, RegisterClassExW, WINDOW_EX_STYLE, WM_DESTROY, WM_DISPLAYCHANGE,
+                WM_DPICHANGED, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+                WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+                WS_POPUP,
+            },
+        },
+    },
+    core::{HSTRING, PCWSTR},
+};
 
+use super::Visual;
+use crate::stage::{
+    HostFailure, OpenFailure, Opened,
+    platform::{Seen, Woke},
+};
 /// The stage thread's wake: an auto-reset event any thread may raise. One wait takes every raise
 /// made before it, so a send between the stage's last look and its wait is never lost.
 pub(crate) struct Signal(HANDLE);
@@ -158,16 +187,234 @@ pub(crate) fn dispatch() -> Seen {
     }
 }
 
-/// What a test does to this thread's queue.
+/// The host window's procedure: it notes a display change or the window's end for the next
+/// dispatch, and passes every message, these included, to the default, which validates a paint.
+extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let seen = match message {
+        WM_DISPLAYCHANGE | WM_DPICHANGED => DISPLAY,
+        WM_DESTROY => GONE,
+        _ => 0,
+    };
+    SEEN.set(SEEN.get() | seen);
+    // SAFETY: passes this window's own message on unchanged, on the window's own thread; the
+    // default may call this procedure again, which touches only this thread's `SEEN`.
+    unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}
+
+/// The primary monitor's size in pixels and its scale, or none when a read fails or is empty.
+fn display() -> Option<Opened> {
+    // SAFETY: takes a point by value; (0, 0) is on the primary monitor.
+    let monitor = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
+    let (mut dpi, mut unused) = (0, 0);
+    // SAFETY: a monitor handle and two writable integers.
+    unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi, &raw mut unused) }.ok()?;
+    let mut info = MONITORINFO {
+        cbSize: u32::try_from(size_of::<MONITORINFO>()).ok()?,
+        ..MONITORINFO::default()
+    };
+    // SAFETY: `info` is writable and carries its own size.
+    unsafe { GetMonitorInfoW(monitor, &raw mut info) }
+        .ok()
+        .ok()?;
+    let area = info.rcMonitor;
+    let size = [
+        u32::try_from(area.right - area.left).ok()?,
+        u32::try_from(area.bottom - area.top).ok()?,
+    ];
+    let scale = f32::from(u16::try_from(dpi).ok()?) / 96.0;
+    (dpi != 0 && size[0] != 0 && size[1] != 0).then_some(Opened { scale, size })
+}
+
+/// The compositor's next refresh after `now` and the refresh period, counted from its last
+/// vertical blank, or none when either can't be read. It takes no window.
+pub(crate) fn refresh(now: Instant) -> Option<(Instant, Duration)> {
+    let mut info = DWM_TIMING_INFO {
+        cbSize: u32::try_from(size_of::<DWM_TIMING_INFO>()).ok()?,
+        ..DWM_TIMING_INFO::default()
+    };
+    // SAFETY: `info` is writable and carries its own size; Windows 8.1 on takes no window.
+    unsafe { DwmGetCompositionTimingInfo(HWND::default(), &raw mut info) }.ok()?;
+    let (mut counter, mut frequency) = (0, 0);
+    // SAFETY: a writable integer.
+    unsafe { QueryPerformanceCounter(&raw mut counter) }.ok()?;
+    // SAFETY: a writable integer.
+    unsafe { QueryPerformanceFrequency(&raw mut frequency) }.ok()?;
+    let frequency = Some(i128::from(frequency)).filter(|frequency| *frequency > 0)?;
+    let period = i64::try_from(info.qpcRefreshPeriod)
+        .ok()
+        .filter(|period| *period > 0)?;
+    let behind = counter.checked_sub(i64::try_from(info.qpcVBlank).ok()?)?;
+    let ahead = period - behind.rem_euclid(period);
+    let span = |ticks: i64| {
+        let nanos = i128::from(ticks) * 1_000_000_000 / frequency;
+        Some(Duration::from_nanos(u64::try_from(nanos).ok()?))
+    };
+    Some((now.checked_add(span(ahead)?)?, span(period)?))
+}
+
+/// No redirection bitmap, layered, transparent to input, never activated, topmost, tool window.
+const STYLES: WINDOW_EX_STYLE = WINDOW_EX_STYLE(
+    WS_EX_NOREDIRECTIONBITMAP.0
+        | WS_EX_LAYERED.0
+        | WS_EX_TRANSPARENT.0
+        | WS_EX_NOACTIVATE.0
+        | WS_EX_TOPMOST.0
+        | WS_EX_TOOLWINDOW.0,
+);
+
+/// No window or target was made, or none is left.
+const WINDOW: OpenFailure = OpenFailure {
+    kind: HostFailure::Window,
+    gone: true,
+};
+
+/// A stage thread's host: a popup over the whole primary monitor, hidden, click-through and never
+/// activated, with the compositor target its visual is bound to. It is made, used and destroyed
+/// on one thread, and the thread's end frees one that is left.
+pub(crate) struct Window {
+    visual: Visual,
+    hwnd: Option<HWND>,
+    opened: Opened,
+}
+
+impl Window {
+    /// Makes the window hidden over the primary monitor and binds a new visual to it. It first
+    /// sets this thread's DPI context to per-monitor-v2 and answers `Dpi` when that doesn't hold.
+    ///
+    /// # Errors
+    /// What failed, and whether a window is left of it.
+    pub(crate) fn open() -> Result<Self, OpenFailure> {
+        let aware = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2;
+        // SAFETY: sets only this thread's context, to one the system defines; read back below.
+        unsafe { SetThreadDpiAwarenessContext(aware) };
+        // SAFETY: takes nothing and reads this thread's context.
+        let context = unsafe { GetThreadDpiAwarenessContext() };
+        // SAFETY: compares two awareness contexts by value.
+        if !unsafe { AreDpiAwarenessContextsEqual(context, aware) }.as_bool() {
+            return Err(OpenFailure {
+                kind: HostFailure::Dpi,
+                gone: true,
+            });
+        }
+        let opened = display().ok_or(WINDOW)?;
+        let visual = Visual::new().ok_or(WINDOW)?;
+        // SAFETY: takes no name, so it reads this executable's handle.
+        let module = unsafe { GetModuleHandleW(PCWSTR::null()) }.map_err(|_| WINDOW)?;
+        let name = HSTRING::from(format!("{OBJECT_PREFIX}-stage-host"));
+        let class = WNDCLASSEXW {
+            cbSize: u32::try_from(size_of::<WNDCLASSEXW>()).map_err(|_| WINDOW)?,
+            lpfnWndProc: Some(procedure),
+            hInstance: module.into(),
+            lpszClassName: PCWSTR(name.as_ptr()),
+            ..WNDCLASSEXW::default()
+        };
+        // SAFETY: `class` and the name it points to outlive the call.
+        if unsafe { RegisterClassExW(&raw const class) } == 0 {
+            // SAFETY: takes nothing and reads this thread's last error.
+            if unsafe { GetLastError() } != ERROR_CLASS_ALREADY_EXISTS {
+                return Err(WINDOW);
+            }
+        }
+        let [Ok(width), Ok(height)] = opened.size.map(i32::try_from) else {
+            return Err(WINDOW);
+        };
+        // SAFETY: the class is registered for `module` and its name outlives the call; there is no
+        // parent, menu or creation data, and no visible style, so the window stays hidden. It
+        // joins this thread's queue, which `dispatch` pumps.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                STYLES,
+                &name,
+                PCWSTR::null(),
+                WS_POPUP,
+                0,
+                0,
+                width,
+                height,
+                None,
+                None,
+                Some(module.into()),
+                None,
+            )
+        }
+        .map_err(|_| WINDOW)?;
+        let mut window = Self {
+            visual,
+            hwnd: Some(hwnd),
+            opened,
+        };
+        if window.visual.bind(hwnd) {
+            return Ok(window);
+        }
+        Err(OpenFailure {
+            kind: HostFailure::Window,
+            gone: window.destroy(),
+        })
+    }
+
+    /// The visual bound to the window.
+    pub(crate) fn visual(&self) -> &Visual {
+        &self.visual
+    }
+
+    /// The display the window opened over.
+    pub(crate) fn opened(&self) -> Opened {
+        self.opened
+    }
+
+    /// Whether the primary monitor no longer reads as it did at open. It costs three system reads,
+    /// so the stage asks only after a dispatch noted a display change or a wait slept.
+    pub(crate) fn moved(&self) -> bool {
+        display() != Some(self.opened)
+    }
+
+    /// Destroys the window, then reads once whether the handle still names one. Gone is final:
+    /// the handle is let go, and every later call answers true without touching it. Not gone keeps
+    /// the handle, and a later call tries again.
+    pub(crate) fn destroy(&mut self) -> bool {
+        let Some(hwnd) = self.hwnd.take() else {
+            return true;
+        };
+        // SAFETY: this thread made `hwnd`, and only the thread that made a window may destroy it.
+        let destroyed = unsafe { DestroyWindow(hwnd) };
+        // SAFETY: reads only whether the handle names a window; it may name none. Read once,
+        // straight after the destroy, because handle values are recycled.
+        let alive = unsafe { IsWindow(Some(hwnd)) }.as_bool();
+        // A window closed from outside fails the destroy and is gone: only the read proves it.
+        drop(destroyed);
+        SEEN.set(0);
+        if alive {
+            self.hwnd = Some(hwnd);
+        }
+        !alive
+    }
+}
+
+/// What a test does to this thread's queue, and what it reads of a window straight from the
+/// system.
 #[cfg(test)]
 pub(crate) mod probe {
     use windows::Win32::{
-        Foundation::{LPARAM, WPARAM},
+        Foundation::{HWND, LPARAM, RECT, WPARAM},
         System::Threading::GetCurrentThreadId,
-        UI::WindowsAndMessaging::{
-            MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_APP, WM_USER,
+        UI::{
+            HiDpi::GetDpiForWindow,
+            WindowsAndMessaging::{
+                GWL_EXSTYLE, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, IsWindow,
+                IsWindowVisible, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW, PostThreadMessageW,
+                SM_CXSCREEN, SM_CYSCREEN, WM_APP, WM_CLOSE, WM_USER,
+            },
         },
     };
+
+    use super::Window;
+
+    impl Window {
+        /// The window's handle while it has one.
+        pub(crate) fn handle(&self) -> Option<HWND> {
+            self.hwnd
+        }
+    }
 
     /// Looks at this thread's queue without removing anything, so what is there counts as seen;
     /// true when a message is there.
@@ -186,5 +433,53 @@ pub(crate) mod probe {
         let thread = unsafe { GetCurrentThreadId() };
         // SAFETY: posts a message with no pointers in it to a thread that has a queue.
         unsafe { PostThreadMessageW(thread, WM_APP, WPARAM(0), LPARAM(0)) }.expect("posted");
+    }
+
+    /// Whether `hwnd` names a window.
+    pub(crate) fn exists(hwnd: HWND) -> bool {
+        // SAFETY: reads only whether the handle names a window.
+        unsafe { IsWindow(Some(hwnd)) }.as_bool()
+    }
+
+    /// Whether the window has the visible style.
+    pub(crate) fn visible(hwnd: HWND) -> bool {
+        // SAFETY: reads one style bit of a window, or false for none.
+        unsafe { IsWindowVisible(hwnd) }.as_bool()
+    }
+
+    /// The window's extended styles.
+    pub(crate) fn styles(hwnd: HWND) -> u32 {
+        // SAFETY: reads one value of a live window.
+        let styles = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+        u32::try_from(styles).expect("extended styles fit 32 bits")
+    }
+
+    /// The window's rectangle on the screen: left, top, right, bottom.
+    pub(crate) fn rect(hwnd: HWND) -> [i32; 4] {
+        let mut rect = RECT::default();
+        // SAFETY: a live window and a writable rectangle.
+        unsafe { GetWindowRect(hwnd, &raw mut rect) }.expect("a live window's rectangle");
+        [rect.left, rect.top, rect.right, rect.bottom]
+    }
+
+    /// The primary monitor's size, read another way than the host reads it.
+    pub(crate) fn screen() -> [i32; 2] {
+        // SAFETY: reads a system metric.
+        let width = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+        // SAFETY: reads a system metric.
+        let height = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+        [width, height]
+    }
+
+    /// The window's dots per inch.
+    pub(crate) fn dpi(hwnd: HWND) -> u32 {
+        // SAFETY: reads a live window's dpi.
+        unsafe { GetDpiForWindow(hwnd) }
+    }
+
+    /// Posts a close to the window, as another process could.
+    pub(crate) fn close(hwnd: HWND) {
+        // SAFETY: posts a message with no pointers in it.
+        unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }.expect("posted");
     }
 }
