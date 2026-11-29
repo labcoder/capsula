@@ -90,9 +90,10 @@ person dismisses NativeShell's error dialog first, which ends it with 1. Mountin
 disarm the backstop: only an open connection does.
 
 This crate writes no log on the engine thread, since a log write can block and the engine thread
-still has work that frees the lock. Its three logs there are written on the blocking pool: a link
-that couldn't start, a refused scene refusal, and `the hidden window's bind answered` (below).
-Nothing on the UI thread logs.
+still has work that frees the lock. Its logs there are written on the blocking pool: a link that
+couldn't start, a refused scene refusal, `the hidden window's bind answered` and `the hidden
+window's marker was destroyed before its binding retired` (both below). Nothing on the UI thread
+logs.
 
 ## Theme and tokens
 
@@ -208,7 +209,8 @@ When Windows destroys the marker while it holds a binding, its procedure sends t
 `Destroyed` with that surface: one `try_send` on the unbounded native route, which never waits
 and logs nothing. The sender reaches the UI thread in a call the root queues before the pump's
 first request. The pump settles the binding, and when no bind was out the root logs `the hidden
-window was destroyed before its binding retired` from the blocking pool, with no field.
+window's marker was destroyed before its binding retired` from the blocking pool, with no field.
+The notice is about the marker's own window: it doesn't show that the main window is gone.
 
 The marker's record on the UI thread is this module's witness. It holds the marker's window and
 its binding until Windows destroys it, and the one marker's place until its Rust owner drops, so no second marker
@@ -232,9 +234,10 @@ The reducer decides the bind's outcome once, and the root logs it from the block
 hidden window's bind answered` with two fields: `kind`, and `ms`, the whole milliseconds from the
 ask to the pump's decision. `kind` is `done` only as the binding takes the answer, `late` when
 the deadline fails the bind first, a success already queued included, and `refused`, `gone` or
-`lost` for a failure answered in time, `gone` also when the window's destruction comes first. A
-bind the quit retires before its answer logs nothing. The
-line carries no handle, id or other value; the retire logs nothing.
+`lost` for a failure answered in time. The marker's destruction ending the bind is `gone` before
+the deadline and `late` at or after it, even if `Due` hasn't been heard. A bind the quit retires
+before its answer logs nothing. The line carries no handle, id or other value; the retire logs
+nothing.
 
 ## Quit
 

@@ -111,7 +111,9 @@ impl Component for EmptyApp {
                     tracing::info!(kind, ms, "the hidden window's bind answered");
                 })),
                 Next::Destroyed => drop(blocking(|| {
-                    tracing::info!("the hidden window was destroyed before its binding retired");
+                    tracing::info!(
+                        "the hidden window's marker was destroyed before its binding retired"
+                    );
                 })),
             },
         ));

@@ -217,6 +217,11 @@ fn a_destruction_of_another_life_or_of_nothing_changes_nothing() {
     assert_eq!(binding.bind(WIRED, due), Ok(BIND), "still fresh");
     let other = SurfaceId { life: 2, ..DOCK };
     assert!(!binding.destroyed(other), "another life");
+    let elsewhere = SurfaceId {
+        slot: Slot::Proxy,
+        ..DOCK
+    };
+    assert!(!binding.destroyed(elsewhere), "another slot's same life");
     assert_eq!(binding.due(), Some(due), "the bind still waits");
     assert_eq!(binding.receipt(BIND.answer(DONE), just_before(due)), None);
     assert!(!binding.destroyed(other));
