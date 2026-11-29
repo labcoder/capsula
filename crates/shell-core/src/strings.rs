@@ -89,6 +89,7 @@ texts! {
     ThreadUser => "thread-user",
     ThreadAssistant => "thread-assistant",
     ThreadNoVisual => "thread-no-visual",
+    ThreadDrawingShown => "thread-drawing-shown",
     ThreadsOffline => "threads-offline",
     ThreadSearchTooLong => "threads-search-too-long",
     ThreadsFailed => "threads-failed",
@@ -224,6 +225,7 @@ texts! {
     HoldMicrophoneUnavailable => "hold-microphone-unavailable",
     HoldUnconfirmed => "hold-unconfirmed",
     HoldFailed => "hold-failed",
+    HoldNoConnection => "hold-no-connection",
     HoldLost => "hold-lost",
     HoldLostRestored => "hold-lost-restored",
     HoldLostPictured => "hold-lost-pictured",
@@ -401,6 +403,7 @@ texts! {
 
     // Claude Code
     ClaudeProvider => "claude-provider",
+    LocalProvider => "local-provider",
     ClaudeReview => "claude-review",
     ClaudeConnect => "claude-connect",
     ClaudeDisconnect => "claude-disconnect",
@@ -716,6 +719,11 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::ResponseUnreadable => "error-response-unreadable",
         ErrorKey::SignInNeeded => "error-sign-in-needed",
         ErrorKey::ModelUnavailable => "error-model-unavailable",
+        ErrorKey::LocalOff => "error-local-off",
+        ErrorKey::LocalUnfinished => "error-local-unfinished",
+        ErrorKey::LocalRefused => "error-local-refused",
+        ErrorKey::LocalIncomplete => "error-local-incomplete",
+        ErrorKey::LocalUnreadable => "error-local-unreadable",
         ErrorKey::RenewalUnconfirmed => "error-renewal-unconfirmed",
 
         // Anthropic
@@ -754,6 +762,7 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::ScreenPictureStopped => "error-screen-picture-stopped",
         ErrorKey::ScreenConnectionChanged => "error-screen-connection-changed",
         ErrorKey::ConnectionNeeded => "error-connection-needed",
+        ErrorKey::LiveBudgetSpent => "error-live-budget-spent",
     }
 }
 
@@ -901,6 +910,24 @@ mod tests {
         )
         .expect("within the limits");
         assert_eq!(strings.error(&error), "Wait 30 s for 3 more");
+    }
+
+    #[test]
+    fn a_spent_test_budget_says_so_rather_than_a_refusal() {
+        let strings = Strings::english();
+        let text = |key: ErrorKey| strings.error(&key.into());
+        assert_eq!(
+            text(ErrorKey::LiveBudgetSpent),
+            "The test request budget for this session is used up. Relaunch to reset it."
+        );
+        assert_eq!(
+            text(ErrorKey::ClaudeCodeBudget),
+            "The Claude Code test request limit for this session is used up. Relaunch to reset it."
+        );
+        assert_eq!(
+            text(ErrorKey::RequestRefused),
+            "That request couldn't be accepted. Trying again won't help."
+        );
     }
 
     #[test]

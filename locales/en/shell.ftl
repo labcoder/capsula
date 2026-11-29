@@ -58,6 +58,7 @@ threads-close = Close
 thread-user = You
 thread-assistant = { $assistant }
 thread-no-visual = Drawing step
+thread-drawing-shown = Drawing shown on screen
 thread-issue-title = Issue: { $title }
 
 # Saved issue states never authorize a send without explicit confirmation.
@@ -211,7 +212,7 @@ talk-back-busy = Finish or stop the current work, then try again.
 settings-privacy = Privacy
 voice-speech-input = Speech input
 voice-spoken-replies = Spoken replies
-voice-spoken-playback-unavailable = This version can install the voice model, but it can't play spoken replies.
+voice-spoken-playback-unavailable = Spoken replies need an available audio output.
 voice-spoken-replies-model = Phonon 31M (Q8) · Juniper · 65 MB
 voice-spoken-replies-install = Install spoken replies
 voice-spoken-replies-install-help = The first install turns on Speak answers aloud if you haven't saved a preference. An unchecked box on its own doesn't save an Off choice.
@@ -253,6 +254,7 @@ hold-unavailable = Speech input unavailable. Restart the app if the microphone s
 hold-microphone-unavailable = Microphone unavailable. Check microphone access and your input device, then try again.
 hold-unconfirmed = Replies stay paused until the microphone is confirmed closed.
 hold-failed = Speech input failed. Try again.
+hold-no-connection = No account is ready to answer. Open Settings → Accounts to check or connect one.
 hold-lost = Not sent. Hold to try again.
 hold-lost-restored = Not sent. Your words are in the box.
 hold-lost-picture = The picture wasn't kept.
@@ -437,10 +439,16 @@ error-plan-unavailable = This ChatGPT account can't use its plan in this app.
 error-usage-limit = You've reached a ChatGPT usage limit for this app. Check your usage in ChatGPT settings.
 error-account-refused = ChatGPT didn't accept this account for that request. Signing in again may help.
 error-request-refused = That request couldn't be accepted. Trying again won't help.
+error-live-budget-spent = The test request budget for this session is used up. Relaunch to reset it.
 error-response-unreadable = The answer couldn't be read. Try again.
 error-sign-in-needed = Sign in to ChatGPT to get an answer.
 error-connection-needed = Connect an account in Settings to get an answer.
 error-model-unavailable = This thread's model isn't available on your account. Pick another in Settings.
+error-local-off = Models on this computer can't answer in this build yet.
+error-local-unfinished = The request to the model on this computer didn't finish.
+error-local-refused = The model on this computer didn't accept that request.
+error-local-incomplete = The answer stopped at the model's length limit.
+error-local-unreadable = The answer from the model on this computer couldn't be read.
 
 # Anthropic
 
@@ -489,11 +497,12 @@ error-claude-code-signed-out = Claude Code isn't signed in. Connect it in Accoun
 error-claude-code-audit-failed = Claude Code didn't pass Kumochi's safety check, so Kumochi stopped it. Your message may already have reached Claude, but no tool ran.
 error-claude-code-policy = A policy or safety check keeps Kumochi from using Claude Code.
 error-claude-code-input-unsupported = Claude Code can't take a screenshot here. Switch connection to send one.
-error-claude-code-budget = Kumochi's Claude Code allowance for now is used up.
+error-claude-code-budget = The Claude Code test request limit for this session is used up. Relaunch to reset it.
 error-claude-code-cleanup-pending = Disconnecting Claude Code isn't finished yet. Kumochi keeps retrying.
 error-claude-code-unavailable = Claude Code is unavailable. Restart Kumochi before trying again.
 error-claude-code-busy = Claude Code is still finishing an earlier question. Try again in a moment.
 claude-provider = Claude Code
+local-provider = This computer
 claude-review = Connect…
 claude-connect = Connect Claude Code
 claude-disconnect = Disconnect Claude Code

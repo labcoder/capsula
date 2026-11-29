@@ -232,7 +232,7 @@ stateDiagram-v2
 
 - **The window.** At most one Speak is out at a time. A new one goes out only while the unplayed audio is under 20 s and at most two segments lie beyond the playing one.
 - **Credit.** The pump reads TTS only on credit, which keeps forwarded audio inside the window. `SpeechProgress` gives credit back as it plays, so a 30 s segment streams through the 20 s window.
-- **Queued output (dormant).** Ordered retirement
+- **Queued output.** Ordered retirement
   refunds the synthesis window even for unheard samples. Only the separate heard prefix updates
   history; duplicate retirement and a producer-side drop cannot refund the same samples twice.
   The device callback reserves presentation evidence before copying stamped speech. If the receipt
@@ -240,12 +240,15 @@ stateDiagram-v2
   the next callback resumes at the same device frame. Stop retains its existing cutoff and
   conservative heard cursor. It fences copying immediately and the callback's fade and physical
   quiet acknowledgement do not depend on presentation-ring space.
-- **Speech-start admission (dormant).** The producer holds the next queued Speech-start segment
+- **Speech-start admission.** The producer holds the next queued Speech-start segment
   until a keyed Allow or Discard joins it at the normal synthesis window. An early decision sticks
   to its announced segment; a duplicate cannot dispatch it again. Discard still owes the ordered
   final. A closed reply waiting only on eligibility invalidates its drain timer; resolving that
-  wait immediately checks completion or resumes ordinary drain. The future shell adapter owns
-  the eligibility deadline.
+  wait immediately checks completion or resumes ordinary drain. The shell's narration
+  adapter sends the eligibility decision. Every decision the shell sends is acknowledged once:
+  a revoke acknowledges each latched decision it leaves untaken, and a decision for a run this
+  connection started and already released is acknowledged when it names the registered output
+  and a bounded segment. Any other decision for an unknown run stays stale.
   Authoritative whole-scene removal cancels only its queued Speech assignments, settling their
   existing decisions and ordered finals without stopping other narration.
 - **Chunks.** Audio goes out as it's made, in chunks of at most 100 ms. Every queued segment ends with one empty chunk whose `last` carries the samples sent. TTS reaching `Done`, a failure, a zero-output segment and a failed scene all end a segment that way. Final chunks go out in segment order, so a dropped segment's waits for every earlier one's.
@@ -308,9 +311,10 @@ flowchart LR
 
 ### A spoken run
 
-Only a registered queued pair can play a reply. The brain admits speech when its voice is
-`Ready` and Talk-back is on. Stock Legacy sessions never register output, so their text
-and steps still run without audio.
+Kumochi's shell plays replies only on a registered queued pair. The brain admits speech when its voice is
+`Ready` and Talk-back is on. Kumochi's shell never announces output on a Legacy session, so
+its text and steps run without audio. The brain still installs a Legacy `AudioOutput` for wire
+compatibility ([ipc.md](ipc.md)).
 
 ```mermaid
 sequenceDiagram
@@ -347,13 +351,15 @@ sequenceDiagram
   dispatched Speak, including plain text, from dispatch to its first nonempty PCM or terminal.
   The pump reads the registered narration at each Speak, so a pump loaded after the pair
   registered times the same way, and losing the shell drops back to untimed. Queued segments have no timer.
-  The provisional deadline is five seconds; it needs measuring on the current build before activation.
+  The provisional deadline is five seconds. A dev-profile probe on a Windows development build of
+  main d7997fd6 observed a p95 of 83.4 ms over 30 samples from dispatch to first nonempty PCM.
   At expiry the pump checks the receiver even if the data pipe has no room. A ready event keeps
   its normal credit and order; an unfinished send does not delay expiry. Silence at expiry fences
   the dispatch even if unload already moved its TTS generation, and ends the reply's remaining
   narration with ordered empty finals. Earlier audio and the text reply continue.
   An empty final releases its own picture to authored timing without claiming it was heard.
-  This fences late output but does not interrupt a blocked native call. Conducted output stays off.
+  This fences late output but does not interrupt a blocked native call. The Windows connected
+  launcher prepares `Conducted`, so conducted output is on.
 - **Draining.** When the engine finishes, the reply closes. The run ends `done` only once its
   speech is final, so it can sit finished with its speech still playing; see
   [runs.md](runs.md#draining-a-spoken-run).
@@ -523,8 +529,9 @@ somewhere else:
   the folder and the file. A failed rename puts the partial back at 0600 only when its name still
   gives it with one link and the final name is shown not to; otherwise it stays sealed. Every
   partial's name ends `.part` and no sealed file's does, in any ASCII case, since APFS compares
-  names that way. So `open_private_write` resumes a sealed `.part` file, a publish stopped
-  between seal and rename, and only once it holds the lock.
+  names that way. So `open_private_write` opens a sealed `.part` file, a publish stopped
+  between seal and rename, read-only and locked, and `resume_private_write` unseals it later,
+  only for the descriptor holding its lock, and returns a writable descriptor to that same file.
   `open_sealed` accepts only the exact sealed mode with one link.
 - **Two-pass removal.** `remove_private_tree` checks the whole tree before it unlinks anything:
   private folders, files this user owns at 0400, 0500 or 0600, one volume, within 32 levels and
@@ -538,8 +545,12 @@ the held handle guards the name; the Mac forward re-checks the seal and the name
 folder and file flush. `discard_model` takes the held part folder and the entry's path, so the Mac
 can delete by name only after checking identity. `model_free_space` measures the held models
 folder: by path on Windows, through the descriptor (`fstatfs`) on the Mac. Once activated, the
-Mac refuses a hard-linked final. Resuming there unseals a sealed `.part` left by a stopped
-publish during the installer's preflight, before later files are checked; its bytes don't change.
+Mac refuses a hard-linked final. A sealed `.part` left by a stopped publish opens read-only and
+locked in the installer's preflight, and `resume_model_write` unseals it only after every final
+and partial is checked and every missing partial is created. So a refusal in the preflight or
+while acquiring partials unseals nothing, though a partial it just created stays. A resume that
+fails after its unseal, or a later one that fails, can leave a partial at 0600: still private,
+its bytes unchanged.
 
 This assumes one cooperating writer. A rename by this user between two calls isn't detected,
 and neither is a replacement made between a removal's last look and its unlink.
@@ -725,7 +736,11 @@ the connection without rolling back the load or retrying it.
 
 Key-down can warm the model for a later recognized hold; it doesn't open the
 microphone or create a turn. Hold admission still waits for a ready model before
-the production capture and transcription flow can start.
+the production capture and transcription flow can start. It also needs a ready connection:
+when no account is ready (signed out, still being checked or not enabled), the brain refuses the
+hold as `Failed(NoConnection)` before any microphone opens, and the shell points to Settings →
+Accounts. A hold cancelled or
+aimed at a thread being deleted during preparation stays `ChoiceChanged`.
 
 Both owners, speech input's and spoken replies', take `load(models, ask)` and `unload(ask)`, where
 the ask is the caller's own counter, and send one `LoadReport { ask, event }` per outcome:
@@ -1026,9 +1041,13 @@ A narrated pair admits a speaking Hold too, but only after the previous run's ex
 cleared its narration delivery and any promised step has been handed off, so Esc before the first
 promise doesn't free the pair early. If Stop or terminal control arrives and that RunEnd doesn't
 follow within the handshake timeout (5 s), the Shell tears the pair down rather than reopening capture.
-A stopped run that a typed successor replaced keeps that bound until its own RunEnd. The 5 s bound
-is unmeasured: a data pipe still draining scene frames after Stop could exceed it, so the RunEnd
-tail must be measured before conducted narration is switched on.
+A stopped run that a typed successor replaced keeps that bound until its own RunEnd. A data
+pipe still draining scene frames after Stop could exceed it. Two separate dev-profile p95 probes
+on a Windows development build of main d7997fd6 observed these values in these probes. From the
+Brain's Stop receipt to the
+Shell's decoded RunEnd took 29.8 ms over 30 samples on real named pipes, about 23 ms of it a
+fixture's credit hold. From the Brain's Stop to a decoded RunEnd with its metadata queue at the
+512 KiB cap took 8.2 ms; that probe doesn't use named pipes.
 A released Hold's early speech promise waits within the data reader's bounded wait and is accepted
 only once control binds that gesture's run. Revocation closes the Shell's capture and enqueue for the gesture. A frame already
 captured may still cross the local pipe: the writer checks authority before writing,

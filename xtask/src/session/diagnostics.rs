@@ -33,7 +33,7 @@ pub(crate) enum Mark {
 }
 
 /// Every non-input line the shell records; any other unknown event still fails.
-const STATUS: [&str; 11] = [
+const STATUS: [&str; 13] = [
     "link state=",
     "carry drop perch=",
     "run phase=",
@@ -45,6 +45,8 @@ const STATUS: [&str; 11] = [
     "kumo reshades=",
     "kumo press at=",
     "rearm ",
+    "voice refused ",
+    "voice failed ",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +63,9 @@ impl Record {
             .context("invalid input diagnostic envelope")?;
         let qpc = counter.parse()?;
         ensure!(qpc > 0, "invalid diagnostic QPC counter");
-        let mark = if let Some(value) = event.strip_prefix("hold ") {
+        let mark = if matches!(event, "hold admitted" | "microphone running") {
+            Mark::Status
+        } else if let Some(value) = event.strip_prefix("hold ") {
             let (kind, callback) = value
                 .split_once(" callback_qpc=")
                 .context("hold diagnostic callback QPC missing")?;
@@ -249,6 +253,11 @@ mod tests {
             ("qpc=13 resting", 13),
             ("qpc=14 rearm ok", 14),
             ("qpc=15 rearm refused check=chord", 15),
+            ("qpc=16 rearm skipped check=break", 16),
+            ("qpc=17 voice refused check=ready", 17),
+            ("qpc=18 voice failed reason=choice-changed", 18),
+            ("qpc=19 hold admitted", 19),
+            ("qpc=20 microphone running", 20),
         ] {
             assert_eq!(
                 Record::parse(line).unwrap(),

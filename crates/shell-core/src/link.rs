@@ -20,7 +20,7 @@ use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
     AccountView, AudioSession, ConnectionsView, ControlToBrain, ControlToShell, DataToBrain,
     DataToShell, Deleted, ErrorKey, GestureId, GitHubView, HoldStatus, Incarnation, IssueSession,
-    MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, Phase, RunId, RunOrigin, SceneDescriptor,
+    MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, Narration, Phase, RunId, RunOrigin, SceneDescriptor,
     SceneDescriptorV1, SettingsOp, SettingsView, ShellTuning, TextMetricsV1, ThreadId, ThreadOp,
     UserError,
 };
@@ -32,6 +32,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::instance::FirstTouchError;
 use crate::platform::microphone::CollectionGate;
 use crate::platform::{self, Connection, HANDSHAKE_TIMEOUT, PipeClient, RETRY_DELAY};
+use crate::presenter::Naming;
 #[cfg(any(test, feature = "test-support"))]
 use crate::speaker;
 
@@ -106,6 +107,11 @@ pub enum LinkEvent {
         gesture: GestureId,
         outcome: kumochi_protocol::message::HeldScreen,
     },
+    /// A thread's committed model choice, read or written, from the control pipe.
+    ModelChoice {
+        generation: u64,
+        reply: ControlToShell,
+    },
     KeyStage {
         generation: u64,
         reply: ControlToShell,
@@ -120,6 +126,10 @@ pub enum LinkEvent {
     },
     /// Coalesced drawing evidence from the exact narrated pair and run.
     NarrationReady(NarrationWake),
+    /// The brain acknowledged the queued pair's audio registration, so it admits turns now.
+    TextReady {
+        generation: u64,
+    },
     Settings {
         generation: u64,
         view: SettingsView,
@@ -648,7 +658,7 @@ struct Shared {
     #[cfg(any(test, feature = "test-support"))]
     hold_text_writer: std::sync::atomic::AtomicU8,
     #[cfg(any(test, feature = "test-support"))]
-    fake_playback: Option<std::sync::mpsc::SyncSender<speaker::queued::FixturePlayback>>,
+    fake_playback: OnceLock<std::sync::mpsc::SyncSender<speaker::queued::FixturePlayback>>,
     #[cfg(any(test, feature = "test-support"))]
     prime_fake_playback: AtomicBool,
     #[cfg(any(test, feature = "test-support"))]
@@ -1044,6 +1054,14 @@ impl LinkHandle {
             })
     }
 
+    /// A queued pair the brain hasn't acknowledged the audio registration of: its turns wait for
+    /// [`LinkEvent::TextReady`], which comes by the pair's startup deadline or the pair ends.
+    pub fn awaits_text_ready(&self, session: &Session) -> bool {
+        self.worker.is_some()
+            && session.open()
+            && self.shared.output.awaiting_registration(session.generation)
+    }
+
     pub fn can_start_voice_gesture(&self, generation: u64) -> bool {
         if self.worker.is_none() || self.is_quitting() {
             return false;
@@ -1361,7 +1379,7 @@ impl LinkHandle {
     }
 
     /// Queues a control message for `session`'s brain. False when the connection ended or the
-    /// mailbox refused. Stop, drawing clears and queued scene refusals don't take the outbox lock.
+    /// mailbox refused. Stop, drawing clears and scene refusals don't take the outbox lock.
     /// shortcut: control Debug prints physical points for assertions; use only redacted kinds if adding diagnostics here.
     pub fn send_control(&self, session: &Session, message: ControlToBrain) -> bool {
         if self.worker.is_none()
@@ -1391,8 +1409,8 @@ impl LinkHandle {
             ControlToBrain::Stop { .. }
                 | ControlToBrain::StopScenes { .. }
                 | ControlToBrain::ClearDrawing { .. }
-        ) || session.io.queued && matches!(&message, ControlToBrain::SceneFailed { .. })
-        {
+                | ControlToBrain::SceneFailed { .. }
+        ) {
             #[cfg(any(test, feature = "test-support"))]
             if let Some(recording) = &self.control_recording {
                 return recording.try_send(message).is_ok();
@@ -1716,15 +1734,17 @@ pub struct DrawingText {
 }
 
 /// Prepares the link. It reports on `events` once started, and ends when the UI drops the
-/// receiver or the user quits.
+/// receiver or the user quits. Only queued pairs use the selected narration mode.
 ///
 /// # Errors
-/// Fails when the shell can't find its own path or session.
+/// Fails when the shell can't find its own path or session, or when a conducted queued link is
+/// given a bounded sender.
 pub fn prepare(
     events: Sender<LinkEvent>,
     audio: AudioSession,
+    narration: Narration,
 ) -> std::io::Result<(LinkHandle, LinkStart)> {
-    prepare_with(events, audio, Relaunch::Ordinary, None)
+    prepare_with(events, audio, narration, Relaunch::Ordinary, None)
 }
 
 /// Prepares first light's link: `at_ready` runs at the child's READY, before the instance item
@@ -1742,6 +1762,7 @@ pub fn prepare_first_light(
     prepare_with(
         events,
         AudioSession::Legacy,
+        Narration::Plain,
         Relaunch::Never,
         Some(at_ready),
     )
@@ -1750,6 +1771,7 @@ pub fn prepare_first_light(
 fn prepare_with(
     events: Sender<LinkEvent>,
     audio: AudioSession,
+    narration: Narration,
     relaunch: Relaunch,
     at_ready: Option<AtReady>,
 ) -> std::io::Result<(LinkHandle, LinkStart)> {
@@ -1759,6 +1781,13 @@ fn prepare_with(
     {
         return Err(std::io::ErrorKind::Unsupported.into());
     }
+    // The narration bridge refuses a bounded sender at attendance, which would end it silently.
+    if audio == AudioSession::QueuedRequired
+        && narration == Narration::Conducted
+        && events.capacity().is_some()
+    {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
     let exe = std::env::current_exe()?;
     // Before the bundle check, so a platform with no transport refuses as unsupported.
     let session = platform::session_id()?;
@@ -1766,7 +1795,10 @@ fn prepare_with(
         brain: platform::brain_path(&exe)?,
         session,
         audio,
-        shared: Arc::new(Shared::default()),
+        shared: Arc::new(Shared {
+            narrated: narration == Narration::Conducted,
+            ..Shared::default()
+        }),
         relaunch,
         at_ready,
     };
@@ -2484,6 +2516,12 @@ fn watch(
                 shared
                     .voice_ready_at
                     .store(platform::keyboard_ticks(), Ordering::Release);
+                if events
+                    .send_blocking(LinkEvent::TextReady { generation })
+                    .is_err()
+                {
+                    return;
+                }
             }
             Ok(Some(ControlToShell::Ping)) => {
                 if queued.is_some() && shared.output.run_end_overdue(generation, Instant::now()) {
@@ -2502,6 +2540,7 @@ fn watch(
                         .output
                         .register_queued(generation, &view, answer, out)
                     {
+                        tracing::debug!(?reason, "the queued pair's settings ended its connection");
                         *attendance = reason;
                         return;
                     }
@@ -2904,7 +2943,18 @@ fn watch(
                     return;
                 }
             }
-            Ok(Some(ControlToShell::ThreadModelSet { .. } | ControlToShell::NoVisual { .. })) => {}
+            Ok(Some(
+                reply @ (ControlToShell::ThreadModelSet { .. }
+                | ControlToShell::ThreadModelRead { .. }),
+            )) => {
+                if events
+                    .send_blocking(LinkEvent::ModelChoice { generation, reply })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Ok(Some(ControlToShell::NoVisual { .. })) => {}
             Ok(Some(ControlToShell::FixtureEngineActive)) => {
                 #[cfg(debug_assertions)]
                 if events
@@ -2942,6 +2992,27 @@ impl<R: Read> Read for Counted<R> {
         self.bytes += read;
         Ok(read)
     }
+}
+
+/// What a data frame names for a shell that draws nothing. It must name exactly the kinds
+/// `read_data` tags as [`LinkEvent::SceneData`], and `None` for every other frame; a test
+/// runs the real reader to hold the two together.
+#[must_use]
+pub fn scene_naming(message: &DataToShell) -> Option<Naming<'_>> {
+    Some(match message {
+        DataToShell::SceneBegin { scene, .. } | DataToShell::SceneStepCommit { scene, .. } => {
+            Naming::Draws(*scene)
+        }
+        DataToShell::SceneSnapshotV1 { chunk } => Naming::Retained(chunk.scene),
+        DataToShell::SceneCutApplied { scene, cut, .. } if cut.activated == 0 => {
+            Naming::Retires(std::slice::from_ref(scene))
+        }
+        DataToShell::ScenesRemoved { scenes } | DataToShell::ScenesReplaced { scenes, .. } => {
+            Naming::Retires(scenes)
+        }
+        DataToShell::SceneCutApplied { .. } | DataToShell::SceneEnd { .. } => Naming::Other,
+        _ => return None,
+    })
 }
 
 /// Reads data frames and passes them on until the pipe ends. A malformed frame, or the data pipe
@@ -3178,3 +3249,22 @@ mod delete_tests;
 #[cfg(all(test, windows))]
 #[path = "link_measure_tests.rs"]
 mod measure_tests;
+
+#[cfg(windows)]
+#[cfg(debug_assertions)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the shell's tests use only the two-step scenario")
+)]
+#[expect(
+    clippy::missing_assert_message,
+    reason = "the fixture's asserts are test assertions, built outside cfg(test) for the shell's tests"
+)]
+#[path = "link_conduct_fixture.rs"]
+pub mod conduct_fixture;
+
+#[cfg(test)]
+#[cfg(all(windows, debug_assertions))]
+#[path = "link_conduct_tests.rs"]
+mod conduct_tests;

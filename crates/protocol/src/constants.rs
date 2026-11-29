@@ -26,6 +26,10 @@ pub const SHELL_EXE: &str = if cfg!(windows) {
     "kumochi"
 };
 
+/// The `NativeShell` shell's Windows executable, which `cargo xtask stage-nsh` copies to
+/// [`SHELL_EXE`] beside a brain. A test in `crates/shell-nsh` holds its `[[bin]]` name to this.
+pub const NSH_SHELL_EXE: &str = "kumochi-nsh.exe";
+
 /// The brain's executable stem, as a literal so [`BRAIN_HELPER`] can be built from it.
 macro_rules! brain_stem {
     () => {
@@ -78,33 +82,36 @@ pub struct ProductIdentity {
     pub object_prefix: &'static str,
     /// The shell's single-instance lock prefix.
     pub shell_lock: &'static str,
+    /// The shell's app id: the `AppUserModelID` its windows group by in the taskbar.
+    pub shell_app_id: &'static str,
 }
 
-/// Builds one edition's names from its display literal and its lowercase prefix, so each
-/// edition spells its name once.
+/// Builds one edition's names from its display literal, its lowercase prefix and its shell's
+/// app id, so each edition spells its name once.
 macro_rules! identity {
-    ($name:literal, $prefix:literal) => {
+    ($name:literal, $prefix:literal, $app_id:literal) => {
         ProductIdentity {
             data_dir: $name,
             credential_service: $name,
             instance_service: concat!($name, " instance"),
             object_prefix: $prefix,
             shell_lock: concat!($prefix, "-shell"),
+            shell_app_id: $app_id,
         }
     };
 }
 
 impl ProductIdentity {
     /// Installed product namespaces, even when selected by debug-built tooling.
-    pub const RELEASE: Self = identity!("Kumochi", "kumochi");
+    pub const RELEASE: Self = identity!("Kumochi", "kumochi", "ai.kumochi.shell");
 
     /// Isolated development namespaces.
-    pub const DEV: Self = identity!("Kumochi Dev", "kumochi-dev");
+    pub const DEV: Self = identity!("Kumochi Dev", "kumochi-dev", "ai.kumochi.dev.shell");
 
     /// The gate tools' own namespaces (OSC-680), so a gate run never touches either real identity.
     /// Only the `gate-identity` feature selects them, and only a gate tool's command line enables
     /// it: never a manifest, a default or another crate.
-    pub const GATE: Self = identity!("Kumochi Gate", "kumochi-gate");
+    pub const GATE: Self = identity!("Kumochi Gate", "kumochi-gate", "ai.kumochi.gate.shell");
 
     /// Names used by the running app, unchanged from the profile-dependent aliases.
     pub const ACTIVE: Self = if cfg!(feature = "gate-identity") {
@@ -148,6 +155,10 @@ pub const EDITION: &str = if cfg!(feature = "gate-identity") {
 } else {
     "kumochi-edition-other"
 };
+
+/// Whether this is a Gate-identity build. A gate-only feature of another crate asserts it at
+/// compile time, so it never builds into a Dev or release product.
+pub const GATE_IDENTITY: bool = cfg!(feature = "gate-identity");
 
 /// The log folder, in the [`DATA_DIR`] folder in the local application data root.
 pub const LOGS_DIR: &str = "logs";
@@ -208,6 +219,9 @@ pub const INSTANCE_SERVICE: &str = ProductIdentity::ACTIVE.instance_service;
 /// Windows uses `<SHELL_LOCK>-<session id>.lock` under `%LOCALAPPDATA%`.
 /// macOS uses `<SHELL_LOCK>.lock` under `~/Library/Application Support`.
 pub const SHELL_LOCK: &str = ProductIdentity::ACTIVE.shell_lock;
+
+/// The shell's app id for this edition ([`ProductIdentity::shell_app_id`]).
+pub const SHELL_APP_ID: &str = ProductIdentity::ACTIVE.shell_app_id;
 
 /// The Credential Manager account under [`INSTANCE_SERVICE`] holding the capability; the
 /// session id is appended, since each session runs its own brain.
@@ -361,6 +375,10 @@ pub const FIXTURE_ENV: &str = "KUMOCHI_FIXTURE";
 /// Dev builds only: fail the screen worker's next request.
 pub const SCREEN_FAULT_ENV: &str = "KUMOCHI_SCREEN_FAULT";
 
+/// Whether a user may point Kumochi at a model server on this machine's loopback address. Off:
+/// no setting, saved choice or job can reach one until a release turns it on.
+pub const LOCAL_CHAT: bool = false;
+
 /// Dev builds only: the most model requests the brain may send, set by `cargo xtask live`.
 /// A value that isn't a count allows none.
 pub const LIVE_BUDGET_ENV: &str = "KUMOCHI_LIVE_BUDGET";
@@ -378,8 +396,9 @@ pub const LIVE_RUN_BIN_DIR: &str = "bin";
 /// The content-free record within one copied Dev live check.
 pub const LIVE_CHATGPT_TEXT_STAMPS_FILE: &str = "chatgpt-text.stamps";
 
-/// Dev builds only: the most Claude Code questions the brain may seed. A value that isn't a
-/// count allows none.
+/// Dev builds only: the most Claude Code launches the brain may seed. Every seeded launch counts
+/// as one: a run's question, a compaction inside a run, and each title and compaction job. A value
+/// that isn't a count allows none.
 pub const CLAUDE_QUESTIONS_ENV: &str = "KUMOCHI_CLAUDE_QUESTIONS";
 /// Dev builds only: when set, to any value, every Claude Code launch, title jobs included, passes
 /// `--max-turns 1` to request one native turn, with `--permission-mode dontAsk` and no Kumochi

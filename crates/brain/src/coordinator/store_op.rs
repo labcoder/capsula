@@ -138,8 +138,7 @@ fn unspoken_chat_debug_redacts_text_and_bytes() {
             },
         ]
     );
-    assert!(!printed.contains(MARKER));
-    assert!(!printed.contains(&format!("{:?}", MARKER.as_bytes())));
+    crate::test_support::assert_no_preview(&printed, MARKER);
 }
 
 use super::Input;
@@ -198,6 +197,11 @@ pub enum StoreOp {
         text: Content,
         /// What a screen hold carried into the turn; `None` for every other turn.
         screen: Option<HeldScreen>,
+        /// Whether the saved default names the local server; the runtime sets it.
+        local_default: crate::config::DefaultIntent,
+        /// The local server's `ConnectionTag` when the turn arrived, which a local task must be
+        /// bound to; `None` while none was ready.
+        local: Option<u64>,
     },
     /// The text streamed since the last write, then one step.
     CommitStep {
@@ -278,13 +282,19 @@ pub enum StoreOp {
         /// The model that wrote it; `None` when the engine took none.
         model: Option<String>,
     },
-    /// Store a live thread's model and effort; `ModelSet` answers the result.
+    /// Store or clear a live thread's model and effort; `ModelSet` answers what was committed.
     SetModel {
+        /// The session that asked.
+        session: u64,
+        /// The shell's number for the write.
+        request: u32,
         /// The thread.
         thread: ThreadId,
-        /// The model and effort.
-        choice: ModelChoice,
+        /// The model and effort, or `None` to inherit.
+        choice: Option<ModelChoice>,
     },
+    /// Read a thread's committed model choice on the page reader; `ModelRead` answers.
+    ReadModel(super::ModelRead),
     /// A tool call's write and its ledger row, in one transaction; answered by `CallCommitted`.
     CommitCall(crate::dispatch::CommitCall),
     /// How far the user heard a released spoken run. Nothing answers it: the run is gone.
@@ -368,6 +378,7 @@ impl StoreOp {
             | Self::SetTitle { .. }
             | Self::StoreSummary { .. }
             | Self::SetModel { .. }
+            | Self::ReadModel(_)
             | Self::Heard { .. }
             | Self::GrantScreen { .. }
             | Self::RestoreScreen { .. }
@@ -451,10 +462,20 @@ impl StoreOp {
                 outcome: crate::dispatch::Committed::Failed,
                 then: None,
             },
-            Self::SetModel { thread, choice } => Input::ModelSet {
+            Self::SetModel {
+                session,
+                request,
+                thread,
+                ..
+            } => Input::ModelSet {
+                session: *session,
+                request: *request,
                 thread: *thread,
-                choice: choice.clone(),
-                applied: false,
+                result: kumochi_protocol::message::ChoiceRead::Failed,
+            },
+            Self::ReadModel(read) => Input::ModelRead {
+                read: read.clone(),
+                result: kumochi_protocol::message::ChoiceRead::Failed,
             },
             Self::GrantScreen { lease } => Input::ScreenGrantStored {
                 lease: *lease,

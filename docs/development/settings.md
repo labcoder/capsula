@@ -47,6 +47,28 @@ the test process rather than acknowledging either success or an unchanged file. 
 already holding the old file can still read it after the name points to the new file.
 This is a fixture path, not a production write adapter.
 
+## Stored shortcut
+
+`config.toml` can store one optional `[shortcut]` table with a `modifiers` bit mask and an
+optional `function` number (1–24). Bits 0–7 are left/right Ctrl, left/right Alt, left/right
+Shift and left/right Win; the right Alt bit is refused, including for AltGr. No scan codes or
+input history are stored. The chord is two to four distinct sided keys: at least two
+modifier families, or one function key and one to three modifiers including Ctrl, left Alt
+or Win. The set counts each modifier family once. It rules out printable keys, Escape,
+ambiguous keys and multiple trigger keys by representation. The validator refuses Ctrl+Shift
+in any sided form or superset, with or without a function key: projecting it onto Escape would
+conflict with Task Manager. This also rules out the Ctrl+left Alt+Shift+Win alias. It separately
+refuses Shift+Win+F23, left Alt+F4 and Win+Ctrl+F4, including their sided variants and supersets.
+
+The settings snapshot distinguishes an override that passed storage validation, a missing
+override and an invalid field. A stored custom chord does not authorize recognition.
+Missing or reset means left Ctrl+left Alt. An invalid field falls back to that default without
+rewriting the field; unrelated saves preserve it and other unknown settings. A wholly unreadable
+file keeps the existing read-only defaults. A paired `SetShortcut` save or reset uses the
+existing atomic write and ordered answer. This is storage and wire only: the live chord is
+still left Ctrl+left Alt. No editor sends this operation yet, and nothing installs the stored
+chord or projects its modifiers onto an Escape registration.
+
 ## Shell editor
 
 Accounts also composes Claude Code through `presence/settings/claude.rs`. The plain
@@ -137,9 +159,15 @@ Hiding or removing the exact active reply's thread ends its control side, but th
 waits for the reply's data end and any speaking quiet receipt before allowing a change.
 When successful Spoken Replies setup supplies the default (On for an unset preference),
 a queued pair opened Off gets the tagged `SpokenRepliesDefaulted` snapshot instead of an
-ordinary Settings change. It still speaks no new replies until its next ordinary connection,
-while the setting shows what was saved. That snapshot doesn't answer any queued preference
-write. An explicit Off still saves normally and clears the difference without re-registering.
+ordinary Settings change. On that snapshot, which arrives as the user's Install finishes,
+presence saves On again through the link switch the **Speak answers aloud** checkbox uses,
+skipping only the checkbox's already-on check. An idle pair takes it, and its answer reconnects
+the pair in the saved mode, so the next reply speaks without a restart. A busy pair refuses it
+without an error and nothing retries: it speaks no new replies until its next ordinary
+connection, while the setting shows what was saved and the Voice tab asks for a restart. An
+accepted save closes turn and hold admission until its answer, as any Talk-back save does.
+That snapshot doesn't answer any queued preference write. An explicit Off still saves normally
+and clears the difference without re-registering.
 The registered mode still governs hold release. An explicit On racing the default only
 reconnects if its own write succeeds; an On snapshot after a refusal reflects the default.
 If the pair drops with an Off save pending, its replacement waits for that save before
@@ -196,8 +224,8 @@ before Settings sees the updated snapshot, so the warning does not depend on the
 The Voice tab reveals the focused group within its scroll viewport, including when tabbing
 back from Stop. The Spoken Replies action keeps focus while its request is pending; if the
 next snapshot removes the button, the group's focus context survives.
-The stock Legacy session has no playback output. The Voice tab discloses that limit
-separately from model status; replace that disclosure when queued playback ships.
+The Voice tab explains that playback also needs an audio output; model status alone doesn't
+show whether a reply can play.
 
 Settings stays visible when deactivated. With Settings focused, Esc stops work, then clears a
 drawing, then cancels the active field edit; another Esc dismisses. The close button also
@@ -430,7 +458,7 @@ connection, a missing or bad model or effort) is invalid intent: it has no displ
 catalog repair and unrelated settings writes leave it as it is. Until the file is fixed, on a thread
 without its own saved choice a typed run ends with `ModelUnavailable` and Open Settings, or
 `SignInNeeded` while signed out, as it does while `config.toml` is unreadable; a hold ends with
-`ChoiceChanged` after recognition, and title and summary jobs stop quietly. An invalid
+`ChoiceChanged` after recognition (`NoConnection` when no account is ready), and title and summary jobs stop quietly. An invalid
 `default_model` is never rewritten; remove the key to reset it.
 
 **Names** follow one rule, checked by `AssistantName` and `UserName` in `crates/protocol` on

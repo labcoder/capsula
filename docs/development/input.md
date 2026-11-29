@@ -45,6 +45,39 @@ The shell recognizes one shortcut, left Ctrl plus left Alt, with Raw Input and n
 keyboard hook. It also decides locally what Esc does, before the brain hears of it. Holding
 the shortcut admits voice-only input; it grants no screen capture authority.
 
+## Dormant custom recognition
+
+`shell-core::input::shortcut` takes the same validated `ShortcutChord` as storage and uses
+the default gesture's hold and double-tap timing. Sided modifiers can arrive in either order;
+an optional function key must make last. The first verified break of a participant ends the
+gesture normally. A repeat is exempt from invalidating a screen watch only when it is the
+same still-held physical key, on the same device; this applies to function keys too.
+
+The reducer starts disarmed at the current input generation, so queued input from before a
+rebind cannot arm it. That generation begins at a positively established neutral boundary.
+An adapter must certify desktop, layout, right-Alt-up and the complete
+participant set at each eligible edge and deadline. A raw match or a timer alone cannot
+authorize an effect. Missing or conflicting evidence cancels, not releases, and old callbacks
+cannot rearm the reducer. The adapter must preserve the existing rule for raw makes: a first
+unknown make under coverage can qualify, but a known down from before coverage loss needs
+its own device's break, and stale known makes cannot be passed as new presses. The adapter
+also owns the bounded active-coverage watchdog: it must report expiry as uncertainty before
+accepting another edge. The reducer's gesture deadline only governs hold and tap timing.
+
+Right Alt and Esc are never participants. AltGr arrives as a synthetic left Ctrl followed by
+right Alt, so with Win held it can briefly complete left Ctrl+Win. The right Alt edge, reported
+as another key or as uncertainty, cancels that candidate when it arrives. Nothing guarantees
+when right Alt arrives, so any earlier effect still needs the adapter's right-Alt-up evidence.
+Esc during a custom tap or hold cancels the same way, and the chord's later releases cannot
+finish it as a tap, hold or double-tap. Only a newer generation's neutral observation rearms
+the reducer.
+
+No shipping caller selects a stored binding or routes custom effects into the live hold,
+typing or picture paths. Raw Input still passes keys to the foreground app. Custom chords
+never register a projected Escape; the validator refuses reserved projections and native
+activation still needs a proven non-claiming cancel path and fresh evidence before deferred
+effects can run. The default's Escape lease and release path are unchanged.
+
 ## From key to Listening
 
 ```mermaid
@@ -68,8 +101,9 @@ sequenceDiagram
   before GPUI; it now starts once the dock is open and the keyboard is armed (architecture §2.2).
 - **Normalization.** Only make code 0x1D and 0x38 without a prefix are left Ctrl and left Alt.
   Right Ctrl (E0 0x1D) and AltGr's right Alt (E0 0x38) are other keys, so AltGr cancels instead of
-  firing. AltGr's synthetic left Ctrl can't be told from a real one by its flags; the right Alt
-  that follows still cancels. Pause (E1) resets, because it has no dependable key-up. A keyboard
+  firing. Raw Input reports no synthetic left Ctrl for an AltGr press, so AltGr reaches the
+  adapter as the right Alt alone; where a synthetic left Ctrl does arrive, it can't be told from a
+  real one by its flags, and the right Alt that follows still cancels. Pause (E1) resets, because it has no dependable key-up. A keyboard
   overrun resets. A missing make code falls back to `MapVirtualKeyW` only when its result
   preserves the record's prefix evidence and doesn't guess a modifier side. An unsided
   modifier VK or conflicting prefix is loss of coverage, not a left-key make or break.
@@ -121,9 +155,15 @@ sequenceDiagram
 - **Resets.** An unreadable Raw Input record resets the gesture; a record known to be
   non-keyboard input does not. Device changes, observed keyboard-layout changes, session
   changes, desktop switches, suspend, overruns and Pause also reset it. On every decoded
-  left Ctrl or left Alt record (make, repeat, or break), the proxy calls
-  `GetForegroundWindow`, `GetWindowThreadProcessId`, and `GetKeyboardLayout` for the
-  foreground thread, if it can identify one. The deferred release checks sample again,
+  key record (make, repeat, or break), the proxy calls `GetForegroundWindow`,
+  `GetWindowThreadProcessId`, and `GetKeyboardLayout` for the foreground thread, if it can
+  identify one; a left Ctrl or left Alt record whose foreground can't be identified loses
+  coverage. The first record to see a new layout, even a release the adapter otherwise ignores,
+  and an explicit layout-change notice both reset the gesture and set a coverage boundary,
+  so a left make queued before that moment still needs its own break, while one queued after it
+  can re-arm. AltGr's right Alt, or the keys that switched the layout, usually see the switch
+  first, so a Ctrl + Alt hold after them re-arms; a left make that is itself the first to see it
+  resets and needs its own break. The deferred release checks sample again,
   so a layout change that changes back between samples can escape detection. The decoded
   tracker uses fixed storage; that doesn't bound the cost of the native queries. After coverage loss,
   overflow or registered Escape, shell-core cancels the chord. A modifier known down at reset
@@ -150,9 +190,6 @@ sequenceDiagram
   be registered, arming fails and undoes what it registered.
 
 ## What each effect does
-
-Custom matching is fixture-only and shares the default gesture's tap/hold timing.
-It adds no saved shortcut, trial, hotkey registration or input route.
 
 | Effect | Current shell action |
 |---|---|
@@ -254,7 +291,8 @@ Shell-core exposes the ownership facts an Esc press can capture: the audio pair 
 the latest submitted turn (even before the brain names it), and the drawing and
 selection owners. A run that already sent a terminal state can still have an audible
 tail; that tail is a local speaker stop, not permission to stop another brain run.
-The speech route uses the audio facts below; ordinary launch still selects Legacy.
+The speech route uses these audio facts on the queued Conducted session that the Windows connected
+launcher selects.
 
 An Esc captured by an admitted voice gesture consumes only that gesture's receipt and held
 words. It takes screen marks, then compares the receipt's run with the ordinary effective
@@ -370,11 +408,32 @@ creates no file. Both need a shell built with the `gate-recorder` feature (see
   - `hold warm callback_qpc=<n>` when the shortcut's chord goes down and
     `hold recognized callback_qpc=<n>` when its 300 ms hold is recognised, each stamped with the
     native callback's QPC; the line's own QPC is when presence applied it
-  - `rearm ok` or `rearm refused check=unread|chord|foreground|layout` each time a blocked
-    shortcut tries to re-arm on a fresh Ctrl + Alt make: no key-state read came with the event,
-    a key other than the chord's was down, the foreground changed during the read, or the
-    event's layout is no longer the foreground's. No gate reads it; it says why a hold after a
-    reset never warmed
+  - one `rearm` line for each left Ctrl or left Alt make that can't count yet, so a hold that never
+    warms says why. No gate reads them:
+    - `rearm skipped check=reset` when the adapter turns the make into a reset, and
+      `rearm skipped check=break` when the make is dropped because its key still needs its own
+      break;
+    - while the shortcut waits to re-arm, `rearm skipped check=repeat` for a make with no fresh
+      queued press, `rearm pending` for a make that alone can't re-arm (the other key isn't down
+      yet, or this one already was), `rearm ok`, or `rearm refused check=unread|chord|foreground|layout`
+      when the recovery read refuses: no key-state read came with the event, a key other than the
+      chord's was down, the foreground changed during the read, or the event's layout is no longer
+      the foreground's
+  - `voice refused check=paused|link|ready` when a chord or hold can't start voice input: the
+    onboarding window is open, the link can't start a voice gesture, or voice wasn't ready before
+    both presses
+  - `voice failed reason=<kind>` when a begun hold ends before Listening: `microphone` when its
+    microphone doesn't start, otherwise the brain's failure, `not-loaded`, `busy`, `unavailable`,
+    `invalid-audio`, `too-long`, `timed-out`, `choice-changed`, `decode-failed` or `no-connection`
+  - `hold admitted` when presence applies the brain's admission of a hold, and
+    `microphone running` when presence first sees that hold's microphone report a running
+    stream. Gate builds only; no gate reads them yet. Each is stamped when the UI thread handles
+    it, so the intervals are what the UI observed, not isolated costs: recognition → admitted
+    also covers the shell's own handling before the send, admitted → running covers queueing the
+    start and the UI picking up the receipt, and running → `listening on` can include receipt
+    rechecks. An admitted hold can end without `microphone running`, and a receipt can be
+    logged for a hold that was cancelled meanwhile, so split only holds that reach
+    `listening on` with both lines in order
   - `listening on` and `listening off`, as the line takes and leaves the Listening colour
   - `speech input ready=true|false`, from each speech state the brain sends
   - `input opened focused=true|false` and `input dismissed`
@@ -400,11 +459,12 @@ creates no file. Both need a shell built with the `gate-recorder` feature (see
 
 A paint isn't a present. The gate harness joins its exact Canvas QPC to the separately logged
 posted-completion interval and a unique eligible PresentMon row on the validated dock swapchain.
-Missing, dropped, reused or ambiguous joins remain unmeasured; a Canvas marker alone never
-passes a present or display gate. Hold to talk can't show Listening before its 300 ms hold is
-recognised, the brain admits it and the microphone reports Running, so the shortcut row gates
-recognition → the line's first Listening present at p95 ≤7ms and reports key-down → that present
-beside it ([the hold to talk rows](#the-hold-to-talk-rows)). Hover gates the native pointer-entry QPC →
+Missing, reused or ambiguous joins remain unmeasured, and so do dropped ones everywhere but the
+Listening row; a Canvas marker alone never passes a present or display gate. Hold to talk can't
+show Listening before its 300 ms hold is recognised, the brain admits it and the microphone
+reports Running, so the shortcut row gates recognition → the submission of the line's first
+Listening dock present, ≤150ms for each launch's first hold and p95 ≤40ms for the rest, and
+reports key-down → that present beside it ([the hold to talk rows](#the-hold-to-talk-rows)). Hover gates the native pointer-entry QPC →
 the peek's first present at p95 ≤8ms. That QPC is read
 when the entering `WM_MOUSEMOVE` is dispatched to the proxy's window procedure. So it excludes
 OS routing and the message's wait in the UI thread's Win32 message queue before dispatch, and
@@ -445,12 +505,15 @@ rows must later match that one owned PID. A completed PID-filtered warm capture 
 dock swapchain. PresentMon 2.6 swallows the first present of each swapchain as a seed. From that
 chain's first CSV row, the harness derives seed present = `QPCTime − msBetweenPresents` and
 seed displayed = `first row displayed − msBetweenDisplayChange`, in checked QPC arithmetic.
+The present needs only its own positive interval. When the row is dropped or its display
+interval is zero, `NA` or would put the display before the present, the seed keeps its present
+and its display is unmeasured (`NA` in `cold.tsv`); it is never inferred.
 The derived seed must fit at least one recorded Dock paint/completion interval, and every
 containing interval must have begun before the first harness repaint; its cutoff is retained
 in `first-harness-repaint.txt`. Overlapping startup intervals are allowed because cold start
 measures creation to the first present, not a particular frame.
 The matching paint need not be the first recorded paint: only the first actual present is the
-seed. Missing, invalid, post-repaint or dropped seed evidence is unmeasured; no later
+seed. Missing, invalid or post-repaint seed evidence is unmeasured; no later
 ordinary row or warm-up repaint substitutes. `seed.txt` retains the first raw row and intervals.
 The 400ms gate is creation → first eligible dock **present**, with
 display latency reported beside it when available. The existing prelaunch name trace remains:
@@ -668,7 +731,8 @@ with the default-off features listed in [Gate identity](gate-identity.md#prebuil
 The release driver checks both siblings and stages verified copies under the owned launch's
 `live/1/bin`. Omitting `--prebuilt` retains the earlier Debug Gate invocation.
 Both forms use the shared gate's isolated launch and cleanup. The
-fixture asks once through the product link after connecting; it sends no keys, clicks
+fixture asks once through the product link, as soon as the pair admits turns: a queued pair
+admits them only after the brain acknowledges its audio registration. It sends no keys, clicks
 or pointer motion. The recorded Responses plot is followed by three labeled synthetic
 steps in the same drawing. The run starts no build. Its trial deadline does not include
 all setup and the shared job's cleanup backstop.
@@ -812,8 +876,8 @@ fixture and wait for it (not a confirmed close), or `unread`.
 
 ### The hold to talk rows
 
-`hold-gate <path-session.txt> [--prebuilt <shell-sha256> <brain-sha256>] [--speech <models-dir>
-<natives-dir>]` runs the two hold to talk rows behind `hover-gate`'s idle opener, with the same
+`hold-gate <path-session.txt> [--prebuilt <shell-sha256> <brain-sha256> [--speech <models-dir>
+<natives-dir>]]` runs the two hold to talk rows behind `hover-gate`'s idle opener, with the same
 transcript, evidence folder, fixture, guards and PresentMon bounds. With `--prebuilt` it starts
 no Cargo: it stages the pinned sibling images the way
 [prebuilt cold-start](gate-identity.md#prebuilt-idle-and-cold-start) does. `measure-gate` and `gate-session` run the layouts row too, never
@@ -830,7 +894,13 @@ the Listening row.
   notice and opens no microphone. The fixture's original layout and the loaded-layout list are
   restored and checked. `phases.tsv` counts three checks per layout: the typed pair, the quiet
   AltGr window and the recognised hold.
-- **Listening (hold recognised → Listening on screen).** Only with `--speech`. The images are
+- **Listening (hold recognised → Listening on screen).** Only with `--speech`, which needs
+  `--prebuilt` images whose brain was also built with `kumochi-brain/gate-fixture`: the run has no
+  account, and the brain admits a hold only while a connection is ready, so without the fixture
+  route every hold ends in `voice failed reason=no-connection` before its microphone opens. The
+  fixture reads `ChatGPT` ready and fails every run at once without sending anything, and the
+  run's fresh profile has no account to reach; `hold-gate` refuses a prebuilt brain without it. The
+  images are
   staged into the run's own `bin`, and before the first batch speech input's model files are
   copied from `<models-dir>/speech-input/` (an installed models folder) into the launch's own
   models folder and the native runtime from `<natives-dir>` beside the staged brain, each checked
@@ -841,15 +911,26 @@ the Listening row.
   holds: each keeps the keys down until
   `listening on`, and 150 ms more, then releases, waits for a `listening off` after the release
   and 1.5 s more. **Each hold opens the real microphone**; the audio stays in the brain and is
-  never stored. A silent hold starts no turn; transcribed noise would start a turn that fails
-  with Sign in needed before any connection is used, since the run has no account. The clock
-  starts at the native callback that recognised the hold and stops at the present of the first
-  dock frame painted between `listening on` and `listening off`; key-down → that present is
-  reported beside it. The gate is p95 ≤7ms over all 100 holds; a hold that never reaches
-  Listening or a present fails its batch. The span covers the brain's admission
+  never stored. A silent hold starts no turn; transcribed noise would start a turn that the
+  fixture fails at once. The clock
+  starts at the native callback that recognised the hold and stops at the submission of the
+  present (PresentMon's `QPCTime`, its PresentStart) of the first dock frame painted between
+  `listening on` and `listening off`, whatever its `Dropped` flag. PresentMon credits at most
+  one present per window per DWM frame, and the dock and the panel are both DirectComposition
+  swapchains, so when the panel presents in the same frame the dock's present can be marked
+  dropped although it may have been shown; `Dropped` isn't used for that reason. Recognition → display
+  comes only from a row with `Dropped` = 0 and an `msUntilDisplayed`, or from the validated
+  first-present seed described above ("Every main-trace swapchain has the same first-present seed
+  rule"), which is reconstructed from the
+  swapchain's first emitted row. It is never inferred from another swapchain, and is reported with its coverage (how many of the
+  attempted holds have a measured display); key-down → that present is reported too, and neither is gated.
+  The gate (owner, 2026-11-27: option A) splits the holds: each launch's first hold is cold and
+  every one must be ≤150ms, and the other 90 are warm, at p95 ≤40ms over all attempted warm holds.
+  A hold that never reaches Listening or a present fails its batch. The span covers the brain's admission
   round trip, the microphone start and the paint, so it is a target for the current input
   model, not the old chord → Listening figure. Each `listening-NN/listening-joins.txt` holds
-  its batch's samples, and the evidence folder's `listening-display.txt` the summary lines.
+  its batch's samples, and the evidence folder's `listening-display.txt` the summary lines, cold
+  and warm labelled apart.
 
 ## Voice hold authority
 

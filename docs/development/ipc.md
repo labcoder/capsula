@@ -24,12 +24,13 @@ Only the macOS pair's greeting reads construct a bound greeting, from a frame th
 themselves; on other platforms the type has no values. Neither shell startup nor brain
 admission selects session authorization yet.
 
-## Queued-required session mode (internal)
+## Queued-required session mode
 
-The shipped shell selects Legacy: control Hello, Welcome, then data Hello, with their
-existing bytes. Both modes follow their data Hello with one drawing-font startup frame.
-The internal queued-required selection instead sends the appended QueuedHello
-on both pipes. Its data Hello echoes this Welcome's incarnation and issue epoch. The brain
+The Windows connected launcher selects queued-required with Conducted output and sends
+QueuedHello on both pipes. The brain still accepts Legacy: control Hello, Welcome, then data
+Hello, with their existing bytes. Both modes follow their data Hello with one drawing-font
+startup frame.
+The queued data Hello echoes this Welcome's incarnation and issue epoch. The brain
 checks the executable, matching build and capability on both legs and the existing same-process
 pairing. It refuses a mixed mode or a data Hello from another session. In either mode, one
 absolute deadline covers startup through ShellTuning acceptance; refusal renews both pipe
@@ -43,7 +44,7 @@ loss uses normal connection behavior. Pipe authentication and output registratio
 
 This negotiates a requirement, not an installed audio output. An authenticated queued pair
 installs the exact reserved issue session. Both pipes return to regular I/O after their bounded
-handshake. Ordinary launch still selects Legacy, with no queued-to-Legacy fallback.
+handshake. There is no queued-to-Legacy fallback.
 The Brain starts each queued pair closed to turns. It sends
 `QueuedAudioRegistered(output)` once, only after a valid `QueuedAudioOutput` installs the
 exact logical output in Queued mode. It opens admission only if that receipt queues.
@@ -54,7 +55,12 @@ A Legacy session that sends `QueuedAudioOutput` ends too, before anything is ins
 The receipt isn't proof of playback, silence, or the shell having received it.
 
 The queued shell link registers its logical output after the first Settings, even with Talk-back
-off. It accepts the exact registration receipt once, by the original startup deadline. A change
+off. It accepts the exact registration receipt once, by the original startup deadline, and then
+tells the UI the pair admits turns (`LinkEvent::TextReady`). The link refuses a turn sent before
+that, so the composer holds an Enter pressed in that window and sends the draft at that pair's
+`TextReady` if the draft and its conversation are unchanged; otherwise the draft waits for another
+Enter. Closing the composer, Quit or the pair ending drops it, and a pair that misses its startup
+deadline ends. A change
 to Talk-back ends the pair rather than changing its audio contract in place; output failure
 doesn't turn an audio-required pair into a text-only pair. Its data reader can wait on one charged Plain
 announcement or PCM frame until the control reader names that run. Control stays available while
@@ -108,7 +114,7 @@ only while that gesture is listening, ahead of its `KeyUp`. The picture is taken
 worker, so no frame crosses the pipe, and a cancel or consent change before submit discards it.
 AskAbout and conducted Speech are still unsupported on Plain queued pairs.
 
-The offline narrated fixture selects a separate internal adapter on the same authenticated
+A queued pair prepared as `Conducted` selects a separate internal adapter on the same authenticated
 pair. Each attendance owns a fresh bridge; neither a reconnect nor a new run inherits the
 old speaker's wake. The bridge matches the scene's durable speech promise to the ordered
 announcement on that registered session before passing either authority or PCM to the queued
@@ -126,17 +132,39 @@ fences the victim assignment at the data reader; a busy output owner defers the
 Discard without lifting that fence. Stop alone revokes run output, not the scene
 boundary. A durable `SceneCutApplied` to zero is terminal and stays after the
 commits it names; a cut that keeps paint is not terminal.
-An explicitly stopped run's commit can still reach the reader after the next run
-has been named or stopped. The commit goes to the stopped scene mirror; a matching
+A run can promise several speech steps, and several commit and announcement pairs can precede
+the first PCM. The Shell records each commit and announcement as it arrives, in segment order,
+so later metadata never waits on an earlier step's audio. Only the lowest announced step that
+hasn't settled goes to the worker and answers the presenter's lookup; a later promised step
+stays unresolved. Decisions leave in segment order, each once, with at most one unacknowledged
+per pair across runs, so a removed step's Discard waits for the earlier receipt. Nonempty PCM
+for an announced speech step ends the pair unless the Shell has already enqueued that step's
+local Allow; empty finals, Plain PCM and a stopped run's drain pass. An exact `RunEnd` or the
+worker's exit settles every step whose decision hasn't gone out, without sending one. Such a
+step that nobody bound and nothing stopped or removed keeps its authored timing. A step reserves
+that fallback's slot when it's promised and frees it once it sends a decision, settles or
+retires, so a promise waits for the presenter to consume a scene retirement rather than lose the
+fallback, and the fallback outlasts the next run's first promise until its scene retires. The
+data reader keeps the scenes it has seen begin, through `SceneBegin` or a recovered snapshot's
+chunk zero, and not yet seen removed, replaced or cut to zero, at most `MAX_VISIBLE_SCENES` of
+them. A promise
+for a scene outside that set, including one whose begin the brain dropped unwritten, is retired:
+it never falls back and never paints, and a commit without a promise there reserves nothing.
+A run stopped
+by Esc or by the brain's revoke releases its narration at its exact `RunEnd` without waiting
+for a UI pass.
+An explicitly stopped run's commit, after Esc or the brain's revoke alike, can still reach the
+reader after the next run has been named or stopped. The commit goes to the stopped scene mirror; a matching
 announcement returns credit once without binding or sending a speech decision. The
 pair keeps at most one stopped predecessor until the data reader sees that run's
 `RunEnd` or the pair closes. A commit can arrive on its own if Stop revoked the
 announcement before the writer started it. The next typed intent keeps its draft
 while both slots are occupied; neither quiet nor a different run's marker releases
 the predecessor. For a natural end, the exact data `RunEnd` and settled drawing binding
-release the single narration slot for the next reply. That releases the audio binding, not an
+release the run's narration for the next reply. That releases the audio binding, not an
 already installed frame or its outstanding paint receipt. Decision receipts remain on the
-control pipe. There is no production selector for the narrated adapter.
+control pipe. Link preparation takes the narration mode explicitly; the Windows connected launcher
+prepares `Conducted` on its queued-required session, so it selects the narrated adapter.
 
 ## Voice-only hold messages
 
@@ -549,7 +577,11 @@ sequenceDiagram
 
 The capability is checked before anything else, so a client without it learns nothing, not even
 whether its build matches. A shell that meets a brain from another build waits for that brain to
-exit and starts the one beside itself.
+exit and starts the one beside itself. A brain built before `QueuedHello` can't decode the queued
+greeting and closes without answering. So when a queued greeting goes unanswered, the shell asks
+again on a fresh control leg with the Legacy Hello every build reads, and an older brain answers
+`BuildMismatch` and exits as usual. Any other answer still counts as a refusal: the shell never
+opens a data leg after that probe or starts a Legacy session.
 
 After authenticating both legs as one process, the brain reads that pair's single
 `TextMetrics` frame. Both Hello modes use one absolute deadline from the control handshake
@@ -646,6 +678,11 @@ write, and these facts add no GPUI presentation.
   `Settings` change the shell sends, in order, applied or refused (`answer: true`), and when a
   change an earlier connection sent is saved (`answer: false`). See
   [settings.md](settings.md).
+  `SettingsOp::SetShortcut` is appended as tag 17 and uses the same reply. Decode checks a
+  present chord's sided modifier mask and optional function key before the brain can stage it.
+  `SettingsView` appends the stored value's Default, Custom or Invalid status. Existing op and
+  greeting tags are unchanged; the positional settings view is for matched builds only, as
+  enforced by the existing exact-build handshake. The shortcut status does not drive input yet.
 - **Errors** the user should see travel as `Error(UserError)`: a closed `ErrorKey` into the
   shell's Fluent catalog, at most 4 typed arguments (`Seconds`, `Count`; never text) and at most
   3 actions. Both limits are checked when one is built and when it's decoded, so a frame over
@@ -702,8 +739,10 @@ write, and these facts add no GPUI presentation.
 | Message | Pipe | Fields |
 |---|---|---|
 | `ThreadOp::Rename` | Control, shell to brain | `thread`, `title`: a `ThreadTitle`, trimmed, one line, 1–80 characters, checked on decode |
-| `ThreadOp::SetModel` | Control, shell to brain | `thread`, `choice`: a `ModelSlug` (1–64 bytes of `[a-z0-9._-]`) and an `Effort` (`Low` to `Max`, the documented vocabulary) |
-| `ThreadModelSet` | Control, brain to shell | `thread`, the unchanged requested `choice`, and `applied`: whether a live row matched and the write committed |
+| `ThreadOp::SetModel` | Control, shell to brain | `request`, `thread`, `choice`: a `ModelSlug` (1–64 bytes of `[a-z0-9._-]`) and an `Effort` (`Low` to `Max`, the documented vocabulary), or `None` to clear it so each later run uses the global default |
+| `ThreadModelSet` | Control, brain to shell | `request`, `thread`, and `result`: the committed `ChoiceRead` |
+| `ReadModel` | Control, shell to brain | `request`, `thread` |
+| `ThreadModelRead` | Control, brain to shell | `request`, `thread`, and `result`: the committed `ChoiceRead` |
 
 - Each thread op becomes one store write (see [store](store.md#the-main-thread-titles-and-model-choices)).
   A rename is stored as the user's title. A thread that's hidden or gone changes nothing.
@@ -712,12 +751,43 @@ write, and these facts add no GPUI presentation.
   list, and the shell reads its list again.
   The shell confirms a task's displayed title by an authoritative page reread, not by sending
   the op or taking an older in-flight page. Kumo's name waits for `SettingsView` instead.
-- A model write receives `ThreadModelSet` only after the store finishes, including `applied: false`
-  for a missing or hidden thread, an unrepresentable id, a failed write, or rejected store admission.
-  A successful result means the row matched, even when it already held the same choice. The tap
-  records only the operation and length, never the choice. The shell currently accepts and drops
-  this result: the 18b picker will match its pending `(thread, choice)` and reconcile its saved
-  cache against older in-flight list replies. No optimistic cache or pending picker state exists yet.
+- **A chat's model choice is read and written by id.** `ChoiceRead` is `Found { choice, revision }`
+  with `SavedChoice` `Inherit`, `Chosen` or `Unavailable` (an unknown effort or a malformed record,
+  which runs refuse), `Missing` for no live thread, or `Failed`. Kumo's main chat takes the same
+  read and write as a task. A write answers what the store committed, never the request echoed,
+  only after the store finishes; a read runs on the page reader after every write accepted before it.
+  The brain stamps both with the pair's session and drops an answer for an earlier session, so a
+  restarted shell reusing request numbers can't receive one. At most `MAX_PENDING_MODEL_READS`
+  reads hold slots, cancelled ones included until the reader answers; one more answers `Failed` at
+  once. A read of a New chat whose first turn's row is still waiting behind an older run's outcome
+  parks until that write is queued. Every read answers `Failed` once at its two-second deadline,
+  counted from admission, whether parked or held by a busy reader; a reader's late answer is
+  dropped. Losing the shell cancels its reads, and a read that arrives with no shell is ignored. The tap records only the
+  operation and length of both answers; `ReadModel` carries no content.
+
+  ```mermaid
+  sequenceDiagram
+    participant S as Shell (Runs)
+    participant C as Coordinator
+    participant W as Store writer
+    participant R as Page reader
+    S->>C: ReadModel(request 1, thread)
+    C->>R: ReadModel (stamped after accepted writes)
+    R-->>S: ThreadModelRead(1, Found{Inherit, rev 0})
+    S->>C: SetModel(request 2, thread, Some(choice) or None)
+    C->>W: SetModel (one transaction, revision + 1)
+    W-->>S: ThreadModelSet(2, Found{choice, rev 1})
+  ```
+
+  The shell's `Runs` keys the answer on the connection, the selection and the thread, so focus, a
+  New chat's promotion, Kumo's id arriving, a confirmed delete and a reconnect each forget the answer
+  and make a read due on the next `Runs::model_read` call, whether or not a panel is open. It keeps one read and one write outstanding, matches answers by request, kind and
+  thread, and takes a found choice only at a revision at least the newest it saw. It writes only over
+  a current found answer; a write that fails, isn't sent or goes unanswered for `MODEL_WRITE_TIME` leaves
+  the choice unknown until a read sent after it answers. A failed read is asked again after
+  `MODEL_READ_RETRY`. GPUI forwards both answers to `Runs`; nothing sends a read or a write
+  yet, because no view shows the choice. The view that does will send `Runs::model_read` at the
+  end of each link batch.
 - **The main thread's name isn't a title.** Generic `Rename` of the main thread is gone: the
   brain refuses it with no write, and logs that it did, never the title. The shell renames Kumo
   with `SettingsOp::SetAssistantName`, under the 24-character name rule. `SettingsView` carries
@@ -1030,11 +1100,11 @@ records only their operation and length.
 | Shell to brain | control | `SpeechProgress` | `run`, `segment`, `sample`, `t_qpc` |
 | Shell to brain | control | `SegmentPlayed` | `run`, `segment`, `samples` |
 | Shell to brain | control | `SpeechStopped` | `run`, optional `cursor` (`Cursor { segment, sample }`) |
-| Shell to brain | control | `SpeechRetired` (internal queued output) | `run`, logical `output`, `segment`, cumulative `retired`, `heard`, `final_segment` |
+| Shell to brain | control | `SpeechRetired` (queued output) | `run`, logical `output`, `segment`, cumulative `retired`, `heard`, `final_segment` |
 | Shell to brain | control | `AudioOutput` | `rate`, `generation` |
-| Shell to brain | control | `QueuedAudioOutput` (internal) | `rate`, `generation`, narration (`Plain` or `Conducted`); selects retirement receipts before a run is admitted |
-| Shell to brain | control | `SpeechDecision` (dormant) | `run`, logical `output`, `segment`, Allow or Discard |
-| Brain to shell | control | `SpeechDecisionTaken` (dormant) | the same run, output and segment, after consumption or terminal |
+| Shell to brain | control | `QueuedAudioOutput` | `rate`, `generation`, narration (`Plain` or `Conducted`); selects retirement receipts before a run is admitted |
+| Shell to brain | control | `SpeechDecision` | `run`, logical `output`, `segment`, Allow or Discard |
+| Brain to shell | control | `SpeechDecisionTaken` | the same run, output and segment, after consumption or terminal |
 | Shell to brain | control | `AudioOutputUnavailable` | `generation` |
 | Brain to shell | control | `SpeechRevoked` | `run` |
 
@@ -1057,8 +1127,8 @@ records only their operation and length.
 - **Progress.** `SpeechProgress` goes out at most every 250 ms. `SpeechStopped` confirms that
   output for the run is quiet; `cursor` is `None` when nothing of it played.
 - **Out of bounds.** A `MicPcm` or an `AudioOutput` rate out of bounds ends the connection as
-  broken. A stock Legacy connection announces no audio output; unexpected speech PCM is
-  wiped, credited and dropped. On a registered queued pair the worker handles PCM and revoke
+  broken. Kumochi's shell announces no audio output on a Legacy connection, and it wipes,
+  credits and drops unexpected speech PCM there. On a registered queued pair the worker handles PCM and revoke
   ([speaker.md](speaker.md)).
 
 ## GitHub and issue wire contract
@@ -1240,7 +1310,20 @@ scene that the shell cannot prepare is refused through `SceneFailed` and cleared
 not cut through a stale run's `StepFailed` observation.
 
 The data FIFO orders removal of an evicted scene before the next scene's header and first
-step. Live scene headers, steps, snapshot chunks, cut acknowledgements and call-end frames are
+step. Recovery queues one snapshot chunk per loop turn while the bytes queued ahead of it stay
+under the data watermark. A live frame or speech announcement for a scene whose chunks are still
+owed shuts a gate for that scene in the FIFO: it and every later frame wait behind the gate, and
+the remaining chunks go in ahead of the first gate. While a gate is shut, recovery feeds the
+first shut gate's scene before any other, each scene keeping its chunk order, and a scene's
+gate opens once its own last chunk is queued. A later held frame for another owed scene gets
+its own gate in place. So a recovered scene's snapshot always precedes its live frames and
+promises, and a held frame waits for the frames already queued ahead of it, the snapshots their
+gates name and its own scene's snapshot, not for the rest of recovery. The one exception to
+waiting is a retirement: its marker must precede the victim's retained promise, so when that
+promise is ahead of a gate the marker, and the earlier removal or replacement markers held
+behind it, go ahead of the gate. Held frames count toward the watermark that pauses the engine
+and new turns, and Stop, scene revocation and retirement treat them like any other queued
+frame. Live scene headers, steps, snapshot chunks, cut acknowledgements and call-end frames are
 scene-owned, not run-owned: Stop never revokes them. A durable step whose store acknowledgement
 arrives after Stop still travels before the cut acknowledgement. `ScenesRemoved` remains the
 non-revocable FIFO removal marker, so clearing the scene cannot discard the removal itself.
@@ -1323,7 +1406,7 @@ existing metadata-only Stop replay on the authenticated pair.
 If the user quits before publication, a fully authenticated queued pair sends held deletes in
 order (with no turns on that pair), then Quitting. It starts no session or playback, and it
 doesn't replay or settle microphone Stop debt. A partial or unauthenticated pair never carries
-these shutdown frames. Stock selection remains Legacy.
+these shutdown frames.
 
 ## How a connection ends
 

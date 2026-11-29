@@ -487,26 +487,6 @@ fn a_raw_segment_announcement_keeps_its_class_and_output_generation() {
     assert!(link.link.join().expect("joined"));
 }
 
-fn settings_view() -> kumochi_protocol::message::SettingsView {
-    use kumochi_protocol::message::{AssistantName, SettingsView};
-    SettingsView {
-        assistant_name: AssistantName::new("Cloud").expect("valid"),
-        user_name: None,
-        onboarded: true,
-        onboarding_from: kumochi_protocol::message::OnboardingStep::Welcome,
-        main_thread: ThreadId(9),
-        max_frame_rate: kumochi_protocol::message::MaxFrameRate::AUTOMATIC,
-        default_model: None,
-        dock_position: kumochi_protocol::message::DockPosition::TopCenter,
-        show_in_taskbar: false,
-        talk_back: false,
-        stt_unload: kumochi_protocol::message::SttUnload::Kept,
-        hold_to_talk: kumochi_protocol::message::DEFAULT_HOLD_TO_TALK,
-        screen_holds: kumochi_protocol::message::DEFAULT_SCREEN_HOLDS,
-        show_screen: kumochi_protocol::message::DEFAULT_SHOW_SCREEN,
-    }
-}
-
 #[test]
 fn settings_frames_keep_their_connection_generation_and_authoritative_view() {
     let link = attended("settings-view");
@@ -1157,7 +1137,9 @@ fn pings_are_answered_and_run_states_passed_on() {
 
 #[test]
 fn model_write_results_are_accepted_without_ending_the_link() {
-    use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice, ModelSlug};
+    use kumochi_protocol::message::{
+        ChoiceRead, ChoiceRev, ConnectionKind, Effort, ModelChoice, ModelSlug, SavedChoice,
+    };
 
     let link = attended("model-result");
     let events = patient(link.events);
@@ -1166,13 +1148,20 @@ fn model_write_results_are_accepted_without_ending_the_link() {
         frame::write(
             &mut &link.control,
             &ControlToShell::ThreadModelSet {
+                request: 1,
                 thread: ThreadId(3),
-                choice: ModelChoice {
-                    model: ModelSlug::new("private-model").expect("valid"),
-                    effort: Effort::High,
-                    connection: ConnectionKind::ChatGpt,
+                result: if applied {
+                    ChoiceRead::Found {
+                        choice: SavedChoice::Chosen(ModelChoice {
+                            model: ModelSlug::new("private-model").expect("valid"),
+                            effort: Effort::High,
+                            connection: ConnectionKind::ChatGpt,
+                        }),
+                        revision: ChoiceRev(1),
+                    }
+                } else {
+                    ChoiceRead::Missing
                 },
-                applied,
             },
             Pipe::Control,
         )
@@ -1755,6 +1744,7 @@ fn the_brain_s_first_frames_with_the_account_view_keep_the_connection() {
         hold_to_talk: kumochi_protocol::message::DEFAULT_HOLD_TO_TALK,
         screen_holds: kumochi_protocol::message::DEFAULT_SCREEN_HOLDS,
         show_screen: kumochi_protocol::message::DEFAULT_SHOW_SCREEN,
+        shortcut: kumochi_protocol::message::ShortcutView::Default,
     };
     let origin = IssueSession {
         incarnation: Incarnation(4),
@@ -2291,21 +2281,6 @@ fn a_delete_answered_before_a_new_brain_never_fences_the_new_brain_s_runs() {
     assert!(link.join().expect("joined"));
 }
 
-fn run_state(
-    run: u64,
-    thread: ThreadId,
-    phase: Phase,
-    origin: Option<RunOrigin>,
-) -> ControlToShell {
-    ControlToShell::RunState {
-        origin,
-        run: RunId(run),
-        thread,
-        phase,
-        error: None,
-    }
-}
-
 /// Plays the brain's control side: answers each Stop with `Interrupted`.
 fn answer_stops(server: &PipeClient) {
     while let Ok(Some(message)) = frame::read::<ControlToBrain>(&mut &*server, Pipe::Control) {
@@ -2591,6 +2566,80 @@ fn queued_owner_refuses_turns_and_ends_both_pipes_on_withdrawal() {
 }
 
 #[test]
+fn prepared_queued_pairs_register_the_selected_narration() {
+    use kumochi_protocol::message::Narration;
+
+    for (label, narration) in [
+        ("prepared-plain", Narration::Plain),
+        ("prepared-conducted", Narration::Conducted),
+    ] {
+        let (prepared, _unstarted) = super::prepare(
+            async_channel::unbounded().0,
+            super::AudioSession::QueuedRequired,
+            narration,
+        )
+        .expect("prepare without starting the stock connector");
+        let link = attended_queued_shared(label, Arc::clone(&prepared.shared));
+        let events = patient(link.events);
+        let session = connected(next(&events));
+        assert_eq!(
+            session.has_narration(),
+            narration == Narration::Conducted,
+            "only a conducted session owns a narration bridge"
+        );
+        frame::write(
+            &mut &link.control,
+            &ControlToShell::Settings {
+                view: settings_view(),
+                answer: false,
+            },
+            Pipe::Control,
+        )
+        .expect("silent settings sent");
+        let Some(ControlToBrain::QueuedAudioOutput(24_000, output, declared)) =
+            frame::read(&mut &link.control, Pipe::Control).expect("read queued registration")
+        else {
+            panic!("the pair registers its 24 kHz queued output");
+        };
+        assert_eq!(
+            declared, narration,
+            "registration carries the selected mode"
+        );
+        acknowledge_queued(&link.control, output);
+        drop(link.control);
+        assert!(link.link.join().expect("the link joined"), "pair retired");
+    }
+
+    let (prepared, _unstarted) = super::prepare(
+        async_channel::bounded(1).0,
+        super::AudioSession::Legacy,
+        Narration::Conducted,
+    )
+    .expect("a Legacy link ignores narration, so any sender prepares");
+    let link = attended_shared(
+        "prepared-legacy-conducted",
+        Arc::clone(&prepared.shared),
+        Incarnation(1),
+    );
+    let events = patient(link.events);
+    let session = connected(next(&events));
+    assert!(!session.has_narration(), "a Legacy session owns no bridge");
+    link.handle.end(&session);
+    assert!(link.link.join().expect("the ended session joins"));
+
+    let bounded = super::prepare(
+        async_channel::bounded(1).0,
+        super::AudioSession::QueuedRequired,
+        Narration::Conducted,
+    );
+    assert_eq!(
+        bounded.map(drop).map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::InvalidInput),
+        "a conducted link refuses a bounded sender before attendance"
+    );
+}
+
+#[test]
 fn queued_owner_start_deadline_is_not_extended_by_control_traffic() {
     let start = Instant::now();
     let link = attended_queued("queued-owner-deadline");
@@ -2617,61 +2666,6 @@ fn queued_owner_start_deadline_is_not_extended_by_control_traffic() {
     assert!(!session.open());
 }
 
-fn queued_registration(
-    control: &PipeClient,
-    shared: &Shared,
-) -> kumochi_protocol::message::OutputGeneration {
-    let narration = if shared.narrated {
-        Narration::Conducted
-    } else {
-        Narration::Plain
-    };
-    frame::write(
-        &mut &*control,
-        &ControlToShell::Settings {
-            view: kumochi_protocol::message::SettingsView {
-                talk_back: true,
-                ..settings_view()
-            },
-            answer: false,
-        },
-        Pipe::Control,
-    )
-    .expect("talk-back settings written");
-    match frame::read(&mut &*control, Pipe::Control).expect("read registration") {
-        Some(ControlToBrain::QueuedAudioOutput(24_000, output, declared))
-            if declared == narration =>
-        {
-            output
-        }
-        other => panic!("a 24 kHz queued registration, got {other:?}"),
-    }
-}
-
-fn acknowledge_queued(control: &PipeClient, output: kumochi_protocol::message::OutputGeneration) {
-    frame::write(
-        &mut &*control,
-        &ControlToShell::QueuedAudioRegistered(output),
-        Pipe::Control,
-    )
-    .expect("registered");
-    frame::write(&mut &*control, &ControlToShell::Ping, Pipe::Control).expect("ping");
-    assert_eq!(
-        frame::read(&mut &*control, Pipe::Control).expect("peer reads Pong"),
-        Some(ControlToBrain::Pong),
-        "the control reader has handled the prior ACK"
-    );
-}
-
-fn queued_text(turn: u32, text: &str) -> DataToBrain {
-    DataToBrain::TextSubmit {
-        turn,
-        thread: Some(ThreadId(1)),
-        screen: kumochi_protocol::message::ScreenChoice::None,
-        text: text.into(),
-    }
-}
-
 #[test]
 fn queued_talk_back_waits_for_both_ends_of_a_deleted_reply() {
     use super::output::Denied;
@@ -2695,6 +2689,7 @@ fn queued_talk_back_waits_for_both_ends_of_a_deleted_reply() {
         };
         acknowledge_queued(&link.control, output);
         assert!(matches!(next(&events), LinkEvent::Settings { .. }));
+        text_ready(&events);
         let text = queued_text(1, "before deletion");
         assert!(link.handle.send_data(&session, text.clone()));
         assert_eq!(
@@ -2854,6 +2849,10 @@ fn queued_admission_waits_for_the_outbox_but_the_first_voice_edge_refuses() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pair from consent through admission to a refused origin"
+)]
 fn queued_hold_waits_for_its_saved_preferences_and_rejects_another_run_origin() {
     use kumochi_protocol::message::{GestureId, HoldStatus, OutputGeneration, SettingsOp};
 
@@ -2899,6 +2898,7 @@ fn queued_hold_waits_for_its_saved_preferences_and_rejects_another_run_origin() 
     };
     assert_ne!(output, OutputGeneration(0));
     acknowledge_queued(&link.control, output);
+    text_ready(&events);
     assert!(link.handle.admits_voice(generation), "Show Screen is set");
 
     for op in [
@@ -2980,6 +2980,7 @@ fn explicit_cancel_keeps_queued_hold_cancelled_until_stop_is_acknowledged() {
         panic!("the pair offers its logical output");
     };
     acknowledge_queued(&link.control, output);
+    text_ready(&events);
 
     let gesture = GestureId(41);
     let mut runs = ready_runs(&session);
@@ -3061,6 +3062,7 @@ fn a_queued_screen_release_goes_only_while_its_hold_listens_unrevoked() {
             panic!("the pair offers its logical output");
         };
         acknowledge_queued(&link.control, output);
+        text_ready(&events);
         let recognized = ControlToBrain::ScreenHoldRecognized {
             gesture,
             thread: None,
@@ -3583,7 +3585,7 @@ fn assert_silent_speech_refused(label: &str, at: SilentSpeechAt) {
     let link = attended_queued_shared(
         label,
         Arc::new(Shared {
-            fake_playback: Some(device),
+            fake_playback: device.into(),
             prime_fake_playback: std::sync::atomic::AtomicBool::new(true),
             ..Shared::default()
         }),
@@ -3609,6 +3611,7 @@ fn assert_silent_speech_refused(label: &str, at: SilentSpeechAt) {
         matches!(next(&events), LinkEvent::Settings { .. }),
         "the authenticated pair forwards Settings"
     );
+    text_ready(&events);
     let text = queued_text(1, "write");
     assert!(
         link.handle.send_data(&session, text.clone()),
@@ -3788,7 +3791,7 @@ fn queued_replacement_with_unproved_quiet_needs_retry_without_clearing_debt() {
     let link = attended_queued_shared(
         "queued-debt-old",
         Arc::new(Shared {
-            fake_playback: Some(device),
+            fake_playback: device.into(),
             ..Shared::default()
         }),
     );
@@ -3834,7 +3837,7 @@ fn queued_stop_with_a_late_fade_allows_a_fresh_hold_and_typed_turn() {
     let link = attended_queued_shared(
         "queued-stop-deadline-old",
         Arc::new(Shared {
-            fake_playback: Some(device),
+            fake_playback: device.into(),
             ..Shared::default()
         }),
     );
@@ -3943,45 +3946,6 @@ fn queued_no_source_disconnect_allows_retry_before_or_after_wire_quiet() {
     }
 }
 
-fn queued_named_run(
-    link: &Attended,
-    events: &std::sync::mpsc::Receiver<LinkEvent>,
-) -> (Session, kumochi_protocol::message::OutputGeneration) {
-    let session = connected(next(events));
-    let output = queued_registration(&link.control, &link.handle.shared);
-    acknowledge_queued(&link.control, output);
-    let text = queued_text(1, "old owner");
-    assert!(
-        link.handle.send_data(&session, text.clone()),
-        "the old pair admits its first turn"
-    );
-    assert_eq!(
-        frame::read(&mut &*link.data, Pipe::Data).expect("the old data pipe"),
-        Some(text),
-        "the old peer sees the exact typed submit"
-    );
-    frame::write(
-        &mut &link.control,
-        &run_state(
-            7,
-            ThreadId(1),
-            Phase::Thinking,
-            Some(RunOrigin::Typed { turn: 1 }),
-        ),
-        Pipe::Control,
-    )
-    .expect("the old peer names the accepted turn");
-    assert!(
-        matches!(next(events), LinkEvent::Settings { .. }),
-        "settings preceded the run"
-    );
-    assert!(
-        matches!(next(events), LinkEvent::RunState { run: RunId(7), .. }),
-        "the Shell bound the old worker"
-    );
-    (session, output)
-}
-
 fn assert_queued_retry_after_local_quiet(old: &LinkHandle, lost: &Session, label: &str) {
     use super::output::{Denied, Retirement};
     use kumochi_protocol::message::GestureId;
@@ -4075,6 +4039,7 @@ fn queued_report_refusal_closes_the_full_control_mailbox_and_parked_data_head() 
     )
     .unwrap();
     assert!(matches!(next(&events), LinkEvent::Settings { .. }));
+    text_ready(&events);
     assert!(matches!(
         next(&events),
         LinkEvent::RunState { run: RunId(7), .. }
@@ -4292,7 +4257,7 @@ fn refused_queued_progress(label: &str) -> (LinkHandle, Session, FixturePlayback
     let link = attended_queued_shared(
         label,
         Arc::new(Shared {
-            fake_playback: Some(device),
+            fake_playback: device.into(),
             ..Shared::default()
         }),
     );
@@ -5190,6 +5155,7 @@ fn queued_plain_head_waits_for_the_exact_named_run_without_blocking_control() {
     let output_generation = queued_registration(&link.control, &link.handle.shared);
     assert!(matches!(next(&events), LinkEvent::Settings { .. }));
     acknowledge_queued(&link.control, output_generation);
+    text_ready(&events);
     let head = DataToShell::SegmentQueued {
         run: RunId(8),
         segment: SegmentId(0),
@@ -5321,6 +5287,14 @@ fn queued_wrong_or_duplicate_registration_ack_ends_the_pair() {
         )
         .expect("invalid ack");
         queued_pair_closed(link.link, &link.control, &link.data);
+        assert!(matches!(next(&events), LinkEvent::Settings { .. }));
+        if duplicate {
+            text_ready(&events);
+        }
+        assert!(matches!(
+            events.recv_timeout(PATIENCE),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        ));
     }
 }
 
@@ -5377,6 +5351,7 @@ fn queued_speech_start_or_scene_promise_closes_without_data_credit() {
         frame::write(&mut &*link.data, &unsupported, Pipe::Data).expect("unsupported frame");
         queued_pair_closed(link.link, &link.control, &link.data);
         assert!(matches!(next(&events), LinkEvent::Settings { .. }));
+        text_ready(&events);
         assert!(matches!(
             events.recv_timeout(PATIENCE),
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
@@ -5466,6 +5441,7 @@ fn a_queued_keyup_publishes_its_release_only_when_it_is_sent() {
         let output = queued_registration(&link.control, &link.handle.shared);
         acknowledge_queued(&link.control, output);
         assert!(matches!(next(&events), LinkEvent::Settings { .. }));
+        text_ready(&events);
         let view = kumochi_protocol::message::SettingsView {
             talk_back: true,
             show_screen: false,
@@ -5979,7 +5955,7 @@ fn an_in_flight_old_promise_drains_only_once_after_the_next_named_run() {
             &format!("late-queued-{at:?}-{stop_successor}"),
             Arc::new(Shared {
                 narrated: true,
-                fake_playback: Some(device),
+                fake_playback: device.into(),
                 ..Shared::default()
             }),
         );
@@ -6411,20 +6387,21 @@ fn a_show_screen_write_settling_after_reconnect_leaves_the_hold_s_cancel_to_the_
             frame::write(&mut &*control, &message, Pipe::Control).unwrap();
             assert!(matches!(next(events), LinkEvent::Settings { .. }));
         };
-    let register = |control: &PipeClient| {
+    let register = |control: &PipeClient, events: &std::sync::mpsc::Receiver<LinkEvent>| {
         let Some(ControlToBrain::QueuedAudioOutput(_, output, _)) =
             frame::read(&mut &*control, Pipe::Control).unwrap()
         else {
             panic!("the pair offers its logical output");
         };
         acknowledge_queued(control, output);
+        text_ready(events);
     };
     let shared = Arc::new(Shared::default());
     let first = attended_queued_shared("show-screen-reconnect-first", Arc::clone(&shared));
     let events = patient(first.events);
     let session = connected(next(&events));
     settings(&first.control, &events, false);
-    register(&first.control);
+    register(&first.control, &events);
     let write = ControlToBrain::Settings(SettingsOp::SetShowScreen(true));
     assert!(first.handle.send_control(&session, write.clone()));
     assert_eq!(
@@ -6438,7 +6415,7 @@ fn a_show_screen_write_settling_after_reconnect_leaves_the_hold_s_cancel_to_the_
     let events = patient(second.events);
     let session = connected(next(&events));
     settings(&second.control, &events, false);
-    register(&second.control);
+    register(&second.control, &events);
     let gesture = GestureId(51);
     second.handle.track_input(gesture);
     second.handle.watch_revoke(gesture, session.generation());

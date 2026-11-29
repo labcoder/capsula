@@ -185,8 +185,7 @@ fn outer_page_carriers_never_print_search_or_page_content() {
     queue.push_page(&admitted, marker.as_bytes().to_vec());
     let effect = Effect::Page { key, reply };
     let debug = format!("{op:?} {input:?} {effect:?} {queue:?}");
-    assert!(!debug.contains(marker));
-    assert!(!debug.contains(&format!("{:?}", marker.as_bytes())));
+    crate::test_support::assert_no_preview(&debug, marker);
 }
 
 #[tokio::test]
@@ -225,6 +224,8 @@ async fn session_eof_cancels_a_page_still_waiting_at_the_store_barrier() {
         run: RunId(1),
         text: "text".into(),
         screen: None,
+        local_default: crate::config::DefaultIntent::Other,
+        local: None,
     }));
     while !matches!(
         seen.recv().await,
@@ -1197,6 +1198,8 @@ async fn a_page_read_after_the_sent_marker_waits_for_the_mark_and_shows_the_acti
         run: RunId(1),
         text: "text".into(),
         screen: Some(HeldScreen::Attached),
+        local_default: crate::config::DefaultIntent::Other,
+        local: None,
     }));
     let lease = crate::coordinator::LeaseId {
         key: crate::coordinator::SendKey::Build(crate::coordinator::BuildKey {

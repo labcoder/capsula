@@ -19,6 +19,11 @@
     )
 )]
 mod pcm;
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(dead_code, reason = "only native capture and its tests drive a stream")
+)]
+pub(in crate::platform) mod stream;
 #[cfg(test)]
 mod tests;
 
@@ -162,7 +167,6 @@ pub(super) struct PacketBoundary {
     kept_frames: u64,
     missing_frames: u64,
     next_position: Option<u64>,
-    #[cfg(windows)]
     queue_high_water: usize,
     discarded_before_listening: u32,
 }
@@ -230,7 +234,6 @@ impl PacketBoundary {
         }
     }
 
-    #[cfg(windows)]
     pub(super) fn queued(&mut self, high_water: usize) {
         self.queue_high_water = self.queue_high_water.max(high_water);
     }
@@ -524,6 +527,26 @@ impl Generation {
     #[cfg(any(test, feature = "test-support"))]
     pub fn running_for_tests(&self) -> Result<(), MicError> {
         self.running()
+    }
+
+    /// A generation already collecting, for a platform adapter's own tests.
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(
+        any(not(test), not(target_os = "macos")),
+        expect(
+            dead_code,
+            reason = "only the Mac adapter's tests start from a collecting generation"
+        )
+    )]
+    pub(in crate::platform) fn collecting_for_tests(
+        gate: &CollectionGate,
+        gesture: GestureId,
+    ) -> Result<Self, MicError> {
+        let generation = gate.arm(gesture)?;
+        generation.advance(ARMED, OPENING)?;
+        generation.advance(OPENING, RUNNING)?;
+        generation.advance(RUNNING, COLLECTING)?;
+        Ok(generation)
     }
 }
 /// A generation's claimed single start. Dropped unstarted, it retires the generation, since no

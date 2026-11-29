@@ -99,6 +99,26 @@ Absent lazy panels have no pixels; their create/re-show hooks exclude them after
 owner stores the hidden window and before placement can show it. A failed hook leaves the
 new window hidden. The zero-area taskbar host and Explorer-owned UI are outside this claim.
 
+The lease's decisions are a core driven by asks and answers: it says which surface to snapshot,
+exclude or restore next and takes each answer whenever it comes, so its surfaces can live on
+other threads. The GPUI shell answers at once: `acquire`, `attach`, `cleanup` and `expire` ask,
+call the surface and answer, one call at a time and in the same order as before, and nothing
+times them. An exclude that fails revokes the lease, and a restore is asked for every receipt it
+holds. A restore that fails or never comes is restoration debt: the lease refuses the next one
+as `Busy` until that restore is confirmed, however late, or its surface is proved gone. No timer
+forgives it.
+
+When the answers come later, the acquire's own snapshots and excludes have 250 ms from its
+start. One still out at the bound ends the acquire: in the snapshot phase nothing has changed,
+and after it a restore is asked for every receipt held, because an unanswered exclude may have
+been applied. An answer or a proof of destruction that comes at or after the bound grants
+nothing, whether or not the timer has fired yet. A surface opened under a granted lease is
+snapshotted and excluded on its own, with no bound but the lease's lifetime, and the lease isn't
+live until that surface is covered or proved gone. The lifetime ends when its owner's timer
+fires, as before. A driver applies each surface's asks in the order it took them, reads a slot's
+receipt when it takes the ask, and drives a lease one way only: by the four calls or by asks and
+answers.
+
 Drawing keeps the overlay's `Visibility` recovery lifecycle, paint scratch and paint notices.
 Its GPUI surface adapter attaches the drawing receipt before show, including a replacement
 window. A drawing window made while no lease is in force starts capture-allowed; one made or
@@ -501,8 +521,19 @@ image, in 64-bit floats, and colours only pixels inside it, so a segment that le
 is painted up to the edge. The line is 3 pixels of pink with a 1-pixel white edge on each side
 [guess]. A path of fewer than two points paints nothing. `ScreenContext` carries the painted
 pixels' bounding rectangle in image pixels, left out of its `Debug`, as `InkBounds`, whose
-`Debug` prints no numbers. The brain reads it through `ScreenContext::ink`, which returns it only
-when it is non-empty and lies inside the image, so a bad worker answer reaches no model line.
+`Debug` prints no numbers. `InkBounds` also holds `focus`, the pixel where the path's points
+are densest: the points inside the image are counted in 48-pixel cells [guess], and the focus is
+the mean of the points in the two-by-two square of cells holding the most, the square holding the
+latest point on a tie, clamped into the rectangle. That's one pass over at most 2,048 points and
+one over about 400 cells. The shell keeps a point at most every 16 ms while the pointer moves, so
+time spent moving over one place, such as circling a word many times after a long approach,
+crowds points there, and the model is told the thing there is the likeliest answer rather than
+everything in the rectangle. It's a density estimate, not proof of intent: along an evenly
+spaced line any square may win. A path with no point inside the image names no place, so its
+picture goes without the pointed line; the shell keeps only points on the display it shows.
+The brain reads it through `ScreenContext::ink`, which returns it only when it is non-empty and
+lies inside the image, with `focus` inside the rectangle, so a bad worker answer reaches no model
+line.
 
 ### Slice 6 release-capture gate
 

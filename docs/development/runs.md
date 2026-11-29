@@ -28,7 +28,10 @@ connection's id cannot be reused before the new view arrives.
 The shell also retains the submitted text until its named run ends. A named Failed state
 with SessionEnded, AccountRefused, SignInNeeded, ConnectionNeeded, ClaudeCodeSignedOut,
 AnthropicKeyRejected or RenewalUnconfirmed returns that text once before Answering, only while its captured selection revision and
-thread still match the current input target. The typing view restores it only into an empty
+thread still match the current input target. So do ConfigUnreadable and LocalOff, which the brain
+answers before it keeps a turn; their run's thread was never made, so a New target it named is New
+again once no turn sent to that thread still waits for an answer. A run stopped before the
+refusal still gets the key, so New returns without the stopped text or a notice. The typing view restores it only into an empty
 input; even whitespace is a newer draft. No frame resends a turn automatically. General
 account errors and TurnRefused cannot restore text because neither identifies a failed run.
 Esc, a new submit attempt, a target change, disconnect, a new brain incarnation, confirmed
@@ -165,7 +168,13 @@ to whichever conversation happens to be open. Recovery creates no pending replac
 
 A run that ends `done` after calling `draw`, with no committed step left that the shell
 didn't refuse, sends one `DrawingNotReturned` for its thread/run once its outcome is stored,
-which the shell shows as "No drawing came back" through the same single notice. This covers
+which the shell shows as "No drawing came back" through the same single notice, ahead of the
+run's `Done`. `Runs::drawing_notice` decides there whether the notice offers Retry: only for the
+named typed run that still holds its text, isn't fenced or stopped, and whose thread and
+selection are current. It then moves that submission into the same recovery slot a failed run's
+Retry uses, so Retry resends the exact text as a new typed turn with every typed run's Stop and
+Esc behaviour, and an Esc that stops or clears, a spoken stop's fence, a new turn, a selection
+change, a delete, a disconnect, a new brain or Dismiss withdraws it as they do for a failed run. This covers
 every call refused, calls that came back empty, and committed steps that a `StepFailed` cut
 then dropped; those still count against the run's step budget. A step that was shown or that
 the user cleared counts as returned. Stop and failed runs, which report their own ending, get no
@@ -495,7 +504,7 @@ after every op and wake; while it's being found that's `Finding`, which reads as
 What never changes about a kind sits in one exhaustive row, `connections::facts::of(kind)`: its
 slot in per-kind state, its shipped picture switch (`PictureRoutes::SHIPPED` reads it; tests
 override it only through `PictureRoutes::new`), its stored spelling (`chatgpt`,
-`anthropic_key`, `claude_code`, which written rows keep for good; see [store](store.md)) and
+`anthropic_key`, `claude_code`, `local_chat`, which written rows keep for good; see [store](store.md)) and
 how its stored rounds replay (`ChatGPT`'s native items carry their text, the key's native calls
 sit beside it, Claude Code's rounds replay as text). The coordinator keeps each kind's current `Availability`, and a turn's arrival keeps
 each kind's tag, in a `PerKind` indexed by that slot. A row grants nothing: the default route,
@@ -510,6 +519,7 @@ These classifications have no typed reader yet, so they stay here rather than in
 | `ChatGPT` | account sign-in and recovery | native Responses | switched on in its row; per model by its catalog | Kumochi's OAuth sign-in | fixed OpenAI HTTPS routes |
 | Anthropic key | the checked key and its catalog | native Messages | switched on in its row | the key in Credential Manager | fixed Anthropic HTTPS routes |
 | Claude Code | discovery, sign-in and policy | launch-scoped MCP | switched off in its row | Claude Code's own sign-in in Kumochi's folder | the contained child, bound to its provider |
+| Local server | nothing yet: always unavailable, and its dispatched engine is a refusal | none | off in its row, with no switch to turn it on | none | none yet; the [local engine](engines.md#the-local-engine) is built only in tests |
 
 The tools column is a ceiling, never an offer: each request's offer is built and admitted as in
 [the tool loop](#the-tool-loop). A picture switch never makes a model take pictures or skips its
@@ -611,7 +621,13 @@ can't pick it. The debug brain logs `fixture engine active` at INFO when it sele
 and its connected Chat window shows **Fixture mode**. For a normal desk build, launch from a fresh
 terminal with `KUMOCHI_FIXTURE` unset, and quit any running fixture instance first: a running
 brain doesn't change engines. Without the fixture, the Responses engine answers once the account
-is ready (engines.md, "The Responses engine"). A script plays through `engines/fixture.rs`;
+is ready (engines.md, "The Responses engine"). A Gate build with `kumochi-brain/gate-fixture`
+replaces `ChatGPT`'s engine with one fixed `0 fail` script that fails every run without sending
+anything, ready with no account, so `hold-gate`'s Listening row can admit holds; the brain logs
+`gate fixture engine active`, and `lib.rs` refuses to compile the feature without
+`kumochi-protocol/gate-identity`. It doesn't take the rest of the brain offline: a Gate profile with
+a saved key or sign-in still reaches those accounts, so only a fresh, accountless profile is offline. A script plays
+through `engines/fixture.rs`;
 `crates/brain/fixtures/default.txt` is a sample. One line per event: `<ms> text <words>`, `<ms> fill <bytes>`,
 `<ms> step <label>`, `<ms> fail`, and `late <label>`, a step the engine still sends after it's
 cancelled. Its round's pump has closed by then, so the late step reaches nobody; the coordinator

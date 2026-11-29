@@ -48,8 +48,8 @@ pub(super) use library::{
 pub(crate) use pipe::test_pair;
 pub(crate) use pipe::{PipeClient, bridge_peer, open_bridge, shell_connection};
 pub use pipe::{
-    PipeServer, client_image, client_process, create_owner_only, has_exited, process_image,
-    server_image, session_id,
+    PipeServer, client_image, client_process, create_owner_only, exit_code, has_exited,
+    process_image, server_image, session_id,
 };
 pub use policy::{managed_presence, system_env};
 pub use process::{detached_command, launch_detached};
@@ -65,7 +65,7 @@ pub(crate) use protected::{
     check_model_final, create_model_dir, create_model_write, discard_model, hold_chain, hold_file,
     hold_model_chain, hold_model_creation, keep_model_final, mark, marker, model_file, model_final,
     open_model_write, owner_only_dir, private_tree, profile_dir, publish_model, remove_model_tree,
-    remove_tree, unmark, validate_model_path,
+    remove_tree, resume_model_write, unmark, validate_model_path,
 };
 pub use root_store::trust_roots;
 pub use spawn::spawn;

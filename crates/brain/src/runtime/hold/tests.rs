@@ -37,6 +37,7 @@ fn failed_hold_status_logs_only_closed_reason_without_identifiers() {
         HoldFailure::TimedOut,
         HoldFailure::ChoiceChanged,
         HoldFailure::DecodeFailed,
+        HoldFailure::NoConnection,
     ] {
         Brain::hold_status(KEY, HoldStatus::Failed(reason), &mut link).unwrap();
         assert_eq!(status(&mut output), HoldStatus::Failed(reason));
@@ -51,6 +52,7 @@ fn failed_hold_status_logs_only_closed_reason_without_identifiers() {
         "TimedOut",
         "ChoiceChanged",
         "DecodeFailed",
+        "NoConnection",
     ];
     let diagnostics = text.lines().collect::<Vec<_>>();
     assert_eq!(diagnostics.len(), reasons.len());
@@ -164,6 +166,39 @@ async fn hold_to_talk_off_refuses_before_admission() {
         .unwrap();
     assert!(brain.holds.pending.is_none());
     assert_eq!(output.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+    brain.close().await;
+}
+
+#[tokio::test]
+async fn a_hold_with_no_ready_connection_is_refused_as_no_connection() {
+    let scratch = Scratch::new("hold-no-connection");
+    let (mut brain, _release, mut decoded, _fetch) =
+        crate::runtime::tests::holds::input(&scratch, Vec::new(), "not submitted").await;
+    brain.offline(Input::Engines(
+        kumochi_protocol::message::ConnectionKind::ChatGpt,
+        Availability::Finding,
+    ));
+    let (out, mut output) = mpsc::channel(8);
+    let queue = RefCell::new(DataQueue::new(0));
+    let ready = Notify::new();
+    let mut tap = Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    brain
+        .hold_control(
+            &ControlToBrain::VoiceHoldRecognized {
+                gesture: KEY.gesture,
+                thread: None,
+                selection: 1,
+            },
+            &mut link,
+        )
+        .unwrap();
+    assert_eq!(
+        status(&mut output),
+        HoldStatus::Failed(HoldFailure::NoConnection)
+    );
+    assert!(brain.holds.pending.is_none());
+    assert_eq!(decoded.try_recv(), Err(mpsc::error::TryRecvError::Empty));
     brain.close().await;
 }
 
@@ -1203,7 +1238,7 @@ async fn outer_debug_errors_and_tap_omit_text_and_byte_sentinels() {
     let scratch = Scratch::new("hold-redaction");
     let mut brain = test_support::brain(&scratch, "");
     recording(&mut brain);
-    let marker = "held-content-sentinel";
+    let marker = "zqx-held-content";
     let samples = marker.bytes().map(i16::from).collect::<Vec<_>>();
     let message = DataToBrain::MicPcm(MicPcm {
         gesture: KEY.gesture,
@@ -1234,19 +1269,18 @@ async fn outer_debug_errors_and_tap_omit_text_and_byte_sentinels() {
         HoldFailure::InvalidAudio,
         crate::voice::stt::SttBusy
     );
-    assert!(!text.contains(marker));
-    assert!(!text.contains(&format!("{samples:?}")));
+    crate::test_support::assert_no_preview(&text, marker);
     let bytes = std::fs::read(path).unwrap();
     assert!(
         !bytes
-            .windows(marker.len())
-            .any(|window| window == marker.as_bytes())
+            .windows(3)
+            .any(|window| window == &marker.as_bytes()[..3])
     );
     let pcm = samples
         .iter()
         .flat_map(|sample| sample.to_le_bytes())
         .collect::<Vec<_>>();
-    assert!(!bytes.windows(pcm.len()).any(|window| window == pcm));
+    assert!(!bytes.windows(3).any(|window| window == &pcm[..3]));
     brain.holds.lost();
     brain.close().await;
 }
@@ -1574,7 +1608,19 @@ async fn cancel_model_default_and_unload_changes_are_terminal_before_their_handl
             HoldStatus::Failed(HoldFailure::NotLoaded),
         ),
         (
-            ControlToBrain::ThreadOp(ThreadOp::SetModel { thread, choice }),
+            ControlToBrain::ThreadOp(ThreadOp::SetModel {
+                request: 1,
+                thread,
+                choice: Some(choice),
+            }),
+            HoldStatus::Failed(HoldFailure::ChoiceChanged),
+        ),
+        (
+            ControlToBrain::ThreadOp(ThreadOp::SetModel {
+                request: 2,
+                thread,
+                choice: None,
+            }),
             HoldStatus::Failed(HoldFailure::ChoiceChanged),
         ),
         (
@@ -1919,9 +1965,10 @@ fn a_hold_dropped_with_a_live_screen_part_fails_in_tests() {
 
 #[test]
 fn a_screen_hold_prints_no_image_bytes() {
+    const MARKER: &str = "zqx-hold-screen-marker";
     let scratch = Scratch::new("hold-screen-debug");
     let mut brain = test_support::brain(&scratch, "");
-    let marker = b"KUMOCHI-HOLD-SCREEN-MARKER";
+    let marker = MARKER.as_bytes();
     let part = || ScreenPart::Ready(crate::screen::ScreenContext::fixture(marker));
     screen_hold(&mut brain, KEY, part());
     let screen = crate::context::Screen::Image(
@@ -1934,8 +1981,7 @@ fn a_screen_hold_prints_no_image_bytes() {
         format!("{screen:?}"),
     ];
     for text in texts {
-        assert!(!text.contains("KUMOCHI-HOLD-SCREEN-MARKER"), "{text}");
-        assert!(!text.contains(&format!("{marker:?}")[1..20]), "{text}");
+        crate::test_support::assert_no_preview(&text, MARKER);
     }
     brain.holds.lost();
 }
@@ -1961,8 +2007,14 @@ fn closers(thread: ThreadId) -> Vec<Closer> {
             kumochi_protocol::voice::VoicePart::SpeechInput,
         ))),
         Closer::Control(ControlToBrain::ThreadOp(ThreadOp::SetModel {
+            request: 1,
             thread,
-            choice,
+            choice: Some(choice),
+        })),
+        Closer::Control(ControlToBrain::ThreadOp(ThreadOp::SetModel {
+            request: 2,
+            thread,
+            choice: None,
         })),
         fence(Input::ShellLost),
         fence(Input::Turn {

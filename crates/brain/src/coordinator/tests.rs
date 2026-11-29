@@ -42,6 +42,8 @@ mod jobs;
 mod leases;
 #[path = "mcp_tests.rs"]
 pub(super) mod mcp;
+#[path = "model_choice_tests.rs"]
+mod model_choice;
 #[path = "route_tests.rs"]
 pub(super) mod routes;
 #[path = "scene_tests.rs"]
@@ -380,6 +382,8 @@ fn a_turn_is_stored_before_the_engine_starts() {
                 run: R,
                 text: "  \n  Draw a cat\nplease".into(),
                 screen: None,
+                local_default: crate::config::DefaultIntent::Other,
+                local: None,
             }),
             state(R, T, Phase::Thinking),
             Effect::ArmDeadline {
@@ -624,6 +628,8 @@ fn a_new_turn_replaces_the_current_run_with_a_higher_id() {
                 run: RunId(11),
                 text: "again".into(),
                 screen: None,
+                local_default: crate::config::DefaultIntent::Other,
+                local: None,
             }),
         ]
     );
@@ -834,6 +840,8 @@ fn a_failed_ending_is_reported_after_done_after_stop_and_after_a_replacement() {
                 run: RunId(11),
                 text: "again".into(),
                 screen: None,
+                local_default: crate::config::DefaultIntent::Other,
+                local: None,
             }),
         ],
         "the old run's step failed while its replacement waits"
@@ -1110,6 +1118,125 @@ fn a_deadline_after_done_leaves_the_finished_run_alone() {
     );
 }
 
+/// A turn carries whether the saved default named the local server, for the store to judge it by.
+#[test]
+fn a_turn_carries_the_saved_local_intent_to_the_store() {
+    let mut core = fresh();
+    core.local_default = crate::config::DefaultIntent::Local;
+    let effects = core
+        .handle(Input::Turn {
+            turn: 1,
+            thread: None,
+            text: "b".into(),
+        })
+        .expect("turn");
+    let carried: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Store(StoreOp::BeginTurn { local_default, .. }) => Some(*local_default),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(carried, vec![crate::config::DefaultIntent::Local]);
+}
+
+/// A turn the store refused before keeping it fails with the store's reason.
+#[test]
+fn a_refused_turn_fails_with_its_reason() {
+    let mut core = fresh();
+    let effects = core
+        .handle(Input::Turn {
+            turn: 1,
+            thread: None,
+            text: "b".into(),
+        })
+        .expect("turn");
+    let run = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Store(StoreOp::BeginTurn { run, .. }) => Some(*run),
+            _ => None,
+        })
+        .expect("a begun turn");
+    let reason: kumochi_protocol::message::UserError =
+        kumochi_protocol::message::ErrorKey::LocalOff.into();
+    let effects = core
+        .handle(Input::TurnRefused {
+            run,
+            reason: reason.clone(),
+        })
+        .expect("refused");
+    let told: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Control(ControlToShell::RunState { phase, error, .. }) => {
+                Some((*phase, error.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told, vec![(Phase::Failed, Some(reason))]);
+}
+
+/// A run stopped before the store refused its turn still tells the shell why, so a New target
+/// that named the unkept thread can return, a run quieting its spoken reply included.
+#[test]
+fn a_stopped_runs_refusal_still_carries_its_reason() {
+    for spoken in [false, true] {
+        let mut core = fresh();
+        if spoken {
+            core.handle(Input::AudioOutput {
+                rate: 24_000,
+                generation: kumochi_protocol::message::OutputGeneration(1),
+            })
+            .expect("never stale");
+            core.handle(Input::SpokenReplies { loaded: true })
+                .expect("never stale");
+        }
+        let effects = core
+            .handle(Input::Turn {
+                turn: 1,
+                thread: None,
+                text: "b".into(),
+            })
+            .expect("turn");
+        let run = effects
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::Store(StoreOp::BeginTurn { run, .. }) => Some(*run),
+                _ => None,
+            })
+            .expect("a begun turn");
+        core.handle(Input::Stop {
+            run,
+            revealed: Vec::new(),
+        })
+        .expect("stopped");
+        let reason: kumochi_protocol::message::UserError =
+            kumochi_protocol::message::ErrorKey::ConfigUnreadable.into();
+        let effects = core
+            .handle(Input::TurnRefused {
+                run,
+                reason: reason.clone(),
+            })
+            .expect("refused");
+        let told: Vec<_> = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Control(ControlToShell::RunState { phase, error, .. }) => {
+                    Some((*phase, error.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            told,
+            vec![(Phase::Failed, Some(reason))],
+            "spoken: {spoken}"
+        );
+    }
+}
+
 #[test]
 fn a_replacement_is_stored_and_started_only_after_the_runs_before_it() {
     let (b, c) = (RunId(11), RunId(12));
@@ -1120,6 +1247,8 @@ fn a_replacement_is_stored_and_started_only_after_the_runs_before_it() {
             run,
             text: text.into(),
             screen: None,
+            local_default: crate::config::DefaultIntent::Other,
+            local: None,
         })
     };
     let mut core = started();
@@ -1224,7 +1353,7 @@ fn a_step_write_prints_its_labels_length_never_the_label() {
     };
     let shown = format!("{write:?}");
     let byte_list = format!("{:?}", SENTINEL.as_bytes());
-    assert!(!shown.contains(SENTINEL), "the label leaked: {shown}");
+    crate::test_support::assert_no_preview(&shown, SENTINEL);
     assert!(
         !shown.contains(byte_list.trim_matches(['[', ']'])),
         "the bytes leaked"
@@ -1273,7 +1402,7 @@ fn formatting_a_runs_carriers_shows_lengths_never_text() {
     let byte_list = byte_list.trim_matches(['[', ']']);
     let length = format!("Content(len={})", SENTINEL.len());
     for shown in [format!("{turn:?}"), format!("{effects:?}")] {
-        assert!(!shown.contains(SENTINEL), "the text leaked: {shown}");
+        crate::test_support::assert_no_preview(&shown, SENTINEL);
         assert!(!shown.contains(byte_list), "the bytes leaked");
         assert!(shown.contains(&length), "the length is missing");
     }

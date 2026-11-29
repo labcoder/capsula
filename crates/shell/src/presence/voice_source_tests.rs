@@ -1399,15 +1399,22 @@ fn a_silent_hold_releases_even_with_a_saved_default_on_and_retirement_held(
     });
     assert!(!view.talk_back);
     view.talk_back = true;
-    apply(
-        LinkEvent::SpokenRepliesDefaulted {
-            generation: session.generation(),
-            view,
-        },
-        cx,
-    );
+    // The default landed while the pair was busy, so no Talk-back save followed it.
+    owner.update(cx, |owner, cx| {
+        owner.settings.update(cx, |settings, _| {
+            let generation = session.generation();
+            assert!(settings.receive(
+                Some(generation),
+                generation,
+                view,
+                crate::settings::Update::SpokenRepliesDefaulted,
+            ));
+        });
+    });
     owner.read_with(cx, |owner, cx| {
-        assert_eq!(owner.settings.read(cx).talk_back_choice(), Some(true));
+        let settings = owner.settings.read(cx);
+        assert_eq!(settings.talk_back_choice(), Some(true));
+        assert!(!settings.talk_back_pending());
     });
 
     let (open, finish, started, samples) = source(&owner, cx, None);
@@ -2552,6 +2559,54 @@ fn both_queued_makes_after_reset_arm_even_when_first_read_already_sees_both(
 }
 
 #[cfg(windows)]
+#[gpui::test]
+fn each_blocked_make_names_why_it_did_or_did_not_rearm(cx: &mut TestAppContext) {
+    use crate::link::fixture;
+    use crate::platform::Refusal;
+    use kumochi_shell_core::platform::keyboard_ticks;
+
+    let (owner, _data, _controls) = ready(cx);
+    let pipe = fixture::attended("rearm-lines");
+    let events = fixture::patient(pipe.events.clone());
+    let session = fixture::connected(fixture::next(&events));
+    owner.update(cx, |this, _| {
+        this.link = pipe.handle.clone();
+        this.session = Some(session);
+    });
+    let send = crate::platform::with_raw_modifiers(native(&owner, cx));
+    let (lines, recorded) = async_channel::unbounded();
+    crate::platform::listen_rearm(lines);
+    let tick = keyboard_ticks() + 1;
+    let now = Instant::now();
+    let edge = |key, edge, at: u64, read: fn(Instant) -> Result<Instant, Refusal>| {
+        send(
+            Event::Key { key, edge },
+            after(now, at)
+                .with_keyboard_read(read)
+                .with_queued_press(tick),
+        );
+    };
+    send(Event::Reset, after(now, 1));
+    edge(Key::LeftControl, Edge::Down, 2, Ok);
+    edge(Key::LeftAlt, Edge::Down, 3, |_| Err(Refusal::Chord));
+    edge(Key::LeftAlt, Edge::Down, 4, Ok);
+    edge(Key::LeftAlt, Edge::Up, 5, Ok);
+    edge(Key::LeftControl, Edge::Up, 6, Ok);
+    edge(Key::LeftControl, Edge::Down, 7, Ok);
+    edge(Key::LeftAlt, Edge::Down, 8, Ok);
+    assert_eq!(
+        std::iter::from_fn(|| recorded.try_recv().ok()).collect::<Vec<_>>(),
+        [
+            "rearm pending",
+            "rearm refused check=chord",
+            "rearm skipped check=repeat",
+            "rearm pending",
+            "rearm ok",
+        ]
+    );
+}
+
+#[cfg(windows)]
 fn mic_generation_after_raw_reset(cx: &mut TestAppContext, initially_held: Option<Key>) -> u64 {
     use crate::link::fixture;
     use kumochi_shell_core::platform::keyboard_ticks;
@@ -3178,5 +3233,37 @@ fn a_hold_gives_global_esc_back_once_its_run_answers(cx: &mut TestAppContext) {
     assert!(
         !esc_held(&owner, cx),
         "the hold's own answer gives Esc back"
+    );
+}
+
+#[gpui::test]
+fn a_gate_run_names_why_a_hold_ended_before_listening(cx: &mut TestAppContext) {
+    let (refused, _data, _controls) = ready(cx);
+    let (unheard, _data, _controls) = ready(cx);
+    let (lines, recorded) = async_channel::unbounded();
+    crate::platform::listen_rearm(lines);
+    hold(&refused, 1, cx);
+    status(&refused, 2, 1, HoldStatus::Failed(HoldFailure::Busy), cx);
+    status(
+        &refused,
+        1,
+        1,
+        HoldStatus::Failed(HoldFailure::ChoiceChanged),
+        cx,
+    );
+    hold(&unheard, 1, cx);
+    unheard.update(cx, |owner, _| {
+        owner.voice.start = Some(Box::new(|_, _| Err(MicError::Unavailable)));
+    });
+    status(&unheard, 1, 1, HoldStatus::Admitted, cx);
+    until(cx, |cx| {
+        unheard.read_with(cx, |owner, _| owner.voice.state.pending.is_none())
+    });
+    assert_eq!(
+        std::iter::from_fn(|| recorded.try_recv().ok()).collect::<Vec<_>>(),
+        [
+            "voice failed reason=choice-changed",
+            "voice failed reason=microphone"
+        ]
     );
 }

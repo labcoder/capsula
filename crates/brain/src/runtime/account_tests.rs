@@ -338,10 +338,14 @@ fn secret(text: &str) -> Secret<Zeroizing<String>> {
 /// and after, never prints the client id, the code or the redirect.
 #[tokio::test]
 async fn the_account_system_never_prints_a_secret() {
+    const CLIENT: &str = "zqx-client-SENTINEL";
+    const CODE: &str = "jkv-code-SENTINEL";
+    const NONCE: &str = "wzp-nonce-SENTINEL";
+    const VERIFIER: &str = "qwxvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv";
     let scratch = Scratch::new("account-debug");
     let store = FakeStore::default();
     let registration = Secret::new(Account {
-        client_id: Zeroizing::new("client-SENTINEL".to_owned()),
+        client_id: Zeroizing::new(CLIENT.to_owned()),
         subject: None,
         email: None,
         plan_enabled: false,
@@ -365,10 +369,10 @@ async fn the_account_system_never_prints_a_secret() {
     let frames = accounts.handle(Input::Listened {
         attempt: 1,
         result: Listened::Authorized(Authorization {
-            code: secret("code-SENTINEL"),
-            client_id: secret("client-SENTINEL"),
-            nonce: secret("nonce-SENTINEL"),
-            verifier: secret(&"v".repeat(43)),
+            code: secret(CODE),
+            client_id: secret(CLIENT),
+            nonce: secret(NONCE),
+            verifier: secret(VERIFIER),
             redirect: "http://127.0.0.1:1/auth/callback".to_owned(),
         }),
     });
@@ -381,10 +385,13 @@ async fn the_account_system_never_prints_a_secret() {
     }
     assert!(
         printed.iter().any(|text| text.contains("Outstanding")),
-        "an exchange was outstanding while printed: {printed:?}"
+        "an exchange was outstanding while printed"
     );
     for text in &printed {
-        assert!(!text.contains("SENTINEL"), "{text}");
+        assert!(!text.contains("SENTINEL"));
+        for marker in [CLIENT, CODE, NONCE, VERIFIER] {
+            crate::test_support::assert_no_preview(text, marker);
+        }
     }
     accounts.close(Instant::now(), Instant::now()).await;
 }
@@ -1495,10 +1502,10 @@ fn refused_with(
     }
 }
 
-/// An unreadable config.toml refuses a run as it did before saved connections: no default, so
-/// the model check fails it with Open Settings, and the file is never written.
+/// An unreadable config.toml refuses a run that would inherit its default, saying the file
+/// can't be read, and the file is never written.
 #[tokio::test]
-async fn route_default_an_unreadable_config_still_refuses_with_open_settings() {
+async fn route_default_an_unreadable_config_refuses_the_turn_it_cant_place() {
     use kumochi_protocol::constants::CONFIG_FILE;
     let scratch = Scratch::new("unreadable-default");
     std::fs::create_dir_all(scratch.dir()).expect("folder");
@@ -1528,8 +1535,11 @@ async fn route_default_an_unreadable_config_still_refuses_with_open_settings() {
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let client = async {
-        shell.submit("hello").await;
-        assert_eq!(failed_with(&mut shell).await, Some(model_unavailable()));
+        shell.submit("unreadablemark").await;
+        assert_eq!(
+            failed_with(&mut shell).await,
+            Some(ErrorKey::ConfigUnreadable.into())
+        );
         drop(shell);
     };
     let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
@@ -1540,6 +1550,21 @@ async fn route_default_an_unreadable_config_still_refuses_with_open_settings() {
         "default_model = {"
     );
     brain.close().await;
+    // The default may name the local server, so the turn that inherits it keeps nothing.
+    let store = crate::store::Store::open(&scratch.db()).expect("reopen");
+    assert_eq!(
+        store.pages().search_ids("unreadablemark").expect("search"),
+        Vec::new()
+    );
+    let raw = rusqlite::Connection::open(scratch.db()).expect("raw");
+    for table in ["runs", "events"] {
+        let rows: i64 = raw
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .expect("count");
+        assert_eq!(rows, 0, "{table}");
+    }
 }
 
 #[derive(Debug)]
@@ -1563,13 +1588,14 @@ impl crate::engines::Engine for CountStarts {
     }
 }
 
+/// The by-id read calls an unknown effort unavailable, so a run refuses it rather than guess one.
 #[tokio::test]
-async fn a_legacy_effort_sends_low_without_rewriting_the_task_choice() {
+async fn a_legacy_effort_refuses_the_run_without_rewriting_the_task_choice() {
     Box::pin(stored_effort(
         "legacy-effort-execution",
         "ultra",
         Effort::Medium,
-        "low",
+        None,
     ))
     .await;
 }
@@ -1580,7 +1606,7 @@ async fn a_known_unsupported_effort_changes_the_body_not_the_task_choice() {
         "known-effort-execution",
         "max",
         Effort::Max,
-        "medium",
+        Some("medium"),
     ))
     .await;
 }
@@ -1619,7 +1645,7 @@ impl crate::engines::Engine for CaptureModelBody {
     }
 }
 
-async fn stored_effort(name: &str, stored: &str, displayed: Effort, sent_effort: &str) {
+async fn stored_effort(name: &str, stored: &str, displayed: Effort, sent_effort: Option<&str>) {
     use kumochi_protocol::message::{RunId, ThreadId};
 
     let scratch = Scratch::new(name);
@@ -1679,11 +1705,18 @@ async fn stored_effort(name: &str, stored: &str, displayed: Effort, sent_effort:
             DataToShell::Models { .. }
         ));
         shell.submit_on(thread).await;
-        assert_eq!(
-            timeout(PATIENCE, bodies.recv()).await.unwrap(),
-            Some(("saved".to_owned(), sent_effort.to_owned())),
-        );
+        if let Some(effort) = sent_effort {
+            assert_eq!(
+                timeout(PATIENCE, bodies.recv()).await.unwrap(),
+                Some(("saved".to_owned(), effort.to_owned())),
+            );
+        }
         assert_eq!(failed_with(&mut shell).await, None);
+        assert_eq!(
+            bodies.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty),
+            "no other request was sent"
+        );
         drop(shell);
     };
     let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
