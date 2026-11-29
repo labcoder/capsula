@@ -230,20 +230,18 @@ fn the_reaper_reaps_every_child_while_an_earlier_one_survives_its_kill() {
     let job = Job::new().expect("job");
     let (first, first_pipes) = spawn(&job, &sleeper);
     let (second, second_pipes) = spawn(&job, &sleeper);
-    let (first, second) = (first.pid(), second.pid());
-    refuse(first);
-    drop((first_pipes, second_pipes, job));
-    let second_gone = gone_within(second, BOUND);
-    let first_alive = exists(first);
-    allow(first);
-    let raw = libc::pid_t::try_from(first).expect("a pid fits");
-    // SAFETY: a plain signal to a child the job still holds unreaped.
-    assert_eq!(unsafe { libc::kill(raw, libc::SIGKILL) }, 0);
+    let second_pid = second.pid();
+    refuse(first.pid());
+    drop((first_pipes, second, second_pipes, job));
+    let second_gone = gone_within(second_pid, BOUND);
+    let first_alive = !first.exits_within(Duration::ZERO).expect("wait");
+    allow(first.pid());
+    first.terminate().expect("kill under custody");
     assert!(second_gone, "the second child was reaped");
     assert!(first_alive, "the refused kill left the first running");
     assert!(
-        gone_within(first, BOUND),
-        "the reaper still reaps the first"
+        first.exits_within(BOUND).expect("wait"),
+        "the first is reaped"
     );
 }
 

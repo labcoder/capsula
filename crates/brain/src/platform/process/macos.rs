@@ -166,6 +166,10 @@ impl Job {
         if auto_reaps() {
             return Err(io::ErrorKind::Unsupported.into());
         }
+        // Before the spawn, so zombies of dropped helpers can't keep a retry from a free slot.
+        state
+            .children
+            .retain(|child| !matches!(child.observe(), Custody::Reaped(_)));
         let (stdin, child_stdin) = {
             let (read, write) = io::pipe()?;
             (OwnedFd::from(write), OwnedFd::from(read))
@@ -179,9 +183,6 @@ impl Job {
             pid,
             status: Mutex::new(Custody::Running),
         });
-        state
-            .children
-            .retain(|child| !matches!(child.observe(), Custody::Reaped(_)));
         state.children.push(Arc::clone(&child));
         let helper = Helper {
             pid: u32::try_from(pid).map_err(|_| io::ErrorKind::InvalidData)?,
