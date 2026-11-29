@@ -65,7 +65,7 @@ pub(in crate::platform::macos) struct Brain {
 }
 
 /// The honest responder over the brain's two ends.
-fn respond(mut control: UnixStream, mut data: UnixStream) -> Brain {
+pub(in crate::platform::macos) fn respond(mut control: UnixStream, mut data: UnixStream) -> Brain {
     for end in [&control, &data] {
         end.set_read_timeout(Some(BOUND)).expect("bounded");
     }
@@ -1041,6 +1041,7 @@ fn a_refused_first_touch_reads_no_item_and_writes_nothing() {
 fn a_refused_first_touch_counts_only_within_the_deadline_and_custody() {
     let (shell, mut brain_control, mut brain_data) = ready_queued();
     let deadline = Instant::now() + SHORT;
+    let touched = std::cell::Cell::new(false);
     let late = after_ready(
         shell,
         Channel::Dev,
@@ -1050,12 +1051,14 @@ fn a_refused_first_touch_counts_only_within_the_deadline_and_custody() {
         |_| DrawingText::default(),
         || Ok(()),
         || {
+            touched.set(true);
             thread::sleep(deadline.saturating_duration_since(Instant::now()));
             Err(FirstTouchError::Busy)
         },
         |_| panic!("no item read after first touch's deadline"),
         || false,
     );
+    assert!(touched.get(), "first touch ran before the deadline");
     assert!(
         matches!(late, Err(LinkError::ConnectExpired)),
         "{:?}",

@@ -16,7 +16,7 @@ use kumochi_protocol::constants::{BRAIN_EXIT_BUSY, SESSION_READY};
 use kumochi_protocol::message::{AudioSession, ControlToBrain};
 use kumochi_session::Channel;
 
-use super::leg::tests::{Commit, SECRET, ends, scripted};
+use super::leg::tests::{Commit, SECRET, ends, respond, scripted};
 use super::{NotStarted, ShellEnds};
 use crate::instance::FirstTouchError;
 use crate::link::{
@@ -144,6 +144,9 @@ enum Then {
     /// Writes READY, reads the first byte of the initiator's opening, says so and holds both ends
     /// open until killed.
     HoldsInHandshake,
+    /// Writes READY, completes the session handshake, reads Hello, says so and holds both ends
+    /// open until killed, never sending Welcome.
+    StallsBeforeWelcome,
     /// Waits to see the shell's ends shut down, says so, writes READY all the same and holds both
     /// ends open until killed.
     ReadyAfterShutdown,
@@ -192,6 +195,12 @@ fn brain(child: &Child, then: Then) -> ShellEnds {
                 reached();
                 return until_killed();
             }
+            Then::StallsBeforeWelcome => {
+                let mut brain = respond(control, data);
+                let _hello = brain.control_message();
+                reached();
+                return until_killed();
+            }
             Then::ReadyBeforeShutdown => {
                 shut_down_seen(&control);
                 reached();
@@ -227,6 +236,7 @@ fn brain(child: &Child, then: Then) -> ShellEnds {
             | Then::ExitsBeforeReady(_)
             | Then::ClosesAfterReady
             | Then::HoldsInHandshake
+            | Then::StallsBeforeWelcome
             | Then::ReadyAfterShutdown
             | Then::ReadyBeforeShutdown
             | Then::ExitsOnEof(_) => {}
@@ -1283,24 +1293,34 @@ fn a_link_that_doesnt_relaunch_ends_while_its_events_go_unread() {
 
 #[test]
 fn an_attempt_whose_brain_goes_silent_after_ready_expires_at_its_deadline() {
-    let child = Child::default();
-    let word = Arc::new(SpawnWord::default());
-    let result = attempt(
-        &word,
-        &child,
-        Then::HoldsInHandshake,
-        Instant::now() + WAIT,
-        honest,
-    );
-    let Err(Failed { error, child }) = result else {
-        panic!("the silent brain connected");
-    };
-    assert!(matches!(error, LinkError::ConnectExpired), "{error:?}");
-    assert_eq!(error.refusal(), LinkRefusal::Expired);
-    assert_eq!(
-        child,
-        Some(Unconnected::Settled(Settled::Reaped(Exit::Signal(9))))
-    );
+    // The authenticated stall leaves room for the whole session handshake before its deadline.
+    for (then, phase, within) in [
+        (Then::HoldsInHandshake, "the session handshake", WAIT),
+        (Then::StallsBeforeWelcome, "Welcome", Duration::from_secs(2)),
+    ] {
+        let child = Child::default();
+        let (reached, stalled) = mpsc::channel();
+        child.script().reached = Some(reached);
+        let word = Arc::new(SpawnWord::default());
+        let result = attempt(&word, &child, then, Instant::now() + within, honest);
+        assert!(
+            stalled.try_recv().is_ok(),
+            "the brain stalled at {phase} before the deadline"
+        );
+        let Err(Failed { error, child }) = result else {
+            panic!("the brain silent at {phase} connected");
+        };
+        assert!(
+            matches!(error, LinkError::ConnectExpired),
+            "{phase}: {error:?}"
+        );
+        assert_eq!(error.refusal(), LinkRefusal::Expired, "{phase}");
+        assert_eq!(
+            child,
+            Some(Unconnected::Settled(Settled::Reaped(Exit::Signal(9)))),
+            "{phase}"
+        );
+    }
 }
 
 #[test]
