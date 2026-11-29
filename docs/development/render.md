@@ -379,6 +379,31 @@ second replacement before the first successor is drawn or a successor that fails
 in the next frame, so the old picture is cut before its
 successor is drawn, a delay of at most one build. On main the swap has already happened then.
 
+## What crosses to the stage thread
+
+The owner and the stage thread share two queues, the leases in them and a wake; the types are
+in `stage/event.rs`, and the handle that sends on the queues and the thread that reads them come
+in later changes.
+
+- **Ids.** `HostId`, `RequestId`, `SubmissionId` and the renderer id every lease carries are
+  drawn from one process-wide count, so an event from another renderer, a replacement included,
+  matches nothing outstanding on this one. An id spent on a refused send is never given back,
+  and a later submission has a larger id.
+- **Reports.** `Report` is plain data: a frame answered, with each picture's `Outcome`, the
+  parts built when a batch rode and a tick if one was due; a barrier, open or retire receipt; a
+  host that ended unasked (`Ended`); the thread ending (`Stopped`); and a tick. The stage
+  answers each control it takes with exactly one report, one that changes nothing included.
+- **Leases.** A `FrameLease` lends one of the three `FrameBuf`s and a `BatchLease` the one
+  `BuildInput`. Neither can be made or cloned outside the crate, and a dropped one is lost to
+  its renderer; a dropped batch lease wipes what it copied. Their `Debug` prints counts only.
+- **Events.** An `Event` is a `Report` and the leases it brings home. The host shell's
+  `EventSink` carries events in order without blocking and holds nine at once: three frames,
+  one each of barrier, open, retire and tick, an `Ended` and a `Stopped`.
+- **The stage's end.** `Inbox` holds the receiving ends of two bounded queues: frames, one slot
+  per frame buffer (`limits::FRAME_BUFFERS`), and control requests, one slot each for a
+  barrier, an open, a retire and a tick (`limits::CONTROL_SLOTS`). Both are read without
+  waiting.
+
 ## The carried wgpu-core
 
 wgpu-core 29.0.4 is carried in `vendor/wgpu-core/`, and `[patch.crates-io]` in `Cargo.toml`

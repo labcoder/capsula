@@ -2,6 +2,7 @@
 //! geometry reaches it. `cargo xtask check-core` lints these files for paths to the scene,
 //! the presenter or the rest of the crate; it reads spellings, so it is a lint, not a proof.
 
+mod event;
 mod frame;
 mod gpu;
 mod input;
@@ -18,6 +19,12 @@ mod show;
 
 use std::fmt;
 
+pub use event::{
+    BatchLease, Event, EventSink, FrameLease, HostEnd, HostFailure, HostId, OpenFailure, Opened,
+    Report, RequestId, SubmissionId, Tick,
+};
+#[cfg(test)]
+pub(crate) use event::{Control, Inbox, Submission, fresh};
 pub use frame::{FrameBuf, Picture, Record, Swap};
 pub use gpu::{Built, Drawn, Gpu, GpuFailure, Released, Surface, Target, View};
 pub use input::{Align, BuildInput, Object, Part, Shape, Span};

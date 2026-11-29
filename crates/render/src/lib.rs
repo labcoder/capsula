@@ -13,9 +13,10 @@ mod stage;
 pub use cache::{RenderCache, Stager};
 pub use record::record;
 pub use stage::{
-    Align, BuildInput, Built, Color, Cursor, Drawn, Failure, FrameBuf, GeometryId, Gpu, GpuFailure,
-    Mesh, Object, Outcome, Part, Picture, Piece, Record, Released, Shape, Span, Surface, Swap,
-    Target, Vertex, View,
+    Align, BatchLease, BuildInput, Built, Color, Cursor, Drawn, Event, EventSink, Failure,
+    FrameBuf, FrameLease, GeometryId, Gpu, GpuFailure, HostEnd, HostFailure, HostId, Mesh, Object,
+    OpenFailure, Opened, Outcome, Part, Picture, Piece, Record, Released, Report, RequestId, Shape,
+    Span, SubmissionId, Surface, Swap, Target, Tick, Vertex, View,
 };
 
 #[cfg(test)]
