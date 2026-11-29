@@ -110,6 +110,17 @@ impl Coordinator {
         }
     }
 
+    /// The provider closed its run's text, so its unspoken tail is spoken now.
+    pub(super) fn spoken_text_closed(&mut self, run: RunId, effects: &mut Vec<Effect>) {
+        if let Ok(current) = self.current(run)
+            && let Some(reply) = &mut current.reply
+        {
+            let mut out = Vec::new();
+            reply.text_closed(&mut out);
+            carry(current, out, effects);
+        }
+    }
+
     /// The shell's output device; one at or below a withdrawn generation stays withdrawn.
     fn announce(
         &mut self,

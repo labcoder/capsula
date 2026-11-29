@@ -86,7 +86,7 @@ impl Coordinator {
         let current = self.current(run)?;
         match event {
             TurnEvent::TextDelta(delta) => self.text(key, &delta, effects)?,
-            TurnEvent::TextClosed => {}
+            TurnEvent::TextClosed => self.text_closed(run, effects),
             // Charged before anything of the call is kept (D13-M2).
             TurnEvent::ToolCallStarted { .. } if !current.tools.charge(limit) => {
                 self.fail(run, Failure::Budget, effects)?;
@@ -213,6 +213,14 @@ impl Coordinator {
             self.spoken_text(run, delta, effects);
         }
         Ok(())
+    }
+
+    /// The provider closed its text: a spoken run's tail is spoken now, unless text of the run
+    /// is still held.
+    fn text_closed(&mut self, run: RunId, effects: &mut Vec<Effect>) {
+        if !self.drawing.pending_for(run) {
+            self.spoken_text_closed(run, effects);
+        }
     }
 
     pub(super) fn release_reply_text(
