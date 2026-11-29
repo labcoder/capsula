@@ -184,13 +184,6 @@ impl FrameBuf {
 }
 
 /// The stage's lists.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the stage thread, not yet built, keeps a show per host"
-    )
-)]
 impl FrameBuf {
     /// Reserves a stage list: a picture for each geometry slot and the records they can hold.
     pub(super) fn staged() -> Self {

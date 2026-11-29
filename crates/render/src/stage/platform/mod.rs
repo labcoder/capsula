@@ -22,25 +22,21 @@ pub(crate) use self::windows::{probe, remove, swap_chain};
 
 /// What woke the stage thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    any(not(test), not(windows)),
-    expect(dead_code, reason = "the stage thread, not yet started")
-)]
 pub(crate) enum Woke {
     /// The signal was raised.
     Signal,
     /// The timer fired.
     Timer,
     /// The thread's queue has a message.
+    #[cfg_attr(
+        not(windows),
+        expect(dead_code, reason = "only Windows' wait wakes for messages")
+    )]
     Messages,
 }
 
 /// What the thread's host window noted since the last dispatch.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the stage thread, not yet started")
-)]
 pub(crate) struct Seen {
     /// The display's size or scale may have changed.
     pub(crate) display: bool,
@@ -55,15 +51,6 @@ pub(crate) enum Visual {}
 
 #[cfg(not(windows))]
 impl Visual {
-    /// None: this system has no compositor the stage side presents to.
-    #[expect(
-        dead_code,
-        reason = "the stage thread's host, not yet built, makes visuals"
-    )]
-    pub(crate) fn new() -> Option<Self> {
-        None
-    }
-
     /// Never reached: no visual exists.
     pub(crate) fn attach(&self) -> bool {
         match *self {}
@@ -90,10 +77,6 @@ pub(crate) fn removed(_: &wgpu::Device) -> bool {
 /// Off Windows the signal, the timer and the wait are std's, so the stage thread's loop is the
 /// same code, and every open answers `Window` with nothing left.
 #[cfg(not(windows))]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the stage thread, not yet started")
-)]
 mod host {
     use std::{
         sync::{Condvar, Mutex, PoisonError},
@@ -123,10 +106,6 @@ mod host {
         }
 
         /// Raises the flag and wakes the wait.
-        #[cfg_attr(
-            test,
-            expect(dead_code, reason = "the owner's wake, not yet built, raises it")
-        )]
         pub(crate) fn raise(&self) {
             *self.raised.lock().unwrap_or_else(PoisonError::into_inner) = true;
             self.ready.notify_one();

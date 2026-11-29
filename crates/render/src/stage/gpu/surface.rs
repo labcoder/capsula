@@ -94,13 +94,6 @@ pub enum Released {
     Forgotten,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the stage thread, not yet started, opens surfaces"
-    )
-)]
 impl Gpu {
     /// A surface on `visual` of `size` pixels, presenting first in first out a frame behind
     /// the compositor and charged 24 bytes a pixel. No image is ever asked of one whose

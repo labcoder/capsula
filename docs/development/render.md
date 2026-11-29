@@ -367,7 +367,7 @@ clock or touches the GPU, so every rule takes `now` from its caller and runs on 
 - **A hold lives with its entry.** After an entry expires, a raw frame listing its scene frozen
   with a later deadline puts it back; a real presenter freezes a scene once.
 
-The stage thread's turn (a later change) calls it in one order: `expire` at the top; `keep` at a
+The stage thread's turn calls it in one order: `expire` at the top; `keep` at a
 barrier, then the shown list presented; for a frame, `unlist`, the shown list presented first if
 that removed something and a batch rides, the build, `compose` with a fresh `now`, the candidate
 presented with exactly its geometries, then `adopt`, or `clear` and the host ends. After each
@@ -410,9 +410,29 @@ stage thread that reads them is "The stage thread" below.
 ## The owner's handle
 
 `Renderer` (`handle.rs`) is the owner thread's end, and no call on it waits: every send is a
-`try_send`. No thread starts yet: `Renderer::linked` pairs a handle with its stage's `Inbox`
-and a wake, and a later change starts the stage thread behind it.
+`try_send`. `Renderer::new(sink)` makes the queues, the leases and the wake, and starts
+nothing; each renderer gets its own sink, so a replaced renderer's late events reach a route
+nothing settles.
 
+- **The start.** The first `open` spawns the stage thread, named `<object prefix>-stage` from
+  `constants.rs`, running `run` with the stage's `Inbox`, the sink and the signal. A spawn that
+  fails closes both queues and `open` answers none. A renderer whose wake can't be made comes
+  back already closed. Starting late lets a replacement be built at once and opened only after
+  the old thread's `Shutdown::is_finished`, so two devices never share the process.
+- **Closed.** `closed()` says the queues are gone for good, so a none from `open` isn't read as
+  waiting for a retire: after a failed start, a settled `Stopped`, a send that found a queue
+  full or gone, and from `new` without a wake.
+- **Shutdown.** `shutdown(self)` takes the thread's handle out and drops the renderer, which
+  closes the queues and wakes the thread; it ends after every control already sent.
+  `Shutdown::is_finished` never waits, and `wait` joins and answers `Exit::Ended` or
+  `Exit::Panicked`, dropping a panic's payload unread. `wait` can block for as long as the
+  guard's release, about 2 s on a slow GPU and without end on a hung one, so it is never called
+  from the UI thread or from the sink, which runs on the stage thread. A `Shutdown` dropped
+  unwaited detaches the thread, as a dropped `Renderer` does.
+- **What a producer does with an outcome.** `Dropped` means not built, so the producer sends
+  that geometry again from its first primitive; a part of one already built is skipped.
+  `Failed(Budget)` restarts from the first primitive too, on a later frame. `Failed(Build)` is
+  final for that geometry: sending it again fails again, so the producer doesn't retry it.
 - **Leases.** It lends the three frame buffers and the batch (`buffer`, `input`) and takes them
   back cleared or wiped, from an event or through `restore_buffer` and `restore_input`. A lease
   from another renderer is refused and handed back, and never pooled.
@@ -441,8 +461,7 @@ and a wake, and a later change starts the stage thread behind it.
 ## The stage thread's wait
 
 The stage thread's side of the system is in `stage/platform`, and on Windows in
-`platform/windows/host.rs`. The stage thread's turn calls it, and a later change starts the
-thread.
+`platform/windows/host.rs`. The stage thread's turn calls it.
 It is Win32, not GPUI, because the stage thread needs a message queue and a wait of its own.
 GPUI's windows and their loop belong to the shell's UI thread, while the stage thread makes, uses
 and destroys its compositor target and hidden host itself, on its own queue.
@@ -497,9 +516,9 @@ and the `Dpi` answer, which needs a thread whose context won't change.
 
 ## The stage thread
 
-`stage/thread.rs` holds what the stage thread owns, `Stage`, and one `turn` of it. Nothing
-starts the thread yet: `run` is the body a later change spawns, and tests drive a `Stage` built
-by hand, with the turn's clock passed in.
+`stage/thread.rs` holds what the stage thread owns, `Stage`, and one `turn` of it. `run` is the
+body the first `open` spawns; tests drive a `Stage` built by hand, with the turn's clock passed
+in.
 
 - **One turn.** It dispatches the thread's messages, takes every control in the order sent,
   removes the holds that ran out and presents what is left, then takes at most one frame while
@@ -664,3 +683,20 @@ name (or `--list`), one at a time, on an otherwise idle machine:
   forty of the mesh: when the GPU falls behind, an upload answers `Budget`, the loop waits a
   millisecond outside the timed spans, and the result line counts the waits. It needs a
   Direct3D 12 device.
+
+The hand-over can't be reached from outside the crate, so its measurement is an ignored test,
+`tests::bench::the_hand_over_against_a_direct_present`, which `cargo xtask bench render` builds
+in release and runs on the default adapter with a hidden host. Run it under the measuring lock.
+On the four views at the global object cap, paced at the refresh, it interleaves three arms in
+1,440-frame blocks, ten seconds each after a 600-frame warm-up round, and rotates their order:
+A presents directly with `Gpu::present`, B sends the same frame through a thread-less
+`Stage::turn`, and C sends it through `Renderer::new`'s thread.
+
+- Each block prints its start and end as UTC epoch milliseconds (`start_ms`, `end_ms`), p50 and
+  p99 wall time, and cycles per frame on the calling thread and on the stage thread. For A and B
+  it prints the allocations and frees per frame and `held`, the block's allocations minus its
+  frees. The counter is the calling thread's, so C's three allocation columns read `uncounted`.
+- Then it prints the stage thread's turns and cycles over 10 s with the host open and nothing
+  wanted, the lateness of 200 holds spread across one refresh period, and the most submissions
+  seen in flight with the turns that met `limits::MAX_IN_FLIGHT`.
+- It fails when B allocates or frees other than A does, or when the idle stage takes a turn.

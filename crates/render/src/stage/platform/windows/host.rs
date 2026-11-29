@@ -414,8 +414,11 @@ pub(crate) mod probe {
     use kumochi_protocol::constants::OBJECT_PREFIX;
     use windows::{
         Win32::{
-            Foundation::{HWND, LPARAM, RECT, WPARAM},
-            System::Threading::GetCurrentThreadId,
+            Foundation::{HANDLE, HWND, LPARAM, RECT, WPARAM},
+            System::{
+                Threading::{GetCurrentThread, GetCurrentThreadId},
+                WindowsProgramming::QueryThreadCycleTime,
+            },
             UI::{
                 HiDpi::GetDpiForWindow,
                 WindowsAndMessaging::{
@@ -532,25 +535,52 @@ pub(crate) mod probe {
 
     /// How many host windows this thread holds, read from the system.
     pub(crate) fn hosts() -> usize {
+        enumerate().0
+    }
+
+    /// The last host window of this thread the system names.
+    pub(crate) fn host() -> Option<HWND> {
+        enumerate().1
+    }
+
+    fn enumerate() -> (usize, Option<HWND>) {
         extern "system" fn count(hwnd: HWND, seen: LPARAM) -> BOOL {
             let host = HSTRING::from(format!("{OBJECT_PREFIX}-stage-host"));
             let mut name = [0_u16; 64];
             // SAFETY: a window the enumeration passes, and a writable buffer of its own length.
             let len = unsafe { GetClassNameW(hwnd, &mut name) };
             if usize::try_from(len).is_ok_and(|len| name[..len] == *host) {
-                let seen = ptr::with_exposed_provenance_mut::<usize>(seen.0.cast_unsigned());
-                // SAFETY: `seen` is the count `hosts` holds alive for the whole enumeration.
-                unsafe { *seen += 1 };
+                let seen = ptr::with_exposed_provenance_mut::<(usize, Option<HWND>)>(
+                    seen.0.cast_unsigned(),
+                );
+                // SAFETY: `seen` is the pair `enumerate` holds alive for the whole enumeration.
+                let seen = unsafe { &mut *seen };
+                *seen = (seen.0 + 1, Some(hwnd));
             }
             true.into()
         }
-        let mut seen = 0_usize;
+        let mut seen = (0_usize, None);
         let at = LPARAM((&raw mut seen).expose_provenance().cast_signed());
         // SAFETY: takes nothing and reads this thread's id.
         let thread = unsafe { GetCurrentThreadId() };
         // SAFETY: the callback reads class names and counts through `at`, alive for the call.
         let _all = unsafe { EnumThreadWindows(thread, Some(count), at) };
         seen
+    }
+
+    /// The cycles `thread` has run, or this thread when none.
+    pub(crate) fn cycles(thread: Option<&std::thread::JoinHandle<()>>) -> u64 {
+        use std::os::windows::io::AsRawHandle;
+        let handle = match thread {
+            Some(thread) => HANDLE(thread.as_raw_handle()),
+            // SAFETY: takes nothing and answers this thread's pseudo handle.
+            None => unsafe { GetCurrentThread() },
+        };
+        let mut cycles = 0;
+        // SAFETY: a live thread's handle, which the caller's `JoinHandle` keeps open, and a
+        // writable count.
+        unsafe { QueryThreadCycleTime(handle, &raw mut cycles) }.expect("a thread's cycles");
+        cycles
     }
 
     /// Destroys a window of this thread whose `Window` no longer holds it; whether it is gone.

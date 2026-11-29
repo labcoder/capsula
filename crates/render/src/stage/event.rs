@@ -293,10 +293,6 @@ impl Event {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the stage thread, not yet started, posts them")
-)]
 impl Event {
     /// An event from the stage that reads `from`, with no lease.
     pub(crate) fn report(from: &Inbox, report: Report) -> Self {
@@ -337,10 +333,6 @@ impl Event {
 
 /// A frame the owner submitted, and the batch that rides with it. Its `Debug` prints the leases'
 /// counts only.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the stage thread, not yet started, reads them")
-)]
 #[derive(Debug)]
 pub(crate) struct Submission {
     pub(crate) host: HostId,
@@ -350,10 +342,6 @@ pub(crate) struct Submission {
 }
 
 /// A request the owner sent; the stage thread answers each with one report.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the stage thread, not yet started, reads them")
-)]
 #[derive(Debug)]
 pub(crate) enum Control {
     /// Drop every queued frame, keep what the list and the swap name, and present.
@@ -392,10 +380,6 @@ pub(crate) fn queues(renderer: u64) -> (SyncSender<Submission>, SyncSender<Contr
     (frames, controls, inbox)
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the stage thread, not yet started, reads it")
-)]
 impl Inbox {
     /// The oldest queued frame, without waiting.
     pub(crate) fn frame(&self) -> Result<Submission, TryRecvError> {

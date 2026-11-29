@@ -174,6 +174,11 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<(u64, Images, Workl
 
 /// Measures prepared Gate images, or builds the images before sampling.
 pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
+    let mut args = args.peekable();
+    if args.next_if_eq("render").is_some() {
+        ensure!(args.next().is_none(), "use bench render");
+        return render();
+    }
     let (seconds, images, workload, paint_check) = options(args)?;
     let (baseline, prepared) = match images {
         Images::Prepared(pins) => {
@@ -224,6 +229,40 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
         )
     })();
     run.finish(measured)
+}
+
+/// The renderer's hand-over measurement: its in-crate test, built in release and run on the
+/// default adapter. It needs libtest's pass line, since `--exact` matching no test still exits 0.
+fn render() -> Result<()> {
+    let output = std::process::Command::new("cargo")
+        .args([
+            "test",
+            "--release",
+            "--locked",
+            "-p",
+            "kumochi-render",
+            "--lib",
+            "--",
+        ])
+        .args(["--ignored", "--exact", "--nocapture"])
+        .arg("tests::bench::the_hand_over_against_a_direct_present")
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .context("cargo starts")?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    print!("{stdout}");
+    ensure!(
+        output.status.success(),
+        "the render measurement failed: {}",
+        output.status
+    );
+    ensure!(
+        stdout
+            .lines()
+            .any(|line| line.starts_with("test result: ok. 1 passed")),
+        "the render measurement ran no test, so nothing was measured"
+    );
+    Ok(())
 }
 
 fn idle(
