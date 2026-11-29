@@ -31,6 +31,8 @@ pub type Messages = Box<dyn Fn(HWND, u32, WPARAM, LPARAM) -> Option<LRESULT>>;
 /// What the proxy's window procedure reads. Only the UI thread touches it.
 struct Shared {
     destroyed: Rc<Cell<bool>>,
+    /// Set on `WM_NCDESTROY`: from then on the handle may name another window.
+    retired: Cell<bool>,
     messages: Messages,
 }
 
@@ -67,6 +69,7 @@ impl Proxy {
         let cursor = unsafe { LoadCursorW(None, IDC_ARROW) }?;
         let state = Rc::new(Shared {
             destroyed,
+            retired: Cell::new(false),
             messages,
         });
         // Every field Drop cleans up starts empty, so a failure below undoes only what was done.
@@ -136,11 +139,12 @@ impl Proxy {
         window: [i32; 4],
         spans: impl Fn(i32) -> RowSpans,
     ) -> Result<MaskUpdate, WindowError> {
+        let hwnd = self.window()?;
         #[cfg(not(any(test, feature = "test-support")))]
         let mask = &mut self.mask;
         #[cfg(any(test, feature = "test-support"))]
         let mask = self.mask.as_mut().ok_or(WindowError::NotWin32)?;
-        mask.update(self.hwnd, window, spans)
+        mask.update(hwnd, window, spans)
     }
 
     /// Shows the proxy topmost without activating it. Call after `reshape`.
@@ -148,17 +152,19 @@ impl Proxy {
     /// # Errors
     /// Fails when Windows refuses the change.
     pub fn show(&mut self) -> Result<(), WindowError> {
+        let hwnd = self.window()?;
         #[cfg(any(test, feature = "test-support"))]
         if self.mask.is_none() {
             return Err(WindowError::NotWin32);
         }
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
         // SAFETY: `hwnd` is this thread's live window; only its z-order and visibility change.
-        unsafe { SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) }?;
+        unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) }?;
         Ok(())
     }
 
-    /// The proxy's window.
+    /// The proxy's window. Once the window is destroyed the handle names nothing, and Windows may
+    /// give its value to another window.
     pub fn hwnd(&self) -> HWND {
         self.hwnd
     }
@@ -168,11 +174,12 @@ impl Proxy {
     /// # Errors
     /// Fails when Windows refuses the change.
     pub fn hide(&mut self) -> Result<(), WindowError> {
+        let hwnd = self.window()?;
         #[cfg(any(test, feature = "test-support"))]
         if self.mask.is_none() {
             return Err(WindowError::NotWin32);
         }
-        Ok(hide(self.hwnd)?)
+        Ok(hide(hwnd)?)
     }
 
     /// A proxy with no window, for the shells' tests: `mask` is its only native part. Nothing
@@ -186,9 +193,18 @@ impl Proxy {
             mask,
             state: Rc::into_raw(Rc::new(Shared {
                 destroyed,
+                retired: Cell::new(false),
                 messages,
             })),
         }
+    }
+
+    /// The window, refused once retired: every use of the handle goes through here.
+    fn window(&self) -> Result<HWND, WindowError> {
+        if self.state().retired.get() {
+            return Err(WindowError::NotWin32);
+        }
+        Ok(self.hwnd)
     }
 
     fn state(&self) -> &Shared {
@@ -203,18 +219,20 @@ impl Proxy {
 
 impl Drop for Proxy {
     fn drop(&mut self) {
-        if !self.hwnd.is_invalid() {
+        if let Ok(hwnd) = self.window()
+            && !hwnd.is_invalid()
+        {
             // Detached first, so the state is never read after the free below.
-            // SAFETY: `hwnd` is this thread's live window; the slot holds our pointer.
-            unsafe { SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0) };
-            // SAFETY: `hwnd` was created by this thread and nothing else destroys it.
-            if let Err(error) = unsafe { DestroyWindow(self.hwnd) } {
+            // SAFETY: `hwnd` is our live window, as it isn't retired; the slot holds our pointer.
+            unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
+            // SAFETY: this thread created `hwnd`; not retired means nothing has destroyed it.
+            if let Err(error) = unsafe { DestroyWindow(hwnd) } {
                 tracing::warn!(code = %os_code(&error), "can't destroy the dock proxy");
             } else {
                 self.state().destroyed.set(true);
             }
         }
-        // SAFETY: consumes this owner's original Rc::into_raw reference after detaching the window.
+        // SAFETY: consumes this owner's original Rc::into_raw reference; no window slot holds it.
         drop(unsafe { Rc::from_raw(self.state) });
         if self.atom != 0 {
             // SAFETY: the class is ours and its only window is gone.
@@ -249,6 +267,7 @@ pub unsafe extern "system" fn proxy_proc(
         // SAFETY: consumes the strong reference added immediately above, not the owner's reference.
         let state = unsafe { Rc::from_raw(state) };
         if message == WM_NCDESTROY {
+            state.retired.set(true);
             state.destroyed.set(true);
         }
         if let Some(result) = (state.messages)(hwnd, message, wparam, lparam) {

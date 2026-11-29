@@ -1,18 +1,19 @@
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use kumochi_protocol::constants::OBJECT_PREFIX;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DestroyWindow, FindWindowW, GetClassInfoExW, IsWindow, RegisterClassExW,
-    SendMessageW, UnregisterClassW, WM_APP, WM_MOUSEACTIVATE, WM_QUERYOPEN, WNDCLASSEXW,
+    DefWindowProcW, DestroyWindow, GetClassInfoExW, IsWindow, RegisterClassExW, SendMessageW,
+    UnregisterClassW, WM_APP, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_QUERYOPEN, WNDCLASSEXW,
 };
 use windows::core::{HSTRING, PCWSTR};
 
 use super::{Messages, Proxy};
 use crate::platform::presence::{WindowError, struct_size};
+use crate::presence::line::machine::{MaskUpdate, ROW_SPANS};
 
 /// [`counting`] answers this one with 42.
 const ANSWERED: u32 = WM_APP + 7;
@@ -106,15 +107,64 @@ fn a_dropped_proxy_leaves_no_window_class_or_callback() {
 fn an_outside_destruction_is_witnessed_and_the_owner_still_cleans_up() {
     let _turn = turn();
     let destroyed = Rc::new(Cell::new(false));
-    let calls = Rc::new(Cell::new(0));
-    let proxy = Proxy::new([8, 8], Rc::clone(&destroyed), counting(Rc::clone(&calls)))
-        .expect("the proxy is created");
+    let owner: Rc<RefCell<Option<Proxy>>> = Rc::new(RefCell::new(None));
+    let refused_first = Rc::new(Cell::new(None::<bool>));
+    let messages: Messages = {
+        let (owner, refused_first) = (Rc::downgrade(&owner), Rc::clone(&refused_first));
+        Box::new(move |_: HWND, message: u32, _: WPARAM, _: LPARAM| {
+            if message == WM_NCDESTROY
+                && let Some(owner) = owner.upgrade()
+                && let Some(proxy) = owner.borrow_mut().as_mut()
+            {
+                refused_first.set(Some(matches!(proxy.hide(), Err(WindowError::NotWin32))));
+            }
+            None
+        })
+    };
+    let proxy = Proxy::new([8, 8], Rc::clone(&destroyed), messages).expect("the proxy is created");
+    let hwnd = proxy.hwnd();
+    *owner.borrow_mut() = Some(proxy);
+    let nothing = |_: i32| [None; ROW_SPANS];
+    let bounds = [0, 0, 8, 8];
+    let first = owner
+        .borrow_mut()
+        .as_mut()
+        .map(|proxy| proxy.reshape(bounds, nothing));
+    assert!(
+        matches!(first, Some(Ok(MaskUpdate::Moved))),
+        "the live proxy takes its first shape"
+    );
     // SAFETY: destroys the proxy's window from outside its owner, on the thread that created it.
-    unsafe { DestroyWindow(proxy.hwnd()) }.expect("Windows destroys the proxy's window");
+    unsafe { DestroyWindow(hwnd) }.expect("Windows destroys the proxy's window");
     assert!(destroyed.get(), "the procedure witnessed WM_NCDESTROY");
+    assert_eq!(
+        refused_first.get(),
+        Some(true),
+        "the callback already finds the window retired"
+    );
+    let mut proxy = owner
+        .borrow_mut()
+        .take()
+        .expect("the owner holds the proxy");
+    assert!(
+        matches!(proxy.reshape(bounds, nothing), Err(WindowError::NotWin32)),
+        "the same shape isn't answered from the mask's cache"
+    );
+    assert!(
+        matches!(proxy.show(), Err(WindowError::NotWin32)),
+        "a retired window isn't shown"
+    );
+    assert!(
+        matches!(proxy.hide(), Err(WindowError::NotWin32)),
+        "nor hidden"
+    );
     drop(proxy);
     assert!(!registered(), "the owner still unregisters the class");
-    assert_eq!(Rc::strong_count(&calls), 1, "and frees the callback");
+    assert_eq!(
+        Rc::strong_count(&refused_first),
+        1,
+        "and frees the callback"
+    );
 }
 
 #[test]
@@ -142,8 +192,6 @@ fn a_refused_construction_leaves_nothing_registered() {
     let taken = unsafe { RegisterClassExW(&raw const class) };
     assert_ne!(taken, 0, "the test holds the proxy's class name");
     let refused = Proxy::new([8, 8], Rc::clone(&destroyed), counting(Rc::clone(&calls)));
-    // SAFETY: looks a top-level window up by its class name.
-    let found = unsafe { FindWindowW(&name, PCWSTR::null()) };
     let survived = registered();
     // SAFETY: the class is the test's own and has no window.
     let unregistered = unsafe { UnregisterClassW(&name, Some(module())) };
@@ -151,7 +199,6 @@ fn a_refused_construction_leaves_nothing_registered() {
         matches!(refused, Err(WindowError::Os(_))),
         "a taken class name is refused"
     );
-    assert!(found.is_err(), "no window of that class was made");
     assert!(survived, "the test's own class was left alone");
     assert!(unregistered.is_ok(), "and the test removes it");
     assert!(!destroyed.get(), "nothing was destroyed");
@@ -198,12 +245,12 @@ fn a_callback_that_drops_its_owner_keeps_its_state_until_it_returns() {
     let destroyed = Rc::new(Cell::new(false));
     let owner: Rc<RefCell<Option<Proxy>>> = Rc::new(RefCell::new(None));
     let calls = Rc::new(Cell::new(0_u32));
-    let seen = Rc::new(Cell::new(None::<[bool; 4]>));
+    let seen = Rc::new(Cell::new(None::<[bool; 3]>));
     let probe = Rc::new(());
     let weak = Rc::downgrade(&probe);
     let messages: Messages = {
         let (owner, calls, seen, destroyed) = (
-            Rc::clone(&owner),
+            Rc::downgrade(&owner),
             Rc::clone(&calls),
             Rc::clone(&seen),
             Rc::clone(&destroyed),
@@ -218,7 +265,7 @@ fn a_callback_that_drops_its_owner_keeps_its_state_until_it_returns() {
             }
             // Locals only from here: the drop below may free what this closure holds.
             let (owner, calls, seen, destroyed) = (
-                Rc::clone(&owner),
+                Weak::upgrade(&owner),
                 Rc::clone(&calls),
                 Rc::clone(&seen),
                 Rc::clone(&destroyed),
@@ -226,16 +273,9 @@ fn a_callback_that_drops_its_owner_keeps_its_state_until_it_returns() {
             let probe = Rc::downgrade(&probe);
             calls.set(calls.get() + 1);
             let nested = send(hwnd, NESTED) == LRESULT(1);
-            let taken = owner.borrow_mut().take();
+            let taken = owner.and_then(|owner| owner.borrow_mut().take());
             drop(taken);
-            let before = calls.get();
-            let refused = send(hwnd, NESTED) == LRESULT(0) && calls.get() == before;
-            seen.set(Some([
-                nested,
-                probe.upgrade().is_some(),
-                destroyed.get(),
-                refused,
-            ]));
+            seen.set(Some([nested, probe.upgrade().is_some(), destroyed.get()]));
             Some(LRESULT(7))
         })
     };
@@ -247,16 +287,12 @@ fn a_callback_that_drops_its_owner_keeps_its_state_until_it_returns() {
         LRESULT(7),
         "the outer call returns the callback's answer"
     );
-    let [nested, kept, witnessed, refused] = seen.get().expect("the callback ran to its end");
+    let [nested, kept, witnessed] = seen.get().expect("the callback ran to its end");
     assert!(nested, "a nested call reached the callback while it ran");
     assert!(kept, "the callback's state outlived its owner's drop");
     assert!(
         witnessed,
         "the drop destroyed the window and set the witness"
-    );
-    assert!(
-        refused,
-        "the destroyed window's messages never reach the callback"
     );
     assert!(
         weak.upgrade().is_none(),

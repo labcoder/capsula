@@ -1,7 +1,7 @@
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_POPUP,
+    CreateWindowExW, DestroyWindow, GetWindowRect, WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -170,6 +170,14 @@ fn only_a_move_or_a_changed_row_reaches_windows() {
             Ok(MaskUpdate::Moved)
         ),
         "a new origin moves the proxy"
+    );
+    let mut rect = RECT::default();
+    // SAFETY: `rect` is writable and the window is this test's own.
+    unsafe { GetWindowRect(window.0, &raw mut rect) }.expect("Windows reports the window's place");
+    assert_eq!(
+        [rect.left, rect.top, rect.right, rect.bottom],
+        [101, 50, 111, 52],
+        "Windows holds the new origin"
     );
     assert_eq!(
         row(&mask, 0),
