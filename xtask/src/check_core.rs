@@ -48,14 +48,16 @@ const DEPENDENCIES: [&str; 24] = [
 /// for them, because a listed dependency could bring one in.
 const FRAMEWORKS: [&str; 2] = ["gpui", "nsh"];
 
-/// The crates the renderer may depend on directly, dev-dependencies included.
-const RENDER_DEPENDENCIES: [&str; 6] = [
+/// The crates the renderer may depend on directly, dev-dependencies included. `windows` is the
+/// device-removal test's, for the one Direct3D 12 call wgpu does not wrap.
+const RENDER_DEPENDENCIES: [&str; 7] = [
     "kumochi-protocol",
     "kumochi-scene",
     "kumochi-shell-core",
     "lyon",
     "thiserror",
     "wgpu",
+    "windows",
 ];
 
 /// GPU crates, kept out of the core's tree; `wgpu-` prefixes count too.

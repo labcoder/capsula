@@ -180,6 +180,8 @@ fn authenticated_with_output(
         session: id,
         audio: mode,
         shared: Arc::new(shared),
+        relaunch: super::Relaunch::Ordinary,
+        at_ready: None,
     };
     let (handle, start) = start(link, sender);
     let link = thread::spawn(move || {
@@ -324,6 +326,8 @@ pub(super) fn attended_with(
         session: 0,
         audio,
         shared,
+        relaunch: super::Relaunch::Ordinary,
+        at_ready: None,
     };
     attended_prepared(label, start(link, sender), events, incarnation)
 }

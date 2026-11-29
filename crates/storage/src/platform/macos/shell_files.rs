@@ -343,6 +343,35 @@ impl Product {
         let file = directories.open_lock(name)?;
         Ok(AdmittedLock { file, directories })
     }
+
+    /// Takes the private lock basename `name` in this product folder without waiting, then
+    /// creates `logs` beneath the folder as [`open_shell_storage`] does, so nothing but the lock
+    /// file is made before the lock is held. None, with no `logs` made, when another owner holds
+    /// it. The lock comes back held even when `logs` fails, with no storage beside it.
+    ///
+    /// # Errors
+    /// As [`Product::into_lock`], and a lock failure other than another holder.
+    pub fn try_lock_storage(
+        self,
+        name: &str,
+    ) -> Result<Option<(AdmittedLock, Option<ShellStorage>)>, AcquisitionError> {
+        let mut directories = self.held;
+        let file = directories.open_lock(name)?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Error(error)) => return Err(AcquisitionError::Open(error.kind())),
+        }
+        let logs = directories
+            .create_private(c"logs".to_owned(), false)
+            .and_then(|()| directories.check());
+        let directories = Arc::new(directories);
+        let lock = AdmittedLock {
+            file,
+            directories: Arc::clone(&directories),
+        };
+        Ok(Some((lock, logs.ok().map(|()| ShellStorage(directories)))))
+    }
 }
 
 impl ShellStorage {
