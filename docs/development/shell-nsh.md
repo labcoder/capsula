@@ -201,7 +201,9 @@ marker by then.
 The marker keeps the parent it was adopted under. The root mounts it with one prop, so the pin
 hands it its props in the mount's own batch on the UI thread, straight after the adoption's
 `SetParent` (the pin's `native::component`, then `native::component_props`), before any closure
-from `run_on_main_thread` can run. Its first `set_prop` records its immediate parent then, once a
+from `run_on_main_thread` can run. Closures don't always run one after another, though: the pin's
+`WM_SIZE` waits up to 16 ms for the engine's layout and runs every closure that arrives meanwhile,
+so one can run inside another's window call. The dock guards for that ([The dock](#the-dock)). Its first `set_prop` records its immediate parent then, once a
 marker. The bind takes the marker's immediate parent as the dock's surface only if it is still that
 recorded parent and a top-level window of this thread and process. It never searches: a missing or
 destroyed marker answers `Gone`, and one never given its props, moved to another window since,
@@ -280,9 +282,18 @@ position is wanted. A `Hide` is an undo, so it has no deadline: it stays out unt
 or the surface is gone, its answer counts whenever it comes, and a newer position waits behind it.
 A `Hide` that Windows reads back as still shown answers `Os`, and the dock stays `Uncertain`.
 The quit stops the placing, so a placement out ends and nothing more is asked, and retires the
-binding at once, queued on the UI thread behind anything already posted; it asks no `Hide`.
+binding at once, posted on the UI thread behind anything already posted; it asks no `Hide`.
 `Retire` drops the proxy, whose window goes with it, so it takes no more clicks, hides the dock if
-Windows lets it, and answers `Done`. Stack order beyond "both topmost, the proxy last" and the
+Windows lets it, and answers `Done`.
+
+A placement's `SetWindowPos` resizes the window, and the pin's `WM_SIZE` can then run a later
+closure inside it, a `Retire` or a newer `Place` or `Hide` among them. So each `Place` and `Hide`
+takes the dock out of its thread-local cell for its turn and holds no borrow across a Windows call.
+A `Place` or `Hide` that finds a turn open answers `Os` and touches nothing. A `Retire` or the
+marker's end inside the turn marks it, and the dock is dropped as the turn ends, never put back:
+its proxy's window goes, and the dock hides unless its marker went. A turn that answers `Refused`
+drops the dock the same way, so a proxy that could be neither hidden nor emptied doesn't keep its
+band. The proxy ignores a `WM_CLOSE` from anywhere, as the marker does. Stack order beyond "both topmost, the proxy last" and the
 panel's anchor come with the first panel.
 
 ## Quit

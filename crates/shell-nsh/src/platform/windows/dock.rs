@@ -1,9 +1,12 @@
 //! The dock on the UI thread: the bound main window is the dock, and the core's hit proxy takes
 //! the pointer over its line. The core's `Line` brings both to a placement in its order, the
 //! proxy's mask, then the window, then the proxy, with all its attempts in one turn; each answer
-//! says what Windows read back. Nothing here waits.
+//! says what Windows read back. Nothing here waits, but the framework's `WM_SIZE` does: it waits up
+//! to 16 ms for the engine's layout and runs every posted task that arrives meanwhile, so a request
+//! can run inside a placement. Each turn takes the dock out for its duration, and a request that
+//! finds it out answers or marks the turn instead of touching the dock.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
 use kumochi_shell_core::platform::presence::{self, Proxy, WindowError};
@@ -12,8 +15,8 @@ use kumochi_shell_core::presence::line::machine::{
     Attempt, Line, LineFrame, Placement, ROW_SPANS, Surfaces, slot,
 };
 use kumochi_shell_core::presence::surface::{Failure, Outcome, SurfaceId};
-use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::WM_NCDESTROY;
+use windows::Win32::Foundation::{HWND, LRESULT};
+use windows::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_NCDESTROY};
 
 use super::binding;
 
@@ -26,19 +29,37 @@ struct DockUi {
     destroyed: Rc<Cell<bool>>,
 }
 
+/// Where this thread's dock turn is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    Idle,
+    /// A placement or hide holds the dock out of `DOCK`.
+    Open,
+    /// The binding retired inside the turn: the dock drops and hides as it ends.
+    Retired,
+    /// The marker's window went inside the turn: the dock drops as it ends.
+    Forgotten,
+}
+
 thread_local! {
-    static DOCK: RefCell<Option<DockUi>> = const { RefCell::new(None) };
+    /// The dock between turns.
+    static DOCK: Cell<Option<DockUi>> = const { Cell::new(None) };
+    static TURN: Cell<Turn> = const { Cell::new(Turn::Idle) };
 }
 
 impl DockUi {
-    /// The proxy for `surface`, hidden, with a mask for the line's band at `scale`. Its window's
-    /// destruction from outside is told to the pump as the surface's end.
+    /// The proxy for `surface`, hidden, with a mask for the line's band at `scale`. It ignores a
+    /// close sent from anywhere; its window's destruction from outside is told to the pump as the
+    /// surface's end.
     fn new(surface: SurfaceId, scale: f32) -> Result<Self, WindowError> {
         let destroyed = Rc::new(Cell::new(false));
         let proxy = Proxy::new(
             slot(scale),
             Rc::clone(&destroyed),
             Box::new(move |_, message, _, _| {
+                if message == WM_CLOSE {
+                    return Some(LRESULT(0));
+                }
                 if message == WM_NCDESTROY {
                     binding::tell_destroyed(surface);
                 }
@@ -100,7 +121,7 @@ pub(super) fn place(surface: SurfaceId, position: Position) -> Outcome {
 }
 
 fn place_in(window: HWND, surface: SurfaceId, position: Position) -> Outcome {
-    DOCK.with_borrow_mut(|held| {
+    with_dock(surface, window, |held| {
         let Ok(scale) = presence::scale(window) else {
             return Outcome::Failed(Failure::Os);
         };
@@ -165,7 +186,7 @@ pub(super) fn hide(surface: SurfaceId) -> Outcome {
     let Some(window) = binding::window(surface) else {
         return Outcome::Failed(Failure::Gone);
     };
-    DOCK.with_borrow_mut(|held| {
+    with_dock(surface, window, |held| {
         let Some(ui) = held.as_mut().filter(|ui| ui.surface == surface) else {
             return Outcome::Done;
         };
@@ -181,28 +202,58 @@ pub(super) fn hide(surface: SurfaceId) -> Outcome {
     })
 }
 
-/// The marker's window went, and the dock with it: its proxy goes too, so nothing takes clicks
-/// over a line nobody draws. The proxy's owner detaches it before destroying its window, so that
-/// sends no notice of its own. A dock borrowed meanwhile is left to its borrower's turn.
-pub(super) fn forget() {
-    DOCK.try_with(|held| {
-        if let Ok(mut held) = held.try_borrow_mut() {
-            let gone = held.take();
-            // Released first, so the proxy's drop runs with nothing borrowed.
-            drop(held);
-            drop(gone);
-        }
-    })
-    .ok();
+/// Runs `run` on the dock held out of `DOCK` for one turn on `surface`'s `window`; a turn already
+/// open answers `Os` and touches nothing. The dock goes back unless a retire or the marker's end
+/// marked the turn, the surface is no longer bound or the answer is `Refused`, a proxy that may
+/// still take clicks. Otherwise it drops, so its proxy's window goes, and the dock hides unless its
+/// marker went.
+fn with_dock(
+    surface: SurfaceId,
+    window: HWND,
+    run: impl FnOnce(&mut Option<DockUi>) -> Outcome,
+) -> Outcome {
+    if TURN.get() != Turn::Idle {
+        return Outcome::Failed(Failure::Os);
+    }
+    TURN.set(Turn::Open);
+    let mut held = DOCK.take();
+    let outcome = run(&mut held);
+    let turn = TURN.replace(Turn::Idle);
+    if turn == Turn::Open
+        && outcome != Outcome::Failed(Failure::Refused)
+        && binding::window(surface).is_some()
+    {
+        DOCK.set(held);
+    } else if held.take().is_some() && turn != Turn::Forgotten {
+        presence::hide(window).ok();
+    }
+    outcome
 }
 
-/// The binding retires: its proxy goes with its owner, so it takes no more clicks, and `window`,
-/// the dock it placed, hides if Windows lets it.
+/// The marker's window went, and the dock with it: its proxy goes too, now or as the open turn
+/// ends, so nothing takes clicks over a line nobody draws. The proxy's owner detaches it before
+/// destroying its window, so that sends no notice of its own.
+pub(super) fn forget() {
+    if TURN.get() == Turn::Idle {
+        drop(DOCK.try_with(Cell::take).ok().flatten());
+    } else {
+        TURN.set(Turn::Forgotten);
+    }
+}
+
+/// The binding retires: its proxy goes with its owner, now or as the open turn ends, so it takes no
+/// more clicks, and `window`, the dock it placed, hides if Windows lets it.
 pub(super) fn retire(window: Option<HWND>) {
-    if DOCK.take().is_some()
-        && let Some(window) = window
-    {
-        presence::hide(window).ok();
+    match TURN.get() {
+        Turn::Idle => {
+            if DOCK.take().is_some()
+                && let Some(window) = window
+            {
+                presence::hide(window).ok();
+            }
+        }
+        Turn::Open => TURN.set(Turn::Retired),
+        Turn::Retired | Turn::Forgotten => {}
     }
 }
 
@@ -213,7 +264,8 @@ pub(super) mod tests {
     use async_channel::TryRecvError;
     use kumochi_shell_core::presence::exclusion::machine::Slot;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, IsWindowVisible, WINDOW_EX_STYLE, WS_DISABLED, WS_POPUP,
+        CreateWindowExW, DestroyWindow, IsWindow, IsWindowVisible, SendMessageW, WINDOW_EX_STYLE,
+        WS_DISABLED, WS_POPUP,
     };
     use windows::core::{PCWSTR, w};
 
@@ -261,6 +313,25 @@ pub(super) mod tests {
         proxy
     }
 
+    /// Runs `nested` inside an open turn on `surface`'s dock, as the framework's resize wait runs a
+    /// posted task inside a placement, and has the turn answer `answer`.
+    pub(in crate::platform::windows) fn inside(
+        surface: SurfaceId,
+        window: HWND,
+        answer: Outcome,
+        nested: impl FnOnce(),
+    ) -> Outcome {
+        with_dock(surface, window, |_| {
+            nested();
+            answer
+        })
+    }
+
+    pub(in crate::platform::windows) fn alive(window: HWND) -> bool {
+        // SAFETY: a plain query of a handle this test holds.
+        unsafe { IsWindow(Some(window)) }.as_bool()
+    }
+
     fn destroy(window: HWND) {
         // SAFETY: a window this test made, on its thread.
         unsafe { DestroyWindow(window) }.expect("destroyed");
@@ -293,6 +364,20 @@ pub(super) mod tests {
             "every attempt ran"
         );
         assert!(!shown(ui.proxy.hwnd()), "the proxy was never shown");
+    }
+
+    #[test]
+    fn a_close_sent_to_the_proxy_leaves_it_and_tells_nothing() {
+        let _turn = turn();
+        let (notices, told) = async_channel::unbounded();
+        binding::watch(notices);
+        let proxy = made(DOCK_SURFACE);
+        // SAFETY: a message to this thread's live window, handled before the call returns.
+        unsafe { SendMessageW(proxy, WM_CLOSE, None, None) };
+        assert!(alive(proxy), "a close from elsewhere does nothing");
+        assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
+        drop(DOCK.take());
+        assert!(!alive(proxy), "its owner's drop destroys it");
     }
 
     #[test]

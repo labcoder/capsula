@@ -302,6 +302,7 @@ mod tests {
         GWL_STYLE, IsWindow, SendMessageW, SetParent, SetWindowLongPtrW, WINDOW_STYLE, WS_CHILD,
     };
 
+    use super::super::dock::tests::{alive, inside, made};
     use super::*;
 
     /// A hidden, disabled window of the test's thread, destroyed as it drops.
@@ -507,6 +508,82 @@ mod tests {
         drop(marker);
         // Before the turn ends, whatever the outcome: the class goes with the proxy's owner.
         super::super::dock::forget();
+    }
+
+    #[test]
+    fn a_retire_inside_a_turn_drops_the_dock_as_the_turn_ends() {
+        let _turn = super::super::dock::tests::turn();
+        let parent = Window::top_level();
+        let marker = adopted(parent.0);
+        let (bind, retire) = requests();
+        assert_eq!(outcome(bind), Outcome::Done);
+        let proxy = made(bind.surface);
+        let ended = inside(bind.surface, parent.0, Outcome::Done, || {
+            assert_eq!(outcome(retire), Outcome::Done);
+            assert!(alive(proxy), "the turn still holds the dock");
+        });
+        assert_eq!(ended, Outcome::Done);
+        assert!(!alive(proxy), "dropped as the turn ended");
+        assert_eq!(bound(), None, "retired");
+        drop(marker);
+    }
+
+    #[test]
+    fn a_markers_end_inside_a_turn_drops_the_dock_as_the_turn_ends() {
+        let _turn = super::super::dock::tests::turn();
+        let parent = Window::top_level();
+        let marker = adopted(parent.0);
+        let (bind, _) = requests();
+        assert_eq!(outcome(bind), Outcome::Done);
+        let proxy = made(bind.surface);
+        let ended = inside(bind.surface, parent.0, Outcome::Done, || {
+            super::super::dock::forget();
+            assert!(alive(proxy), "the turn still holds the dock");
+        });
+        assert_eq!(ended, Outcome::Done);
+        assert!(!alive(proxy), "dropped as the turn ended");
+        drop(marker);
+    }
+
+    #[test]
+    fn a_hide_or_place_inside_a_turn_answers_os_and_leaves_the_dock() {
+        let _turn = super::super::dock::tests::turn();
+        let parent = Window::top_level();
+        let marker = adopted(parent.0);
+        let (bind, _) = requests();
+        assert_eq!(outcome(bind), Outcome::Done);
+        let proxy = made(bind.surface);
+        let hide = Request {
+            op: Op::Hide,
+            ..bind
+        };
+        let place = Request {
+            op: Op::Place(Position::TopCenter),
+            ..bind
+        };
+        let ended = inside(bind.surface, parent.0, Outcome::Done, || {
+            assert_eq!(outcome(hide), Outcome::Failed(Failure::Os), "busy");
+            assert_eq!(outcome(place), Outcome::Failed(Failure::Os), "busy");
+        });
+        assert_eq!(ended, Outcome::Done);
+        assert!(alive(proxy), "the dock went back");
+        assert!(!presence::shown(parent.0), "nothing was shown");
+        assert_eq!(outcome(hide), Outcome::Done, "the next turn has it");
+        drop(marker);
+    }
+
+    #[test]
+    fn a_refused_turn_drops_the_dock_and_its_proxy() {
+        let _turn = super::super::dock::tests::turn();
+        let parent = Window::top_level();
+        let marker = adopted(parent.0);
+        let (bind, _) = requests();
+        assert_eq!(outcome(bind), Outcome::Done);
+        let proxy = made(bind.surface);
+        let refused = Outcome::Failed(Failure::Refused);
+        assert_eq!(inside(bind.surface, parent.0, refused, || {}), refused);
+        assert!(!alive(proxy), "a proxy that may take clicks goes");
+        drop(marker);
     }
 
     #[test]
