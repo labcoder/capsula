@@ -12,13 +12,8 @@
 mod windows;
 
 #[cfg(not(windows))]
-#[expect(unused_imports, reason = "the stage thread, not yet started")]
 pub(crate) use self::host::{Signal, Timer, Window, dispatch, refresh, wait};
 #[cfg(windows)]
-#[cfg_attr(
-    not(test),
-    expect(unused_imports, reason = "the stage thread, not yet started")
-)]
 pub(crate) use self::windows::{Signal, Timer, Window, dispatch, refresh, wait};
 #[cfg(windows)]
 pub(crate) use self::windows::{Visual, removed, surface};
@@ -43,7 +38,7 @@ pub(crate) enum Woke {
 /// What the thread's host window noted since the last dispatch.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(
-    any(not(test), not(windows)),
+    not(test),
     expect(dead_code, reason = "the stage thread, not yet started")
 )]
 pub(crate) struct Seen {
@@ -53,10 +48,10 @@ pub(crate) struct Seen {
     pub(crate) gone: bool,
 }
 
-/// Without a compositor in this build there is no visual.
+/// Without a compositor in this build there is no visual: no value of this type is ever made.
 #[cfg(not(windows))]
 #[derive(Debug)]
-pub(crate) struct Visual(());
+pub(crate) enum Visual {}
 
 #[cfg(not(windows))]
 impl Visual {
@@ -67,6 +62,16 @@ impl Visual {
     )]
     pub(crate) fn new() -> Option<Self> {
         None
+    }
+
+    /// Never reached: no visual exists.
+    pub(crate) fn attach(&self) -> bool {
+        match *self {}
+    }
+
+    /// Never reached: no visual exists.
+    pub(crate) fn blank(&self) -> bool {
+        match *self {}
     }
 }
 
@@ -85,7 +90,10 @@ pub(crate) fn removed(_: &wgpu::Device) -> bool {
 /// Off Windows the signal, the timer and the wait are std's, so the stage thread's loop is the
 /// same code, and every open answers `Window` with nothing left.
 #[cfg(not(windows))]
-#[expect(dead_code, reason = "the stage thread, not yet started")]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the stage thread, not yet started")
+)]
 mod host {
     use std::{
         sync::{Condvar, Mutex, PoisonError},
@@ -115,6 +123,10 @@ mod host {
         }
 
         /// Raises the flag and wakes the wait.
+        #[cfg_attr(
+            test,
+            expect(dead_code, reason = "the owner's wake, not yet built, raises it")
+        )]
         pub(crate) fn raise(&self) {
             *self.raised.lock().unwrap_or_else(PoisonError::into_inner) = true;
             self.ready.notify_one();

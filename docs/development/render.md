@@ -383,7 +383,7 @@ successor is drawn, a delay of at most one build. On main the swap has already h
 
 The owner and the stage thread share two queues and the leases in them, and a wake; the types
 are in `stage/event.rs`. The handle that sends on the queues is the next section, and the
-thread that reads them comes in a later change.
+stage thread that reads them is "The stage thread" below.
 
 - **Ids.** `HostId`, `RequestId`, `SubmissionId` and the renderer id every lease carries are
   drawn from one process-wide count. Every event carries the id of the renderer whose stage
@@ -399,8 +399,9 @@ thread that reads them comes in a later change.
   `BuildInput`. Neither can be made or cloned outside the crate, and a dropped one is lost to
   its renderer; a dropped batch lease wipes what it copied. Their `Debug` prints counts only.
 - **Events.** An `Event` is a `Report` and the leases it brings home. The host shell's
-  `EventSink` must carry events in order without blocking and hold nine at once: three frames,
-  one each of barrier, open, retire and tick, an `Ended` and a `Stopped`.
+  `EventSink` must carry events in order without blocking or, once warm, allocating, and hold
+  nine at once: three frames, one each of barrier, open, retire and tick, an `Ended` and a
+  `Stopped`.
 - **The stage's end.** `Inbox` holds the receiving ends of two bounded queues: frames, one slot
   per frame buffer (`limits::FRAME_BUFFERS`), and control requests, one slot each for a
   barrier, an open, a retire and a tick (`limits::CONTROL_SLOTS`). Both are read without
@@ -440,7 +441,8 @@ and a wake, and a later change starts the stage thread behind it.
 ## The stage thread's wait
 
 The stage thread's side of the system is in `stage/platform`, and on Windows in
-`platform/windows/host.rs`. Nothing calls it yet: a later change starts the stage thread on it.
+`platform/windows/host.rs`. The stage thread's turn calls it, and a later change starts the
+thread.
 It is Win32, not GPUI, because the stage thread needs a message queue and a wait of its own.
 GPUI's windows and their loop belong to the shell's UI thread, while the stage thread makes, uses
 and destroys its compositor target and hidden host itself, on its own queue.
@@ -451,7 +453,9 @@ and destroys its compositor target and hidden host itself, on its own queue.
   `wait` sleeps until the signal, the timer or a message in the thread's queue, seen or not. A
   timer wake forgets the timer's due, so a turn that reads its clock early and asks for the
   same due again sets the timer again. A cancel leaves a timer that already fired signaled, so
-  one `Timer` wake can come with nothing due. A `None` from `wait` means the wait itself failed
+  one `Timer` wake can come with nothing due. A due the system refuses to set is kept as missed,
+  and the wait waits for it by its own timeout, to the millisecond, answering `Timer`, so a
+  refused set can't leave a due waiting forever. A `None` from `wait` means the wait itself failed
   (`WAIT_FAILED`): nothing it watches can be trusted after that, so the stage thread is to
   end on it.
 - **Messages.** `dispatch` takes every message waiting for the thread whether or not a window
@@ -466,8 +470,8 @@ and destroys its compositor target and hidden host itself, on its own queue.
 
 ## The hidden host
 
-The window half of `platform/windows/host.rs` is the stage thread's one host. Nothing opens
-one yet: a later change opens it from the stage thread's turn.
+The window half of `platform/windows/host.rs` is the stage thread's one host, opened from the
+stage thread's turn.
 
 - **The window.** `Window::open` sets the thread's DPI context to per-monitor-v2 and answers
   `Dpi` when it doesn't hold. It registers the class, named from `OBJECT_PREFIX`, and accepts
@@ -479,7 +483,9 @@ one yet: a later change opens it from the stage thread's turn.
 - **Destroy.** `destroy` destroys the window, reads once whether the handle still names one,
   and answers gone. Gone is final: the handle is let go, and every later call answers true
   without touching it, so a window closed from outside, or destroyed twice, stays gone rather
-  than reading as stuck. Not gone keeps the handle, and the thread's end frees the window.
+  than reading as stuck. Not gone keeps the handle, and the thread's end frees the window. The
+  end the destroy itself noted is cleared, and a display change it didn't note stays for the
+  next dispatch.
 - **Reads.** `Window::moved` reads the primary monitor again (three system calls), so it is
   for after a noted change or a wait that slept, not every turn. `refresh` reads the
   compositor's last vertical blank and answers the next refresh after now and the period.
@@ -488,6 +494,49 @@ one yet: a later change opens it from the stage thread's turn.
 
 Not checked: whether a hidden window receives `WM_DPICHANGED` (the re-read is the backstop),
 and the `Dpi` answer, which needs a thread whose context won't change.
+
+## The stage thread
+
+`stage/thread.rs` holds what the stage thread owns, `Stage`, and one `turn` of it. Nothing
+starts the thread yet: `run` is the body a later change spawns, and tests drive a `Stage` built
+by hand, with the turn's clock passed in. In this change every frame is answered `Dropped`;
+building and presenting come in the next.
+
+- **One turn.** It dispatches the thread's messages, takes every control in the order sent, then
+  at most one frame, then posts a tick that is due with no frame to ride. A turn that took a
+  frame looks again before waiting; one that found nothing arms the timer for the wanted tick,
+  or disarms it, and waits. The thread ends when the wait answers none, or when the control
+  queue is closed, which std reports only after every control sent before the close.
+- **Controls.** Each control taken gets exactly one report.
+  - `Open` makes the window and its visual, opens the `Gpu` if there is none, on
+    `limits::GPU_BUDGET` (64 MiB and a surface on a 7680 by 4320 display, since the device
+    outlives its hosts), makes the surface at the display's size, then attaches and commits. A
+    failure destroys what was made and answers whether a window is left. An `Open` while a host
+    is held can't come, since the handle opens only once the last is proved gone; it would answer
+    `Window` with `gone: false`, for the window that is left.
+  - `Retire` blanks, gives the surface back through the device, destroys the window and reads
+    once that it is gone. A window that isn't stays held, so no second one opens beside it. A
+    retire for a host the stage holds no window for touches nothing and answers `gone: true`.
+  - A barrier answers every queued frame `Dropped` before its receipt. Nothing is presented yet,
+    so no cut picture is on screen and the receipt is `cleared: true`.
+  - `Tick` wants a tick at the compositor's next refresh, or a sixtieth of a second on.
+- **A dropped frame.** Each listed picture is `Dropped`, a batch that rode is wiped and counted
+  `taken: Some(0)`, and both leases come home on the frame's own report, the only report that
+  carries leases.
+- **The host's end.** A window that went, or a display that no longer reads as it opened, ends
+  the host once: blank, then `Ended`. A failed blank destroys the window; the surface stays for
+  the retire. The display is read on a change the window noted and once after every wait.
+  `HostEnd::Compositor` has no producer yet: the blank is the only commit after open, and a
+  failed blank destroys the window instead.
+- **The route.** A refused post is never tried again, and the stage stops acting: the turn takes
+  no more controls or frames and ends the thread.
+- **The guard.** Dropping the `Stage` retires the held host as a retire does, then posts
+  `Stopped` with the host and whether its window is gone, stamped through the stage's own
+  `Inbox`, unless the route is what failed. An unwind destroys the window only, since a panic
+  may have left the device in doubt.
+- **A forgotten surface.** `Retired { gone }` is about the window. A release that answers
+  `Released::Forgotten` poisons the process, and from then on every open, on any renderer,
+  answers `Device` until restart, so it needs no report of its own.
 
 ## The carried wgpu-core
 

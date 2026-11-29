@@ -64,9 +64,9 @@ pub struct Tick {
     pub interval: Option<Duration>,
 }
 
-/// The host shell's route for events. It is called on the stage thread, must not block and must
-/// keep the order it is given, and it must hold nine events at once: three frames, one each of
-/// barrier, open, retire and tick, an `Ended` and a `Stopped`.
+/// The host shell's route for events. It is called on the stage thread, must not block, must not
+/// allocate once warm and must keep the order it is given, and it must hold nine events at once:
+/// three frames, one each of barrier, open, retire and tick, an `Ended` and a `Stopped`.
 pub trait EventSink: Send + 'static {
     /// Delivers one event.
     ///

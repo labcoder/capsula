@@ -88,6 +88,15 @@ fn a_host_closed_from_outside_is_noted_and_destroys_as_gone() {
 }
 
 #[test]
+fn a_destroy_keeps_a_display_change_it_did_not_note() {
+    let (mut window, hwnd) = open();
+    probe::display(hwnd);
+    let gone = window.destroy();
+    let seen = dispatch();
+    assert_eq!((gone, seen.display, seen.gone), (true, true, false));
+}
+
+#[test]
 fn the_next_refresh_is_ahead_and_within_one_period() {
     let now = Instant::now();
     let (next, period) = refresh(now).expect("the compositor's timing");
