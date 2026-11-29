@@ -27,8 +27,11 @@ use crate::{
     },
 };
 
-/// Frames in one block of one arm.
-const BLOCK: usize = 600;
+/// Frames in one counted block of one arm: ten seconds at 144 Hz, so outside-load samples line up
+/// with whole blocks.
+const BLOCK: usize = 1_440;
+/// Frames in one block of the warm-up round, which is neither printed nor counted.
+const WARM: usize = 600;
 /// Blocks of each arm, A, B and C interleaved with their order rotated, after one more that warms
 /// them and is neither printed nor counted.
 const ROUNDS: usize = 3;
@@ -161,6 +164,7 @@ fn the_hand_over_against_a_direct_present() {
     let mut totals = [[0_usize; 2]; 3];
     for round in 0..=ROUNDS {
         for arm in (0..3).map(|n| (n + round) % 3) {
+            let block = if round == 0 { WARM } else { BLOCK };
             let (mut walls, mut cycles, mut counts) = (Vec::with_capacity(BLOCK), 0, [0; 2]);
             let stage_start = probe::cycles(Some(renderer.thread().expect("the stage thread")));
             let start_ms = epoch_ms();
@@ -168,7 +172,7 @@ fn the_hand_over_against_a_direct_present() {
                 0 => {
                     let (gpu, surface, slots) = stage.direct();
                     let built: Vec<_> = slots.iter().flatten().collect();
-                    for _ in 0..BLOCK {
+                    for _ in 0..block {
                         pace();
                         let (drawn, [allocated, freed]) = timed(&mut walls, &mut cycles, || {
                             allocation::activity(|| gpu.present(surface, &buf, &built, view))
@@ -183,7 +187,7 @@ fn the_hand_over_against_a_direct_present() {
                     }
                 }
                 1 => {
-                    for _ in 0..BLOCK {
+                    for _ in 0..block {
                         pace();
                         let ((report, home, _), [allocated, freed]) =
                             timed(&mut walls, &mut cycles, || {
@@ -199,7 +203,7 @@ fn the_hand_over_against_a_direct_present() {
                     }
                 }
                 _ => {
-                    for _ in 0..BLOCK {
+                    for _ in 0..block {
                         let mut lent = renderer.buffer().expect("a buffer at home");
                         write(&mut lent, &frames, &mut caches, None);
                         let input = first.then(|| {

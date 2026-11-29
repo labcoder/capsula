@@ -688,8 +688,9 @@ The hand-over can't be reached from outside the crate, so its measurement is an 
 `tests::bench::the_hand_over_against_a_direct_present`, which `cargo xtask bench render` builds
 in release and runs on the default adapter with a hidden host. Run it under the measuring lock.
 On the four views at the global object cap, paced at the refresh, it interleaves three arms in
-600-frame blocks and rotates their order: A presents directly with `Gpu::present`, B sends the
-same frame through a thread-less `Stage::turn`, and C sends it through `Renderer::new`'s thread.
+1,440-frame blocks, ten seconds each after a 600-frame warm-up round, and rotates their order:
+A presents directly with `Gpu::present`, B sends the same frame through a thread-less
+`Stage::turn`, and C sends it through `Renderer::new`'s thread.
 
 - Each block prints its start and end as UTC epoch milliseconds (`start_ms`, `end_ms`), p50 and
   p99 wall time, and cycles per frame on the calling thread and on the stage thread. For A and B

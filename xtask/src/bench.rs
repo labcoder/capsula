@@ -232,9 +232,9 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
 }
 
 /// The renderer's hand-over measurement: its in-crate test, built in release and run on the
-/// default adapter.
+/// default adapter. It needs libtest's pass line, since `--exact` matching no test still exits 0.
 fn render() -> Result<()> {
-    let status = std::process::Command::new("cargo")
+    let output = std::process::Command::new("cargo")
         .args([
             "test",
             "--release",
@@ -246,9 +246,22 @@ fn render() -> Result<()> {
         ])
         .args(["--ignored", "--exact", "--nocapture"])
         .arg("tests::bench::the_hand_over_against_a_direct_present")
-        .status()
+        .stderr(std::process::Stdio::inherit())
+        .output()
         .context("cargo starts")?;
-    ensure!(status.success(), "the render measurement failed: {status}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    print!("{stdout}");
+    ensure!(
+        output.status.success(),
+        "the render measurement failed: {}",
+        output.status
+    );
+    ensure!(
+        stdout
+            .lines()
+            .any(|line| line.starts_with("test result: ok. 1 passed")),
+        "the render measurement ran no test, so nothing was measured"
+    );
     Ok(())
 }
 
