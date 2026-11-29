@@ -3,7 +3,7 @@
 use kumochi_protocol::message::{Effort, ModelChoice, ModelSlug};
 use serde_json::{Value, json};
 
-use super::{BodyError, ROUND_BYTES, ROUND_ITEMS, Round, body, wipe_images};
+use super::{BodyError, MAX_TEXT_ID, ROUND_BYTES, ROUND_ITEMS, Round, body, wipe_images};
 use crate::connections::model::error::{Code, Failure, ProviderError};
 use crate::connections::model::sse::Reader;
 use crate::context::{BODY_CEILING, BOUND, InputItem, Jpeg, ModelRequest, Role, ToolSchema};
@@ -674,6 +674,88 @@ fn text_no_open_message_item_accounts_for_never_closes() {
             vec![text("a"), item(1, &message_item(None)), message("msg_1", 0)],
         ),
     ]);
+}
+
+#[test]
+fn text_closes_only_for_a_message_id_within_its_bounds() {
+    let (fits, over) = ("m".repeat(MAX_TEXT_ID), "m".repeat(MAX_TEXT_ID + 1));
+    let no_id =
+        json!({"type":"response.output_item.added", "output_index":0, "item":message_item(None)});
+    plays_as(vec![
+        (
+            "an id at the length bound",
+            vec![
+                message_added(&fits, 0),
+                text_of(Some(&fits), "a"),
+                message_done(Some(&fits), 0),
+            ],
+            vec![text("a"), TurnEvent::TextClosed, message(&fits, 0)],
+        ),
+        (
+            "an id one byte over it",
+            vec![
+                message_added(&over, 0),
+                text_of(Some(&over), "a"),
+                message_done(Some(&over), 0),
+            ],
+            vec![text("a"), message(&over, 0)],
+        ),
+        (
+            "an id announced twice",
+            vec![
+                message_added("msg_1", 0),
+                message_added("msg_1", 1),
+                text_of(Some("msg_1"), "a"),
+                message_done(Some("msg_1"), 0),
+                message_done(Some("msg_1"), 1),
+            ],
+            vec![text("a"), message("msg_1", 0), message("msg_1", 1)],
+        ),
+        (
+            "a message announced with no id",
+            vec![
+                no_id,
+                message_added("msg_1", 1),
+                text_of(Some("msg_1"), "a"),
+                message_done(Some("msg_1"), 1),
+            ],
+            vec![text("a"), message("msg_1", 1)],
+        ),
+    ]);
+}
+
+#[test]
+fn text_closes_for_at_most_round_items_open_messages() {
+    let ids: Vec<(String, u32)> = (0..=ROUND_ITEMS)
+        .map(|i| (format!("msg_{i}"), u32::try_from(i).expect("small")))
+        .collect();
+    let added: Vec<Value> = ids.iter().map(|(id, i)| message_added(id, *i)).collect();
+    let done = ids[..ROUND_ITEMS]
+        .iter()
+        .map(|(id, i)| message_done(Some(id), *i));
+    let items: Vec<TurnEvent> = ids[..ROUND_ITEMS]
+        .iter()
+        .map(|(id, i)| message(id, *i))
+        .collect();
+    let mut closed = items.clone();
+    closed.insert(ROUND_ITEMS - 1, TurnEvent::TextClosed);
+    plays_as(vec![
+        (
+            "every open message done",
+            [&added[..ROUND_ITEMS], &done.clone().collect::<Vec<_>>()].concat(),
+            closed,
+        ),
+        (
+            "one message past the bound",
+            [&added[..], &done.collect::<Vec<_>>()].concat(),
+            items,
+        ),
+    ]);
+    let mut round = Round::default();
+    Reader::default()
+        .feed(&sse(&added), &mut |event| round.event(event))
+        .expect("reads");
+    assert_eq!((round.texts.len(), round.loose), (ROUND_ITEMS, true));
 }
 
 fn completed() -> Value {

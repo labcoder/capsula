@@ -514,14 +514,17 @@ fn a_closed_text_item_speaks_its_tail_before_the_next_step_s_say() {
         "Look here.",
         &mut out,
     );
-    assert!(
-        matches!(
-            out.first(),
-            Some(crate::voice::reply::Speech::Queued {
-                segment: SegmentId(1),
-                ..
-            })
-        ),
+    assert_eq!(
+        out.first(),
+        Some(&crate::voice::reply::Speech::Queued {
+            segment: SegmentId(1),
+            step: Some(StepRef {
+                scene: super::S,
+                index: 0,
+            }),
+            start: kumochi_protocol::message::SegmentStart::Speech,
+            output_generation: OutputGeneration(1),
+        }),
         "the say comes after the preamble"
     );
 }
