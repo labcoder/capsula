@@ -265,6 +265,7 @@ pub(crate) fn answer_kind(outcome: Outcome) -> &'static str {
         Outcome::Failed(Failure::Refused) => "refused",
         Outcome::Failed(Failure::Gone) => "gone",
         Outcome::Failed(Failure::Lost) => "lost",
+        Outcome::Failed(Failure::Os) => "os",
     }
 }
 

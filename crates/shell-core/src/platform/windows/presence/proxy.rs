@@ -6,7 +6,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use kumochi_protocol::constants::OBJECT_PREFIX;
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{
+    ERROR_SUCCESS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, SetLastError, WPARAM,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HWND_TOPMOST,
@@ -117,14 +119,17 @@ impl Proxy {
                 None,
             )
         }?;
+        let state = native.state.expose_provenance().cast_signed();
+        // SAFETY: clears this thread's error slot, so a zero previous value tells apart a failure.
+        unsafe { SetLastError(ERROR_SUCCESS) };
         // SAFETY: `hwnd` is live; the slot holds the state, which Drop detaches before freeing.
-        unsafe {
-            SetWindowLongPtrW(
-                native.hwnd,
-                GWLP_USERDATA,
-                native.state.expose_provenance().cast_signed(),
-            )
-        };
+        let previous = unsafe { SetWindowLongPtrW(native.hwnd, GWLP_USERDATA, state) };
+        // SAFETY: reads this thread's error slot straight after the call.
+        let error = unsafe { GetLastError() };
+        if previous == 0 && error != ERROR_SUCCESS {
+            // Dropped, the proxy destroys its window, which never saw the state.
+            return Err(windows::core::Error::from_hresult(error.to_hresult()).into());
+        }
         Ok(native)
     }
 
