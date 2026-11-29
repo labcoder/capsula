@@ -129,6 +129,10 @@ stage side's one Direct3D 12 device. Only the stage side names wgpu.
   spins. A device lost while opening answers `NoDevice` too, and so does a pipeline that fails to
   link: wgpu reports that as an internal error, which neither the validation scope nor the
   out-of-memory scope catches, so it reaches the uncaptured-error handler and sets the flag.
+- **Memory blocks.** The device asks wgpu for its small memory blocks
+  (`MemoryHints::MemoryUsage`: 8 MiB for device memory and 4 MiB for host memory, growing to 64
+  and 32). wgpu's default reserves a 128 MiB and a 64 MiB block at the first allocation, before
+  anything is drawn.
 - **Loss.** The device-loss callback and the uncaptured-error handler are installed before any
   resource exists, and both set one sticky flag that carries nothing of the error. An upload or
   a draw sets it too when wgpu refuses a write with both error scopes clean: wgpu drops a lost
