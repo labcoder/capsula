@@ -60,7 +60,8 @@ impl Gpu {
     /// record outside its geometry; [`GpuFailure::Refused`] when the GPU refuses the records'
     /// write or the submission; [`GpuFailure::Lost`] when the device is lost, before work, when
     /// the records' write is refused with no error to say why, or once it is submitted. Only a
-    /// submission that passes is counted to retire what it reads.
+    /// submission that passes is counted to retire what it reads. [`GpuFailure::Poisoned`] once
+    /// the process is poisoned, and for a submission refused while a surface is configured.
     pub fn draw(
         &mut self,
         target: &Target,
@@ -69,7 +70,33 @@ impl Gpu {
         built: &[&Built],
         view: View,
     ) -> Result<Drawn, GpuFailure> {
-        self.live()?;
+        self.usable()?;
+        if target.device != self.id {
+            return Err(GpuFailure::Mismatch);
+        }
+        let pictures = self.pictures(frame, picture, built)?;
+        let (first, records) = frame.span(pictures);
+        self.stage_records(first, records, view, target.size())?;
+        let done = self.submitted + 1;
+        let (encoder, drawn) =
+            self.encode(&target.samples, &target.view, frame, pictures, built, done);
+        target.held.last.set(done);
+        self.submit(Some(encoder))?;
+        Ok(drawn)
+    }
+
+    /// Picture `picture` of `frame`, or every picture when none, once `built` is checked
+    /// against them.
+    ///
+    /// # Errors
+    /// [`GpuFailure::Mismatch`] for a geometry of another device or none of the pictures shows,
+    /// a picture the frame doesn't list or a record outside its geometry.
+    pub(super) fn pictures<'f>(
+        &self,
+        frame: &'f FrameBuf,
+        picture: Option<usize>,
+        built: &[&Built],
+    ) -> Result<&'f [Picture], GpuFailure> {
         let pictures = match picture {
             Some(at) => frame.pictures().get(at..=at).ok_or(GpuFailure::Mismatch)?,
             None => frame.pictures(),
@@ -79,10 +106,9 @@ impl Gpu {
                 .iter()
                 .find(|built| built.geometry == picture.geometry)
         };
-        let foreign = target.device != self.id
-            || built.iter().any(|built| {
-                built.device != self.id || !pictures.iter().any(|p| p.geometry == built.geometry)
-            });
+        let foreign = built.iter().any(|built| {
+            built.device != self.id || !pictures.iter().any(|p| p.geometry == built.geometry)
+        });
         let outside = pictures.iter().any(|picture| {
             of(picture).is_some_and(|built| {
                 frame
@@ -94,9 +120,26 @@ impl Gpu {
         if foreign || outside {
             return Err(GpuFailure::Mismatch);
         }
-        let (first, records) = frame.span(pictures);
-        self.stage_records(first, records, view, target.size())?;
-        let done = self.submitted + 1;
+        Ok(pictures)
+    }
+
+    /// One pass that clears `samples` and resolves into `resolve`, each record of `pictures`
+    /// drawing its range from the one of `built` of its picture's geometry, marked read by
+    /// submission `done`.
+    pub(super) fn encode(
+        &self,
+        samples: &wgpu::TextureView,
+        resolve: &wgpu::TextureView,
+        frame: &FrameBuf,
+        pictures: &[Picture],
+        built: &[&Built],
+        done: u64,
+    ) -> (wgpu::CommandEncoder, Drawn) {
+        let of = |picture: &Picture| {
+            built
+                .iter()
+                .find(|built| built.geometry == picture.geometry)
+        };
         let mut drawn = Drawn::default();
         let mut encoder = self
             .device
@@ -105,9 +148,9 @@ impl Gpu {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target.samples,
+                    view: samples,
                     depth_slice: None,
-                    resolve_target: Some(&target.view),
+                    resolve_target: Some(resolve),
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                         store: wgpu::StoreOp::Discard,
@@ -146,13 +189,11 @@ impl Gpu {
                 }
             }
         }
-        target.held.last.set(done);
-        self.submit(Some(encoder))?;
-        Ok(drawn)
+        (encoder, drawn)
     }
 
     /// Stages `records` for their slots from `first` on, as an upload stages its buffers.
-    fn stage_records(
+    pub(super) fn stage_records(
         &self,
         first: u32,
         records: &[Record],

@@ -22,10 +22,12 @@ use crate::{
     limits::{RECORDS, UPLOADED},
 };
 
+mod surface;
+
 /// Room for every test's resources on the shared device.
 const BUDGET: u64 = 64 * 1024 * 1024;
-/// The record buffer every device charges first: 3,000 records of 64 bytes.
-const RECORDS_BYTES: u64 = 192_000;
+/// The record buffer every device charges first: 6,000 records of 64 bytes.
+const RECORDS_BYTES: u64 = 384_000;
 /// An 8 by 8 target: four samples and the resolved pixel, four bytes each.
 const TARGET_8_BYTES: u64 = 8 * 8 * 4 * 5;
 /// A 1 by 1 target.

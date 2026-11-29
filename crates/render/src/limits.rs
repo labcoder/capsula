@@ -6,7 +6,7 @@ use kumochi_scene::{
     display,
     limits::{
         MAX_GLOBAL_FILL_VERTICES, MAX_GLOBAL_LIVE_OBJECTS, MAX_GLOBAL_OUTLINE_POINTS,
-        MAX_GLOBAL_PATH_SEGMENTS, MAX_TEXT_CHARS, MAX_VISIBLE_SCENES,
+        MAX_GLOBAL_PATH_SEGMENTS, MAX_LIVE_OBJECTS, MAX_TEXT_CHARS, MAX_VISIBLE_SCENES,
     },
 };
 use lyon::tessellation::{FillOptions, LineCap, LineJoin, StrokeOptions};
@@ -18,6 +18,9 @@ pub const PICTURES: usize = MAX_VISIBLE_SCENES;
 /// Records in one frame: both paint passes of every object, and the global object cap holds
 /// across every listed picture, so 2 × 1,500.
 pub const RECORDS: usize = 2 * MAX_GLOBAL_LIVE_OBJECTS;
+/// Records the stage's own lists may hold, and the GPU's record buffer with them: a picture's
+/// most, two ranges for each of its 600 objects, in each geometry slot, so 5 × 1,200.
+pub const STAGE_RECORDS: usize = UPLOADED * 2 * MAX_LIVE_OBJECTS;
 /// Frame buffers handed back and forth; with all of them out, the owner skips a sample.
 pub const FRAME_BUFFERS: usize = 3;
 /// Geometries uploaded at once: one per picture of a frame, and one more uploading in place of
