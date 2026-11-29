@@ -13,9 +13,7 @@ use std::{
 };
 
 use kumochi_protocol::message::SceneId;
-use kumochi_render::{
-    BuildInput, Cursor, FrameBuf, Gpu, Mesh, RenderCache, Stager, View, record,
-};
+use kumochi_render::{BuildInput, Cursor, FrameBuf, Gpu, Mesh, RenderCache, Stager, View, record};
 use kumochi_scene::GlobalBudget;
 use kumochi_shell_core::presenter::{SceneCache, Stage};
 
@@ -134,7 +132,10 @@ fn upload_at_limits() {
         gpu.draw(&target, &frame, None, &[], origin)
             .expect("the frame draws");
         let submit = timer.elapsed();
-        assert!(gpu.release_built(built).is_ok(), "the device's own geometry");
+        assert!(
+            gpu.release_built(built).is_ok(),
+            "the device's own geometry"
+        );
         if run >= 8 {
             uploads.push(upload);
             submits.push(submit);
