@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/audio", "crates/protocol", "crates/scene", "crates/brain", "crates/shell-core", "crates/shell", "crates/storage", "crates/session", "xtask"]
+members = ["crates/audio", "crates/protocol", "crates/scene", "crates/brain", "crates/shell-core", "crates/render", "crates/shell", "crates/storage", "crates/session", "crates/shell-nsh", "xtask"]
+# Builds and tests at the workspace root leave out the unshipped NativeShell shell; -p or --workspace adds it.
+default-members = ["crates/audio", "crates/protocol", "crates/scene", "crates/brain", "crates/shell-core", "crates/render", "crates/shell", "crates/storage", "crates/session", "xtask"]
 # Vendored third-party crates build as dependencies, not members, so workspace lints skip them.
 exclude = ["vendor"]
 
@@ -20,6 +22,12 @@ fluent-bundle = "0.16"
 getrandom = { version = "0.3", features = ["std"] }
 gpui-kit = "0.8.1"
 keyring = { version = "3", features = ["windows-native", "apple-native"] }
+# NativeShell v0.6.1, the approved pin (docs/development/shell-nsh.md); moving it is its own change.
+# nsh-core has no default features; the Windows backend's are all off, since the shell uses none yet.
+nsh-core = { git = "https://github.com/longbridge/nsh", rev = "2f51d8611677c8a6bbad937b39756e8d0cc45350" }
+nsh-platform-windows = { git = "https://github.com/longbridge/nsh", rev = "2f51d8611677c8a6bbad937b39756e8d0cc45350", default-features = false }
+# nsh-base reads the shell's theme; its default features are all off, since the shell uses none yet.
+nsh-base = { git = "https://github.com/longbridge/nsh", rev = "2f51d8611677c8a6bbad937b39756e8d0cc45350", default-features = false }
 serde = { version = "1", features = ["derive"] }
 smallvec = "=1.16.4"
 thiserror = "2"
@@ -97,6 +105,12 @@ ring = { opt-level = 2 }
 memchr = { opt-level = 2 }
 postcard = { opt-level = 2 }
 base64 = { opt-level = 2 }
+# Spoken replies: at opt-level 0, CPU synthesis takes about 2.4 s per second of audio.
+ptts = { opt-level = 2 }
+xn = { opt-level = 2 }
+xn-gemm = { opt-level = 2 }
+xn-gemm-common = { opt-level = 2 }
+xn-gemm-f32 = { opt-level = 2 }
 
 # The gpui-kit revision S1 built and measured, over registry gpui-pre 0.3.10. Upgrading it is a
 # deliberate change that reruns P1's window tests.

@@ -14,7 +14,8 @@ use crate::store::choice::StoredChoice;
 use kumochi_protocol::constants::{CONFIG_FILE, DEFAULT_ASSISTANT_NAME};
 use kumochi_protocol::message::{
     AccountView, AssistantName, DockPosition, ErrorKey, MaxFrameRate, OnboardingStep, RepoName,
-    RunId, SettingsOp, SettingsView, ShellTuning, SttUnload, ThreadId, UserName,
+    RunId, SettingsOp, SettingsView, ShellTuning, ShortcutChord, ShortcutView, SttUnload, ThreadId,
+    UserName,
 };
 use kumochi_protocol::voice::VoicePart;
 use toml::{Table, Value};
@@ -38,6 +39,7 @@ const DEFAULT_ACCOUNT: &str = "default_account";
 const DEFAULT_REPO: &str = "default_repo";
 const DOCK_POSITION: &str = "dock_position";
 const SHOW_IN_TASKBAR: &str = "show_in_taskbar";
+const SHORTCUT: &str = "shortcut";
 const VOICE: &str = "voice";
 const TALK_BACK: &str = "talk_back";
 const STT_UNLOAD: &str = "stt_unload";
@@ -117,6 +119,18 @@ pub(crate) struct Config {
 enum Refusal {
     NoHome,
     Unreadable,
+}
+
+/// Whether the saved default names the local server.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DefaultIntent {
+    /// It names another connection or none, or there's no settings folder.
+    #[default]
+    Other,
+    /// It names the local server, however malformed the rest of it is.
+    Local,
+    /// The file exists but couldn't be read, so it may name the local server.
+    Unknown,
 }
 
 /// A change staged for writing. [`Pending::write`] blocks, so it runs off the core loop.
@@ -292,6 +306,24 @@ impl Config {
             .map_or(StoredChoice::Invalid, default_choice_of)
     }
 
+    /// What the saved default says about the local server. A file that couldn't be read may
+    /// name it, so it's [`DefaultIntent::Unknown`], never a guess.
+    pub(crate) fn local_intent(&self) -> DefaultIntent {
+        match &self.table {
+            Err(Refusal::Unreadable) => DefaultIntent::Unknown,
+            Ok(table)
+                if table
+                    .get(DEFAULT_MODEL)
+                    .and_then(|value| value.get("connection"))
+                    .and_then(Value::as_str)
+                    == Some("LocalChat") =>
+            {
+                DefaultIntent::Local
+            }
+            Err(Refusal::NoHome) | Ok(_) => DefaultIntent::Other,
+        }
+    }
+
     /// `[claude_code] enabled`: on unless it's `false`. Anything else there, or a file that
     /// couldn't be read, turns it off, because it may have said so.
     pub(crate) fn claude_code_enabled(&self) -> bool {
@@ -396,6 +428,14 @@ impl Config {
             }
             SettingsOp::SetTaskbar(shown) => {
                 table.insert(SHOW_IN_TASKBAR.to_owned(), Value::Boolean(shown));
+            }
+            SettingsOp::SetShortcut(Some(chord)) => {
+                let value =
+                    Value::try_from(chord).expect("a shortcut is a table of small integers");
+                table.insert(SHORTCUT.to_owned(), value);
+            }
+            SettingsOp::SetShortcut(None) => {
+                table.remove(SHORTCUT);
             }
             SettingsOp::SetTalkBack(on) => {
                 voice_mut(&mut table).insert(TALK_BACK.to_owned(), Value::Boolean(on));
@@ -678,7 +718,21 @@ fn view_of(table: &Table, main_thread: ThreadId, in_use: bool) -> SettingsView {
         hold_to_talk,
         screen_holds,
         show_screen,
+        shortcut: shortcut_of(table),
     }
+}
+
+fn shortcut_of(table: &Table) -> ShortcutView {
+    let Some(value) = table.get(SHORTCUT) else {
+        return ShortcutView::Default;
+    };
+    value
+        .as_table()
+        .filter(|fields| fields.len() <= 2 && fields.values().all(Value::is_integer))
+        .and_then(|fields| fields.clone().try_into::<ShortcutChord>().ok())
+        .map(ShortcutView::Custom)
+        .or_else(|| invalid(SHORTCUT))
+        .unwrap_or(ShortcutView::Invalid)
 }
 
 /// The `onboarded` key; none when it's absent or bad.
@@ -710,6 +764,7 @@ fn default_choice_of(table: &Table) -> StoredChoice {
             "ChatGpt" => "chatgpt",
             "ClaudeCode" => "claude_code",
             "AnthropicKey" => "anthropic_key",
+            "LocalChat" => "local_chat",
             _ => return StoredChoice::Invalid,
         },
         Some(_) => return StoredChoice::Invalid,

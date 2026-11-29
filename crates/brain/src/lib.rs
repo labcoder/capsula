@@ -68,6 +68,12 @@ use crate::platform::Job;
 use crate::runtime::{Brain, Selected};
 use crate::startup::run_admitted;
 
+#[cfg(feature = "gate-fixture")]
+const _: () = assert!(
+    kumochi_protocol::constants::GATE_IDENTITY,
+    "gate-fixture builds only with kumochi-protocol/gate-identity, never into a Dev or release product"
+);
+
 const STARTUP_LOG_TARGET: &str = module_path!();
 
 /// How long a relaunched shell the brain can't watch gets to connect: past the shell's own
@@ -524,10 +530,10 @@ mod profile_files {
         std::fs::create_dir_all(scratch.dir()).expect("scratch folder");
         let authority = scratch.db().with_file_name(AUTHORITY_FILE);
         drop(open_profile(&scratch.db()).expect("a first start"));
-        assert_eq!(version(&scratch.db()), 13);
+        assert_eq!(version(&scratch.db()), 15);
         assert_eq!(version(&authority), 5);
         drop(open_profile(&scratch.db()).expect("the next start opens both"));
-        assert_eq!(version(&scratch.db()), 13);
+        assert_eq!(version(&scratch.db()), 15);
     }
 
     #[test]
@@ -543,7 +549,7 @@ mod profile_files {
         std::fs::rename(&built, scratch.db()).expect("the store's name");
         let authority = scratch.db().with_file_name(AUTHORITY_FILE);
         drop(open_profile(&scratch.db()).expect("the start goes on"));
-        assert_eq!(version(&scratch.db()), 13);
+        assert_eq!(version(&scratch.db()), 15);
         assert_eq!(version(&authority), 5);
         assert_eq!(generations(&authority), 0, "signed out");
         let title: String = Connection::open(scratch.db())
@@ -564,7 +570,7 @@ mod profile_files {
         std::fs::remove_file(scratch.db()).expect("the store goes");
         let before = std::fs::read(&authority).expect("the authority");
         drop(open_profile(&scratch.db()).expect("the start goes on"));
-        assert_eq!(version(&scratch.db()), 13);
+        assert_eq!(version(&scratch.db()), 15);
         assert_eq!(std::fs::read(&authority).expect("the authority"), before);
     }
 
@@ -702,6 +708,11 @@ async fn serve(
 /// counts the same way, so the backoff retries it and then gives up.
 async fn relaunch(shell: PathBuf, delay: Duration, exited: oneshot::Sender<()>) {
     tokio::time::sleep(delay).await;
+    // A shell that connected during the backoff supersedes this one, connected or not.
+    if exited.is_closed() || platform::connected_shell_pid() != 0 {
+        tracing::debug!("a shell connected during the backoff; not relaunching");
+        return;
+    }
     let budgets = connections::model::budget::handed_on(|name| std::env::var_os(name).is_some());
     let mut child = match platform::launch_detached(&shell, budgets) {
         Ok(child) => child,

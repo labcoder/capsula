@@ -1214,6 +1214,7 @@ fn settings(name: &str) -> SettingsView {
         hold_to_talk: kumochi_protocol::message::DEFAULT_HOLD_TO_TALK,
         screen_holds: kumochi_protocol::message::DEFAULT_SCREEN_HOLDS,
         show_screen: kumochi_protocol::message::DEFAULT_SHOW_SCREEN,
+        shortcut: kumochi_protocol::message::ShortcutView::Default,
     }
 }
 
@@ -1568,6 +1569,18 @@ fn drawing_marker(id: u64, scene: u64) -> PageEvent {
         text: String::new(),
         ..event(id)
     }
+}
+
+#[test]
+fn only_a_step_whose_scene_is_on_screen_reads_as_shown() {
+    let mut state = Threads::chat();
+    state.events = vec![drawing_marker(2, 3), drawing_marker(1, 2)];
+    assert!(state.follow_drawn([None, Some(SceneId(3)), None, None]));
+    assert_eq!(state.drawing_label(SceneId(3)), Text::ThreadDrawingShown);
+    assert_eq!(state.drawing_label(SceneId(2)), Text::ThreadNoVisual);
+    assert!(!state.follow_drawn([Some(SceneId(9)), Some(SceneId(3)), None, None]));
+    assert!(state.follow_drawn([None; MAX_VISIBLE_SCENES]));
+    assert_eq!(state.drawing_label(SceneId(3)), Text::ThreadNoVisual);
 }
 
 #[test]

@@ -21,8 +21,11 @@ idle-unloaded speech input without another download. There is no model picker.
 
 The tab shows each part's installation and load status separately. **Speak answers aloud** saves
 a preference and never downloads a model. The first spoken replies install turns the preference
-on only if you haven't already set it. This version can install the model, but can't play
-spoken replies. **Installed · ready** describes the model, not audio playback.
+on only if you haven't already set it. **Installed · ready** describes the voice model.
+Spoken replies also need an available audio output and **Speak answers aloud** turned on.
+After the first install, answers are spoken without a restart if nothing was under way when
+it finished. If the tab says **Restart Kumochi to hear answers**, restart Kumochi before
+expecting spoken replies.
 
 For speech input, the tab lets you keep its model warm or unload it after 15 idle minutes or
 an idle hour. The policy takes effect only after
@@ -115,7 +118,9 @@ the request failed just as it started, before its upload began, or when Kumochi 
 recorded how the send ended.
 
 On Windows, Kumochi can point at things in that picture with marks and short labels over
-your desktop as it answers. The marks do not take clicks: a click reaches the app underneath
+your desktop as it answers, when you ask it to show or mark something or its answer can't be
+followed without them. Asked only what you are pointing at, it names the thing where your line
+gathers most, without marking it. The marks do not take clicks: a click reaches the app underneath
 and clears them. A click, wheel scroll or key in another app, switching apps, another hold,
 turning screen sharing off, locking the session or losing the connection clears the marks.
 They also expire 60 seconds after the answer ends. That deadline applies only to desktop

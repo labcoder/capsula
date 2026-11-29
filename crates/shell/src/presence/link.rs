@@ -2,8 +2,12 @@
 
 #[cfg(test)]
 mod dock_tests;
+#[cfg(all(windows, debug_assertions, test))]
+mod draw_fixture_tests;
 #[cfg(test)]
 mod github_tests;
+#[cfg(all(windows, debug_assertions, test))]
+mod text_ready_tests;
 
 use super::{Context, OpenError, Presence, Session, diagnostics};
 use crate::accounts::Receipt;
@@ -39,16 +43,21 @@ impl Presence {
             match event {
                 LinkEvent::DrawingNotice {
                     key, thread, run, ..
-                } => self.show_error(&key.into(), Source::Drawing { thread, run }, cx),
+                } => {
+                    let error = self.runs.drawing_notice(key, thread, run);
+                    self.show_error(&error, Source::Drawing { thread, run }, cx);
+                }
                 LinkEvent::State(state) => {
                     self.recover_hold(cx);
                     self.cancel_voice(cx);
                     self.retire_issue_review(cx);
                     self.revoke_exclusion(cx);
                     self.session = None;
+                    self.held_submit = None;
                     self.link_state(state, cx);
                 }
                 LinkEvent::Connected(session) => {
+                    self.held_submit = None;
                     self.cancel_voice(cx);
                     self.retire_issue_review(cx);
                     self.settings.update(cx, |state, cx| {
@@ -109,6 +118,20 @@ impl Presence {
                 } => self.voice_status(generation, gesture, status, cx),
                 LinkEvent::SpokenRepliesDefaulted { generation, view } => {
                     self.settings_changed(generation, view, Update::SpokenRepliesDefaulted, cx);
+                    // The user's Install just finished: an idle pair takes the checkbox's switch.
+                    if let Some(session) = self
+                        .session
+                        .as_ref()
+                        .filter(|session| session.generation() == generation)
+                    {
+                        let link = &self.link;
+                        self.settings.update(cx, |state, cx| {
+                            if state.send_deferred_talk_back(|| link.send_talk_back(session, true))
+                            {
+                                cx.notify();
+                            }
+                        });
+                    }
                 }
                 LinkEvent::Voice { generation, view } => {
                     let ready = matches!(view.speech_input, PartState::Ready);
@@ -307,6 +330,14 @@ impl Presence {
                     }
                 }
                 LinkEvent::KeyStage { generation, reply } => self.key_reply(generation, &reply, cx),
+                LinkEvent::TextReady { generation } => {
+                    #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
+                    self.submit_draw_fixture(cx);
+                    self.send_held(generation, cx);
+                }
+                LinkEvent::ModelChoice { reply, .. } => {
+                    self.runs.apply_model(&reply, std::time::Instant::now());
+                }
                 LinkEvent::Error { generation, error } => {
                     if self
                         .session
@@ -602,14 +633,7 @@ impl Presence {
         }
         self.runs.settings(view.main_thread);
         #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
-        if let Some(session) = &self.session
-            && let Some(draft) = super::Observer::take_draw_fixture(cx)
-            && let Err(refusal) = self
-                .runs
-                .submit(draft, |turn| self.link.send_data(session, turn))
-        {
-            tracing::warn!(?refusal, "drawing timing fixture submission refused");
-        }
+        self.submit_draw_fixture(cx);
         if !view.hold_to_talk {
             self.cancel_voice(cx);
         }
@@ -634,6 +658,35 @@ impl Presence {
         self.restore_dock_position(self.settings.read(cx).dock_position_choice(), cx);
         if let Err(error) = self.onboarding_changed(cx) {
             tracing::error!(%error, "can't show onboarding");
+        }
+    }
+
+    /// Sends the drawing replay's one prompt once the pair admits turns: a queued pair's brain
+    /// ends the pair at a turn that comes before it has acknowledged the audio registration.
+    #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
+    fn submit_draw_fixture(&mut self, cx: &mut Context<'_, Self>) {
+        if self.draw_fixture.is_none() {
+            self.draw_fixture = super::Observer::take_draw_fixture(cx);
+        }
+        if self.draw_fixture.is_none() || self.link.is_quitting() {
+            return;
+        }
+        let Some(session) = &self.session else {
+            return;
+        };
+        if !self.link.admits_text(Some(session)) {
+            return;
+        }
+        let Some(draft) = self.draw_fixture.take() else {
+            return;
+        };
+        if let Err(refusal) =
+            self.runs
+                .submit_with_audio(draft, self.link.audio_session(), |turn| {
+                    self.link.send_data(session, turn)
+                })
+        {
+            tracing::warn!(?refusal, "drawing timing fixture submission refused");
         }
     }
 

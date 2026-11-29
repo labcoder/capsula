@@ -1356,3 +1356,112 @@ fn a_turn_while_chatgpt_is_fenced_arrives_blocked_until_the_account_lifts_it() {
         "the account lifts it"
     );
 }
+
+/// A saved local choice is refused at its first build with Open Settings, and nothing starts,
+/// though `ChatGPT` is ready with the same model.
+#[test]
+fn a_local_choice_is_refused_and_never_answered_on_chatgpt() {
+    let mut core = turn_after(vec![ready(7, &["haiku"])]);
+    assert_eq!(
+        core.handle(built_on(ConnectionKind::LocalChat, "haiku")),
+        Ok(failed(Some(open(ErrorKey::ModelUnavailable))))
+    );
+}
+
+/// A local route takes no picture with every switch on, even ready with an image model, while
+/// the same model on `ChatGPT` does.
+#[test]
+fn a_local_round_that_ends_untold_is_unfinished_never_retried() {
+    let core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
+    let unfinished = kumochi_protocol::message::UserError::from(
+        kumochi_protocol::message::ErrorKey::LocalUnfinished,
+    );
+    assert_eq!(
+        core.engine_reason(Some(on(ConnectionKind::LocalChat, 5)), Finish::Truncated),
+        Some(unfinished)
+    );
+    assert_ne!(
+        core.engine_reason(Some(on(ConnectionKind::ChatGpt, 5)), Finish::Truncated)
+            .map(|error| error.key()),
+        Some(kumochi_protocol::message::ErrorKey::LocalUnfinished)
+    );
+}
+
+#[test]
+fn a_local_route_takes_no_picture_even_when_ready_with_an_image_model() {
+    let haiku = ModelSlug::new("haiku").expect("valid");
+    let mut core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
+    core.set_pictures(crate::coordinator::PictureRoutes::new(true, true));
+    for kind in [ConnectionKind::ChatGpt, ConnectionKind::LocalChat] {
+        core.handle(Input::Engines(
+            kind,
+            Availability::Ready(Ready {
+                connection: ConnectionTag(5),
+                models: vec![info("haiku")],
+                trusted_draw: false,
+                images: vec![haiku.clone()],
+            }),
+        ))
+        .expect("never stale");
+    }
+    assert!(core.takes_pictures(ConnectionKind::ChatGpt, &haiku));
+    assert!(core.pictured(on(ConnectionKind::ChatGpt, 5), Some(&haiku)));
+    assert!(!core.takes_pictures(ConnectionKind::LocalChat, &haiku));
+    assert!(!core.pictured(on(ConnectionKind::LocalChat, 5), Some(&haiku)));
+}
+
+/// A local run is bound to the server it arrived under: its engine is built only for that
+/// server's tag, a replaced server ends it with Open Settings, and the new server never answers
+/// it.
+#[test]
+fn a_replaced_local_server_ends_the_run_bound_to_the_old_one() {
+    let local = kumochi_protocol::message::ConnectionKind::LocalChat;
+    let (mut core, effects) = turn_on(local, vec![chatgpt_signed_out(), kind_ready(local, 5)]);
+    let request = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::StartEngine { request } => Some(request.clone()),
+            _ => None,
+        })
+        .expect("the engine starts");
+    assert_eq!(route(&core), on(local, 5));
+    assert_eq!(core.local_tag(&request), Some(ConnectionTag(5)));
+    assert_eq!(
+        core.handle(kind_ready(local, 9)),
+        Ok(failed(Some(model_unavailable())))
+    );
+    assert_eq!(core.local_tag(&request), None);
+}
+
+/// A local route still being checked gives a typed turn no tag, so its store write refuses it as
+/// `LocalOff` with nothing kept; only a Ready server's tag binds a turn.
+#[test]
+fn a_local_route_being_checked_gives_a_turn_no_tag() {
+    let local = kumochi_protocol::message::ConnectionKind::LocalChat;
+    let mut core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
+    core.handle(Input::Engines(local, Availability::Finding))
+        .expect("never stale");
+    assert_eq!(core.arrived_now().get(local), None);
+    core.handle(kind_ready(local, 5)).expect("never stale");
+    assert_eq!(core.arrived_now().get(local), Some(ConnectionTag(5)));
+}
+
+/// A local server that no longer offers the run's model, under the same tag, takes no send.
+#[test]
+fn a_local_send_goes_only_to_a_model_its_server_offers_now() {
+    let local = kumochi_protocol::message::ConnectionKind::LocalChat;
+    let mut core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
+    core.handle(kind_ready(local, 5)).expect("never stale");
+    assert!(core.offered(on(local, 5), Some("haiku")));
+    core.handle(Input::Engines(
+        local,
+        Availability::Ready(Ready {
+            connection: ConnectionTag(5),
+            models: vec![info("other")],
+            trusted_draw: false,
+            images: Vec::new(),
+        }),
+    ))
+    .expect("never stale");
+    assert!(!core.offered(on(local, 5), Some("haiku")));
+}

@@ -879,14 +879,18 @@ An already-cut scene is left alone on a later Esc; a user clear goes through
 separate host clear event removes the scene from the visible recovery set.
 Prepared display residency is not an admission input.
 
-The dormant presenter conductor binds only a step whose picture waits for speech.
+The presenter conductor binds only a step whose picture waits for speech.
 It chooses one Speech-start head at a time in stable scene order, after the authored
-time and replacement guard allow it. Now and After never create a presenter binding;
-they use their authored visual timing whether they have narration or not. The conductor
-doesn't scan past an uninstalled authored head to reach a later Speech step.
+time and replacement guard allow it. Of a run's promised steps, only the lowest announced one
+that hasn't settled resolves, so a later step that becomes eligible first can't take the
+binding. An ended step stays readable until the presenter releases its binding. Now and After
+never create a presenter binding; they use their authored visual timing whether they have
+narration or not. The conductor doesn't scan past an uninstalled authored head to reach a later
+Speech step.
 Presence attaches the authenticated pair's bridge after resetting its presenter on Connect.
 The bridge supplies the pair clock and assignment lookup; unresolved isn't the same as
-unassigned. Only the offline narrated fixture selects the bridge. Normal launches are unchanged.
+unassigned. Only a queued pair prepared as `Conducted` owns the bridge, and the Windows connected
+launcher prepares its queued pair that way.
 
 The presenter schedules the keyed onset once, acknowledges only an accepted paint of the
 installed epoch and fences locally on Stop, cut, replacement or session loss. An older stamped
@@ -1000,7 +1004,9 @@ palette. Host foreground/accent overrides do not change fixed named colors.
 `display` defines immutable prepared primitives and handle-tagged items. Polygon and
 polyline vertices use shared slices; painters can share prepared primitives instead
 of cloning text or path storage. Debug output summarizes counts, not drawing content
-or vertex arrays. `motion` supplies sampled frames. `TextMeasure` supplies the same shaping sizes
+or vertex arrays. `motion` supplies sampled frames. `SceneView::shared_sources` lends a
+painter each object's shared primitive list with the scale its rects were charged at, for
+paint state that outlives a borrow ([render.md](render.md)). `TextMeasure` supplies the same shaping sizes
 used by the host painter. It is fallible and must return deterministic finite,
 nonnegative dimensions for the same text/style/wrapping inputs. Preparation calls it
 in deterministic order and rejects failed or invalid measurements atomically. No
@@ -2202,6 +2208,35 @@ Clear intent made while scenes are mirrored survives brain restarts because scen
 durable event ids; membership
 that still names a locally cleared scene causes its idempotent clear to be sent again.
 
+### A shell that can't draw
+
+A shell with no drawing surface still receives scene traffic, because an empty text profile
+doesn't stop the brain drawing. `presenter::Refuser` is the contract such a shell follows in
+place of a `Presenter`; `kumochi-nsh` follows it
+([shell-nsh.md](shell-nsh.md#the-link-and-the-pump)). The caller passes every delivered `Data` and
+`SceneData` frame once. The link's `scene_naming` names exactly the kinds the data reader
+tags as `SceneData`, and the caller uses `Naming::Other` when it returns `None`:
+
+| Frame | `scene_naming` | Refuser returns |
+|---|---|---|
+| `SceneBegin`, `SceneStepCommit` | `Draws` | the credit, and the scene to refuse the first time |
+| `SceneSnapshotV1` chunk | `Retained` | the credit |
+| zero-activated `SceneCutApplied`, `ScenesRemoved`, `ScenesReplaced` victims | `Retires` | the credit; the scenes are forgotten |
+| `SceneEnd`, a nonzero cut | `Other` | the credit |
+| any other data frame, legacy `SceneSnapshot` and `StepCommit` included | `None`, passed as `Other` | the credit |
+
+For the open connection each frame's wire bytes come back once, for the caller to grant; a
+stale generation or a closed connection gets nothing. `ScenesV1` and legacy `Scenes` are
+control lists: they owe nothing and never reach the refuser, so connecting alone makes it
+clear no stored drawing. `SceneFailed` ends the brain's whole scene, so a call that draws onto a
+retained scene clears it; only Dev and Gate data can see that, because `kumochi-nsh` refuses
+the release identity. Refusals are remembered until retirement, at most 64 (the presenter's
+tombstone count); a late repeat for a forgotten scene is inert, since the brain ignores
+`SceneFailed` for a scene it no longer holds. `SceneFailed` takes no outbox lock on either
+audio mode, so a UI thread can send it. `true` from `send_control` means the mailbox took the
+refusal, not that it was delivered: a pipe that ends first can still drop it, and the
+connection is ending then anyway. Route B's real presenter replaces the refuser.
+
 ### Screen scenes in the shell
 
 A screen scene's marks point at the screen as it was when a hold was released, so the
@@ -2435,6 +2470,32 @@ current host and connection, then `take_shown` revalidates the current epoch, ac
 and installed once-state. A refused control ends the connection. Hidden, empty, failed,
 revoked or superseded observations cannot acknowledge; visibility-only epoch changes never
 reset an already acknowledged activation. Skipped semantic retirement fabricates no paint.
+
+`Frames::paint` and `Frames::paint_with` walk the same frames in the same order. `paint` is the
+overlay's: it records each painted bound inside the call and logs a frame that fails to paint.
+`paint_with` is for a painter that finishes on another thread. It hands that painter a
+`PaintTicket` per frame: the scene, its frame epoch and sampled bound, whether the paint can
+count (live, on a shown overlay, with something to paint) and, for a frozen picture, the
+retirement's expiry as `hold_until`. `Drawn::Now` records the bound inside the call, as `paint`
+does; `Drawn::Later` records nothing until the owner hands the ticket back. `paint_with`,
+`presented` and `mark_failed` log nothing, because the log's writer takes a lock, so their
+caller logs a failure outside its paint. `presented` records the bound only for a counting
+ticket whose scene still has a live, unfailed slot at that epoch, so a frozen picture's ticket
+never counts. `mark_failed` marks the live slot with that scene and epoch, or else the frozen
+picture with them, and `paint_failed` clears it as usual: a late failure for a picture frozen
+since it was painted retires only that picture. A view replacement, a slot reset and a hide each
+start a new epoch from one counter that a reconnect doesn't reset, so the epoch fences an answer
+about an older view, showing or connection. It doesn't change on a Stop or a re-placement, nor
+on a cut that keeps the drawing, adds no cut to its history, leaves the same steps activated and
+finds the view at rest at the time its Stop froze it; any other cut either rebuilds the view
+under a new epoch or removes the scene. A hide leaves frozen pictures alone. So a caller checks
+its own connection, host and submission fence before it hands an answer back, and the epoch is
+the last check, not the only one. A re-placement moves a live picture under the same epoch, and
+it can come from the overlay's placement call or from an activation or cut that moves a kept
+peer. So a caller also drops a failure that depended on where the picture was placed, such as a
+label that would be clamped or a pose over budget, when the picture was re-placed since the
+paint, by any path. A failure that doesn't depend on placement still applies, and a presentation
+earned before a move still counts.
 
 With [drawing timing enabled](input.md#offline-drawing-timing), the shell saves a QPC
 stamp at the first successful paint for that scene, epoch and bound. It reports the

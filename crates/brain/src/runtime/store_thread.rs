@@ -15,10 +15,11 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::{ConnectionKind, Deleted, RunId, SceneId, ThreadId};
+use kumochi_protocol::message::{ConnectionKind, Deleted, ErrorKey, RunId, SceneId, ThreadId};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 
+use crate::config::DefaultIntent;
 use crate::coordinator::{Input, ScreenGrantRefusal, StoreOp};
 use crate::dispatch::Committed;
 use crate::platform::SessionLock;
@@ -258,7 +259,7 @@ impl Purger {
                 (Ok(Ok(())), None) if store.purge_pending() => self.next = Some(Instant::now()),
                 (Ok(Ok(())), None) => self.settle(Attempt::Done, store),
                 (Ok(Err(error)), _) => {
-                    tracing::warn!(%error, "a purge file couldn't be removed; it's retried later");
+                    tracing::warn!(kind = ?error.kind(), code = ?error.raw_os_error(), "a purge file couldn't be removed; it's retried later");
                     self.settle(Attempt::Failed, store);
                 }
                 (Err(_), _) => {
@@ -324,7 +325,7 @@ impl Purger {
         {
             Ok(helper) => self.job = Some(Job::Copy { cancel, helper }),
             Err(error) => {
-                tracing::error!(%error, "the purge's helper didn't start");
+                tracing::error!(kind = ?error.kind(), code = ?error.raw_os_error(), "the purge's helper didn't start");
                 self.settle(Attempt::Failed, store);
             }
         }
@@ -338,7 +339,7 @@ impl Purger {
         {
             Ok(helper) => self.job = Some(Job::Remove { helper, then }),
             Err(error) => {
-                tracing::error!(%error, "the purge's helper didn't start");
+                tracing::error!(kind = ?error.kind(), code = ?error.raw_os_error(), "the purge's helper didn't start");
                 self.settle(Attempt::Failed, store);
             }
         }
@@ -520,6 +521,7 @@ impl StoreThread {
         if matches!(
             op,
             StoreOp::ReadPage { .. }
+                | StoreOp::ReadModel(_)
                 | StoreOp::ReadCall(_)
                 | StoreOp::ReadHold(_)
                 | StoreOp::ReadCards { .. }
@@ -627,6 +629,7 @@ fn serve_op(
             purger.op_arrived(store);
         }
         StoreOp::ReadPage { .. }
+        | StoreOp::ReadModel(_)
         | StoreOp::ReadCall(_)
         | StoreOp::ReadHold(_)
         | StoreOp::ReadCards { .. }
@@ -673,7 +676,7 @@ fn serve_op(
             {
                 Ok(applied) => applied,
                 Err(error) => {
-                    tracing::warn!(%error, thread = thread.0, "a title wasn't stored");
+                    tracing::warn!(%error, "a title wasn't stored");
                     false
                 }
             };
@@ -694,7 +697,7 @@ fn serve_op(
             }) {
                 Ok(applied) => applied,
                 Err(error) => {
-                    tracing::warn!(%error, thread = thread.0, "a summary wasn't stored");
+                    tracing::warn!(%error, "a summary wasn't stored");
                     false
                 }
             };
@@ -720,23 +723,27 @@ fn serve_op(
             );
             purger.op_arrived(store);
         }
-        StoreOp::SetModel { thread, choice } => {
+        StoreOp::SetModel {
+            session,
+            request,
+            thread,
+            choice,
+        } => {
             purger.op_arriving();
-            let applied = if let Ok(applied) = store
+            let result = store
                 .reconnect()
-                .and_then(|()| store.set_model(thread, &choice))
-            {
-                applied
-            } else {
-                tracing::warn!("a model choice wasn't stored");
-                false
-            };
+                .and_then(|()| store.set_model(thread, choice.as_ref()))
+                .unwrap_or_else(|_| {
+                    tracing::warn!("a model choice wasn't stored");
+                    kumochi_protocol::message::ChoiceRead::Failed
+                });
             answer(
                 acks,
                 Input::ModelSet {
+                    session,
+                    request,
                     thread,
-                    choice,
-                    applied,
+                    result,
                 },
             );
             purger.op_arrived(store);
@@ -835,7 +842,42 @@ fn serve_op(
             run,
             text,
             screen,
+            local_default,
+            local,
         } => write(store, purger, acks, run, "turn", |store| {
+            // A local task's turn is kept only bound to the server it arrived under; one that
+            // inherits a local default, or a default that can't be read and may name it, never.
+            let refused = match (store.saved_route(thread)?, local_default) {
+                (Some(ConnectionKind::LocalChat), _) => {
+                    let Some(tag) = local else {
+                        return Ok(Input::TurnRefused {
+                            run,
+                            reason: ErrorKey::LocalOff.into(),
+                        });
+                    };
+                    if screen.is_some() {
+                        return Ok(Input::TurnRefused {
+                            run,
+                            reason: ErrorKey::ScreenUnavailable.into(),
+                        });
+                    }
+                    let tag = crate::context::ConnectionTag(tag);
+                    return Ok(if store.begin_local_turn(thread, tag, run, &text)? {
+                        Input::TurnStored { run }
+                    } else {
+                        Input::TurnRefused {
+                            run,
+                            reason: crate::coordinator::model_unavailable(),
+                        }
+                    });
+                }
+                (None, DefaultIntent::Local) => Some(ErrorKey::LocalOff.into()),
+                (None, DefaultIntent::Unknown) => Some(ErrorKey::ConfigUnreadable.into()),
+                _ => None,
+            };
+            if let Some(reason) = refused {
+                return Ok(Input::TurnRefused { run, reason });
+            }
             store
                 .begin_held_turn(thread, title.as_deref(), run, &text, screen)
                 .map(|()| Input::TurnStored { run })
@@ -950,12 +992,12 @@ fn delete(store: &mut Store, thread: ThreadId) -> Input {
     }
 }
 
-/// Writes a clear. A failed one is retried, so it's only logged, by how many scenes it names.
+/// Writes a clear. A failed one is logged for retry.
 fn clear(store: &mut Store, scenes: Vec<SceneId>) -> Input {
     let ok = match store.reconnect().and_then(|()| store.clear_scenes(&scenes)) {
         Ok(()) => true,
         Err(error) => {
-            tracing::warn!(%error, scenes = scenes.len(), "a clear failed; it's retried");
+            tracing::warn!(%error, "a clear failed; it's retried");
             false
         }
     };
@@ -963,7 +1005,7 @@ fn clear(store: &mut Store, scenes: Vec<SceneId>) -> Input {
 }
 
 /// Runs one write in one transaction and answers it, holding off the purge meanwhile. Errors are
-/// logged by kind and run id only, never content.
+/// logged by classification only, never content.
 fn write(
     store: &mut Store,
     purger: &mut Purger,
@@ -976,11 +1018,11 @@ fn write(
     // After a swap's reopen failed: fails closed until the file opens again.
     let reply = match store.reconnect().map(|()| op(store)) {
         Err(error) => {
-            tracing::warn!(%error, run = run.0, "the store is unavailable");
+            tracing::warn!(%error, "the store is unavailable");
             Input::StoreFailed { run }
         }
         Ok(Err(error)) => {
-            tracing::warn!(%error, run = run.0, what, "a store operation failed");
+            tracing::warn!(%error, what, "a store operation failed");
             Input::StoreFailed { run }
         }
         Ok(Ok(stored)) => stored,

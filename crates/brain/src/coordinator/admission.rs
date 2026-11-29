@@ -245,6 +245,25 @@ impl Coordinator {
             .then_some((route.tag, motion))
     }
 
+    /// The tag of the local route the current run's admitted build answers on, while that route
+    /// is still ready under it; `None` for anything else, a job included, since a local run starts
+    /// none.
+    pub(crate) fn local_tag(&self, request: &RunRequest) -> Option<ConnectionTag> {
+        let SendKey::Build(key) = request.key else {
+            return None;
+        };
+        let run = self.current.as_ref()?;
+        let build = run.build.as_ref()?;
+        let route = run.route?;
+        (run.id == request.run
+            && run.thread == request.thread
+            && build.key == key
+            && build.admitted
+            && route.kind == ConnectionKind::LocalChat
+            && self.refusal(route).is_none())
+        .then_some(route.tag)
+    }
+
     /// Starts a new build attempt of the current run's `round`.
     pub(super) fn build(&mut self, run: RunId, round: u32, effects: &mut Vec<Effect>) {
         self.attempts += 1;
@@ -265,9 +284,21 @@ impl Coordinator {
             current.effective_snapshot(),
             current.arrived,
         );
-        let key_results = current.tools.key_results.clone();
-        let drawings = self.drawing.digest(thread);
-        let picture_models = self.picture_models();
+        // A local route sends no drawings, pictures or key results, so a build already bound
+        // to one gathers none for the page reader to drop.
+        let local = current
+            .route
+            .is_some_and(|route| route.kind == ConnectionKind::LocalChat);
+        let key_results = if local {
+            Vec::new()
+        } else {
+            current.tools.key_results.clone()
+        };
+        let (drawings, picture_models) = if local {
+            Default::default()
+        } else {
+            (self.drawing.digest(thread), self.picture_models())
+        };
         let mut build = Build::new(key, exposed, None, control.clone());
         build.screen_digests = drawings
             .recipients()
@@ -396,6 +427,20 @@ impl Coordinator {
         current.effective_effort = effective;
         current.route = Some(route);
         current.finding = None;
+        // A local task is never summarized and takes no screen.
+        if route.kind == ConnectionKind::LocalChat {
+            if made.is_err() {
+                return self.fail(key.run, Failure::Budget, effects);
+            }
+            if current.screen.is_some() {
+                return self.fail_with(
+                    key.run,
+                    Failure::Engine,
+                    kumochi_protocol::message::ErrorKey::ScreenUnavailable.into(),
+                    effects,
+                );
+            }
+        }
         let made = match made {
             Ok(made) => made,
             Err(room) => return self.compact_inline(key, room, effects),

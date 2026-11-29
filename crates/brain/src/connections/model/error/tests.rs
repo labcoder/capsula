@@ -236,6 +236,18 @@ fn a_stream_that_ends_badly_offers_retry() {
 }
 
 #[test]
+fn a_spent_live_budget_says_so_and_offers_nothing() {
+    assert_eq!(
+        Failure::Spent.user_error(),
+        user_error(ErrorKey::LiveBudgetSpent, &[])
+    );
+    assert_eq!(
+        Failure::Request.user_error(),
+        user_error(ErrorKey::RequestRefused, &[])
+    );
+}
+
+#[test]
 fn a_param_is_kept_only_as_its_first_segment() {
     for (param, expected) in [
         ("model", Param::Model),
@@ -263,9 +275,9 @@ fn no_provider_prose_reaches_debug_or_display() {
             "the fixture plants its marker"
         );
         let failure = Failure::Provider(ProviderError::answered(400, body));
-        let bytes = format!("{:?}", b"PLANTED");
+        let bytes = format!("{:?}", b"PLA");
         for shown in [format!("{failure:?}"), failure.to_string()] {
-            assert!(!shown.contains("PLANTED"));
+            assert!(!shown.to_ascii_lowercase().contains("pla"));
             assert!(!shown.contains(bytes.trim_matches(['[', ']'])));
         }
     }

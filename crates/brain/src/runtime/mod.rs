@@ -16,6 +16,7 @@ mod data;
 mod draw_stream_tests;
 mod hold;
 mod issues;
+mod local;
 mod recovery;
 mod screen_gate;
 mod settings;
@@ -245,7 +246,12 @@ pub(crate) struct Brain {
     store: Option<StoreThread>,
     engine: Box<dyn Engine>,
     /// The dev fixture was picked, so runs never wait on the account.
-    #[cfg(any(test, debug_assertions, all(windows, feature = "gate-draw-replay")))]
+    #[cfg(any(
+        test,
+        debug_assertions,
+        feature = "gate-fixture",
+        all(windows, feature = "gate-draw-replay")
+    ))]
     fixture: Option<Ready>,
     #[cfg(debug_assertions)]
     fixture_engine: bool,
@@ -258,6 +264,8 @@ pub(crate) struct Brain {
     /// The current run's round, aborted when its `Cancel` drops.
     round: Option<(RunId, Cancel)>,
     key_round: Option<(BuildKey, Arc<engines::anthropic::live::Live>)>,
+    /// The local server the local route answers on; none in a shipped build (`LOCAL_CHAT`).
+    local: local::Local,
     /// The key attempts the newest run may still start, kept across its rebuilds.
     key_allowance: engines::anthropic::live::Allowance,
     /// The background job's request, aborted the same way.
@@ -271,6 +279,8 @@ pub(crate) struct Brain {
     /// When each granted send's deadline passes, in no order.
     send_deadlines: Vec<(LeaseId, Instant)>,
     deadline: Option<(RunId, Instant)>,
+    /// When a parked model-choice read's deadline is checked.
+    model_reads_at: Option<Instant>,
     /// The one reader of TTS; none when TTS couldn't start.
     pump: Option<Pump>,
     /// The voice parts; none when there's no data folder for them.
@@ -395,7 +405,12 @@ impl Brain {
         connections.configure_transport(config.model_tuning());
         #[cfg(debug_assertions)]
         let mut fixture_engine = false;
-        #[cfg(any(test, debug_assertions, all(windows, feature = "gate-draw-replay")))]
+        #[cfg(any(
+            test,
+            debug_assertions,
+            feature = "gate-fixture",
+            all(windows, feature = "gate-draw-replay")
+        ))]
         let (engine, access, fixture) = match engine {
             #[cfg(debug_assertions)]
             Selected::DevFixture(engine) => {
@@ -412,9 +427,26 @@ impl Brain {
                 mpsc::unbounded_channel().1,
                 Some(Ready::draw_replay()),
             ),
+            #[cfg(not(feature = "gate-fixture"))]
             Selected::Account { engine, asks } => (engine, asks, None),
+            // A Gate build's fixture route replaces the account's engine: ready with no account,
+            // it fails every run at once and sends nothing.
+            #[cfg(feature = "gate-fixture")]
+            Selected::Account { engine, asks } => {
+                drop((engine, asks));
+                tracing::info!("gate fixture engine active");
+                let fixture = crate::engines::fixture::Fixture::parse("0 fail")
+                    .expect("the gate fixture's one line is an event");
+                let engine: Box<dyn Engine> = Box::new(fixture);
+                (engine, mpsc::unbounded_channel().1, Some(Ready::fixture()))
+            }
         };
-        #[cfg(not(any(test, debug_assertions, all(windows, feature = "gate-draw-replay"))))]
+        #[cfg(not(any(
+            test,
+            debug_assertions,
+            feature = "gate-fixture",
+            all(windows, feature = "gate-draw-replay")
+        )))]
         let Selected::Account {
             engine,
             asks: access,
@@ -436,6 +468,7 @@ impl Brain {
         let drawing_scenes = store.drawing_scenes();
         let mut coordinator = Coordinator::new(main_thread, last_thread, last_run, scenes);
         coordinator.tuning = config.run_tuning();
+        coordinator.local_default = config.local_intent();
         coordinator.configure_drawing(config.drawing_tuning());
         let recovery_clears = coordinator.restore_drawings(drawing_scenes);
         // The accounts go back with the error, so their owner can still close them.
@@ -451,7 +484,12 @@ impl Brain {
             coordinator: Box::new(coordinator),
             store: Some(store),
             engine,
-            #[cfg(any(test, debug_assertions, all(windows, feature = "gate-draw-replay")))]
+            #[cfg(any(
+                test,
+                debug_assertions,
+                feature = "gate-fixture",
+                all(windows, feature = "gate-draw-replay")
+            ))]
             fixture,
             #[cfg(debug_assertions)]
             fixture_engine,
@@ -461,6 +499,7 @@ impl Brain {
             engine_events,
             round: None,
             key_round: None,
+            local: local::Local::default(),
             key_allowance: engines::anthropic::live::Allowance::default(),
             job: None,
             compact_at: crate::jobs::compact_at(config.context_tuning().compact_at),
@@ -468,6 +507,7 @@ impl Brain {
             access,
             send_deadlines: Vec::new(),
             deadline: None,
+            model_reads_at: None,
             pump: None,
             voice: None,
             holds: hold::Holds::default(),
@@ -523,9 +563,19 @@ impl Brain {
     /// nothing. `ChatGPT` is ready only once its sign-in is proved ordinary. Until then a turn
     /// that arrives reads no history for it.
     fn availability_changed(&mut self, link: Option<&mut Link<'_, '_>>) -> Result<(), Ended> {
-        #[cfg(any(test, debug_assertions, all(windows, feature = "gate-draw-replay")))]
+        #[cfg(any(
+            test,
+            debug_assertions,
+            feature = "gate-fixture",
+            all(windows, feature = "gate-draw-replay")
+        ))]
         let fixture = self.fixture.clone();
-        #[cfg(not(any(test, debug_assertions, all(windows, feature = "gate-draw-replay"))))]
+        #[cfg(not(any(
+            test,
+            debug_assertions,
+            feature = "gate-fixture",
+            all(windows, feature = "gate-draw-replay")
+        )))]
         let fixture: Option<Ready> = None;
         let chatgpt = kumochi_protocol::message::ConnectionKind::ChatGpt;
         let input = if let Some(ready) = fixture {
@@ -545,9 +595,19 @@ impl Brain {
     /// Tells the coordinator whether the account's sign-in keeps `ChatGPT`'s history from a turn
     /// that arrives now. The dev fixture answers without the account.
     fn fence_chatgpt_reads(&mut self) {
-        #[cfg(any(test, debug_assertions, all(windows, feature = "gate-draw-replay")))]
+        #[cfg(any(
+            test,
+            debug_assertions,
+            feature = "gate-fixture",
+            all(windows, feature = "gate-draw-replay")
+        ))]
         let fixture = self.fixture.is_some();
-        #[cfg(not(any(test, debug_assertions, all(windows, feature = "gate-draw-replay"))))]
+        #[cfg(not(any(
+            test,
+            debug_assertions,
+            feature = "gate-fixture",
+            all(windows, feature = "gate-draw-replay")
+        )))]
         let fixture = false;
         if !fixture && self.account.reads_fenced() {
             self.coordinator.fence_chatgpt_reads();
@@ -610,6 +670,7 @@ impl Brain {
     /// the next start, as after a crash. Reports what each later stage was seen to do.
     pub(crate) async fn quit(mut self, deadline: Instant) -> Shutdown {
         self.settings_owed = Some(settings::Owed::default());
+        self.local.cancel_check();
         self.claude.stop();
         self.offline(Input::ShellLost);
         self.voice_quit();
@@ -687,6 +748,7 @@ impl Brain {
     /// was seen to do.
     pub(crate) async fn close(mut self) -> Shutdown {
         self.settings_owed = Some(settings::Owed::default());
+        self.local.cancel_check();
         let deadline = Instant::now() + close_wait();
         self.voice_quit();
         self.pump_settings_offline();
@@ -1272,7 +1334,7 @@ impl Brain {
             let send_due = self.next_send_deadline();
             let take_engine = link.queue.borrow().bytes() < DATA_CAP;
             let take_turns = self.admits_turn(&link);
-            let feed = take_engine && link.recovery.as_ref().is_some_and(Recovery::pending);
+            let feed = Self::feeds(&link);
             let input = select_connection!(WATCH_FATAL, [
                 cause = poll_fn(|cx| fence.expect("active pair has a fence").poll_fatal(
                     wake.as_mut().map(Pin::as_mut).expect("enabled fatal arm has a wake"),
@@ -1394,6 +1456,10 @@ impl Brain {
                     let first = self.quiet.iter().enumerate().min_by_key(|(_, (_, at))| *at);
                     let at = first.map(|(at, _)| at).expect("a quiet timer fired");
                     Input::QuietTimeout { run: self.quiet.swap_remove(at).0 }
+                }
+                () = sleep_until(self.model_reads_at) => {
+                    self.model_reads_at = None;
+                    Input::ModelReadsDue
                 }
                 () = sleep_until(deadline.map(|(_, at)| at)) => {
                     self.deadline = None;
@@ -1567,13 +1633,31 @@ impl Brain {
     }
 
     fn queue_recovery(&mut self, link: &mut Link<'_, '_>) -> Result<(), Full> {
+        if let Some(scene) = link.queue.borrow().first_gate()
+            && let Some(recovery) = link.recovery.as_mut()
+        {
+            recovery.prefer(scene);
+        }
         if let Some(chunk) = link.recovery.as_mut().and_then(Recovery::next_chunk) {
             link.data(&chunk)?;
         }
         if !link.recovery.as_ref().is_some_and(Recovery::pending) {
             self.crashes.queued(std::time::Instant::now());
         }
+        let recovery = link.recovery.as_ref();
+        link.queue
+            .borrow_mut()
+            .open(|scene| recovery.is_some_and(|recovery| recovery.owes(scene)));
+        link.ready.notify_one();
         Ok(())
+    }
+
+    /// Recovery feeds while chunks are owed or a gate is still shut, paced by the bytes ahead of
+    /// the first gate.
+    fn feeds(link: &Link<'_, '_>) -> bool {
+        let queue = link.queue.borrow();
+        queue.ahead() < DATA_CAP
+            && (queue.gated() || link.recovery.as_ref().is_some_and(Recovery::pending))
     }
 
     /// When the soonest granted send's deadline passes.
@@ -1649,6 +1733,8 @@ impl Brain {
                 self.key_engine(request)
                     .unwrap_or_else(|| Box::new(engines::Unserved::model_unavailable())),
             ),
+            // Never `None`, which would answer on ChatGPT.
+            Some(ConnectionKind::LocalChat) => Some(self.local_engine(request)),
         }
     }
 
@@ -1810,6 +1896,14 @@ impl Brain {
                         continue;
                     }
                     if let Some(shell) = link.as_deref_mut()
+                        && let Some(scene) = shell
+                            .recovery
+                            .as_ref()
+                            .and_then(|recovery| recovery.owed(&message))
+                    {
+                        shell.queue.borrow_mut().gate(scene);
+                    }
+                    if let Some(shell) = link.as_deref_mut()
                         && shell.data(&message).is_err()
                     {
                         full = true;
@@ -1914,6 +2008,7 @@ impl Brain {
                     self.deadline = Some((run, Instant::now() + after));
                 }
                 Effect::ArmDeadlineAt { run, at } => self.deadline = Some((run, at)),
+                Effect::ArmModelReads { at } => self.model_reads_at = Some(at),
                 Effect::Broken(reason) => broken = Some(reason),
                 speech @ (Effect::Speak { .. }
                 | Effect::Credit { .. }
@@ -2409,6 +2504,11 @@ impl<'a, 't> Link<'a, 't> {
         };
         if matches!(message, DataToShell::IssueReview { .. }) {
             self.queue.borrow_mut().push_review(frame)?;
+        } else if matches!(
+            message,
+            DataToShell::SceneSnapshot { .. } | DataToShell::SceneSnapshotV1 { .. }
+        ) {
+            self.queue.borrow_mut().push_ahead(owner, frame);
         } else {
             self.queue.borrow_mut().push(owner, frame);
         }

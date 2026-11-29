@@ -5,14 +5,14 @@ use std::fmt;
 
 #[cfg(test)]
 use kumochi_protocol::message::ModelChoice;
-use kumochi_protocol::message::{EventId, RunId, ThreadId, ThreadKind};
+use kumochi_protocol::message::{ChoiceRead, ChoiceRev, EventId, RunId, ThreadId, ThreadKind};
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use super::choice::StoredChoice;
-use super::threads::kind_of;
+use super::threads::{kind_of, local_tag};
 use super::{Generation, StoreError, rounds, row_id, sql_id};
 use crate::config::tuning::ContextTuning;
-use crate::context::{Body, Item, Summary};
+use crate::context::{Body, ConnectionTag, Item, Summary};
 use crate::engines::CallId;
 
 /// A thread as a reference finds it.
@@ -22,6 +22,8 @@ pub(crate) struct Source {
     /// False while it's being deleted.
     pub(crate) live: bool,
     pub(crate) title: String,
+    /// A local task: its saved route is the local server, so no other route reads it.
+    pub(crate) local: bool,
 }
 
 impl fmt::Debug for Source {
@@ -30,6 +32,7 @@ impl fmt::Debug for Source {
             .field("kind", &self.kind)
             .field("live", &self.live)
             .field("title_bytes", &self.title.len())
+            .field("local", &self.local)
             .finish()
     }
 }
@@ -153,6 +156,16 @@ impl<'a> Snapshot<'a> {
     pub(crate) fn tuning(&self) -> ContextTuning {
         self.2
     }
+
+    /// Fails once the read this snapshot belongs to is cancelled or past its deadline.
+    ///
+    /// # Errors
+    /// [`StoreError::Closed`] after a cancel, [`StoreError::RecallBudget`] past the deadline.
+    pub(crate) fn check(&self) -> Result<(), StoreError> {
+        self.1
+            .as_ref()
+            .map_or(Ok(()), |scope| scope.check().map_err(StoreError::from))
+    }
 }
 
 impl Snapshot<'_> {
@@ -167,13 +180,15 @@ impl Snapshot<'_> {
         let found = self
             .0
             .query_row(
-                "SELECT kind, state = 'live', title FROM threads WHERE id = ?1",
+                "SELECT kind, state = 'live', title, connection IS 'local_chat' FROM threads
+                 WHERE id = ?1",
                 params![id],
                 |row| {
                     Ok(Source {
                         kind: kind_of(row.get_ref(0)?.as_str()?)?,
                         live: row.get(1)?,
                         title: row.get(2)?,
+                        local: row.get(3)?,
                     })
                 },
             )
@@ -230,6 +245,51 @@ impl Snapshot<'_> {
         }
         items.reverse();
         Ok(items)
+    }
+
+    /// A local task's newest runs within about `budget` bytes, oldest first, or `None` when any
+    /// of them holds more than plain text: a call, a result, a native item, or text with stored
+    /// metadata, however malformed or empty.
+    ///
+    /// # Errors
+    /// Fails when SQLite fails.
+    pub(crate) fn plain_conversation(
+        &self,
+        thread: ThreadId,
+        budget: usize,
+    ) -> Result<Option<Vec<Item>>, StoreError> {
+        let thread = sql_id(thread.0, StoreError::NoThread)?;
+        let mut statement = self.0.prepare(
+            "SELECT id, run, kind, coalesce(text, ''), body IS NULL FROM events
+             WHERE thread = ?1 AND run IS NOT NULL
+             AND kind IN ('user', 'assistant_text', 'output_item', 'tool_result')
+             ORDER BY id DESC",
+        )?;
+        let mut rows = statement.query(params![thread])?;
+        let mut items: Vec<Item> = Vec::new();
+        let mut bytes = 0_usize;
+        while let Some(row) = rows.next()? {
+            let run = RunId(row_id(row.get(1)?));
+            if bytes > budget && items.last().is_some_and(|last| last.run != run) {
+                break;
+            }
+            let kind: String = row.get(2)?;
+            let text: String = row.get(3)?;
+            let plain: bool = row.get(4)?;
+            bytes = bytes.saturating_add(text.len());
+            let body = match kind.as_str() {
+                "user" if plain => Body::User(text),
+                "assistant_text" if plain => Body::Assistant(text),
+                _ => return Ok(None),
+            };
+            items.push(Item {
+                id: EventId(row_id(row.get(0)?)),
+                run,
+                body,
+            });
+        }
+        items.reverse();
+        Ok(Some(items))
     }
 
     /// The thread's newest `max` deletion notes after `after`, oldest first.
@@ -476,6 +536,41 @@ impl Snapshot<'_> {
         self.stored_choice(thread)?.display().map_err(Into::into)
     }
 
+    /// `thread`'s committed model choice and its revision, by id; `Missing` unless it's live.
+    ///
+    /// # Errors
+    /// Fails when SQLite fails or the stored revision is negative.
+    pub(crate) fn model_choice(&self, thread: ThreadId) -> Result<ChoiceRead, StoreError> {
+        let Ok(id) = sql_id(thread.0, StoreError::NoThread) else {
+            return Ok(ChoiceRead::Missing);
+        };
+        let found = self
+            .0
+            .query_row(
+                "SELECT model, effort, connection, model_choice_rev FROM threads
+                 WHERE id = ?1 AND state = 'live'",
+                params![id],
+                |row| {
+                    Ok((
+                        StoredChoice::decode(
+                            row.get_ref(0)?.as_str_or_null()?,
+                            row.get_ref(1)?.as_str_or_null()?,
+                            row.get_ref(2)?.as_str_or_null()?,
+                        ),
+                        row.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((choice, revision)) = found else {
+            return Ok(ChoiceRead::Missing);
+        };
+        Ok(ChoiceRead::Found {
+            choice: choice.saved(),
+            revision: ChoiceRev(u64::try_from(revision).map_err(|_| StoreError::Read)?),
+        })
+    }
+
     pub(crate) fn stored_choice(&self, thread: ThreadId) -> Result<StoredChoice, StoreError> {
         let Ok(id) = sql_id(thread.0, StoreError::NoThread) else {
             return Err(StoreError::NoThread);
@@ -495,6 +590,30 @@ impl Snapshot<'_> {
             )
             .optional()?;
         choice.ok_or(StoreError::NoThread)
+    }
+
+    /// Whether live task `thread` is bound to the local server `tag` names; false for an
+    /// unbound task and for the zero tag.
+    ///
+    /// # Errors
+    /// Fails when SQLite fails.
+    pub(crate) fn bound_to(
+        &self,
+        thread: ThreadId,
+        tag: ConnectionTag,
+    ) -> Result<bool, StoreError> {
+        let (Ok(id), Some(tag)) = (sql_id(thread.0, StoreError::NoThread), local_tag(tag)) else {
+            return Ok(false);
+        };
+        let bound = self
+            .0
+            .query_row(
+                "SELECT 1 FROM threads WHERE id = ?1 AND state = 'live' AND local_tag = ?2",
+                params![id, tag],
+                |_| Ok(()),
+            )
+            .optional()?;
+        Ok(bound.is_some())
     }
 
     /// The local date and time to the minute when `run` started, from the system's time zone, so

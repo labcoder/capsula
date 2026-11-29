@@ -114,6 +114,11 @@ pub(crate) enum Event {
         epoch: u64,
         proof: Proof,
     },
+    /// The local server check started under `generation` answered: whether its model is listed.
+    LocalChecked {
+        generation: u64,
+        result: Result<bool, crate::connections::local::Failure>,
+    },
 }
 
 impl From<Input> for Event {
@@ -392,6 +397,8 @@ impl Accounts {
                 );
             }
             Event::Connection(event) => return self.connection_event(event),
+            // The brain takes these first; one drained here, at shutdown, counts for nothing.
+            Event::LocalChecked { .. } => return Vec::new(),
             Event::Machine(input) => input,
             Event::AudioRepaired => {
                 self.catalog.unsent |= self.catalog.listing.is_some();
@@ -534,7 +541,7 @@ impl Accounts {
                     return Availability::Ready(Ready {
                         connection: ConnectionTag(connection),
                         models: self.models().unwrap_or_default().to_vec(),
-                        #[cfg(any(test, debug_assertions))]
+                        #[cfg(any(test, debug_assertions, feature = "gate-fixture"))]
                         trusted_draw: false,
                         images: self
                             .catalog
@@ -911,6 +918,9 @@ impl Brain {
         mut link: Option<&mut Link<'_, '_>>,
     ) -> Result<(), Full> {
         let event = input.into();
+        if let Event::LocalChecked { generation, result } = event {
+            return self.local_checked(generation, result, link);
+        }
         // A stale check's answer reaches neither the account nor anything after it here.
         if let Event::Proof {
             connection, epoch, ..

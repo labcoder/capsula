@@ -11,6 +11,7 @@ use gpui_kit::{
     AnyWindowHandle, AppContext as _, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, Styled as _, WeakEntity, Window, div,
 };
+use kumochi_protocol::message::Action;
 use kumochi_shell_core::presence::typing::{self, Admission, Submission};
 pub(super) use kumochi_shell_core::presence::typing::{Hide, Typing};
 
@@ -20,7 +21,7 @@ use super::{
     PresenceSurface, SharedString, configure_surface, constants, diagnostics, options, platform,
     send,
 };
-use crate::chat_notice::{Notice, Source};
+use crate::chat_notice::{Notice, Route};
 use crate::runs::Target;
 use crate::settings::Settings;
 use crate::strings::{Strings, Text};
@@ -112,7 +113,10 @@ impl Presence {
             .map_err(|error| OpenError::Gpui(error.into()))??;
         text.bounds = bounds;
         if text.typing.open() {
+            self.on_screen = self.presenter.on_screen();
+            let drawn = self.on_screen;
             self.chat.update(cx, |state, cx| {
+                state.drawn = drawn;
                 state.show_for(self.runs.thread());
                 cx.notify();
             });
@@ -268,6 +272,7 @@ impl Presence {
         if !text.typing.close(reason) {
             return Ok(());
         }
+        self.held_submit = None;
         let previous = text
             .previous
             .take()
@@ -300,17 +305,61 @@ impl Presence {
     }
 }
 
+/// An Enter pressed before its pair admitted turns: what it would have sent, and where.
+pub(super) struct HeldSubmit {
+    generation: u64,
+    draft: SharedString,
+    revision: u64,
+    target: kumochi_shell_core::runs::Target,
+}
+
 impl Presence {
+    /// Sends the Enter held for pair `generation` once it admits turns, only while the draft and
+    /// its destination are the ones that Enter saw; otherwise the draft waits for another Enter.
+    pub(super) fn send_held(&mut self, generation: u64, cx: &mut Context<'_, Self>) {
+        let Some(held) = self.held_submit.take() else {
+            return;
+        };
+        let draft = self.text.as_ref().map(|text| text.input.read(cx).value());
+        if held.generation != generation
+            || self.link.is_quitting()
+            || draft.as_ref() != Some(&held.draft)
+            || held.revision != self.runs.revision()
+            || held.target != self.runs.target()
+        {
+            return;
+        }
+        if let Err(error) = self.submit(cx) {
+            tracing::error!(%error, "can't send the turn held for its pair");
+        }
+    }
+
     pub(super) fn submit(&mut self, cx: &mut Context<'_, Self>) -> Result<(), OpenError> {
         match typing::admit(&self.link, self.session.as_ref()) {
             Admission::Ignore => return Ok(()),
+            Admission::Wait => {
+                self.held_submit =
+                    self.session
+                        .as_ref()
+                        .zip(self.text.as_ref())
+                        .and_then(|(session, text)| {
+                            let draft = text.input.read(cx).value();
+                            (!draft.trim().is_empty()).then(|| HeldSubmit {
+                                generation: session.generation(),
+                                draft,
+                                revision: self.runs.revision(),
+                                target: self.runs.target(),
+                            })
+                        });
+                return Ok(());
+            }
             Admission::Refused(text) => {
                 let previous_error = self.error.clone();
                 Submission::Refused(text).update_notice(&mut self.error, &mut self.refusal);
                 self.notices_changed(previous_error.as_ref(), cx);
                 return Ok(());
             }
-            Admission::Proceed => {}
+            Admission::Proceed => self.held_submit = None,
         }
         self.cancel_voice(cx);
         self.voice.state.lost = None;
@@ -442,9 +491,9 @@ impl Presence {
                 (status, None)
             }
         };
-        let retry = recovery.is_some_and(
-            |notice| matches!(notice.source, Source::Run(run) if self.runs.retry_ready(run)),
-        );
+        let retry = recovery.is_some_and(|notice| {
+            matches!(notice.route(Action::Retry), Some(Route::RunRetry(run)) if self.runs.retry_ready(run))
+        });
         let recovery_changed = view.recovery.as_ref().map(Rc::as_ptr) != recovery.map(Rc::as_ptr);
         if recovery_changed {
             view.recovery_text = recovery.map(|notice| strings.error(&notice.error).into());

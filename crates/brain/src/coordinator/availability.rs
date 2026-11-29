@@ -49,7 +49,7 @@ pub struct Ready {
     /// sign-in, which for `ChatGPT` is its account's catalog listing image input.
     pub(crate) images: Vec<ModelSlug>,
     /// The dev fixture answers, so its draw calls draw though no request offers the tool.
-    #[cfg(any(test, debug_assertions))]
+    #[cfg(any(test, debug_assertions, feature = "gate-fixture"))]
     pub(crate) trusted_draw: bool,
 }
 
@@ -68,13 +68,13 @@ impl Ready {
                 supported_efforts: EffortSet::new([Effort::Low]),
             }],
             images: Vec::new(),
-            #[cfg(any(test, debug_assertions))]
+            #[cfg(any(test, debug_assertions, feature = "gate-fixture"))]
             trusted_draw: false,
         }
     }
 
     /// The dev fixture is selected: it answers every run, with no account or catalog.
-    #[cfg(any(test, debug_assertions))]
+    #[cfg(any(test, debug_assertions, feature = "gate-fixture"))]
     pub(crate) fn fixture() -> Self {
         Self {
             connection: ConnectionTag(0),
@@ -84,12 +84,12 @@ impl Ready {
         }
     }
 
-    #[cfg(any(test, debug_assertions))]
+    #[cfg(any(test, debug_assertions, feature = "gate-fixture"))]
     fn trusted(&self) -> bool {
         self.trusted_draw
     }
 
-    #[cfg(not(any(test, debug_assertions)))]
+    #[cfg(not(any(test, debug_assertions, feature = "gate-fixture")))]
     #[expect(clippy::unused_self, reason = "a release build never trusts a draw")]
     fn trusted(&self) -> bool {
         false
@@ -142,6 +142,8 @@ impl PictureRoutes {
             ConnectionKind::ChatGpt => facts::of(ConnectionKind::ChatGpt).pictures,
             ConnectionKind::AnthropicKey => self.anthropic_key,
             ConnectionKind::ClaudeCode => self.claude_code,
+            // No switch overrides it: a local server never takes a picture.
+            ConnectionKind::LocalChat => facts::of(ConnectionKind::LocalChat).pictures,
         }
     }
 }
@@ -549,14 +551,16 @@ impl Coordinator {
         }
     }
 
-    /// Whether a send on `route` may go to `model`: on any route but the key's, yes; on the
-    /// key's, only while its checked catalog offers `model` now.
+    /// Whether a send on `route` may go to `model`: on any route but the key's and the local
+    /// server's, yes; on those, only while the ready catalog offers `model` now.
     pub(super) fn offered(&self, route: Route, model: Option<&str>) -> bool {
-        route.kind != ConnectionKind::AnthropicKey
-            || matches!(self.availability_of(route.kind), Availability::Ready(ready)
-            if model.is_some_and(|model| {
-                ready.models.iter().any(|offered| offered.slug.as_str() == model)
-            }))
+        !matches!(
+            route.kind,
+            ConnectionKind::AnthropicKey | ConnectionKind::LocalChat
+        ) || matches!(self.availability_of(route.kind), Availability::Ready(ready)
+        if model.is_some_and(|model| {
+            ready.models.iter().any(|offered| offered.slug.as_str() == model)
+        }))
     }
 
     /// Why a run on `route` can't go on, if it can't: another sign-in on its kind needs a sign-in
@@ -643,7 +647,14 @@ impl Coordinator {
     /// bearer, the account's own reason, else why the run's connection can't send. The fixture's provider failure and an engine's interruption say nothing.
     pub(super) fn engine_reason(&self, route: Option<Route>, finish: Finish) -> Option<UserError> {
         match finish {
+            // A local round's pump ends it unfinished when its outcome couldn't be told in time.
+            Finish::Truncated
+                if route.is_some_and(|route| route.kind == ConnectionKind::LocalChat) =>
+            {
+                Some(crate::connections::local::Failure::Truncated.user_error())
+            }
             Finish::Truncated => Some(Stream::Truncated.user_error()),
+            Finish::Failed(EngineFailure::Local(failure)) => Some(failure.user_error()),
             Finish::Failed(EngineFailure::Stream(failure)) => Some(failure.user_error()),
             Finish::Failed(EngineFailure::Anthropic(failure)) => Some(failure.user_error()),
             Finish::Failed(EngineFailure::Access(Some(error)) | EngineFailure::Claude(error)) => {

@@ -29,11 +29,15 @@ mod held_tests;
 mod history_failure;
 #[cfg(test)]
 mod issue_scope_tests;
+#[cfg(test)]
+mod local_tests;
 mod pages;
 mod purge;
 #[cfg(test)]
 mod rearm_tests;
 pub(crate) use purge::files as purge_files;
+#[cfg(test)]
+mod model_choice_tests;
 pub(crate) mod recall;
 mod rounds;
 mod scenes;
@@ -68,7 +72,7 @@ pub use side::Side;
 pub use threads::TitleSource;
 
 /// Why the store failed.
-#[derive(Debug, thiserror::Error)]
+#[derive(thiserror::Error)]
 pub enum StoreError {
     /// No absolute data root: `%LOCALAPPDATA%` on Windows or OS Application Support on macOS.
     #[error("{}", crate::platform::DATA_ROOT_ERROR)]
@@ -85,7 +89,7 @@ pub enum StoreError {
         known: usize,
     },
     /// SQLite kept a rollback journal instead of WAL, which would keep deleted pages around.
-    #[error("SQLite refused WAL and is in {0} mode")]
+    #[error("SQLite refused WAL")]
     NoWal(String),
     /// The thread doesn't exist or is being deleted, so it takes no new work.
     #[error("no such live thread")]
@@ -131,14 +135,64 @@ pub enum StoreError {
     #[error("a purge file couldn't be written, moved or removed")]
     Purge(#[source] io::Error),
     /// SQLite failed.
-    #[error(transparent)]
-    Sql(#[from] rusqlite::Error),
-    /// A stored scene row didn't decode; it's skipped. Only its id is named, never its content.
-    #[error("stored scene row {0} doesn't decode")]
+    #[error("{}", SqlDiagnostic(.0))]
+    Sql(rusqlite::Error),
+    /// A stored scene row didn't decode and is skipped.
+    #[error("stored scene row doesn't decode")]
     SceneRow(i64),
     /// A round's native item or result doesn't decode or is over its bound.
     #[error("a stored round record doesn't decode")]
     RoundRecord,
+}
+
+impl std::fmt::Debug for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = match self {
+            Self::NoLocalAppData => "NoLocalAppData",
+            Self::Folder(_) => "Folder",
+            Self::NewerSchema { found, known } => {
+                return f
+                    .debug_struct("NewerSchema")
+                    .field("found", found)
+                    .field("known", known)
+                    .finish();
+            }
+            Self::NoWal(_) => "NoWal",
+            Self::NoThread => "NoThread",
+            Self::NoRun => "NoRun",
+            Self::StaleId => "StaleId",
+            Self::Retired => "Retired",
+            Self::Read => "Read",
+            Self::RecallBudget => "RecallBudget",
+            Self::RecoveryContext => "RecoveryContext",
+            Self::Drawing => "Drawing",
+            Self::Call => "Call",
+            Self::Issue => "Issue",
+            Self::Closed => "Closed",
+            Self::Purge(_) => "Purge",
+            Self::Sql(_) => return std::fmt::Display::fmt(self, f),
+            Self::SceneRow(_) => "SceneRow",
+            Self::RoundRecord => "RoundRecord",
+        };
+        f.write_str(name)
+    }
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sql(error)
+    }
+}
+
+struct SqlDiagnostic<'a>(&'a rusqlite::Error);
+
+impl std::fmt::Display for SqlDiagnostic<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0.sqlite_extended_error_code() {
+            Some(code) => write!(f, "SQLite operation failed (code {code})"),
+            None => f.write_str("SQLite operation failed"),
+        }
+    }
 }
 
 /// What an event records. Media are referenced by asset id once assets arrive.
@@ -411,7 +465,7 @@ impl Store {
             match self.remove(thread) {
                 Ok(()) => recovered.finished_deletions += 1,
                 Err(error) => {
-                    tracing::error!(thread, %error, "a pending deletion failed again");
+                    tracing::error!(%error, "a pending deletion failed again");
                     recovered.failed_deletions += 1;
                 }
             }
@@ -497,27 +551,7 @@ impl Store {
                 return Err(StoreError::StaleId);
             }
         }
-        if !touch(&tx, thread, now)? {
-            return Err(StoreError::NoThread);
-        }
-        let inserted = tx.execute(
-            "INSERT INTO runs (id, thread, state, started_ms, screen)
-             SELECT ?1, ?2, 'active', ?3, ?4
-             WHERE ?1 > coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'runs'), 0)",
-            params![run, thread, now, screen.map(held::begun)],
-        )?;
-        if inserted == 0 {
-            return Err(StoreError::StaleId);
-        }
-        insert_event(
-            &tx,
-            thread,
-            Some(run),
-            EventKind::User,
-            Some(text),
-            None,
-            now,
-        )?;
+        insert_turn(&tx, thread, run, text, screen, now)?;
         tx.commit()?;
         Ok(())
     }
@@ -864,6 +898,38 @@ fn touch(conn: &Connection, thread: i64, now: i64) -> Result<bool, StoreError> {
         "UPDATE threads SET updated_ms = ?2 WHERE id = ?1 AND state = 'live'",
         params![thread, now],
     )? == 1)
+}
+
+/// A turn's run, with what a hold carried into it, and its user text, in a live thread.
+fn insert_turn(
+    conn: &Connection,
+    thread: i64,
+    run: i64,
+    text: &str,
+    screen: Option<HeldScreen>,
+    now: i64,
+) -> Result<(), StoreError> {
+    if !touch(conn, thread, now)? {
+        return Err(StoreError::NoThread);
+    }
+    let inserted = conn.execute(
+        "INSERT INTO runs (id, thread, state, started_ms, screen)
+         SELECT ?1, ?2, 'active', ?3, ?4
+         WHERE ?1 > coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'runs'), 0)",
+        params![run, thread, now, screen.map(held::begun)],
+    )?;
+    if inserted == 0 {
+        return Err(StoreError::StaleId);
+    }
+    insert_event(
+        conn,
+        thread,
+        Some(run),
+        EventKind::User,
+        Some(text),
+        None,
+        now,
+    )
 }
 
 fn insert_event(

@@ -21,6 +21,7 @@ mod hold;
 mod inline;
 mod job;
 mod lease;
+mod model_choice;
 mod provider_draw;
 mod run;
 mod scenes;
@@ -41,7 +42,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    ConnectionKind, Content, ControlToShell, Cursor, DataToShell, Deleted, ModelChoice, Narration,
+    ConnectionKind, Content, ControlToShell, Cursor, DataToShell, Deleted, Narration,
     OutputGeneration, PageOf, Phase, RunId, SceneId, SegmentId, SpeechDecision, SpeechDispatch,
     SpeechRetirement, Step, ThreadId, ThreadOp, UserError,
 };
@@ -62,6 +63,7 @@ pub(crate) use job::JobAsk;
 pub use job::{JobBuilt, JobKey, JobKind, JobOutput, ReadJob};
 pub use lease::{LeaseId, MAX_HOLD, SEND_DEADLINE, ScreenGrantRefusal, SendKey};
 pub(crate) use lease::{PictureGrant, PictureWrite};
+pub use model_choice::ModelRead;
 pub use speech::{DRAIN_STALL, QUIET_TIMEOUT, Synthesized};
 pub use store_op::{ReplyText, StoreOp, SummaryText};
 pub use tools::{MAX_CALLS, MAX_ROUNDS, RoundItems};
@@ -214,13 +216,31 @@ pub enum Input {
     },
     /// A thread's model write finished.
     ModelSet {
+        /// The session that asked.
+        session: u64,
+        /// The shell's number for the write.
+        request: u32,
         /// The requested thread.
         thread: ThreadId,
-        /// The requested choice.
-        choice: ModelChoice,
-        /// A live row matched the committed write.
-        applied: bool,
+        /// What the store committed.
+        result: kumochi_protocol::message::ChoiceRead,
     },
+    /// The shell asked for a thread's committed model choice.
+    ReadModel {
+        /// The shell's number for the read.
+        request: u32,
+        /// The thread.
+        thread: ThreadId,
+    },
+    /// The page reader answered a `ReadModel`.
+    ModelRead {
+        /// The read.
+        read: ModelRead,
+        /// What the store holds.
+        result: kumochi_protocol::message::ChoiceRead,
+    },
+    /// A parked model read's deadline may have passed.
+    ModelReadsDue,
     /// A `StoreSummary` finished.
     SummaryStored {
         /// The job or build that wrote it.
@@ -285,6 +305,13 @@ pub enum Input {
     StoreFailed {
         /// The run it belonged to.
         run: RunId,
+    },
+    /// The store refused `run`'s turn before keeping any of it.
+    TurnRefused {
+        /// The run.
+        run: RunId,
+        /// What the shell says about it.
+        reason: UserError,
     },
     /// The shell went away.
     ShellLost,
@@ -556,6 +583,11 @@ pub enum Effect {
         /// How long from now.
         after: Duration,
     },
+    /// Report `ModelReadsDue` at `at`, replacing any earlier one.
+    ArmModelReads {
+        /// The earliest parked read's deadline.
+        at: tokio::time::Instant,
+    },
     /// Resume a run with the same absolute deadline as its store-read control.
     ArmDeadlineAt {
         /// The run.
@@ -810,6 +842,9 @@ pub struct Coordinator {
     drawing_held: Vec<(ThreadId, DataToShell, Option<RunId>)>,
     /// Whether `draw` may mark the user's screen: [`crate::drawing::SCREEN_MARKS`].
     screen_marks: crate::drawing::ScreenMarks,
+    /// Whether the saved default names the local server, which no edit changes while no build
+    /// serves it; each turn carries it to the store.
+    pub(crate) local_default: crate::config::DefaultIntent,
     /// `[tuning.runs]`, set once at start.
     pub(crate) tuning: crate::config::tuning::RunTuning,
     /// Never deleted or renamed.
@@ -843,6 +878,7 @@ pub struct Coordinator {
     /// Threads whose delete, sent on an earlier connection, was answered on this one before the
     /// shell's resend of it was read; that resend needs no second op.
     crossed: Vec<ThreadId>,
+    model_choices: model_choice::ModelChoices,
     /// The turns taken on this connection.
     turns_read: u32,
     /// A delete on this connection was refused, so its thread wasn't hidden.
@@ -908,6 +944,7 @@ impl Coordinator {
             drawing_held: Vec::new(),
             drawing_reply: None,
             screen_marks: crate::drawing::SCREEN_MARKS,
+            local_default: crate::config::DefaultIntent::Other,
             tuning: crate::config::tuning::RunTuning::default(),
             main_thread,
             last_thread,
@@ -923,6 +960,7 @@ impl Coordinator {
             deleting: Vec::new(),
             fenced: Vec::new(),
             crossed: Vec::new(),
+            model_choices: model_choice::ModelChoices::default(),
             turns_read: 0,
             refused_delete: false,
             attempts: 0,
@@ -933,7 +971,9 @@ impl Coordinator {
                 ConnectionKind::ChatGpt => {
                     Availability::Unavailable(availability::sign_in_needed())
                 }
-                ConnectionKind::AnthropicKey | ConnectionKind::ClaudeCode => {
+                ConnectionKind::AnthropicKey
+                | ConnectionKind::ClaudeCode
+                | ConnectionKind::LocalChat => {
                     Availability::Unavailable(availability::model_unavailable())
                 }
             }),
@@ -1085,16 +1125,14 @@ impl Coordinator {
                 self.job_written(job, &mut effects);
             }
             Input::ModelSet {
+                session,
+                request,
                 thread,
-                choice,
-                applied,
-            } => {
-                effects.push(Effect::Control(ControlToShell::ThreadModelSet {
-                    thread,
-                    choice,
-                    applied,
-                }));
-            }
+                result,
+            } => self.model_set(session, request, thread, result, &mut effects),
+            Input::ReadModel { request, thread } => self.read_model(request, thread, &mut effects),
+            Input::ModelRead { read, result } => self.model_read(&read, result, &mut effects),
+            Input::ModelReadsDue => self.model_reads_due(),
             Input::SummaryStored {
                 owner: SendKey::Job(key),
                 ..
@@ -1119,8 +1157,15 @@ impl Coordinator {
             }
             Input::RoundStored { run, round } => self.round_stored(run, round, &mut effects)?,
             Input::RunStored { run } => self.run_stored(run, &mut effects)?,
-            Input::StoreFailed { run } => self.store_failed(run, &mut effects)?,
+            Input::StoreFailed { run } => self.store_failed(run, None, &mut effects)?,
+            Input::TurnRefused { run, reason } => {
+                if let Ok(current) = self.current(run) {
+                    current.error = Some(reason.clone());
+                }
+                self.store_failed(run, Some(reason), &mut effects)?;
+            }
             Input::ShellLost => {
+                self.begin_model_session();
                 for (_, _, end) in &mut self.drawing_held {
                     *end = None;
                 }
@@ -1277,6 +1322,7 @@ impl Coordinator {
         }
         self.drawing_settle(&mut effects);
         self.begin_turns(&mut effects);
+        self.release_model_reads(&mut effects);
         self.retry_with(&mut effects);
         self.arm_retry(&mut effects);
         Ok(effects)
@@ -1397,6 +1443,7 @@ impl Coordinator {
         )
     }
 
+    #[expect(clippy::too_many_lines, reason = "one run's whole starting state")]
     fn start_turn(
         &mut self,
         origin: kumochi_protocol::message::RunOrigin,
@@ -1419,13 +1466,6 @@ impl Coordinator {
             self.last_thread = ThreadId(self.last_thread.0 + 1);
             (self.last_thread, Some(title(&text).into()))
         };
-        let begin = StoreOp::BeginTurn {
-            thread,
-            title,
-            run,
-            text,
-            screen: screen.as_ref().map(crate::context::Screen::held),
-        };
         if let Some(hold) = &mut hold {
             hold.defaults.origin = admission::origin(thread, self.main_thread);
         }
@@ -1440,6 +1480,15 @@ impl Coordinator {
         let arrived = hold
             .as_ref()
             .map_or_else(|| self.arrived_now(), |hold| hold.arrived);
+        let begin = StoreOp::BeginTurn {
+            thread,
+            title,
+            run,
+            text,
+            screen: screen.as_ref().map(crate::context::Screen::held),
+            local_default: self.local_default,
+            local: arrived.get(ConnectionKind::LocalChat).map(|tag| tag.0),
+        };
         let finding = (hold.is_none() && *self.claude_code() == Availability::Finding)
             .then_some(availability::Finding::Due);
         self.current = Some(Run {
@@ -1527,7 +1576,14 @@ impl Coordinator {
     }
 
     /// The oldest unanswered operation of `run` failed: the turn, a step, or the outcome.
-    fn store_failed(&mut self, run: RunId, effects: &mut Vec<Effect>) -> Result<(), Stale> {
+    /// A run whose turn or write wasn't stored fails; `reason`, when the store refused the turn,
+    /// goes with the failure an already ending run is told, so a stopped run's shell learns it too.
+    fn store_failed(
+        &mut self,
+        run: RunId,
+        reason: Option<UserError>,
+        effects: &mut Vec<Effect>,
+    ) -> Result<(), Stale> {
         if self.find(run)?.begin.is_some() {
             return Err(Stale);
         }
@@ -1541,11 +1597,15 @@ impl Coordinator {
         }
         let at = self.ending_at(run)?;
         let ended = &mut self.ending[at];
-        let (id, thread) = (ended.id, ended.thread);
-        let ending = ended.ending.as_mut().expect("an ending run has an Ending");
-        if ending.stored {
+        if ended.ending.as_ref().is_some_and(|ending| ending.stored) {
             return Err(Stale);
         }
+        // Every telling of this ending, a quieting one's included, carries the refusal.
+        if reason.is_some() {
+            ended.error.clone_from(&reason);
+        }
+        let (id, thread) = (ended.id, ended.thread);
+        let ending = ended.ending.as_mut().expect("an ending run has an Ending");
         // A failed outcome was already told; any other ending now turns out failed. A quieting
         // one tells it once it's released.
         let tell_end = ending.notify == Notify::Shell
@@ -1557,7 +1617,7 @@ impl Coordinator {
                 run: id,
                 thread,
                 phase: Phase::Failed,
-                error: None,
+                error: reason,
                 origin: None,
             }));
         }

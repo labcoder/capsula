@@ -2,8 +2,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use kumochi_protocol::message::{
-    AssistantName, ConnectionKind, Effort, EffortSet, GestureId, ModelChoice, ModelInfo, ModelName,
-    ModelSlug, RunOrigin, ThreadOp,
+    AssistantName, ConnectionKind, Effort, EffortSet, GestureId, HoldFailure, ModelChoice,
+    ModelInfo, ModelName, ModelSlug, RunOrigin, ThreadOp,
 };
 
 use super::*;
@@ -90,6 +90,8 @@ fn new_hold_allocates_only_at_submit_with_real_origin_and_no_typed_watermark() {
             run: R,
             text: "exact recognized words".into(),
             screen: None,
+            local_default: crate::config::DefaultIntent::Other,
+            local: None,
         })
     );
     assert_eq!(
@@ -129,11 +131,15 @@ fn preparation_refuses_pending_delete_unavailable_or_cancelled_without_revival()
     for refusal in 0..3 {
         let mut core = fresh();
         let cancel = Arc::new(AtomicBool::new(false));
-        match refusal {
-            0 => cancel.store(true, Ordering::SeqCst),
+        let failure = match refusal {
+            0 => {
+                cancel.store(true, Ordering::SeqCst);
+                HoldFailure::ChoiceChanged
+            }
             1 => {
                 core.availability[ConnectionKind::ChatGpt] =
                     Availability::Unavailable(super::super::availability::sign_in_needed());
+                HoldFailure::NoConnection
             }
             2 => {
                 core.handle(Input::Delete {
@@ -142,17 +148,18 @@ fn preparation_refuses_pending_delete_unavailable_or_cancelled_without_revival()
                     resend: false,
                 })
                 .unwrap();
+                HoldFailure::ChoiceChanged
             }
             _ => unreachable!(),
-        }
+        };
         assert_eq!(
             core.prepare_hold(KEY, Some(T), 12, defaults(), Arc::clone(&cancel)),
-            Err(())
+            Err(failure)
         );
         core.availability[ConnectionKind::ChatGpt] = Availability::Ready(Ready::fixture());
         assert_eq!(
             core.prepare_hold(KEY, None, 12, defaults(), cancel),
-            Err(())
+            Err(HoldFailure::ChoiceChanged)
         );
         assert_eq!(
             (core.last_run, core.last_thread, core.turns_read),
@@ -299,8 +306,9 @@ fn cancellation_after_begin_turn_and_model_away_back_never_grant() {
             1 => {
                 for model in ["away", "captured"] {
                     core.handle(Input::ThreadOp(ThreadOp::SetModel {
+                        request: 1,
                         thread: T,
-                        choice: choice(model, Effort::High),
+                        choice: Some(choice(model, Effort::High)),
                     }))
                     .unwrap();
                 }
@@ -377,16 +385,19 @@ fn hold_carriers_redact_content_and_ignore_execution_capabilities_in_equality() 
         })
     );
     let effects = core
-        .submit_hold(read.snapshot.clone(), "transcript-sentinel".into(), None)
+        .submit_hold(
+            read.snapshot.clone(),
+            "zqx-transcript-sentinel".into(),
+            None,
+        )
         .unwrap();
     for debug in [
         format!("{:?}", StoreOp::ReadHold(read)),
         format!("{prepared:?}"),
         format!("{effects:?}"),
     ] {
-        for marker in ["transcript-sentinel", "private-name-sentinel"] {
-            assert!(!debug.contains(marker));
-            assert!(!debug.contains(&format!("{:?}", marker.as_bytes())));
+        for marker in ["zqx-transcript-sentinel", "private-name-sentinel"] {
+            crate::test_support::assert_no_preview(&debug, marker);
         }
     }
 }
@@ -668,6 +679,8 @@ fn a_held_turn_stores_its_screen_before_any_build_can_start() {
                 run: R,
                 text: "words".into(),
                 screen: held,
+                local_default: crate::config::DefaultIntent::Other,
+                local: None,
             })
         );
         assert_eq!(
@@ -926,6 +939,64 @@ fn a_picture_its_route_cant_take_goes_as_model_cant_see_before_any_send() {
     assert!(!effects.iter().any(|effect| matches!(
         effect,
         Effect::Control(ControlToShell::RunState { error: Some(_), .. })
+    )));
+}
+
+/// A local route takes no screen: a held turn on it fails before any request starts, rather
+/// than going without its screen.
+#[test]
+fn a_held_screen_on_a_local_route_fails_the_run_before_any_send() {
+    use crate::context::{Jpeg, Screen};
+    let mut core = fresh();
+    core.handle(Input::Engines(
+        ConnectionKind::LocalChat,
+        Availability::Ready(Ready {
+            connection: ConnectionTag(0),
+            models: vec![ModelInfo {
+                slug: ModelSlug::new("captured").unwrap(),
+                display_name: ModelName::new("captured model").unwrap(),
+                supported_efforts: EffortSet::new([Effort::High]),
+            }],
+            trusted_draw: false,
+            images: Vec::new(),
+        }),
+    ))
+    .unwrap();
+    let local = ModelChoice {
+        connection: ConnectionKind::LocalChat,
+        ..choice("captured", Effort::High)
+    };
+    let StoreOp::ReadHold(read) = core
+        .prepare_hold(
+            KEY,
+            Some(T),
+            12,
+            RunSnapshot {
+                choice: Some(local.clone()),
+                ..defaults()
+            },
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap()
+    else {
+        panic!("hold read")
+    };
+    let mut snapshot = read.snapshot;
+    snapshot.generation = Some(Generation(0));
+    let image = Jpeg::new(vec![0xFF, 0xD8, 0xFF, 0xD9]).unwrap();
+    core.submit_hold(snapshot, "words".into(), Some(Screen::Image(image)))
+        .unwrap();
+    core.handle(Input::TurnStored { run: R }).unwrap();
+    let Input::ContextBuilt(mut done) = screened(engine_key(&core, R), &[T]) else {
+        unreachable!()
+    };
+    done.result.as_mut().unwrap().request.choice = Some(local);
+    let effects = core.handle(Input::ContextBuilt(done)).unwrap();
+    assert_eq!(starts(&effects), 0);
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::Control(ControlToShell::RunState { error: Some(error), .. })
+            if error.key() == kumochi_protocol::message::ErrorKey::ScreenUnavailable
     )));
 }
 
@@ -1236,6 +1307,8 @@ fn a_turn_still_queued_behind_an_older_run_is_stored_withdrawn() {
             run: NEXT,
             text: "second".into(),
             screen: Some(HeldScreen::Withdrawn),
+            local_default: crate::config::DefaultIntent::Other,
+            local: None,
         })),
         "{effects:?}"
     );
@@ -1264,6 +1337,8 @@ fn a_turn_still_queued_when_its_run_ends_is_stored_with_no_picture() {
             run: NEXT,
             text: "second".into(),
             screen: None,
+            local_default: crate::config::DefaultIntent::Other,
+            local: None,
         })),
         "{effects:?}"
     );
@@ -1578,8 +1653,15 @@ fn turning_screen_holds_off_before_any_send_is_granted_records_the_turn_withdraw
 }
 
 /// A `SetModel` that cancels a held run fails its bound launch's gate in that same transition.
+/// A Clear does the same, and its failed write revives nothing.
 #[test]
 fn a_set_model_that_cancels_a_held_run_fails_its_launchs_gate_at_once() {
+    for write in [Some(choice("away", Effort::High)), None] {
+        set_model_fails_the_gate(write);
+    }
+}
+
+fn set_model_fails_the_gate(write: Option<kumochi_protocol::message::ModelChoice>) {
     let mut core = fresh();
     let snapshot = prepared(&core, Some(T));
     core.submit_hold(snapshot, "words".into(), None).unwrap();
@@ -1596,9 +1678,18 @@ fn a_set_model_that_cancels_a_held_run_fails_its_launchs_gate_at_once() {
     };
     assert!(core.mcp_bound(&bind, T, gate.clone()).is_some());
     core.handle(Input::ThreadOp(ThreadOp::SetModel {
+        request: 1,
         thread: T,
-        choice: choice("away", Effort::High),
+        choice: write,
     }))
     .unwrap();
     assert!(!gate.may_call());
+    core.handle(Input::ModelSet {
+        session: core.model_session(),
+        request: 1,
+        thread: T,
+        result: kumochi_protocol::message::ChoiceRead::Failed,
+    })
+    .unwrap();
+    assert!(!gate.may_call(), "a failed write doesn't reopen the gate");
 }

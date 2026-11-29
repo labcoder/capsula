@@ -432,7 +432,8 @@ snapshot from when the user spoke.", or one fixed line naming the class ("The sc
 included: it wasn't ready in time."). A screen hold's picture has its own lines: one saying it's
 a picture of the user's screen, its width and height in pixels, taken at release, with their pointer where it was then, and, when
 the pointer's path was painted inside the image, one saying the pink line follows the pointer's
-movement and where it lies, in image pixels. Its changed display and too-large picture have their
+movement, where it lies and where it gathers most, in image pixels, and that the thing there is
+the likeliest answer when the user asks what they are pointing at. Its changed display and too-large picture have their
 own class lines. The lines live in `locales/en/brain.ftl` and carry no window details. The
 picture goes only where the run's route may carry it now (screen.md, "The brain's hold client"):
 on `ChatGPT` when its current sign-in's catalog lists the chosen model as taking images, and on
@@ -518,6 +519,8 @@ the turn's. Known limits:
 | `NoTurn` | The run's turn isn't stored. |
 | `InvalidCut` | A tool call is apart from its result, or an item repeats. |
 | `TooLarge { room }` | The parts that can't be dropped are over the bound; `room` is what's left for a summary when the current run fits without one. |
+| `Unbound` | A local build's thread isn't a task whose own saved route is local and bound to the run's local server. |
+| `LocalContent` | A local task holds more than plain turns and answers. |
 | `Store` | The read failed. |
 
 No error and no `Debug` output carries message text or names.
@@ -633,3 +636,225 @@ The [offline drawing timing gate](input.md#offline-drawing-timing) reuses the Re
 parser with a fixed in-memory HTTP/SSE transport. In an opted-in release build, the
 Gate identity, draw mode, one-run budget, fixed replay model and fresh receipt are
 required. The fixture can't fall back to the account engine.
+
+## The local Chat Completions transport
+
+`connections/local/` sends one streamed text request to a model server on this machine that
+speaks OpenAI's Chat Completions (llama.cpp's `llama-server`, Ollama and LM Studio all do). It's
+dormant: `LOCAL_CHAT` in `protocol::constants` is `false`, and `LoopbackEndpoint::configured`,
+the only way text becomes an endpoint, refuses every input while it is. Only the
+[local engine](#the-local-engine) uses it, and nothing builds that engine yet.
+
+```mermaid
+flowchart LR
+    T["settings text"] -->|"configured: refused while LOCAL_CHAT is off"| E["LoopbackEndpoint"]
+    E --> S["stream(endpoint, body, ask, budget, sink)"]
+    B["ChatBody: text messages only"] --> S
+    S -->|"one absolute deadline"| C["TCP to 127.0.0.1 or ::1, peer checked"]
+    C --> M["ModelConn: lease-admitted upload, bounded head and body"]
+    M --> R["Reader over the shared SSE framer"]
+    R -->|"text"| K["Sink"]
+```
+
+**Where it can connect.** `LoopbackEndpoint` holds which loopback address (`127.0.0.1` or
+`::1`) and a nonzero port, so it can't represent any other destination. Its parser accepts only
+the exact text `127.0.0.1:<port>` or `[::1]:<port>`, the port in plain decimal from 1 to 65535:
+no host names (`localhost` included), other IPv4 or IPv6 spellings, mapped addresses, zones,
+schemes, user info, paths or queries. The connection goes to that socket address directly, with
+no name lookup, proxy or system configuration, and its peer address is checked before any byte is
+written. There's no connection pool: each request says `Connection: close`.
+
+**What it sends.** `POST /v1/chat/completions` with `Host` set from the endpoint itself,
+`Content-Type: application/json`, `Accept: text/event-stream`, `Accept-Encoding: identity`,
+`Connection: close` and the length. There's no `Authorization` header, cookie or credential of
+any kind, and the module never touches the vault. The body is `model`, `messages` (each a role,
+`system`, `user` or `assistant`, and its text) and `stream: true`: `ChatMessage` can only hold
+text, so tools, pictures and native items can't be expressed. `ChatBody` refuses no messages or
+more than `MAX_REQUEST_BYTES` before anything connects.
+
+**What completes.** Each event is `[DONE]` or a chunk read with the duplicate-refusing JSON reader
+the Anthropic route uses. A chunk holds exactly one choice at index 0 with a `delta` object; its
+`content`, when it's a string, is handed to the sink, counted against `MAX_TEXT_BYTES`. A `role`
+must be `assistant`, a thinking model's reasoning (`reasoning_content` from `llama-server`, `reasoning` from
+Ollama) is checked and discarded, and any other
+delta field (a refusal, audio, a tool call) must be null. A round
+completes only on one `finish_reason: "stop"`, then `[DONE]`, then the end of the HTTP body with
+no data event after it. These fail, and a failure stays failed:
+
+| What arrives | `Failure` |
+|---|---|
+| `finish_reason: "length"` | `Incomplete` |
+| an `error` chunk | `Provider`, with none of its text |
+| a role other than `assistant`, any other non-null delta field, any other finish reason, empty or extra choices, a second `stop`, text after it, `[DONE]` before it, data after `[DONE]`, bad JSON, a cap | `Protocol` |
+| the body ending before `[DONE]` or its own framing | `Truncated` |
+| 401 or 403 | `AuthRequired`: a local connection never authenticates |
+| another 4xx or 5xx | `Refused { status }`; its body is never waited for or parsed |
+| a redirect or another non-200 head, or a body that isn't an event stream | `Protocol`; no redirect is followed |
+
+Text handed out before a failure stays handed out and never counts as a completed answer. A
+refusal head is classified by the shared head parser first, so one with no length, chunking or
+`Connection: close` is `Protocol`, not its status; the recordings each server needs before
+activation decide whether that matters.
+
+**Waits and stopping.** One absolute `ROUND_DEADLINE` (120 s, a guess) starts before the grant is
+asked for and covers the grant (it's checked first on every poll, and again before the budget is
+spent), connecting (at most `CONNECT_DEADLINE`, 3 s), the upload, the
+head, the body and every wait on the sink, so trickled bytes can't stretch it. No write of the
+request is admitted after the send cutoff (the tuning's send wait, or the round deadline if that's
+sooner), so a socket that turns writable late can't send more; that ends as `Transport`, or as `Deadline`
+when the round deadline is the cutoff. A connection that completes as its 3 s cap passes is refused
+too. Within it the
+model tuning's send, idle and backpressure waits still apply; a read that fails doesn't wait for
+the sink to take its text first. A refused grant or a spent budget
+connects to nothing. Esc, Stop and delete drop the round's future, which closes the connection.
+A lease still held then (the request not yet flushed) settles after the close and is told when a
+write may have gone; a flushed request's lease has already settled. Nothing is retried or sent
+again.
+
+**Privacy.** The module logs nothing. `ChatMessage`, `ChatBody` and the reader print only kinds
+and lengths in `Debug`, and `Failure` holds at most a status. The request bytes are zeroed when
+they drop; response bytes pass through the shared `ModelConn` and framer buffers, which aren't.
+
+**Fixtures.** `fixtures/local/synthetic-llama-server-text.sse` is written by hand in the shape
+`llama-server` documents. Two recordings sit beside it, one from `llama-server` b12774 and one from
+an isolated Ollama 0.40.19 instance whose stream carries reasoning first. Neither sends `usage`.
+Their README says how they were recorded and what was redacted. The reader replays both, whole and
+split byte by byte. Transport tests use real sockets on `127.0.0.1:0` only.
+
+## The local engine
+
+`engines/local.rs` answers a local task's runs over the transport above. It's tests-only while
+`LOCAL_CHAT` is off: nothing in a shipped build sets the runtime's local server, so the dispatcher
+answers the local kind with a refusal, and the store refuses every local turn that arrived with no
+server ready (see [store](store.md)), so no run reaches it.
+
+```mermaid
+flowchart LR
+    P["page reader: choice is local"] --> L["build_local: the task's plain text"]
+    L --> A["admission: no screen, no inline summary"]
+    A --> G["LocalEngine: pinned model, encoder"]
+    G --> S["stream"]
+    S --> D["pending text, then the outcome"]
+```
+
+**What it sends.** Right after a build resolves the run's choice, a local one takes
+`context::local::build_local` instead of the usual build, so it reads no local time, picture or
+summary. On a run's first build admission doesn't know the route yet, so the drawing digests
+and key results it gathered are dropped unsent; once the run is bound to a local route, its
+rebuilds gather none. The read runs under the reader's scope: its queries stop when it's cancelled or past its
+deadline, and grouping the history into runs checks the same scope every 256 items and at its end. It accepts only a live task (`Origin::Task` of that thread) whose own saved
+route is `local_chat` and that is bound to the server the run arrived under (`Unbound`
+otherwise; one that only inherits a local default isn't bound). It reads the task's stored `user` and `assistant_text` events, and any of them with
+stored metadata, a call, a result or a native item fails the build as `LocalContent`. The
+request is the app's instructions, those turns and answers, and no tools, keeping the newest
+whole runs that fit; nothing summarizes a local task, so a current run alone over the bound
+fails its budget. Its only source is the task.
+
+**What it refuses.** Admission fails a local run that carries a screen (`ScreenUnavailable`)
+rather than sending it without one, and fails an oversized one rather than compacting. No title
+or summary job starts on a local route, and the store-side job and compaction reads refuse one
+too. The engine sends only when the request's choice is the local kind and the engine's own
+model; it never changes endpoint or model. Its encoder takes the instructions as `system` and
+each user or assistant message as itself; a `Developer` message, any other item or a tool offer
+fails the round as `Request` before the gate is asked.
+
+**Bound to one server.** The runtime holds at most one local server (`runtime/local.rs`): its
+endpoint, model, a generation tag and a fence. Its tag is the local route's `ConnectionTag`, so a
+local run is pinned to it at arrival like any route, and a new endpoint or model is a new server
+under a fresh tag. Replacing or removing the server revokes the old fence first, then reports the
+new availability: `Coordinator::available` ends a run bound to the old tag, a grant under it is
+refused, and a model the server no longer offers takes no send even under the same tag. The
+dispatcher builds a `LocalEngine` only for the server whose tag the current run's route carries,
+so an engine built after a replacement never carries an old task to the new endpoint. Inside the
+round, the connect, every read and write poll and the whole round run inside the fence: once it's
+revoked nothing more is connected, written or read, the connection closes, and the round ends as
+`Retired` with its pending text dropped. A write polled before the revocation counts as written;
+none starts after it. A task is bound durably by its first stored turn (see [store](store.md)).
+
+**How it ends.** Text goes to the round's channel only once there's room for it, so the pump
+sets the pace. Each read's wait ends at the earlier of its own cutoff and the round's deadline,
+and the sink checks that cutoff before it hands text on, so room that opens as it passes takes
+nothing; text parsed after the deadline is cut with it. Text a failing read left, then the outcome, go out within one backpressure wait,
+checked against its deadline before each goes out; text whose wait for room was cut, by its
+own cutoff (`Backpressure`) or the round's deadline (`Deadline`), never gets a second. A round whose outcome can't be told in that time is
+reported by its pump as truncated, which a local route shows as unfinished. A `Rebuild` was never written, so it ends as
+`ReceiptOrdered`. Every other failure maps to fixed copy, and none offers a Retry, a sign-in or
+a cloud recovery:
+
+| `Failure` | Error |
+|---|---|
+| `Dormant` | `LocalOff` |
+| `Retired` | `ModelUnavailable` |
+| `Request` | `RequestRefused` |
+| `Spent` | `LiveBudgetSpent` |
+| `AuthRequired`, `Refused`, `Provider` | `LocalRefused` |
+| `Incomplete` | `LocalIncomplete` |
+| `Protocol` | `LocalUnreadable` |
+| `Endpoint`, `Transport`, `Withheld`, `Truncated`, `Backpressure`, `Deadline` | `LocalUnfinished` |
+
+## The local server's check
+
+A local server is Ready only after an explicit check (`connections/local/catalog.rs`,
+`runtime/local.rs`). `Brain::check_local_server` takes the server its settings saved (an
+endpoint, a model and the tag the saver keeps for them) or `None` to remove it, and nothing
+calls it while `LOCAL_CHAT` is off.
+
+```mermaid
+sequenceDiagram
+    participant S as Saver (Settings, later)
+    participant B as Brain
+    participant P as Probe task
+    participant L as Local server
+    S->>B: check_local_server(endpoint, model, tag)
+    B->>B: end the previous check; retire another server; report Finding
+    B->>P: spawn under the check's own fence
+    P->>L: GET /v1/models (loopback, no credential)
+    L-->>P: { "data": [ { "id": … } ] }
+    P-->>B: LocalChecked { generation, listed }
+    B->>B: listed: Ready under the tag, the check's fence now the server's
+```
+
+- **The probe.** One `GET /v1/models` with `Accept: application/json`, `Accept-Encoding: identity`
+  and `Connection: close`, and no credential, body or lease. Its connect poll runs inside the
+  check's fence, its I/O goes through `Fenced`, and the whole probe runs in `while_open`, so a
+  revoked fence ends it as `Retired` with the connection closed. One absolute 5 s deadline
+  covers the connect, the write, the head and the body. It's polled first, each write is admitted
+  only before it, and it's checked again after the parse, before a parse failure counts.
+- **What it reads.** Only a 200 head is read: 401 or 403 is `AuthRequired`, other 4xx and 5xx
+  are `Refused`, and any other status, or a head without framing, is `Protocol`. The body may
+  reach 1 MiB and not one byte more. A body that ends before its declared length is `Truncated`.
+  Serde reads only `data[].id`, from objects at both levels (a positional array, or a repeated
+  `data` or `id`, is `Protocol`), and counts every entry against 64 as it reads, before any is skipped or
+  repeated. An empty id or one over 256 bytes is skipped, and a repeated id is kept
+  once. A missing `data`, a non-string id or malformed JSON is `Protocol`. The model counts as
+  listed only by its exact id, so Ollama's `local-model:latest` doesn't list `local-model`.
+  The task returns only whether the model is listed, so no server id reaches an event, a log or
+  an error.
+- **Which servers keep serving.** A check always ends the one before it: it revokes that check's
+  fence and aborts its task.
+  - Removal retires the server and reports `LocalOff`.
+  - A zero tag, or a tag first checked in this process for another endpoint or model, retires the
+    current server and reports `ModelUnavailable`, with no probe. That first claim outlives
+    failures, refusals and removals, so a retry can't hand a tag, and the tasks bound to it, to
+    another server. Keeping tags unique across restarts is the saver's job.
+  - Another server retires the current one at once and reports `Finding` until the answer.
+  - Only an unchanged server keeps serving while it's checked again.
+- **The answer.** It's taken once, and only for the check still out. A stale or repeated answer,
+  success or failure, changes nothing.
+  - A listed model makes the server Ready under its tag, with the check's fence as its own. An
+    unchanged server keeps its fence and reports nothing new.
+  - An unlisted model (`ModelUnavailable` with Open Settings) or a failed probe (its `Failure`'s
+    error) retires the server.
+  - `quit` and `close` end a check that hasn't answered.
+- **A turn during the check.** While a local route is `Finding`, a turn arrives with no local
+  tag, so its store write refuses it as `LocalOff` with nothing kept.
+
+The fixtures `llama-server-b12774-models.http` and `ollama-0.40.19-models.http` are each server's
+recorded answer, head and body. A check, failure or removal never rewrites a task's binding.
+
+**Before it can be switched on.** A settings path that starts the check, and the owner's
+decision on trusting a server the user configured: loopback proves where Kumochi sends, and a
+listed model proves what the server answers, not which process listens or what it forwards.
+The settings writer must store each endpoint and model with its tag, keep the tag only while
+both are unchanged, and draw a fresh one for any change (clearing and re-adding one included). A moved task's refusal still uses
+`ModelUnavailable`'s account copy, which activation must replace.

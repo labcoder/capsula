@@ -9,16 +9,20 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+use std::time::Instant;
 
+mod choice;
+pub use choice::{Choice, MODEL_READ_RETRY, MODEL_WRITE_TIME};
 mod hold;
 use hold::Hold;
 pub use hold::{HoldRelease, ScreenHold, ScreenLine, ScreenNotice};
 
 use kumochi_protocol::frame::Pipe;
 use kumochi_protocol::message::{
-    Action, AudioSession, Content, ControlToBrain, DataToBrain, DataToShell, Deleted, ErrorKey,
-    GestureId, Incarnation, MAX_PENDING_DELETES, MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, Phase,
-    RunId, RunOrigin, SceneDescriptor, SceneId, ThreadId, ThreadKind, ThreadRow, UserError,
+    Action, AudioSession, Content, ControlToBrain, ControlToShell, DataToBrain, DataToShell,
+    Deleted, ErrorKey, GestureId, Incarnation, MAX_PENDING_DELETES, MAX_PENDING_TURNS,
+    MAX_VISIBLE_SCENES, ModelChoice, Phase, RunId, RunOrigin, SceneDescriptor, SceneId, ThreadId,
+    ThreadKind, ThreadRow, UserError,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -60,6 +64,9 @@ const RECONNECT: [ErrorKey; 7] = [
     ErrorKey::AnthropicKeyRejected,
     ErrorKey::RenewalUnconfirmed,
 ];
+/// Refusals the brain gives before it keeps a turn, so its text exists only here and a thread it
+/// named for New was never made.
+const UNKEPT: [ErrorKey; 2] = [ErrorKey::ConfigUnreadable, ErrorKey::LocalOff];
 
 /// Why a turn wasn't sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -222,6 +229,8 @@ pub struct Runs {
     /// Threads hidden or removed while turns sent before were unanswered, with how many still
     /// are. Each holds one of the slots `deleting` shares.
     gone: Vec<(ThreadId, usize)>,
+    /// The target's committed model choice, read by id.
+    choice: choice::Tracker,
 }
 
 impl fmt::Debug for Runs {
@@ -282,6 +291,45 @@ impl Runs {
 
     pub fn target(&self) -> Target {
         self.target
+    }
+
+    /// What the brain last answered about the target's model choice, Kumo's main chat included.
+    pub fn model_choice(&self) -> Choice {
+        if matches!(self.target, Target::Kumo) && self.main.is_none() {
+            // Kumo's chat exists and may have a saved choice; only its id hasn't arrived.
+            return Choice::Unknown;
+        }
+        self.choice.choice(self.revision, self.thread())
+    }
+
+    /// The read the target's choice is owed: after focus, promotion, Kumo's id arriving,
+    /// reconnect, or a write whose answer was lost. Send it on the control pipe.
+    pub fn model_read(&mut self, now: Instant) -> Option<ControlToBrain> {
+        self.choice.sync(self.revision, self.thread());
+        self.choice.read(now)
+    }
+
+    /// Sets the target's model and effort, or clears them with `None` so each later run uses
+    /// the global default. Nothing is sent unless the current answer names a live thread and no
+    /// write is unanswered; the choice stays unknown until the brain answers.
+    pub fn set_model(
+        &mut self,
+        choice: Option<ModelChoice>,
+        now: Instant,
+    ) -> Option<ControlToBrain> {
+        self.choice.sync(self.revision, self.thread());
+        self.choice.write(choice, now)
+    }
+
+    /// A model read or write wasn't sent.
+    pub fn model_unsent(&mut self, message: &ControlToBrain) {
+        self.choice.unsent(message);
+    }
+
+    /// A `ThreadModelSet` or `ThreadModelRead` from the current connection.
+    pub fn apply_model(&mut self, reply: &ControlToShell, now: Instant) {
+        self.choice.sync(self.revision, self.thread());
+        self.choice.apply(reply, now);
     }
 
     pub fn revision(&self) -> u64 {
@@ -431,6 +479,28 @@ impl Runs {
         self.recovery = None;
     }
 
+    /// The notice for a drawing `run` of `thread` that didn't come back. A typed run whose draw
+    /// calls left nothing on screen keeps its text for Retry, as a failed run's does, while it's
+    /// still the named, unfenced run and its thread and selection are current. The brain sends
+    /// this notice before the run's `Done`, which would use the submission up.
+    pub fn drawing_notice(&mut self, key: ErrorKey, thread: ThreadId, run: RunId) -> UserError {
+        let retryable = key == ErrorKey::DrawingNotReturned
+            && run > self.fence
+            && self.owned_disposition(run) == RunDisposition::Live
+            && self.thread() == Some(thread)
+            && self.named.as_ref().is_some_and(|(named, submitted)| {
+                *named == run
+                    && submitted.text.is_some()
+                    && submitted.revision == self.revision
+                    && submitted.thread == Some(thread)
+            });
+        if !retryable {
+            return key.into();
+        }
+        self.recovery = self.named.take();
+        UserError::new(key, Vec::new(), vec![Action::Retry]).expect("one action is within bounds")
+    }
+
     pub fn retry(
         &mut self,
         run: RunId,
@@ -533,6 +603,7 @@ impl Runs {
         } else {
             return None;
         };
+        self.recovery.take_if(|(owner, _)| *owner == run);
         if let Some(stop) = stop {
             self.pending_stops.insert(run, stop);
         }
@@ -803,6 +874,7 @@ impl Runs {
 
     /// The link connected, as connection `generation`.
     pub fn connected(&mut self, generation: u64) {
+        self.choice.connected(generation);
         self.connected = true;
         self.screen_holds = None;
         self.turns_sent = 0;
@@ -812,6 +884,7 @@ impl Runs {
     /// The link lost the brain: nothing of the runs it knew can arrive any more, and the turns
     /// it hadn't answered never will be.
     pub fn disconnected(&mut self) {
+        self.choice.disconnected();
         self.cancel_hold();
         self.hold_cancel = None;
         self.connected = false;
@@ -841,7 +914,7 @@ impl Runs {
     /// A `RunState` with the brain's reason: what applying it asks, and the notice to show, which
     /// is withheld once Esc or a delete has fenced the run off. A failure that means the turn
     /// needs sign-in restores its text once before answering, only while its thread and selection are
-    /// current.
+    /// current, and so does a refusal before the brain kept it, which also returns New's target.
     pub fn apply_run_state(
         &mut self,
         run: RunId,
@@ -975,12 +1048,29 @@ impl Runs {
                 && self.thread() == Some(thread)
             {
                 if !submitted.answering
-                    && error.is_some_and(|error| RECONNECT.contains(&error.key()))
+                    && error.is_some_and(|error| {
+                        UNKEPT.contains(&error.key()) || RECONNECT.contains(&error.key())
+                    })
                 {
                     applied.restore = submitted.text;
                 } else if error.is_some_and(|error| error.actions().contains(&Action::Retry)) {
                     self.recovery = Some((run, submitted));
                 }
+            }
+            // A refusal before any turn was kept means a New target's thread was never made,
+            // whichever of its turns the refusal answers; one still owed an answer keeps it.
+            let owed = self
+                .submitted
+                .iter()
+                .chain(self.named.as_ref().map(|(_, submitted)| submitted))
+                .any(|submitted| submitted.thread == Some(thread));
+            if phase == Phase::Failed
+                && error.is_some_and(|error| UNKEPT.contains(&error.key()))
+                && !self.durable
+                && self.target == Target::Task(thread)
+                && !owed
+            {
+                self.target = Target::New;
             }
         }
         if let Some(pending) = self.pending_stops.get_mut(&run) {
@@ -1191,7 +1281,13 @@ fn keep_end(text: &mut String, max: usize) -> bool {
 }
 
 #[cfg(test)]
+mod choice_tests;
+
+#[cfg(test)]
 mod delete_tests;
+
+#[cfg(test)]
+mod drawing_retry_tests;
 
 #[cfg(test)]
 mod focus_tests;

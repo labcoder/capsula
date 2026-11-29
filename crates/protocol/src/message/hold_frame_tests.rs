@@ -47,6 +47,7 @@ fn voice_only_hold_controls_append_tags_without_screen_authority() {
         super::HoldStatus::Failed(super::HoldFailure::TimedOut),
         super::HoldStatus::Failed(super::HoldFailure::ChoiceChanged),
         super::HoldStatus::Failed(super::HoldFailure::DecodeFailed),
+        super::HoldStatus::Failed(super::HoldFailure::NoConnection),
     ] {
         let message = ControlToShell::VoiceHoldStatus {
             gesture: GESTURE,
@@ -89,11 +90,12 @@ fn spoken_replies_default_appends_a_redacted_settings_snapshot() {
         onboarding_from: super::OnboardingStep::Welcome,
         screen_holds: true,
         show_screen: false,
+        shortcut: super::ShortcutView::Default,
     });
     let bytes = postcard::to_allocvec(&message).unwrap();
     assert_eq!(bytes[0], 37);
-    round_trip(&message, Pipe::Control, 32);
-    redacted(&message, Direction::ToShell, "SpokenRepliesDefaulted", 32);
+    round_trip(&message, Pipe::Control, 33);
+    redacted(&message, Direction::ToShell, "SpokenRepliesDefaulted", 33);
     let debug = format!("{message:?}");
     assert!(!debug.contains(name));
     assert!(!debug.contains(&format!("{:?}", name.as_bytes())));
