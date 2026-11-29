@@ -1,31 +1,51 @@
 //! `DirectComposition`'s visual, the surface wgpu makes on it, the removal check a surface's
-//! release makes, and for tests the Direct3D reads and the removal wgpu doesn't wrap.
+//! release makes, the stage thread's host in `host`, and for tests the Direct3D reads and the
+//! removal wgpu doesn't wrap.
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the stage thread, not yet started")
+)]
+mod host;
 
 use std::fmt;
 
 use windows::{
-    Win32::Graphics::DirectComposition::{
-        DCompositionCreateDevice2, IDCompositionDesktopDevice, IDCompositionVisual,
-        IDCompositionVisual2,
+    Win32::{
+        Foundation::HWND,
+        Graphics::DirectComposition::{
+            DCompositionCreateDevice2, IDCompositionDesktopDevice, IDCompositionTarget,
+            IDCompositionVisual, IDCompositionVisual2,
+        },
     },
     core::{IUnknown, Interface},
 };
 
-/// A live compositor visual of this thread, with the compositor device that made it. It is in
-/// no tree, so nothing shows it.
+#[cfg(test)]
+pub(crate) use self::host::probe;
+pub(crate) use self::host::{Signal, Timer, Window, dispatch, refresh, wait};
+
+/// A live compositor visual of this thread, with the compositor device that made it and, once
+/// bound, the window target whose tree it can be put in.
 pub(crate) struct Visual {
-    _device: IDCompositionDesktopDevice,
-    visual: IDCompositionVisual,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the stage thread, not yet started")
+    )]
+    device: IDCompositionDesktopDevice,
+    raw: IDCompositionVisual,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the stage thread, not yet started")
+    )]
+    target: Option<IDCompositionTarget>,
 }
 
 impl Visual {
     /// A new visual on a compositor device of its own, or none when the compositor refuses.
     #[cfg_attr(
         not(test),
-        expect(
-            dead_code,
-            reason = "the stage thread's host, not yet built, makes visuals"
-        )
+        expect(dead_code, reason = "the stage thread, not yet started, opens hosts")
     )]
     pub(crate) fn new() -> Option<Self> {
         // SAFETY: no rendering device is passed, so the compositor device depends on nothing else.
@@ -34,9 +54,47 @@ impl Visual {
         // SAFETY: `device` is a live compositor device that this function owns.
         let visual: IDCompositionVisual2 = unsafe { device.CreateVisual() }.ok()?;
         Some(Self {
-            visual: visual.cast().ok()?,
-            _device: device,
+            raw: visual.cast().ok()?,
+            device,
+            target: None,
         })
+    }
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the stage thread, not yet started")
+)]
+impl Visual {
+    /// Makes the visual's device the topmost compositor target of `hwnd`, a window of this
+    /// thread; false when the compositor refuses, as it does a second target for one window.
+    pub(crate) fn bind(&mut self, hwnd: HWND) -> bool {
+        // SAFETY: `hwnd` is a live window of this thread, the thread that owns the device.
+        self.target = unsafe { self.device.CreateTargetForHwnd(hwnd, true) }.ok();
+        self.target.is_some()
+    }
+
+    /// Puts the visual in its target's tree and commits; false with no target or a refusal.
+    pub(crate) fn attach(&self) -> bool {
+        let Some(target) = &self.target else {
+            return false;
+        };
+        // SAFETY: the visual was made by the device the target belongs to.
+        unsafe { target.SetRoot(&self.raw) }.is_ok() && self.commit()
+    }
+
+    /// Takes the visual out of its target's tree and commits; false with no target or a refusal.
+    pub(crate) fn blank(&self) -> bool {
+        let Some(target) = &self.target else {
+            return false;
+        };
+        // SAFETY: an empty root is always a valid tree for the target.
+        unsafe { target.SetRoot(None::<&IDCompositionVisual>) }.is_ok() && self.commit()
+    }
+
+    fn commit(&self) -> bool {
+        // SAFETY: a live device, committing this thread's changes to its tree.
+        unsafe { self.device.Commit() }.is_ok()
     }
 }
 
@@ -52,7 +110,7 @@ pub(crate) fn surface(
     instance: &wgpu::Instance,
     visual: &Visual,
 ) -> Option<wgpu::Surface<'static>> {
-    let target = wgpu::SurfaceTargetUnsafe::CompositionVisual(visual.visual.as_raw());
+    let target = wgpu::SurfaceTargetUnsafe::CompositionVisual(visual.raw.as_raw());
     // SAFETY: the pointer is a live IDCompositionVisual, and wgpu adds its own reference to it.
     unsafe { instance.create_surface_unsafe(target) }.ok()
 }

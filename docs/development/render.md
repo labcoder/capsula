@@ -437,6 +437,44 @@ and a wake, and a later change starts the stage thread behind it.
 - **The wake.** Each send that queues something calls the wake once, after the item is in the
   queue; a refused send calls none.
 
+## The hidden host
+
+The stage thread's side of the system is in `stage/platform`, and on Windows in
+`platform/windows/host.rs`. Nothing calls it yet: a later change starts the stage thread on it.
+It is Win32, not GPUI, because the stage thread needs a message queue, a wait and a window of
+its own. GPUI's windows belong to the shell's UI thread, while the compositor target and the
+hidden host must be made, used and destroyed on the stage thread.
+
+- **The wake and the wait.** `Signal` is an auto-reset event any thread may raise; one wait
+  takes every raise made before it. `Timer` is one waitable timer, high-resolution where
+  Windows has it (10, version 1803) and otherwise ticking at the system's rate, about 15 ms.
+  `wait` sleeps until the signal, the timer or a message in the thread's queue, seen or not. A
+  timer wake forgets the timer's due, so a turn that reads its clock early and asks for the
+  same due again sets the timer again.
+- **Messages.** `dispatch` takes every message waiting for the thread whether or not a window
+  is open. A wait returns at once for input already seen and not removed, so a message left in
+  a host-less queue would make the wait spin. The window procedure notes a display change
+  (`WM_DISPLAYCHANGE`, `WM_DPICHANGED`) and the window's end for the next dispatch.
+- **The window.** `Window::open` sets the thread's DPI context to per-monitor-v2 and answers
+  `Dpi` when it doesn't hold. It registers the class, named from `OBJECT_PREFIX`, and accepts
+  only "already exists" as a failure, which a second renderer meets. The window is a popup over
+  the primary monitor's whole rectangle, not its work area, with no redirection bitmap, layered,
+  transparent to input, never activated, topmost and a tool window. It is created hidden and
+  never shown here. A new visual is bound to it as its compositor target, and `attach` and
+  `blank` put that visual in the tree or take it out and commit.
+- **Destroy.** `destroy` destroys the window, reads once whether the handle still names one,
+  and answers gone. Gone is final: the handle is let go, and every later call answers true
+  without touching it, so a window closed from outside, or destroyed twice, stays gone rather
+  than reading as stuck. Not gone keeps the handle, and the thread's end frees the window.
+- **Reads.** `Window::moved` reads the primary monitor again (three system calls), so it is
+  for after a noted change or a wait that slept, not every turn. `refresh` reads the
+  compositor's last vertical blank and answers the next refresh after now and the period.
+- **Off Windows** `Window::open` answers `Window` with nothing left and no window is ever
+  made; the signal, the timer and the wait are std's, so the stage thread's loop is the same.
+
+Not checked: whether a hidden window receives `WM_DPICHANGED` (the re-read is the backstop),
+and the `Dpi` answer, which needs a thread whose context won't change.
+
 ## The carried wgpu-core
 
 wgpu-core 29.0.4 is carried in `vendor/wgpu-core/`, and `[patch.crates-io]` in `Cargo.toml`

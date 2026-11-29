@@ -7,6 +7,8 @@ mod fixture;
 // Direct3D 12 exists on Windows only; elsewhere `Gpu::open` has its own test.
 #[cfg(windows)]
 mod gpu;
+#[cfg(windows)]
+mod host;
 mod show;
 mod transport;
 
