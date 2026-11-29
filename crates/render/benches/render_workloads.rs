@@ -211,7 +211,8 @@ fn draw_at_limits() {
     let mut buf = FrameBuf::new();
     for (scene, (view, cache)) in views.iter().zip(&mut caches).enumerate() {
         let scene = SceneId(u64::try_from(scene).expect("four scenes"));
-        record(&mut buf, scene, &fixture::sample(view), &mut **cache).expect("the frame records");
+        record(&mut buf, scene, None, &fixture::sample(view), &mut **cache)
+            .expect("the frame records");
     }
     let target = gpu.target(256, 256).expect("an image");
     let origin = View {
@@ -292,7 +293,7 @@ fn record_frame() {
         buf.clear();
         for (scene, (frame, cache)) in frames.iter().zip(&mut caches).enumerate() {
             let scene = SceneId(u64::try_from(scene).expect("four scenes"));
-            record(buf, scene, black_box(frame), &mut **cache).expect("the frame records");
+            record(buf, scene, None, black_box(frame), &mut **cache).expect("the frame records");
         }
     };
     for _ in 0..64 {

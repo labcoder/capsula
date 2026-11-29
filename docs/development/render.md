@@ -19,7 +19,8 @@ The renderer works on two threads that share nothing.
   already counted. A batch has a fixed size, so a view copies from a `Cursor` (an object and a
   primitive in it), each primitive whole, until the view ends or a part of the batch is full;
   `add` returns where the next batch starts. One batch can hold parts of several views. Each
-  frame, `record` writes the frame's paint items into a `FrameBuf` as records.
+  frame, `record` writes the frame's paint items into a `FrameBuf` as records, under the
+  picture's hold, and `FrameBuf::set_swap` names the swap the frame waits on.
 - **The stage side** (`src/stage`) is what the stage thread will hold. `Mesh::begin` starts
   one geometry, `Mesh::extend` builds each of its batches in order, and `Mesh::finish` ends it.
   A batch out of order or for another geometry is refused as `Failure::Order`, and any refused
@@ -145,8 +146,8 @@ stage side's one Direct3D 12 device. Only the stage side names wgpu.
   release forgets it and poisons (below).
 - **Budget.** `Gpu` keeps a budget of requested resource bytes: the sizes its buffers and
   textures ask wgpu for, not measured video memory. The record buffer, 6,000 records of 64
-  bytes, is the first charge: it is sized ahead for the most the stage's own lists will hold
-  (`limits::STAGE_RECORDS`), and those lists arrive in a later change.
+  bytes, is the first charge: the most one of the stage's lists holds
+  (`limits::STAGE_RECORDS`).
   An operation reserves its whole charge with checked arithmetic
   before it creates anything and creates inside validation and out-of-memory error scopes.
   wgpu holds a resource until the last submission that uses it, so a released charge waits for
@@ -333,6 +334,48 @@ surface, image and queue rule out; or real work that outlasts the release's 2,00
 does run a release's polls out against a counted submission that never retires, and shows the
 surface forgotten, its charge kept and the process poisoned.
 
+## The pictures a host shows
+
+`Show` (`src/stage/show.rs`) is what the stage thread keeps for its one host: the shown list,
+which the last presented image held, and the candidate composed for the next. Each is a stage
+`FrameBuf` of 5 headers and 6,000 records, one header for each geometry slot
+(`limits::UPLOADED`, `limits::STAGE_RECORDS`), reserved once; nothing in it allocates, reads a
+clock or touches the GPU, so every rule takes `now` from its caller and runs on every system.
+
+- **A header** names its scene, the geometry its records index, and its hold: a frozen
+  picture's deadline, which `record` writes from the presenter's ticket. An entry is drawn only
+  from its own geometry.
+- **The swap.** A frame names the swap it waits on: the successor, the scenes it replaces and
+  their deadline (`Swap`). `FrameBuf::clear` forgets it.
+- **One rule removes shown entries.** An entry stays if it is named, or if the swap names it and
+  the deadline hasn't passed, when it takes the deadline as its hold; never once its hold has
+  run out, which is `now` at or past it. `Show::expire` names every entry, `Show::unlist` the
+  frame's listing with the frame's swap, and `Show::keep`, a barrier, its keep-list with the
+  swap the barrier carries.
+- **Compose** fills the candidate in scene order. For a scene's first listing, the hold is the
+  shown entry's or else the listing's; once it has run out nothing of the scene goes in and the
+  listing answers `Dropped`. No later listing moves a hold. A built geometry goes in with the
+  frame's records and earns `Presented`. A failed one answers its failure, and its scene's old
+  entry leaves. An absent one answers `Dropped` and keeps the old entry, its geometry and
+  records, under the hold. A shown entry the frame doesn't list stays only while the swap names
+  it, its hold hasn't run out, and the successor hasn't arrived, which means its listing was
+  built and placed; a successor that fails lets them go. An entry past 5 headers or 6,000
+  records is skipped and answers `Dropped`, which a real presenter can't reach.
+- **Adopt and clear.** `Show::adopt` makes a presented candidate the shown list and empties the
+  candidate; `Show::clear` empties both when the host ends. `Show::geometries` names every
+  geometry either list draws from, so a slot is given back only once neither uses it.
+- **A hold lives with its entry.** After an entry expires, a raw frame listing its scene frozen
+  with a later deadline puts it back; a real presenter freezes a scene once.
+
+The stage thread's turn (a later change) calls it in one order: `expire` at the top; `keep` at a
+barrier, then the shown list presented; for a frame, `unlist`, the shown list presented first if
+that removed something and a batch rides, the build, `compose` with a fresh `now`, the candidate
+presented with exactly its geometries, then `adopt`, or `clear` and the host ends.
+
+One difference from main shows: a retirement cancelled after its handoff, by a stop, a clear or
+a successor that fails, names no swap in the next frame, so the old picture is cut before its
+successor is drawn, a delay of at most one build. On main the swap has already happened then.
+
 ## The carried wgpu-core
 
 wgpu-core 29.0.4 is carried in `vendor/wgpu-core/`, and `[patch.crates-io]` in `Cargo.toml`
@@ -361,12 +404,13 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 
 | Buffer | Sized for | Bytes |
 |---|---|---|
-| Three `FrameBuf`s | 4 pictures and 3,000 64-byte records: both passes of 1,500 objects | 3 × 192,144 |
+| Three `FrameBuf`s | 4 pictures and 3,000 64-byte records: both passes of 1,500 objects | 3 × 192,312 |
+| The stage's two lists | 5 pictures and 6,000 records each, for its one host | 2 × 384,352 |
 | One `BuildInput` batch | 1,500 objects, 27,449 primitive headers, 42,048 points, 262,144 bytes of text | 2,038,156 |
 | One `Mesh` | 165,120 28-byte vertices, 376,896 indices, 47,602 16-byte pieces | 7,008,928 |
 | Five geometry slots' range tables | 27,450 primitive starts and 1,500 object starts each | 5 × 115,848 |
 | lyon's working memory | an allowance, main's 2 MiB for the same tessellators | 2,097,152 |
-| Total | | 12,299,908 |
+| Total | | 13,069,116 |
 
 The range tables are reserved when a `Gpu` opens. What the GPU's buffers and textures request is
 charged to that device's budget instead, and wgpu's own allocations, such as the staged copies of
