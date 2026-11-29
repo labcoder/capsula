@@ -7,10 +7,18 @@ mod gpu;
 mod input;
 mod mesh;
 mod platform;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the stage thread, not yet built, keeps a show per host"
+    )
+)]
+mod show;
 
 use std::fmt;
 
-pub use frame::{FrameBuf, Picture, Record};
+pub use frame::{FrameBuf, Picture, Record, Swap};
 pub use gpu::{Built, Drawn, Gpu, GpuFailure, Released, Surface, Target, View};
 pub use input::{Align, BuildInput, Object, Part, Shape, Span};
 #[cfg(test)]
@@ -18,6 +26,10 @@ pub(crate) use mesh::earliest;
 pub use mesh::{Mesh, Piece, Vertex};
 #[cfg(all(test, windows))]
 pub(crate) use platform::Visual;
+#[cfg(test)]
+pub(crate) use show::Geometry;
+pub use show::Outcome;
+pub(crate) use show::Show;
 
 /// One staged view's geometry, numbered by the stager that staged it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -36,7 +36,10 @@ fn writing_four_views_records_allocates_and_frees_nothing() {
     let mut write = |buf: &mut FrameBuf| {
         buf.clear();
         for (scene, (frame, cache)) in (0..).zip(frames.iter().zip(&mut caches)) {
-            assert_eq!(record(buf, SceneId(scene), frame, &mut **cache), Ok(true));
+            assert_eq!(
+                record(buf, SceneId(scene), None, frame, &mut **cache),
+                Ok(true)
+            );
         }
     };
     write(&mut buf);

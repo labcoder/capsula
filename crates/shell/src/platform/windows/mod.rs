@@ -1,6 +1,5 @@
 //! Win32 implementations of the shell's platform functions.
 
-mod hit_mask;
 mod host;
 mod keyboard;
 mod observer;

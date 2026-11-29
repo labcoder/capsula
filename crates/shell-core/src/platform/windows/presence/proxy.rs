@@ -1,0 +1,284 @@
+//! The dock's hit proxy: an invisible, non-activating per-pixel-alpha window that takes the
+//! pointer only over its mask's owned pixels. Its owner answers every message the proxy itself
+//! doesn't.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use kumochi_protocol::constants::OBJECT_PREFIX;
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HWND_TOPMOST,
+    IDC_ARROW, LoadCursorW, MA_NOACTIVATE, RegisterClassExW, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, UnregisterClassW,
+    WM_MOUSEACTIVATE, WM_NCDESTROY, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
+};
+use windows::core::{HSTRING, PCWSTR};
+
+use super::super::os_code;
+use super::hit_mask::HitMask;
+use super::window::hide;
+use super::{WindowError, struct_size};
+use crate::presence::line::machine::{MaskUpdate, RowSpans};
+
+/// Answers one of the proxy's messages on its thread: `Some` is the answer, `None` leaves the
+/// message to `DefWindowProcW`. A tray menu pumps messages, so it can be called again while it
+/// runs.
+pub type Messages = Box<dyn Fn(HWND, u32, WPARAM, LPARAM) -> Option<LRESULT>>;
+
+/// What the proxy's window procedure reads. Only the UI thread touches it.
+struct Shared {
+    destroyed: Rc<Cell<bool>>,
+    /// Set on `WM_NCDESTROY`: from then on the handle may name another window.
+    retired: Cell<bool>,
+    messages: Messages,
+}
+
+/// The dock's hit-test proxy window, its class and its mask. Owned by the UI thread that created
+/// it; dropping it destroys the window, which sets its destruction witness.
+#[derive(Debug)]
+pub struct Proxy {
+    instance: HINSTANCE,
+    atom: u16,
+    hwnd: HWND,
+    #[cfg(not(any(test, feature = "test-support")))]
+    mask: HitMask,
+    #[cfg(any(test, feature = "test-support"))]
+    mask: Option<HitMask>,
+    state: *const Shared,
+}
+
+impl Proxy {
+    /// Creates the proxy, hidden until the first `show`, with a mask for proxies up to
+    /// `mask_size` physical pixels. `destroyed` is set once the window is destroyed, and
+    /// `messages` answers what the proxy doesn't.
+    ///
+    /// # Errors
+    /// Fails when Windows refuses the mask, the window class or the window.
+    pub fn new(
+        mask_size: [i32; 2],
+        destroyed: Rc<Cell<bool>>,
+        messages: Messages,
+    ) -> Result<Self, WindowError> {
+        let mask = HitMask::new(mask_size)?;
+        // SAFETY: plain call for this executable's own module.
+        let instance: HINSTANCE = unsafe { GetModuleHandleW(PCWSTR::null()) }?.into();
+        // SAFETY: loads a shared system cursor, which is never destroyed.
+        let cursor = unsafe { LoadCursorW(None, IDC_ARROW) }?;
+        let state = Rc::new(Shared {
+            destroyed,
+            retired: Cell::new(false),
+            messages,
+        });
+        // Every field Drop cleans up starts empty, so a failure below undoes only what was done.
+        let mut native = Self {
+            instance,
+            atom: 0,
+            hwnd: HWND::default(),
+            #[cfg(not(any(test, feature = "test-support")))]
+            mask,
+            #[cfg(any(test, feature = "test-support"))]
+            mask: Some(mask),
+            state: Rc::into_raw(state),
+        };
+
+        let class_name = HSTRING::from(format!("{OBJECT_PREFIX}-presence"));
+        let class = WNDCLASSEXW {
+            cbSize: struct_size::<WNDCLASSEXW>(),
+            lpfnWndProc: Some(proxy_proc),
+            hInstance: instance,
+            hCursor: cursor,
+            lpszClassName: PCWSTR(class_name.as_ptr()),
+            ..Default::default()
+        };
+        // SAFETY: `class` and the name it points to outlive the call.
+        native.atom = unsafe { RegisterClassExW(&raw const class) };
+        if native.atom == 0 {
+            return Err(windows::core::Error::from_thread().into());
+        }
+
+        let style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+        // SAFETY: the class is registered for `instance`; no parent, menu or creation data.
+        native.hwnd = unsafe {
+            CreateWindowExW(
+                style,
+                native.class(),
+                PCWSTR::null(),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                Some(instance),
+                None,
+            )
+        }?;
+        // SAFETY: `hwnd` is live; the slot holds the state, which Drop detaches before freeing.
+        unsafe {
+            SetWindowLongPtrW(
+                native.hwnd,
+                GWLP_USERDATA,
+                native.state.expose_provenance().cast_signed(),
+            )
+        };
+        Ok(native)
+    }
+
+    /// Gives the proxy its owned pixels, where `spans` names a screen row's owned columns as up
+    /// to [`ROW_SPANS`](crate::presence::line::machine::ROW_SPANS) `[left, right)` spans, and
+    /// moves it to `window` when that changed.
+    ///
+    /// # Errors
+    /// Fails when `window` outgrows the mask or Windows refuses the update.
+    pub fn reshape(
+        &mut self,
+        window: [i32; 4],
+        spans: impl Fn(i32) -> RowSpans,
+    ) -> Result<MaskUpdate, WindowError> {
+        let hwnd = self.window()?;
+        #[cfg(not(any(test, feature = "test-support")))]
+        let mask = &mut self.mask;
+        #[cfg(any(test, feature = "test-support"))]
+        let mask = self.mask.as_mut().ok_or(WindowError::NotWin32)?;
+        mask.update(hwnd, window, spans)
+    }
+
+    /// Shows the proxy topmost without activating it. Call after `reshape`.
+    ///
+    /// # Errors
+    /// Fails when Windows refuses the change.
+    pub fn show(&mut self) -> Result<(), WindowError> {
+        let hwnd = self.window()?;
+        #[cfg(any(test, feature = "test-support"))]
+        if self.mask.is_none() {
+            return Err(WindowError::NotWin32);
+        }
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+        // SAFETY: `hwnd` is this thread's live window; only its z-order and visibility change.
+        unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) }?;
+        Ok(())
+    }
+
+    /// The proxy's window. Once the window is destroyed the handle names nothing, and Windows may
+    /// give its value to another window.
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
+    /// Hides the proxy, so it takes no pointer input; Raw Input and the tray keep working.
+    ///
+    /// # Errors
+    /// Fails when Windows refuses the change.
+    pub fn hide(&mut self) -> Result<(), WindowError> {
+        let hwnd = self.window()?;
+        #[cfg(any(test, feature = "test-support"))]
+        if self.mask.is_none() {
+            return Err(WindowError::NotWin32);
+        }
+        Ok(hide(hwnd)?)
+    }
+
+    /// A proxy with no window, for the shells' tests: `mask` is its only native part. Nothing
+    /// that needs the window may be called on it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn detached(mask: Option<HitMask>, destroyed: Rc<Cell<bool>>, messages: Messages) -> Self {
+        Self {
+            instance: HINSTANCE::default(),
+            atom: 0,
+            hwnd: HWND::default(),
+            mask,
+            state: Rc::into_raw(Rc::new(Shared {
+                destroyed,
+                retired: Cell::new(false),
+                messages,
+            })),
+        }
+    }
+
+    /// The window, refused once retired: every use of the handle goes through here.
+    fn window(&self) -> Result<HWND, WindowError> {
+        if self.state().retired.get() {
+            return Err(WindowError::NotWin32);
+        }
+        Ok(self.hwnd)
+    }
+
+    fn state(&self) -> &Shared {
+        // SAFETY: this owner retains the original Rc strong reference until Drop.
+        unsafe { &*self.state }
+    }
+
+    fn class(&self) -> PCWSTR {
+        PCWSTR(std::ptr::without_provenance(usize::from(self.atom)))
+    }
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        if let Ok(hwnd) = self.window()
+            && !hwnd.is_invalid()
+        {
+            // Detached first, so the state is never read after the free below.
+            // SAFETY: `hwnd` is our live window, as it isn't retired; the slot holds our pointer.
+            unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
+            // SAFETY: this thread created `hwnd`; not retired means nothing has destroyed it.
+            if let Err(error) = unsafe { DestroyWindow(hwnd) } {
+                tracing::warn!(code = %os_code(&error), "can't destroy the dock proxy");
+            } else {
+                self.state().destroyed.set(true);
+            }
+        }
+        // SAFETY: consumes this owner's original Rc::into_raw reference. A live window's slot was
+        // cleared above; a retired window gets no more messages, and a running call holds its own.
+        drop(unsafe { Rc::from_raw(self.state) });
+        if self.atom != 0 {
+            // SAFETY: the class is ours and its only window is gone.
+            if let Err(error) = unsafe { UnregisterClassW(self.class(), Some(self.instance)) } {
+                tracing::debug!(code = %os_code(&error), "can't unregister the proxy class");
+            }
+        }
+    }
+}
+
+/// The proxy's window procedure: refuses activation, witnesses destruction and hands every
+/// other message to its owner's [`Messages`].
+///
+/// # Safety
+/// Windows calls it with the proxy's own messages, on the thread that created the proxy.
+pub unsafe extern "system" fn proxy_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if message == WM_MOUSEACTIVATE {
+        return LRESULT(MA_NOACTIVATE.try_into().unwrap_or(isize::MAX));
+    }
+    // SAFETY: on the window's thread; the slot holds 0 or the state `Proxy` owns.
+    let slot = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+    let state = std::ptr::with_exposed_provenance::<Shared>(slot.cast_unsigned());
+    if !state.is_null() {
+        // A tray menu pumps messages; keep its labels alive even if Quit drops the owner.
+        // SAFETY: the UI-thread slot names the Rc allocation held by Proxy until detached.
+        unsafe { Rc::increment_strong_count(state) };
+        // SAFETY: consumes the strong reference added immediately above, not the owner's reference.
+        let state = unsafe { Rc::from_raw(state) };
+        if message == WM_NCDESTROY {
+            state.retired.set(true);
+            state.destroyed.set(true);
+        }
+        if let Some(result) = (state.messages)(hwnd, message, wparam, lparam) {
+            return result;
+        }
+    }
+    // SAFETY: forwards the unmodified message.
+    unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}
+
+#[cfg(test)]
+#[path = "proxy_tests.rs"]
+mod tests;
