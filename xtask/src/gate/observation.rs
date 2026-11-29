@@ -11,8 +11,9 @@ use kumochi_protocol::constants::{INPUT_SESSION_MARKER, OBSERVER_REPAINT_MESSAGE
 
 mod draw;
 mod summary;
-use draw::DrawStep;
-pub(super) use draw::{Active, DRAW_STEPS, DrawKey};
+#[cfg(test)]
+pub(super) use draw::Onset;
+pub(super) use draw::{Active, DRAW_STEPS, DrawKey, DrawStep};
 pub(super) use summary::milliseconds;
 pub(super) use summary::{Presented, join_listening, summarize_hover, summarize_listening};
 
@@ -258,7 +259,10 @@ impl Observation {
             "commit" => self.accept_commit(text)?,
             "paint" => self.accept_paint(text)?,
             "drawn" => self.accept_drawn(text)?,
-            "draw_ready" | "draw_active" | "draw_paint" => self.accept_draw_timing(kind, text)?,
+            "draw_ready" | "draw_active" | "draw_paint" | "draw_onset" | "draw_narrate"
+            | "draw_allow" | "draw_spoken" | "draw_unmapped" => {
+                self.accept_draw_timing(kind, text)?;
+            }
             "target" => self.accept_target(text)?,
             "hover" => {
                 let [id, counter, visible, click] =
@@ -728,7 +732,7 @@ impl Observation {
     }
 }
 
-fn fields<'a, const N: usize>(text: &'a str, names: [&str; N]) -> Result<[&'a str; N]> {
+pub(super) fn fields<'a, const N: usize>(text: &'a str, names: [&str; N]) -> Result<[&'a str; N]> {
     let mut values = [""; N];
     let mut seen = [false; N];
     for token in text.split(' ') {
@@ -748,7 +752,7 @@ fn fields<'a, const N: usize>(text: &'a str, names: [&str; N]) -> Result<[&'a st
     Ok(values)
 }
 
-fn number<T: FromStr>(value: &str) -> Result<T> {
+pub(super) fn number<T: FromStr>(value: &str) -> Result<T> {
     let digits = value.strip_prefix('-').unwrap_or(value);
     ensure!(
         !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()),

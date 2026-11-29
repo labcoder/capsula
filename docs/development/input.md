@@ -804,6 +804,41 @@ carried and the output rate. That mark never waits for the receipt's lock. A mar
 it busy is dropped, and a `speech_lost` row counts it; the rows after the first missing
 segment go too.
 
+#### Narrated drawing timing
+
+`xtask draw-timing <transcript> --narrated <fps> <models-dir> [--prebuilt] <shell-sha256> <brain-sha256>`
+runs the same trial with the [narrated hooks](#narrated-drawing-hooks) on. The run copies the
+voice from `<models-dir>/spoken-replies`, checked against the manifest, into its own models
+folder. It lists the voice as installed with talk-back on, and sets `max_frame_rate` to
+`<fps>`, which must be one of the caps a user can pick. Use 144 on a 144 Hz display and 60 for
+the capped trial: Automatic would pace at 60 or 72 by display. A cap never changes the display
+mode. The product pacer divides the refresh by the smallest whole number that brings it to the
+cap or under, so 60 on a 144 Hz display draws at 48 fps. The run plays audio.
+
+The trial stops the app only after all four paints and the last step's speech outcome: its
+`draw_spoken` row, or an onset with `conducted=0`. So each sentence's final audio is in before
+the Brain writes its receipt, all under the trial's 90-second deadline. The report prints
+`speech_rows` and `speech_lost`, and leaves out the Plain recipe's step 3 after-delay, which
+the narrated recipe doesn't have.
+
+Each speech step becomes one row of `skew.txt`, with the run, scene, step index, onset and
+paint times from the drawing call, signed skew (paint minus onset), the display refresh rate
+and the frame cap, the narrate → Allow and Allow → onset splits, and `derived_gap_us`. That gap
+is derived, not observed: the step's onset minus the previous step's onset and the previous
+segment's synthesized length. `state` is `measured`, `silent` or `missing` (no onset row,
+or an unmapped one). `refresh_hz` is the display mode from `environment-before.txt` and
+`environment-after.txt`. The trial fails if the two differ. A summary line follows with
+p50, p95 and max of signed and absolute skew, nearest rank, over the measured steps. `met` is
+`1` or `0` for whether p95 absolute skew is at most 50 ms, but only when every speech step
+of every trial was measured. Otherwise it's `inconclusive`: the rows and percentiles stay, but
+a partial trial, or a pool holding one, can't pass.
+
+`xtask draw-timing summarize <skew.txt>...` prints the same summary over several trials.
+Each file must hold steps 1 to 3, in order, of one nonzero run and scene, with timing fields
+that agree with their state and a cap a user can pick. It refuses a byte-identical repeat of
+an earlier file and files that mix refresh rates or caps. A fresh profile numbers its runs
+from one, so two launches may share a run and scene. Summarize each cap's trials separately.
+
 ### The hover-only idle session
 
 `hover-gate <path-session.txt>` runs the hover phase alone, with the same transcript, evidence

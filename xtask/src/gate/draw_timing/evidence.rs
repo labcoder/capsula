@@ -10,6 +10,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result, ensure};
 use kumochi_protocol::constants::LIVE_CHATGPT_TEXT_STAMPS_FILE;
 
+use super::skew::{self, Display, SPOKEN_STEPS, Spoken};
 use crate::gate::observation::{Active, DRAW_STEPS, DrawKey, Observation, milliseconds};
 
 const RECEIPT_CAP: u64 = 2048;
@@ -63,7 +64,8 @@ fn header(line: Option<&str>, pid: u32) -> Result<i64> {
     Ok(qpc)
 }
 
-fn parse(text: &str, pid: u32) -> Result<Vec<BrainStep>> {
+/// The brain's draw steps, its speech rows in segment order, and the final-audio marks it lost.
+fn parse(text: &str, pid: u32) -> Result<(Vec<BrainStep>, Vec<Spoken>, u32)> {
     ensure!(text.ends_with('\n'), "truncated brain draw receipt");
     let mut lines = text.lines();
     let ready = header(lines.next(), pid)?;
@@ -125,7 +127,36 @@ fn parse(text: &str, pid: u32) -> Result<Vec<BrainStep>> {
         }
         samples.push(sample);
     }
-    let [owner, model, aux, qpc] = fields(lines.next(), "final")?;
+    let mut spoken = Vec::new();
+    let mut line = lines.next();
+    while line.is_some_and(|line| line.starts_with("speech ")) {
+        ensure!(spoken.len() < SPOKEN_STEPS, "too many brain speech rows");
+        let [owner, run, segment, count, rate] = fields(line, "speech")?;
+        let end = Spoken {
+            samples: count.parse()?,
+            rate: rate.parse()?,
+        };
+        ensure!(
+            owner.parse::<u32>()? == pid
+                && run.parse::<u64>()? == samples[0].key.run
+                && segment.parse::<usize>()? == spoken.len()
+                && end.rate > 0,
+            "invalid brain speech row"
+        );
+        spoken.push(end);
+        line = lines.next();
+    }
+    let mut lost = 0;
+    if line.is_some_and(|line| line.starts_with("speech_lost ")) {
+        let [owner, count] = fields(line, "speech_lost")?;
+        lost = count.parse()?;
+        ensure!(
+            owner.parse::<u32>()? == pid && lost > 0,
+            "invalid brain speech loss row"
+        );
+        line = lines.next();
+    }
+    let [owner, model, aux, qpc] = fields(line, "final")?;
     ensure!(
         owner.parse::<u32>()? == pid
             && model == "0"
@@ -134,17 +165,19 @@ fn parse(text: &str, pid: u32) -> Result<Vec<BrainStep>> {
             && lines.next().is_none(),
         "invalid or nonterminal brain draw final stamp"
     );
-    Ok(samples)
+    Ok((samples, spoken, lost))
 }
 
+/// `display` is set for a narrated trial, which adds its speech steps' skew rows.
 pub(super) fn report(
     output: &Path,
     stamps: &Path,
     brain_pid: u32,
     observed: &Observation,
+    display: Option<Display>,
 ) -> Result<()> {
     let text = read(File::open(stamps).context("missing brain draw receipt")?)?;
-    let samples = parse(&text, brain_pid)?;
+    let (samples, spoken, lost) = parse(&text, brain_pid)?;
     let frequency = observed
         .startup
         .context("missing draw observer startup")?
@@ -152,10 +185,13 @@ pub(super) fn report(
     let ms = |ticks| milliseconds(ticks, frequency);
     let mut report = String::from(
         "Offline Responses drawing: step 0 uses the checked-in capture; steps 1–3 are synthetic in the same call and scene.\n\
-         The timing of record is first step byte to accepted paint, the first paint record for that step; present not matched.\n\
-         Step 3 has an authored after-delay of 200 ms.\n\
-         If a narrated predecessor reserves time beyond its entrance, the report estimates overlap with that extra time. It does not establish what caused the wait.\n",
+         The timing of record is first step byte to accepted paint, the first paint record for that step; present not matched.\n",
     );
+    // Only the Plain recipe authors that delay; the narrated recipe's steps follow their speech.
+    if display.is_none() {
+        report.push_str("Step 3 has an authored after-delay of 200 ms.\n");
+    }
+    report.push_str("If a narrated predecessor reserves time beyond its entrance, the report estimates overlap with that extra time. It does not establish what caused the wait.\n");
     writeln!(
         report,
         "run={} scene={} call_to_first_step_ms={}",
@@ -230,6 +266,11 @@ pub(super) fn report(
         previous = Some((ready, active, paint));
     }
     writeln!(report, "painted={DRAW_STEPS}/{DRAW_STEPS}")?;
+    if let Some(display) = display {
+        writeln!(report, "speech_rows={} speech_lost={lost}", spoken.len())?;
+        let (call, steps) = (samples[0].call, &observed.draw_steps);
+        report += &skew::trial(output, call, steps, &spoken, frequency, display)?;
+    }
     fs::write(output.join(LIVE_CHATGPT_TEXT_STAMPS_FILE), text)?;
     fs::write(output.join("draw-timing.txt"), &report)?;
     print!("{report}");

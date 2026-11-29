@@ -170,20 +170,7 @@ pub(crate) fn place_speech_input(
     models_root: &Path,
     bin: &Path,
 ) -> Result<()> {
-    let mut plan = Vec::new();
-    for file in MODEL_FILES
-        .iter()
-        .filter(|file| file.part == VoicePart::SpeechInput)
-    {
-        let source = models.join(file.part.dir()).join(file.name);
-        verify(&source, file.bytes, file.sha256)?;
-        plan.push(Placement {
-            source,
-            dest: models_root.join(file.part.dir()).join(file.name),
-            bytes: file.bytes,
-            sha256: file.sha256,
-        });
-    }
+    let mut plan = part_plan(VoicePart::SpeechInput, models, models_root)?;
     for file in NATIVE_FILES {
         let source = natives.join(file.name);
         verify(&source, file.bytes, file.sha256)?;
@@ -195,6 +182,32 @@ pub(crate) fn place_speech_input(
         });
     }
     install(&plan)
+}
+
+/// Copies spoken replies' model files the same way, from `<models>/spoken-replies/<file>`. Phonon
+/// runs in the brain itself, so there's no native runtime to place.
+pub(crate) fn place_spoken_replies(models: &Path, models_root: &Path) -> Result<()> {
+    install(&part_plan(VoicePart::SpokenReplies, models, models_root)?)
+}
+
+/// Verifies each of `part`'s files in an installed `models` folder and plans its copy.
+fn part_plan(
+    part: VoicePart,
+    models: &Path,
+    models_root: &Path,
+) -> Result<Vec<Placement<'static>>> {
+    part.files()
+        .map(|file| {
+            let source = models.join(part.dir()).join(file.name);
+            verify(&source, file.bytes, file.sha256)?;
+            Ok(Placement {
+                source,
+                dest: models_root.join(part.dir()).join(file.name),
+                bytes: file.bytes,
+                sha256: file.sha256,
+            })
+        })
+        .collect()
 }
 
 /// Keeps every destination that already verifies and copies the absent ones. Any other existing
