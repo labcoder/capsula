@@ -241,6 +241,13 @@ impl Presenter {
         self.draw_timing = Some(Box::new(observe));
     }
 
+    /// Passes the speech link's own observation to the installed drawing timing observer.
+    pub(crate) fn observe_link_timing(&mut self, event: DrawTiming) {
+        if let Some(observe) = self.draw_timing.as_mut() {
+            observe(event);
+        }
+    }
+
     /// A new connection preserves clear intent because stored scene ids survive brain restarts.
     pub fn connected(&mut self, generation: u64) {
         self.disconnected();

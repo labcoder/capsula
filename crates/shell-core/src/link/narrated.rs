@@ -11,7 +11,7 @@ use kumochi_protocol::message::{MAX_VISIBLE_SCENES, RunId, SceneId, SpeechDispat
 use kumochi_scene::limits::MAX_STEPS;
 
 use super::{LinkEvent, LinkHandle, Session, SessionIo, Shared, output::Denied};
-use crate::presenter::{DrawKey, Presenter, RetirementLane};
+use crate::presenter::{DrawKey, DrawTiming, Presenter, RetirementLane};
 use crate::speaker::conductor::{Assignment, Binding, PictureLevel, ViewLevel};
 use crate::speaker::conductor::{Picture, PictureState, RouteStamp, View};
 use crate::speaker::queued::Command;
@@ -839,6 +839,10 @@ impl Narrated {
                         return Ok(());
                     }
                     state.entries[at].narrated = true;
+                    presenter.observe_link_timing(DrawTiming::Narrate {
+                        key: draw_key(head),
+                        segment: head.segment.0,
+                    });
                 }
                 let allow = state.entries[at].applied.filter(|&binding| {
                     view.is_some_and(|view| view.binding == binding && view.view == View::Eligible)
@@ -853,6 +857,7 @@ impl Narrated {
                         return Ok(());
                     }
                     state.entries[at].applied = None;
+                    presenter.observe_link_timing(DrawTiming::Allowed(draw_key(head)));
                 }
             }
             if state.unacked.is_none()
@@ -902,7 +907,13 @@ impl Narrated {
                     drop(state);
                     presenter.conductor_fence(binding);
                 }
-                Ordered::Ended { .. } => entry.ended = Some(binding),
+                Ordered::Ended { played, .. } => {
+                    entry.ended = Some(binding);
+                    presenter.observe_link_timing(DrawTiming::SpeechEnded {
+                        key: draw_key(binding.assignment),
+                        played,
+                    });
+                }
             }
         }
     }

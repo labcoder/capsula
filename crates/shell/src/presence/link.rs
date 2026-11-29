@@ -23,6 +23,12 @@ use kumochi_protocol::message::{
 use kumochi_scene::deferred::Deferred;
 use std::time::Instant;
 
+/// How long a narrated drawing fixture waits for its session's Conducted voice.
+#[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
+const DRAW_FIXTURE_VOICE: std::time::Duration = std::time::Duration::from_secs(30);
+#[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
+const DRAW_FIXTURE_POLL: std::time::Duration = std::time::Duration::from_millis(20);
+
 impl Presence {
     /// Applies what the link reported, in order, then follows the runs once. Each event leaves
     /// the batch only to be applied; a scene batch's buffer still drops off this thread.
@@ -671,23 +677,89 @@ impl Presence {
         if self.draw_fixture.is_none() || self.link.is_quitting() {
             return;
         }
-        let Some(session) = &self.session else {
+        if self.draw_voice.is_none() && super::Observer::draw_narrated(cx) {
+            self.start_draw_voice(cx);
+        }
+        if self
+            .draw_voice
+            .as_ref()
+            .is_some_and(|(deadline, ..)| cx.background_executor().now() >= *deadline)
+        {
+            self.expire_draw_fixture(cx);
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            self.poll_draw_voice(cx);
             return;
         };
-        if !self.link.admits_text(Some(session)) {
+        let admitted = if self.draw_voice.is_some() {
+            let generation = session.generation();
+            self.link.try_admits_text(&session)
+                && self.settings.read(cx).voice_ready(
+                    generation,
+                    kumochi_protocol::voice::VoicePart::SpokenReplies,
+                )
+                && self.link.output().try_queued_narrating(generation)
+        } else {
+            self.link.admits_text(Some(&session))
+        };
+        if !admitted {
+            self.poll_draw_voice(cx);
             return;
         }
         let Some(draft) = self.draw_fixture.take() else {
             return;
         };
+        self.draw_voice = None;
         if let Err(refusal) =
             self.runs
                 .submit_with_audio(draft, self.link.audio_session(), |turn| {
-                    self.link.send_data(session, turn)
+                    self.link.send_data(&session, turn)
                 })
         {
             tracing::warn!(?refusal, "drawing timing fixture submission refused");
         }
+    }
+
+    /// A narrated fixture also waits for this session's Spoken replies and acknowledged Conducted
+    /// registration, so its first sentence can speak. Its deadline runs on its own: once
+    /// [`DRAW_FIXTURE_VOICE`] passes, a prompt still held is dropped and the shell quits,
+    /// failing the trial, whether or not any pair is admitting turns. A look at or after the
+    /// deadline drops it the same way, so a pair ready at the cutoff can't beat the timer.
+    #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
+    fn start_draw_voice(&mut self, cx: &mut Context<'_, Self>) {
+        let deadline = cx.background_executor().now() + DRAW_FIXTURE_VOICE;
+        let expiry = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DRAW_FIXTURE_VOICE).await;
+            let _gone = this.update(cx, Self::expire_draw_fixture);
+        });
+        self.draw_voice = Some((deadline, expiry, None));
+    }
+
+    #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
+    fn expire_draw_fixture(&mut self, cx: &mut Context<'_, Self>) {
+        if self.draw_fixture.take().is_some() {
+            tracing::warn!("the narrated drawing timing fixture's voice wasn't ready in time");
+            self.quit(cx);
+        }
+    }
+
+    /// Looks again after [`DRAW_FIXTURE_POLL`] while a narrated prompt waits; each look takes
+    /// no lock it would wait for.
+    #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
+    fn poll_draw_voice(&mut self, cx: &mut Context<'_, Self>) {
+        let Some((_, _, poll @ None)) = &mut self.draw_voice else {
+            return;
+        };
+        *poll = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DRAW_FIXTURE_POLL).await;
+            let _gone = this.update(cx, |this, cx| {
+                if let Some((_, _, poll)) = &mut this.draw_voice {
+                    *poll = None;
+                }
+                this.submit_draw_fixture(cx);
+            });
+        }));
     }
 
     /// Shows the brain's error in both panels and on the connected dock.

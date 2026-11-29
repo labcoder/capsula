@@ -207,19 +207,24 @@ impl Presenter {
             Ok(_) => {}
             Err(reason) => return self.fail(id, run, index, reason, now, out),
         }
-        if self.conduction.is_some()
-            && !self
-                .conducted_onset(DrawKey {
-                    run,
-                    scene: id,
-                    index,
-                })
-                .is_ok_and(|onset| onset.is_none_or(|at| now >= at))
-        {
-            return Ok(());
-        }
+        let key = DrawKey {
+            run,
+            scene: id,
+            index,
+        };
+        let onset = if self.conduction.is_some() {
+            match self.conducted_onset(key) {
+                Ok(onset) if onset.is_none_or(|at| now >= at) => Some(onset),
+                _ => return Ok(()),
+            }
+        } else {
+            None
+        };
         match self.consume_ready(id, index, now, time, 0) {
             Ok(consumed) => {
+                if let (Some(at), Some(observe)) = (onset, self.draw_timing.as_mut()) {
+                    observe(DrawTiming::Onset { key, at });
+                }
                 let super::window::Consumed {
                     step,
                     run,
