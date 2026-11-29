@@ -213,15 +213,43 @@ The device tests build on Windows only. They ask for Direct3D 12's software adap
 (`force_fallback_adapter`, a CPU adapter) and fail with a fixed message when it is absent; they
 never skip. They read the resolved image back and check pixels worked by hand. The software
 adapter faults when two devices in one process work on different threads at once, so the device
-tests take turns through one lock. Without Direct3D 12 in the build, on Linux, one test checks
-that `Gpu::open` answers `NoAdapter`.
+tests take turns through one lock. Product code only drops a device and never calls
+`wgpu::Device::destroy`, which those faults needed; `clippy.toml` disallows it everywhere but the
+loss tests' helper. Without Direct3D 12 in the build, on Linux, one test checks that `Gpu::open`
+answers `NoAdapter`.
 
 **Known limits.** This crate's own calls avoid every wgpu entry that reaches wgpu's fatal
-handler, but wgpu 29.0.4 itself unwraps some Direct3D failures, as when it begins its
-pending-writes command list at device open and on the first queued write after a submission.
-A device removed at those moments can panic inside wgpu, and a release build aborts on panic.
-Dropping the device after a submission waits for the GPU and panics on a hang or an unexpected
-error. Both must be closed before a shell hosts the renderer.
+handler, and the carried wgpu-core (below) reports a device removed under a queue write as lost.
+Other Direct3D failures can still panic inside wgpu, and a release build aborts on panic. Known
+examples: wgpu-hal unwraps the timestamp frequency while a device opens (`dx12/mod.rs:1653`,
+reached from wgpu-core's `device/resource.rs:652`), so a removal that makes that query fail
+panics in `Gpu::open`, while one caught as the queue is built returns an error. It also unwraps
+in adapter discovery and the format-capability query (`dx12/adapter.rs` lines 121 to 128 and
+1099 to 1108). Dropping the device after a submission waits for the GPU, and panics when a
+wait fails unexpectedly, or when the last of its waits runs out of memory or times out on a GPU
+that hangs without being removed. These must be closed before a shell hosts the renderer.
+
+Measured with a device removed through `ID3D12Device5::RemoveDevice`, on the software adapter
+and on a hardware one: a removal before a write is refused cleanly, with no view and the loss
+callback fired; a poll, waiting or not, doesn't report a removal; dropping a removed device
+returns.
+
+## The carried wgpu-core
+
+wgpu-core 29.0.4 is carried in `vendor/wgpu-core/`, and `[patch.crates-io]` in `Cargo.toml`
+builds wgpu from it. Upstream, the first queue write after a submission, or the unmap of a buffer
+mapped at creation, whose unmap queues its staging copy, begins the queue's pending-writes command
+list with an `unwrap`, so a device removed under an open write panicked inside wgpu. The copy
+returns that failure instead and loses the device. Dropping the write's view returns nothing and
+wgpu's wrapper swallows the lost-device error, so what the caller sees is the loss callback, and
+the next write gets no view. `crates/render/tests/device_removal.rs` removes the device under an
+open write and fails on the published crate. The whole change is `vendor/wgpu-core/patch.diff`,
+a diff against the published crate. `cargo xtask check-vendor` checks that each recorded change
+is still in the copy and that the copy carries its record; it doesn't compare the rest of the
+copy with upstream. The copy keeps its published bytes on every checkout (`.gitattributes`),
+so the diff always applies.
+Upgrading wgpu means vendoring the matching wgpu-core again and carrying the change over, or
+dropping the copy once upstream returns the error.
 
 ## What is charged and what is fixed
 

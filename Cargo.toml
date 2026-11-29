@@ -125,3 +125,5 @@ gpui-kit-assets = { git = "https://github.com/longbridge/gpui-kit", rev = "99576
 # the gpui-pre version gpui-kit resolves; `cargo xtask check-vendor` fails CI when it stops applying.
 gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
+# wgpu-core 29.0.4 reporting a device removed under a queue write (docs/development/render.md).
+wgpu-core = { path = "vendor/wgpu-core" }
