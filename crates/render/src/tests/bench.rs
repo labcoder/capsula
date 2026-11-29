@@ -71,6 +71,16 @@ fn epoch_ms() -> u128 {
     since.expect("the clock is past 1970").as_millis()
 }
 
+/// Runs one frame of an arm, adding its wall time to `walls` and this thread's cycles to `cycles`.
+fn timed<T>(walls: &mut Vec<Duration>, cycles: &mut u64, frame: impl FnOnce() -> T) -> T {
+    let started = probe::cycles(None);
+    let timer = Instant::now();
+    let answer = frame();
+    walls.push(timer.elapsed());
+    *cycles += probe::cycles(None) - started;
+    answer
+}
+
 /// p50 and p99 in microseconds.
 fn spread(samples: &mut [Duration]) -> [f64; 2] {
     samples.sort_unstable();
@@ -154,29 +164,15 @@ fn the_hand_over_against_a_direct_present() {
             let (mut walls, mut cycles, mut counts) = (Vec::with_capacity(BLOCK), 0, [0; 2]);
             let stage_start = probe::cycles(Some(renderer.thread().expect("the stage thread")));
             let start_ms = epoch_ms();
-            for _ in 0..BLOCK {
-                pace();
-                let lent = (arm == 2).then(|| {
-                    let mut lent = renderer.buffer().expect("a buffer at home");
-                    write(&mut lent, &frames, &mut caches, None);
-                    let input = first.then(|| {
-                        let mut batch = renderer.input().expect("the batch at home");
-                        for cache in &caches {
-                            assert_eq!(batch.add(render(&**cache), Cursor::START), Ok(None));
-                        }
-                        batch
-                    });
-                    first = false;
-                    (lent, input)
-                });
-                let started = probe::cycles(None);
-                let timer = Instant::now();
-                match lent {
-                    None if arm == 0 => {
-                        let (gpu, surface, slots) = stage.direct();
-                        let built: Vec<_> = slots.iter().flatten().collect();
-                        let (drawn, [allocated, freed]) =
-                            allocation::activity(|| gpu.present(surface, &buf, &built, view));
+            match arm {
+                0 => {
+                    let (gpu, surface, slots) = stage.direct();
+                    let built: Vec<_> = slots.iter().flatten().collect();
+                    for _ in 0..BLOCK {
+                        pace();
+                        let (drawn, [allocated, freed]) = timed(&mut walls, &mut cycles, || {
+                            allocation::activity(|| gpu.present(surface, &buf, &built, view))
+                        });
                         let all = Drawn {
                             drawn: 4,
                             empty: 0,
@@ -185,9 +181,14 @@ fn the_hand_over_against_a_direct_present() {
                         assert_eq!(drawn, Ok(all), "a direct present draws all four");
                         counts = [counts[0] + allocated, counts[1] + freed];
                     }
-                    None => {
+                }
+                1 => {
+                    for _ in 0..BLOCK {
+                        pace();
                         let ((report, home, _), [allocated, freed]) =
-                            allocation::activity(|| submit(&mut stage, buf, None));
+                            timed(&mut walls, &mut cycles, || {
+                                allocation::activity(|| submit(&mut stage, buf, None))
+                            });
                         buf = home.expect("its buffer");
                         let shown = matches!(
                             report,
@@ -196,11 +197,26 @@ fn the_hand_over_against_a_direct_present() {
                         assert!(shown, "{report:?}");
                         counts = [counts[0] + allocated, counts[1] + freed];
                     }
-                    Some((lent, input)) => {
-                        renderer
-                            .submit(thread_host, lent, input)
-                            .expect("the frame is admitted");
-                        let answer = renderer.settle(through.recv().expect("the frame's answer"));
+                }
+                _ => {
+                    for _ in 0..BLOCK {
+                        let mut lent = renderer.buffer().expect("a buffer at home");
+                        write(&mut lent, &frames, &mut caches, None);
+                        let input = first.then(|| {
+                            let mut batch = renderer.input().expect("the batch at home");
+                            for cache in &caches {
+                                assert_eq!(batch.add(render(&**cache), Cursor::START), Ok(None));
+                            }
+                            batch
+                        });
+                        first = false;
+                        pace();
+                        let answer = timed(&mut walls, &mut cycles, || {
+                            renderer
+                                .submit(thread_host, lent, input)
+                                .expect("the frame is admitted");
+                            renderer.settle(through.recv().expect("the frame's answer"))
+                        });
                         let report = answer.map(|answer| answer.report);
                         let shown = matches!(
                             report,
@@ -209,8 +225,6 @@ fn the_hand_over_against_a_direct_present() {
                         assert!(shown, "{report:?}");
                     }
                 }
-                walls.push(timer.elapsed());
-                cycles += probe::cycles(None) - started;
             }
             let end_ms = epoch_ms();
             let stage_cycles =

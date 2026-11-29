@@ -691,8 +691,10 @@ On the four views at the global object cap, paced at the refresh, it interleaves
 600-frame blocks and rotates their order: A presents directly with `Gpu::present`, B sends the
 same frame through a thread-less `Stage::turn`, and C sends it through `Renderer::new`'s thread.
 
-- Each block prints p50 and p99 wall time and cycles per frame on the calling thread, the stage
-  thread's too for C, and for A and B the allocations and frees per frame.
+- Each block prints its start and end as UTC epoch milliseconds (`start_ms`, `end_ms`), p50 and
+  p99 wall time, and cycles per frame on the calling thread and on the stage thread. For A and B
+  it prints the allocations and frees per frame and `held`, the block's allocations minus its
+  frees. The counter is the calling thread's, so C's three allocation columns read `uncounted`.
 - Then it prints the stage thread's turns and cycles over 10 s with the host open and nothing
   wanted, the lateness of 200 holds spread across one refresh period, and the most submissions
   seen in flight with the turns that met `limits::MAX_IN_FLIGHT`.
