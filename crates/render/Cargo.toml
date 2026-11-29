@@ -19,6 +19,10 @@ wgpu = { version = "=29.0.4", default-features = false, features = ["std", "park
 [target.'cfg(windows)'.dependencies]
 wgpu = { version = "=29.0.4", default-features = false, features = ["dx12"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+# The device-removal test's one Direct3D 12 call, at the version wgpu already locks.
+windows = { version = "0.62", features = ["Win32_Graphics_Direct3D12"] }
+
 [[bench]]
 name = "render-workloads"
 path = "benches/render_workloads.rs"
