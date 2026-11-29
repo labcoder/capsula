@@ -282,7 +282,7 @@ impl Stage {
         }
         self.post(Report::Barrier {
             request,
-            cleared: true,
+            cleared: false,
         });
     }
 

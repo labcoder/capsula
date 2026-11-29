@@ -518,7 +518,8 @@ building and presenting come in the next.
     once that it is gone. A window that isn't stays held, so no second one opens beside it. A
     retire for a host the stage holds no window for touches nothing and answers `gone: true`.
   - A barrier answers every queued frame `Dropped` before its receipt. Nothing is presented yet,
-    so no cut picture is on screen and the receipt is `cleared: true`.
+    so the receipt is `cleared: false`: the cut is not claimed on screen until a present
+    shows it.
   - `Tick` wants a tick at the compositor's next refresh, or a sixtieth of a second on.
 - **A dropped frame.** Each listed picture is `Dropped`, a batch that rode is wiped and counted
   `taken: Some(0)`, and both leases come home on the frame's own report, the only report that

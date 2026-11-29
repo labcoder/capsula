@@ -204,7 +204,7 @@ fn every_control_taken_gets_one_report_in_the_order_sent() {
         [
             Report::Barrier {
                 request: barrier,
-                cleared: true
+                cleared: false
             },
             Report::Opened {
                 request: open,
@@ -315,7 +315,7 @@ fn a_barrier_answers_every_queued_frame_dropped_before_its_receipt() {
         (
             Report::Barrier {
                 request: barrier,
-                cleared: true
+                cleared: false
             },
             Turn::Idle(None)
         )
