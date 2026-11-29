@@ -166,16 +166,21 @@ fn next_round(core: &mut Coordinator, run: RunId, round: u32) {
     admitted_request(core, &effects, vec![T]);
 }
 
-/// Run R's round of one clean two-step draw, written but not acknowledged; returns its scene.
-fn clean_round(core: &mut Coordinator, store: &mut Store) -> SceneId {
-    let streamed = stream(core, store, (R, "d1"), &two_steps());
-    let scene = streamed
+/// The scene of the first step committed among `effects`.
+fn committed_scene(effects: &[Effect]) -> SceneId {
+    effects
         .iter()
         .find_map(|effect| match effect {
             Effect::Data(DataToShell::SceneStepCommit { scene, .. }) => Some(*scene),
             _ => None,
         })
-        .expect("a committed step");
+        .expect("a committed step")
+}
+
+/// Run R's round of one clean two-step draw, written but not acknowledged; returns its scene.
+fn clean_round(core: &mut Coordinator, store: &mut Store) -> SceneId {
+    let streamed = stream(core, store, (R, "d1"), &two_steps());
+    let scene = committed_scene(&streamed);
     let stored = finish(core, store, R, streamed);
     assert_eq!(written(&stored).len(), 1);
     assert_eq!(after(&stored), (0, Vec::new()));
@@ -254,6 +259,52 @@ fn a_lookup_then_stopped_draw_at_the_cap_fails_budget_without_a_third_request() 
 }
 
 #[test]
+fn a_scene_failed_before_the_ack_at_the_cap_fails_budget() {
+    let scratch = Scratch::new("closing-cap-scene-failed");
+    let mut store = store(&scratch);
+    let mut core = offered(vec![T]);
+    at_the_cap(&mut core, &mut store);
+    let scene = clean_round(&mut core, &mut store);
+    core.handle(Input::Drawing(DrawInput::SceneFailed { scene }))
+        .expect("a held scene");
+    assert_eq!(
+        acked(&mut core, R, 2),
+        (0, vec![RunEnd::Failed(Failure::Budget)])
+    );
+}
+
+#[test]
+fn a_draw_beside_a_lookup_at_the_cap_fails_budget_before_the_lookup_runs() {
+    let scratch = Scratch::new("closing-cap-mixed");
+    let mut store = store(&scratch);
+    let mut core = offered(vec![T]);
+    at_the_cap(&mut core, &mut store);
+    let mut effects = stream(&mut core, &mut store, (R, "d1"), &two_steps());
+    for event in [
+        TurnEvent::ToolCallStarted {
+            call: id("late"),
+            name: ToolName::Unknown,
+        },
+        TurnEvent::ToolCallReady {
+            call: id("late"),
+            args: "{}".into(),
+        },
+        TurnEvent::Finished(Finish::Completed),
+    ] {
+        effects.extend(on(&mut core, R, event));
+    }
+    assert!(written(&effects).is_empty());
+    assert_eq!(after(&effects), (0, vec![RunEnd::Failed(Failure::Budget)]));
+    let late = crate::dispatch::LedgerKey {
+        run: R,
+        route: crate::dispatch::Route::Model,
+        call: "late".into(),
+    };
+    let ending = core.find(R).expect("the ending run");
+    assert!(!ending.ledger.has(&late));
+}
+
+#[test]
 fn a_lookup_then_a_text_answer_at_the_cap_ends_done() {
     let scratch = Scratch::new("closing-cap-text");
     let mut store = store(&scratch);
@@ -283,7 +334,13 @@ fn a_real_and_an_empty_draw_keep_the_closing_round() {
     let mut effects = stream(&mut core, &mut store, (R, "d1"), &two_steps());
     effects.extend(stream(&mut core, &mut store, (R, "d2"), EMPTY));
     let stored = finish(&mut core, &mut store, R, effects);
-    assert_eq!(written(&stored)[0].calls.len(), 2);
+    assert_eq!(
+        written(&stored)[0].calls,
+        [
+            (id("d1"), ToolOutput::Text("drawn: [s1, s2]".into())),
+            (id("d2"), ToolOutput::Text("drawn: []".into())),
+        ]
+    );
     assert_eq!(acked(&mut core, R, 1), closing());
 }
 
@@ -303,6 +360,27 @@ fn two_real_draws_end_the_run() {
         ]
     );
     assert_eq!(acked(&mut core, R, 1), done());
+}
+
+#[test]
+fn a_draw_with_text_after_its_records_keeps_the_closing_round() {
+    let scratch = Scratch::new("closing-after-records");
+    let mut store = store(&scratch);
+    let mut core = offered(vec![T]);
+    let bytes = format!(
+        r#"{},"after":true}}"#,
+        OTHER.strip_suffix('}').expect("an object")
+    );
+    let streamed = stream(&mut core, &mut store, (R, "d1"), &bytes);
+    let stored = finish(&mut core, &mut store, R, streamed);
+    assert_eq!(
+        written(&stored)[0].calls,
+        [(
+            id("d1"),
+            ToolOutput::Text("drawn: [t1]; text after the records array was ignored".into())
+        )]
+    );
+    assert_eq!(acked(&mut core, R, 1), closing());
 }
 
 #[test]
@@ -447,7 +525,7 @@ fn a_cut_queued_behind_a_write_still_latches_at_receipt() {
 }
 
 #[test]
-fn an_oversized_cut_latches_only_the_reported_owner() {
+fn an_oversized_cut_of_an_ended_owner_breaks_without_a_collateral_latch() {
     let scratch = Scratch::new("closing-oversized-cut");
     let mut store = store(&scratch);
     let mut core = offered(vec![T]);
@@ -461,6 +539,19 @@ fn an_oversized_cut_latches_only_the_reported_owner() {
 }
 
 #[test]
+fn an_oversized_cut_latches_its_open_reported_owner() {
+    let scratch = Scratch::new("closing-oversized-open");
+    let mut store = store(&scratch);
+    let mut core = offered(vec![T]);
+    let (scene, next) = continued(&mut core, &mut store);
+    let refused = core
+        .handle(step_failed(next, scene, 2, 1000))
+        .expect("the open run's step");
+    assert!(refused.contains(&Effect::Broken("a scene cut the brain can't apply")));
+    assert_eq!(acked(&mut core, next, 1), closing());
+}
+
+#[test]
 fn a_scene_failed_before_the_ack_builds_the_closing_round() {
     let scratch = Scratch::new("closing-scene-failed");
     let mut store = store(&scratch);
@@ -468,6 +559,31 @@ fn a_scene_failed_before_the_ack_builds_the_closing_round() {
     let scene = clean_round(&mut core, &mut store);
     core.handle(Input::Drawing(DrawInput::SceneFailed { scene }))
         .expect("a held scene");
+    assert_eq!(acked(&mut core, R, 1), closing());
+}
+
+#[test]
+fn a_skipped_screen_scene_before_the_ack_builds_the_closing_round() {
+    const MARKS: &str = r#"{"records":[{"begin":{"v":1,"scene":"marks","surface":"screen","alt":"marks"}},{"step":{"id":"s1","put":[{"highlight":{"id":"d","target":{"box":[186,598,450,78]},"style":"box"}}]}},{"end":{}}]}"#;
+    let scratch = Scratch::new("closing-screen-skipped");
+    let mut store = store(&scratch);
+    let mut core = offered(vec![T]);
+    core.screen_marks = crate::drawing::ScreenMarks::On;
+    sent_picture(&mut core);
+    let streamed = stream(&mut core, &mut store, (R, "d1"), MARKS);
+    let scene = committed_scene(&streamed);
+    let stored = finish(&mut core, &mut store, R, streamed);
+    assert_eq!(
+        written(&stored)[0].calls,
+        [(
+            id("d1"),
+            ToolOutput::Text(
+                "drawn: [s1]; the marks' positions are not kept after this turn".into()
+            )
+        )]
+    );
+    core.handle(Input::Drawing(DrawInput::SceneSkipped { scene }))
+        .expect("a held screen scene");
     assert_eq!(acked(&mut core, R, 1), closing());
 }
 
@@ -534,7 +650,13 @@ fn a_draw_beside_another_tool_keeps_the_closing_round() {
     let streamed = stream(&mut core, &mut store, (R, "d1"), &two_steps());
     lookup(&mut core, R);
     let stored = finish(&mut core, &mut store, R, streamed);
-    assert_eq!(written(&stored)[0].calls.len(), 2);
+    assert_eq!(
+        written(&stored)[0].calls,
+        [
+            (id("d1"), ToolOutput::Text("drawn: [s1, s2]".into())),
+            (id("lookup"), ToolOutput::Error(ToolError::Unknown)),
+        ]
+    );
     assert_eq!(acked(&mut core, R, 1), closing());
 }
 

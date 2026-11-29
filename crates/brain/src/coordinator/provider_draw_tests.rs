@@ -4382,7 +4382,13 @@ fn key_rounds_reusing_a_draw_id_draw_twice_and_a_same_round_retry_draws_once() {
     let first = String::from_utf8(args(None)).expect("JSON fixture");
     let first_drawn = ToolOutput::Text("drawn: [s1, s2]".into());
     let ended = key_draw_round(&mut core, &mut store, &first, &first_drawn);
-    assert_eq!(round_calls(&ended)[0], (id("reused"), first_drawn));
+    assert_eq!(
+        round_calls(&ended),
+        [
+            (id("reused"), first_drawn),
+            (id("lookup"), ToolOutput::Error(ToolError::Unknown)),
+        ]
+    );
 
     let effects = core
         .handle(Input::RoundStored { run: R, round: 1 })
@@ -4402,7 +4408,13 @@ fn key_rounds_reusing_a_draw_id_draw_twice_and_a_same_round_retry_draws_once() {
     let second = r#"{"records":[{"begin":{"v":1,"scene":"diagram","surface":"overlay","alt":"second"}},{"step":{"id":"t1","put":[{"shape":{"id":"c","kind":"rect","box":[40,0,10,10]}}]}},{"end":{}}]}"#;
     let second_drawn = ToolOutput::Text("drawn: [t1]".into());
     let ended = key_draw_round(&mut core, &mut store, second, &second_drawn);
-    assert_eq!(round_calls(&ended)[0], (id("reused"), second_drawn.clone()));
+    assert_eq!(
+        round_calls(&ended),
+        [
+            (id("reused"), second_drawn.clone()),
+            (id("lookup"), ToolOutput::Error(ToolError::Unknown)),
+        ]
+    );
     let mut retried = Vec::new();
     let again = core.tool_call(
         Caller::ModelRound {

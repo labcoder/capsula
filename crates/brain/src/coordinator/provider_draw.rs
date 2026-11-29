@@ -71,7 +71,7 @@ impl fmt::Debug for ProviderDraw {
 
 impl DrawCall {
     pub(super) fn ended(&mut self, end: CallEnd) -> Option<(LedgerKey, DrawEnd)> {
-        self.clean = end.error.is_none() && end.confirmed;
+        self.clean = end.error.is_none() && end.confirmed && !end.after_records;
         if let Some(provider) = &mut self.provider {
             provider.stopped = true;
             provider.result = Some(end);

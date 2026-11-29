@@ -608,6 +608,7 @@ flowchart LR
   prepared its last step ends the run: the step says were its closing words, so a clean draw
   costs one request. Cleanliness is typed, never read from the result text: `DrawCall.clean`
   is read through the stream's owner, so an ownerless replay answered `Reused` never counts.
+  A call whose text after the records array was ignored isn't clean, so the model reads that.
   Any other tool, an error, a refusal, an empty or unconfirmed call, or an earlier failure in
   the run keeps the closing round. `Run.draw_failed` latches any earlier stored draw that
   wasn't clean, and the drawing's repair bit covers a typed failure in an attempt a delete

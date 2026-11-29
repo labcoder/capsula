@@ -18,6 +18,7 @@ error, the steps' narration is its closing words: Kumochi doesn't ask the model 
 recap afterwards. A step counts once Kumochi has prepared it, which isn't always the moment it
 paints. If a step fails or is refused while the answer is still going, the model gets another
 turn to fix it or explain.
+
 Drawings that were on screen come back after Kumochi reconnects. If you stop a drawing, the
 parts that had already finished appearing stay on screen.
 
