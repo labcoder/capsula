@@ -2475,8 +2475,8 @@ fn a_scene_names_its_thread_until_it_leaves() {
     assert_eq!(drawing.thread(SceneId(1)), None);
 }
 
-#[test]
-fn a_text_close_past_the_queue_ceiling_is_skipped_and_breaks_nothing() {
+/// A drawing whose queue holds `jobs` jobs behind a pending lookup, none of them held text.
+fn queued(jobs: usize) -> Drawing {
     let mut drawing = Drawing::default();
     drawing
         .handle(streamed("c", 0, &begin("s", "")))
@@ -2488,10 +2488,31 @@ fn a_text_close_past_the_queue_ceiling_is_skipped_and_breaks_nothing() {
         run: RunId(1),
         cuts: SceneCuts::default(),
     };
-    for _ in 1..MAX_QUEUED_JOBS {
+    for _ in 1..jobs {
         assert!(drawing.handle(stop()).expect("a stop").effects.is_empty());
     }
+    assert_eq!(drawing.queue.len(), jobs);
+    drawing
+}
+
+#[test]
+fn a_text_close_below_the_queue_ceiling_is_queued_closed() {
+    let mut drawing = queued(MAX_QUEUED_JOBS - 1);
+    drawing.close_reply_text(held_key());
     assert_eq!(drawing.queue.len(), MAX_QUEUED_JOBS);
+    assert!(matches!(
+        drawing.queue.back(),
+        Some(super::Job::ReplyText {
+            key,
+            text,
+            end: super::TextEnd::Closed,
+        }) if *key == held_key() && text.is_empty()
+    ));
+}
+
+#[test]
+fn a_text_close_past_the_queue_ceiling_is_skipped_and_breaks_nothing() {
+    let mut drawing = queued(MAX_QUEUED_JOBS);
     drawing.close_reply_text(held_key());
     assert_eq!(drawing.queue.len(), MAX_QUEUED_JOBS);
 }

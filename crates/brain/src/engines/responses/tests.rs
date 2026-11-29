@@ -681,6 +681,7 @@ fn text_closes_only_for_a_message_id_within_its_bounds() {
     let (fits, over) = ("m".repeat(MAX_TEXT_ID), "m".repeat(MAX_TEXT_ID + 1));
     let no_id =
         json!({"type":"response.output_item.added", "output_index":0, "item":message_item(None)});
+    let number_id = json!({"type":"response.output_item.added", "output_index":0, "item":{"type":"message", "id":7, "role":"assistant", "content":[]}});
     plays_as(vec![
         (
             "an id at the length bound",
@@ -721,7 +722,22 @@ fn text_closes_only_for_a_message_id_within_its_bounds() {
             ],
             vec![text("a"), message("msg_1", 1)],
         ),
+        (
+            "a message announced with an id that isn't a string",
+            vec![
+                number_id.clone(),
+                message_added("msg_1", 1),
+                text_of(Some("msg_1"), "a"),
+                message_done(Some("msg_1"), 1),
+            ],
+            vec![text("a"), message("msg_1", 1)],
+        ),
     ]);
+    let mut round = Round::default();
+    Reader::default()
+        .feed(&sse(&[number_id]), &mut |event| round.event(event))
+        .expect("reads");
+    assert_eq!((round.texts.len(), round.loose), (0, true));
 }
 
 #[test]
