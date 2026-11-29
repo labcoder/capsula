@@ -120,7 +120,7 @@ impl Renderer {
     /// Takes back, cleared, a frame buffer the caller won't submit.
     ///
     /// # Errors
-    /// The lease, when it belongs to another renderer.
+    /// The lease, when it belongs to another renderer or every buffer is already home.
     pub fn restore_buffer(&mut self, lease: FrameLease) -> Result<(), FrameLease> {
         if lease.owner() != self.id || self.frames.len() >= FRAME_BUFFERS {
             return Err(lease);
@@ -132,7 +132,7 @@ impl Renderer {
     /// Takes back, wiped, the batch the caller won't submit.
     ///
     /// # Errors
-    /// The lease, when it belongs to another renderer.
+    /// The lease, when it belongs to another renderer or the batch is already home.
     pub fn restore_input(&mut self, lease: BatchLease) -> Result<(), BatchLease> {
         if lease.owner() != self.id || self.input.is_some() {
             return Err(lease);
@@ -274,7 +274,9 @@ impl Renderer {
 
     /// Takes an event's leases home, cleared, and counts back what it answers. Settle events in
     /// the order the route delivered them. An event from another renderer changes nothing and
-    /// answers none. A receipt counts only for the exact request and host outstanding.
+    /// answers none. Its leases are dropped, so an event settled on the wrong live renderer is
+    /// lost to its own: the caller routes each event by renderer. A receipt counts only for the
+    /// exact request and host outstanding.
     pub fn settle(&mut self, event: Event) -> Option<Answer> {
         let ours = event.renderer() == self.id;
         let (report, frame, input) = event.into_parts();
@@ -324,12 +326,9 @@ impl Renderer {
             if self.current == Some(host) {
                 self.current = None;
             }
-            if self.unproved == Some(host) {
-                if gone {
-                    self.unproved = None;
-                } else {
-                    self.stuck = true;
-                }
+            self.stuck |= !gone;
+            if gone && self.unproved == Some(host) {
+                self.unproved = None;
             }
         }
         Some(answer)

@@ -433,6 +433,35 @@ fn a_host_not_shown_gone_is_final() {
 }
 
 #[test]
+fn a_host_not_shown_gone_stays_final_whatever_order_its_receipts_come_in() {
+    let (mut renderer, inbox, _) = linked();
+    let (host, request) = renderer.open().expect("sent");
+    let retire = renderer
+        .retire(host)
+        .expect("sent before the open's receipt");
+    let result = NONE_LEFT;
+    renderer.settle(Event::report(
+        &inbox,
+        Report::Opened {
+            request,
+            host,
+            result,
+        },
+    ));
+    let gone = false;
+    renderer.settle(Event::report(
+        &inbox,
+        Report::Retired {
+            request: retire,
+            host,
+            gone,
+        },
+    ));
+    assert_eq!((renderer.open(), renderer.retire(host)), (None, None));
+    assert_eq!(queued(&inbox), ["open", "retire"]);
+}
+
+#[test]
 fn a_failed_open_frees_the_host_only_when_no_window_is_left() {
     let (mut renderer, inbox, _) = linked();
     let (first, request) = renderer.open().expect("sent");
@@ -481,6 +510,7 @@ fn a_retire_ends_admission_at_once_and_is_sent_once() {
     let host = open(&mut renderer, &inbox);
     let request = renderer.retire(host).expect("sent");
     let refused = refusal(&mut renderer, host);
+    assert_eq!(home(&mut renderer), (3, true), "the batch came back");
     let again = (renderer.retire(host), renderer.retire(HostId::next()));
     assert_eq!((refused, again), (Refusal::Host, (None, None)));
     let sent: Vec<Control> = iter::from_fn(|| inbox.control().ok()).collect();
