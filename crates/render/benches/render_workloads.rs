@@ -280,7 +280,7 @@ fn copy_labels() {
 /// Writing one frame's records for four views at the global object cap.
 fn record_frame() {
     /// Samples the store holds.
-    const MOST: usize = 32_768;
+    const MOST: usize = 1 << 18;
     let mut budget = GlobalBudget::default();
     let stager = Stager::new();
     let views: Vec<_> = [500, 500, 250, 250]
