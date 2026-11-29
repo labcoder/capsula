@@ -2,3 +2,5 @@
 /crates/brain/fixtures/claude-code/** -text
 /crates/brain/fixtures/anthropic/** -text
 /crates/brain/fixtures/local/** -text
+# Kept byte for byte as published, so its recorded diff applies on every checkout.
+/vendor/wgpu-core/** -text

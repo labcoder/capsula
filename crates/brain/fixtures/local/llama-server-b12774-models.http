@@ -1,0 +1,8 @@
+HTTP/1.1 200 OK
+Server: llama.cpp
+Access-Control-Allow-Origin: 
+Content-Type: application/json; charset=utf-8
+Connection: close
+Content-Length: 662
+
+{"models":[{"name":"local-model","model":"local-model","modified_at":"","size":"","digest":"","type":"model","description":"","tags":[""],"capabilities":["completion"],"parameters":"","details":{"parent_model":"","format":"gguf","family":"","families":[""],"parameter_size":"","quantization_level":""}}],"object":"list","data":[{"id":"local-model","aliases":["local-model"],"tags":[],"object":"model","architecture":{"input_modalities":["text"],"output_modalities":["text"]},"created":1700000000,"owned_by":"llamacpp","meta":{"vocab_type":1,"n_vocab":512,"n_ctx":256,"n_ctx_train":2048,"n_embd":64,"n_params":292800,"size":1171200,"ftype":"(guessed) all F32"}}]}

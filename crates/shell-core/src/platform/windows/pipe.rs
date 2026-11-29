@@ -27,6 +27,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
+use super::os_code;
+
 /// A connected client end of a pipe. Reading and writing through `&PipeClient` may happen on
 /// two threads at once; two concurrent reads (or writes) would interleave and must not.
 #[derive(Debug)]
@@ -77,7 +79,7 @@ impl PipeClient {
         // SAFETY: cancels every transfer on this handle; each waits for its own operation to
         // finish before its buffer and `OVERLAPPED` go away (see `transfer`).
         if let Err(error) = unsafe { CancelIoEx(self.raw(), None) } {
-            tracing::debug!(%error, "no transfer was under way to cancel");
+            tracing::debug!(code = %os_code(&error), "no transfer was under way to cancel");
         }
     }
 
@@ -137,7 +139,7 @@ impl PipeClient {
             // SAFETY: cancels only this operation; the wait below lets it finish before
             // `overlapped` and the buffer go away.
             if let Err(error) = unsafe { CancelIoEx(self.raw(), Some(&raw const overlapped)) } {
-                tracing::debug!(%error, "cancel found the transfer already done");
+                tracing::debug!(code = %os_code(&error), "cancel found the transfer already done");
             }
         }
         // SAFETY: the event handle is open for the borrow.
@@ -151,7 +153,7 @@ impl PipeClient {
             // SAFETY: cancels only this operation; the wait below lets it finish before
             // `overlapped` and the buffer go away.
             if let Err(error) = unsafe { CancelIoEx(self.raw(), Some(&raw const overlapped)) } {
-                tracing::debug!(%error, "cancel found the transfer already done");
+                tracing::debug!(code = %os_code(&error), "cancel found the transfer already done");
             }
         }
         let mut done = 0u32;

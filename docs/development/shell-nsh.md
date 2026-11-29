@@ -2,8 +2,9 @@
 
 `crates/shell-nsh` (package `kumochi-shell-nsh`) is the shell Kumochi is moving to: the same
 job as the GPUI shell in `crates/shell`, built on NativeShell instead of GPUI. For now it starts
-the way the GPUI shell does, holds the same lock and log, and runs an empty NativeShell app in a
-hidden window until a deadline. It has no link to the brain, and its app's view is empty.
+the way the GPUI shell does, holds the same lock and log, links to its brain and follows the link's
+state in a NativeShell app with a hidden window, which it binds by role. It draws nothing and plays
+nothing.
 
 It is not the app that ships. Kumochi's shell binary stays `kumochi`, built from the GPUI
 shell. The Mac Dev bundle (`cargo xtask mac-bundle`) and the third-party notices both select
@@ -21,16 +22,16 @@ Until it replaces the GPUI shell, it refuses the release identity: a build of `k
 with the release identity exits with code 69 (unsupported) before it does anything, so it can
 never touch an installed Kumochi's folders, pipe, lock or credentials. Builds with the Dev or
 Gate identity pass this check, including a release-profile build with
-`kumochi-protocol/gate-identity`; passing it isn't running: on Windows a build with no flags
-still exits 1, and off Windows every build exits 69. The refusal, and its test, go away when this
+`kumochi-protocol/gate-identity`; on Windows a build with no flags runs, since the flag is
+optional, and off Windows every build exits 69. The refusal, and its test, go away when this
 shell takes over.
 
 ## Staging it beside a brain
 
 The brain admits only the shell named `SHELL_EXE` (`kumochi.exe`) beside its own executable, and
 the shell checks the brain's full path too, so `kumochi-nsh` can't pair with a brain from its
-build folder. `stage-nsh`, on Windows only, prepares a folder with those names. This shell doesn't
-link to a brain yet; the folder is for the change that adds the link.
+build folder. `stage-nsh`, on Windows only, prepares a folder with those names, where the shell's
+link (below) can reach its brain.
 
 As the gate identity only, it builds `kumochi-shell-nsh` and `kumochi-brain` as one debug Gate
 build, creates the new folder, copies the shell in as `kumochi.exe` and the brain as
@@ -60,9 +61,9 @@ On Windows, `main` goes in this order:
    log (a failure exits 1), logs bad flags once as `invalid launch flags` with the parser's fixed
    text (exit 1), and takes the lock. A lock another shell holds logs `another shell is running
    in this session` and exits 0.
-4. It arms the deadline backstop (below), before anything else can block.
+4. It arms the backstop (below), before anything else can block.
 5. It logs `shell started` with the build, the identity and the edition.
-6. `platform::run` runs the app.
+6. `platform::run` runs the app, whose root starts the link.
 
 Off Windows, `platform::start` exits 69 (unsupported) at step 3, before anything is admitted,
 opened or logged: there's no NativeShell backend here for other systems yet.
@@ -73,51 +74,267 @@ start-up succeeds, they exclude each other (whichever starts second exits 0), an
 daily log file.
 
 **The flag.** `--quit-after-ms=<n>`, from 1 to 120000 milliseconds (shell-core's
-`quit_after_ms`), exactly once, is required for now. The window is hidden and there's no link
-yet, so nothing else could quit it. A missing, repeated or out-of-range value, or any other
-argument, is refused with fixed text and exit 1; no argument value reaches the log or an error.
+`quit_after_ms`), at most once, is optional: the brain relaunches a lost shell with no flags, and
+the link is now a way to quit. A repeated or out-of-range value, or any other argument, is refused
+with fixed text and exit 1; no argument value reaches the log or an error.
 
-## The app and quit
+## The app
 
-The app is a Rust root with an empty view. Its main window is created hidden, with no taskbar entry,
+The app is a Rust root whose view holds only the invisible marker (below). Its main window is created hidden, with no taskbar entry,
 under the app id `SHELL_APP_ID` (`ai.kumochi.dev.shell`, `ai.kumochi.gate.shell`; release's
 `ai.kumochi.shell` stays unused while it's refused) and the title `DISPLAY_NAME`. NativeShell's
-image cache is off.
+image cache is off. The root runs on NativeShell's engine thread and does everything below in its
+own tasks there, and hands anything that waits to the blocking pool. A failed engine or window
+start never mounts the root, so none of it runs then: the backstop ends the process, unless a
+person dismisses NativeShell's error dialog first, which ends it with 1. Mounting alone doesn't
+disarm the backstop: only an open connection does.
 
-`main` takes the deadline, `--quit-after-ms` from taking the lock. The backstop (below) fires at
-a fixed instant past it. The app can't carry an instant in its props, which take numbers, so the
-engine samples the milliseconds left when it mounts the root, which can come late (up to 10 s
-after a replaced process): none at all when it mounted late. The root's one task waits those
-milliseconds on NativeShell's `timer`, starting one commit after the mount, when its view runs,
-so the quit can trail the deadline by that commit. Then it calls NativeShell's `quit()`. The
-engine stops and `run_app` usually ends the process itself with `std::process::exit`: 0 when its
-message loop's result, the quit message's `wParam`, is 0, and 1 when it's nonzero. A quit ends it with 0, but so does the last window
-closing, so 0 doesn't prove the timer fired. Then nothing in `main` is dropped: the OS closes
-the lock's file handle at exit, and the log loses nothing because it writes synchronously. When
-the main window can't be created, `run_app` exits 1 once its message box is dismissed; when the
-UI thread can't even start, `run_app` returns 1 instead, and `main` drops the lock normally. A UI
-thread that starts and then ends without reporting a result, as a panic does in a build that
-unwinds, also gives 1, since `run_app` exits 0 only on a reported success.
-Release builds abort on a panic. The shell's own code uses no Tokio API; NativeShell runs its
-own runtime inside.
+This crate writes no log on the engine thread, since a log write can block and the engine thread
+still has work that frees the lock. Its logs there are written on the blocking pool: a link that
+couldn't start, a refused scene refusal, `the hidden window's bind answered` and `the hidden
+window's marker was destroyed before its binding retired` (both below). Nothing on the UI thread
+logs.
 
-**The deadline backstop.** NativeShell can keep running without the deadline: if the engine
-thread can't start, it only logs that and keeps a hidden window with no root and so no timer,
-and a window or UI-thread failure waits on a message box for a person. Either way a hidden
-process would keep the session's lock, and the GPUI shell of that edition couldn't start. So
-right after taking the lock, before even its first log line (a log write can block), `main`
-starts its own thread that sleeps until the instant 15 seconds past that deadline and then exits
-124.
-It writes nothing, since a log write can block; the code is how a run shows the backstop fired,
-because nothing else in this shell or in `run_app` exits with it.
+## Theme and tokens
 
-The grace is a budget, not a bound: it's how long past its deadline the shell is allowed, chosen
-above the pin's 10 s wait for a process it replaces (only when `NSH_RESTART_AFTER` is set) and
-its 200 ms of quit hooks. Window creation, mounting and the engine's join have no time limit of
-their own, so a start that is slow but healthy can end with 124 instead of 0. The sleep is a
-minimum, and a suspended machine stretches it. It's unmeasured until the native run. If the
-thread can't start, the shell lets go of the lock, logs `can't start the deadline backstop`
-and exits 1 without running the app.
+The theme is `crates/shell-nsh/theme.json`, compiled in, in the shadcn `cssVars` form NativeShell
+reads: `theme` holds what both looks share, `dark` is Dusk and `light` is Day. On the main
+thread, before `run_app`, `platform::run` reads it with `nsh-base`'s `Theme::from_json_lenient`
+(`ui::theme::tokens`) and gives the root its tokens and the appearance of `Look::default()`,
+Match system. If the file isn't JSON, the root keeps NativeShell's default tokens and the shell
+logs `can't read the theme; drawing with NativeShell's default`.
+
+Code names a token and never writes a raw colour, length or timing:
+
+- NativeShell's own tokens (`background`, `foreground`, `card`, `primary`, `border`, `radius`
+  and the rest of shadcn's names) are fields of `nsh_base::theme()`, with no wrapper.
+- The colours the theme adds are named by `ui::theme::Tone` and its lengths, in points, by
+  `ui::theme::Size`; each has its name in the file as `token()`. The first surface adds their
+  readers, and decides what a token the theme lacks reads as.
+- The look a person picks is `ui::theme::Look`: Match system, Dusk or Day.
+- The springs are `ui::motion`'s `open`, `expand`, `window` and `kumo`, each a response (how
+  long one swing would take undamped) and a damping ratio, made by NativeShell's
+  `Spring::new(response).damping_ratio(ratio)`.
+
+A token is named for its role, never its look or the component that first used it
+(`attention`, not `peach`). Dusk and Day define the same names. A new need adds its token to the
+file and to `Tone` or `Size` first, then uses it. Tests fail when NativeShell's reader reports
+leaving something out, when a value in the file isn't text, when the file and the code don't
+list the same names, or when Dusk and Day don't define the same names. They check a sample of
+values against the design, not every one.
+
+Not here yet: the type weights, Kumo's frame caps and the message width, any component or
+backdrop, keeping the person's look, and loading a custom theme. Nothing reads `Tone`, `Size`,
+Dusk, Day or the springs until the first surface lands.
+
+## The link and the pump
+
+When it mounts, the root starts the scene dropper (`kumochi_scene::deferred`), then shell-core's
+link with `link::prepare` and `LinkStart::spawn`, the same link the GPUI shell runs, on its own
+threads. It uses `AudioSession::Legacy` and never announces an audio output, so the brain makes no
+speech for it, and it gives the empty text profile (`DrawingText::default()`). The event channel is
+unbounded and always drained, since a Legacy admission can poll a full receiver forever. The link
+holds the only event sender, so the channel ends when the link does. If the dropper, `prepare` or
+`spawn` fails, the shell asks the quit and logs `can't start the link` from the blocking pool.
+
+The pump (`shell.rs`) is one task that takes the link's events in order, in batches
+(`link::batch`), and hands each to a plain reducer, `Shell`, which holds the open `Session` and a
+`presenter::Refuser` ([scene.md](scene.md)). It knows no NativeShell type, so it's tested without
+the framework. What it does with each event:
+
+- **`Connected`** keeps the session and tells the refuser. An open one disarms the start limit.
+- **Any other state** drops the session and tells the refuser, and nothing is credited until the
+  next `Connected`. `Reconnecting` waits for the link, which reconnects on its own after a first
+  loss, and with no flag re-arms the backstop's attempt limit. `Failed` and
+  `OutputUnavailable` mean it won't come back, since nobody can press Retry on a shell with no
+  window: the shell quits. That's final; nothing after it is taken.
+- **`Data` and `SceneData`**: every delivered frame goes to `Refuser::data` once, with
+  `link::scene_naming`'s naming, or `Naming::Other` when it names none. Its credit is granted on
+  that frame's own connection, so the brain's writer refills its 512 KiB window, and a scene a call
+  draws on is refused once with `SceneFailed` through `send_control`. A stale generation earns
+  nothing. If the mailbox refuses a refusal, the shell seals the session at once, forgets it and
+  ends it with `LinkHandle::end` on NativeShell's blocking pool, as the GPUI shell does; the link
+  then reconnects.
+- **Everything else** is dropped: control lists (`ScenesV1`, legacy `Scenes`) owe no credit,
+  settings and account state arrive unasked on connect and owe no reply, and the rest answer flows
+  this shell never starts.
+
+When the event channel ends, the pump retires the binding (below) and asks for quit. Neither the
+pump nor the reducer logs, and no log carries a frame's content.
+
+**Two routes.** Beside the link's events the pump takes the native route's `NativeEvent`s: the
+UI thread's receipts, `Due` when a request's deadline comes, `Destroyed` when the bound marker's
+window is destroyed, and `Quitting`. When both routes
+have events, they take turns: one native event, then the link's next batch, so a flood on either
+can't hold back the other, a link state or a quit included. After `TURNS` (2) turns in one poll,
+one for each route, the pump returns once, already woken, so the engine polls its other tasks (an
+answer's waiter, a close press, the quit) before the rest of a backlog; then it goes on in the same
+order. A poll that finds nothing waiting starts the count again. Only the link's end ends the pump;
+the native senders the root keeps never hold a dead link open, and the native route's end only
+stops its reads. There is no timer or tick in the pump: a deadline arrives as `Due`.
+
+A reconnect repeats the credential read and the brain launch that the start limit exists for, and
+the link's own attempt deadline can't interrupt them, so with no flag `Reconnecting` arms the
+attempt limit again until the next open `Connected`.
+
+## The hidden window's binding
+
+Before `run_app`, `platform::run` fixes the roles' `Report`
+([presence.md](presence.md#roles-and-surface-bindings)): `Surfaces` is available, since the
+binding below is its backend, and `Pointer`, `Dock`, `Tray` and `Keys` report
+`Unavailable(NoBackend)`. It registers one native component on `AppOptions::components`, the
+marker, and the root mounts it at 0x0: a disabled, untitled window of its own class that
+NativeShell makes a child of the root's window, the hidden main window, as it mounts the root.
+The pin shows a component's window only when its view has a non-empty visible rectangle, so the
+marker is never shown, takes no input and covers no pixel, and nothing changes the main window's
+styles or visibility.
+
+When the pump starts, the reducer asks the bind (`presence::surface::Binding` for the dock's
+slot) with `ANSWER` (1 s) to answer, and the root runs it on the UI thread with
+`run_on_main_thread`. That runs after the mount's batch, so the framework has tried to adopt the
+marker by then.
+
+The marker keeps the parent it was adopted under. The root mounts it with one prop, so the pin
+hands it its props in the mount's own batch on the UI thread, straight after the adoption's
+`SetParent` (the pin's `native::component`, then `native::component_props`), before any closure
+from `run_on_main_thread` can run. Its first `set_prop` records its immediate parent then, once a
+marker. The bind takes the marker's immediate parent as the dock's surface only if it is still that
+recorded parent and a top-level window of this thread and process. It never searches: a missing or
+destroyed marker answers `Gone`, and one never given its props, moved to another window since,
+under a window that isn't top-level, or of another thread or process answers `Refused`. No title,
+enumeration, foreground or class is consulted. A marker binds once: after any bind it refuses.
+A successful bind records its surface in the marker's record, and only a retire for that surface,
+or the marker's destruction, clears it; any other retire answers `Done` and changes nothing.
+When Windows destroys the marker while it holds a binding, its procedure sends the pump
+`Destroyed` with that surface: one `try_send` on the unbounded native route, which never waits
+and logs nothing. The sender reaches the UI thread in a call the root queues before the pump's
+first request. The pump settles the binding, and when no bind was out the root logs `the hidden
+window's marker was destroyed before its binding retired` from the blocking pool, with no field.
+The notice is about the marker's own window: it doesn't show that the main window is gone.
+
+The marker's record on the UI thread is this module's witness. It holds the marker's window and
+its binding until Windows destroys it, and the one marker's place until its Rust owner drops, so no second marker
+gets a window, even after the first one's window is gone. Its procedure ignores a close sent from
+anywhere else, so only its owner's drop destroys it on the normal path. The witness guards only
+this module's own reads: the framework keeps its own copy of the handle and hides that window as
+it unmounts the component, before the drop, so a marker destroyed by other means first leaves that
+copy stale. The class is registered once a process, with this module's procedure, and markers are
+made by its atom; with no module handle or a failed registration, a taken name included, the marker
+gets no window and the bind answers `Gone`.
+
+A short task the root owns waits for each answer and hands it to the pump. A request with a
+deadline sends `Due` instead when the deadline comes first, and the task ends there: the closure
+still runs on the UI thread, and the retire the pump then asks is queued behind it. An answer that
+never comes back (the closure dropped or panicked) arrives as `Lost`. The binding's rules are in
+presence.md: one bind, only the matching receipt before its deadline, a failure is final, and the
+retire is queued behind the bind and stays owed until it is confirmed or the window's destruction
+settles it.
+
+The reducer decides the bind's outcome once, and the root logs it from the blocking pool as `the
+hidden window's bind answered` with two fields: `kind`, and `ms`, the whole milliseconds from the
+ask to the pump's decision. `kind` is `done` only as the binding takes the answer, `late` when
+the deadline fails the bind first, a success already queued included, and `refused`, `gone` or
+`lost` for a failure answered in time. The marker's destruction ending the bind is `gone` before
+the deadline and `late` at or after it, even if `Due` hasn't been heard. A bind the quit retires
+before its answer logs nothing. The line carries no handle, id or other value; the retire logs
+nothing.
+
+## Quit
+
+There is one quit, owned by the root. Every way out asks it: the main window's close press (the
+window keeps `close_on_press` off and listens with `on_close_press`), the app's quit request
+(`on_quit_request`), the deadline, the link's `Failed` or `OutputUnavailable`, the event
+channel's end, and a link that couldn't start. The first ask goes on and later asks do nothing:
+
+1. It switches the backstop to the quit grace.
+2. It calls `LinkHandle::begin_quit`.
+3. It waits for `finish_quit` on NativeShell's blocking pool, since that can take 13 s and quit
+   hooks get 200 ms. A link that never started has nothing to wait for. However that wait
+   ends, a failed blocking task included, the quit goes on, and nothing is logged for it.
+4. It retires the binding while the UI thread still pumps (`shell::retired`): it sends the
+   pump `Quitting`, and the pump retires the binding and lets the quit go on once nothing is owed,
+   at once if the window's destruction settles it first; a pump that has ended retired it as it
+   ended. Then a no-op queued on the UI thread after the
+   retire runs. Both waits share one deadline, `ANSWER` from the start of this step, inside the
+   1.8 s the grace keeps spare; a deadline in the first skips the second, and the quit goes on
+   however they end. The no-op is a best-effort barrier, not proof that the retire ran.
+5. It calls NativeShell's `quit()`, once.
+
+With `--quit-after-ms`, `main` takes the deadline from taking the lock. The app can't carry an
+instant in its props, which take numbers, so the engine samples the milliseconds left when it
+mounts the root, which can come late (up to 10 s after a replaced process): none at all when it
+mounted late. The root's task waits those milliseconds on NativeShell's `timer`, starting one
+commit after the mount, so the quit can trail the deadline by that commit, and then asks the quit.
+
+Once `quit()` runs, the engine stops and `run_app` usually ends the process itself with
+`std::process::exit`: 0 when its message loop's result, the quit message's `wParam`, is 0, and 1
+when it's nonzero. A quit ends it with 0, but so does the last window closing, so 0 doesn't say
+which quit it was. Then nothing in `main` is dropped: the OS closes the lock's file handle at exit,
+and the log loses nothing because it writes synchronously. When the main window can't be created,
+`run_app` exits 1 once its message box is dismissed; when the UI thread can't even start,
+`run_app` returns 1 instead, and `main` drops the lock normally. A UI thread that starts and then
+ends without reporting a result, as a panic does in a build that unwinds, also gives 1, since
+`run_app` exits 0 only on a reported success. Release builds abort on a panic. The shell's own
+code uses no Tokio API; NativeShell runs its own runtime inside.
+
+## The backstop
+
+NativeShell can keep running without the root that runs the link and the quit: if the engine
+thread can't start, it only logs that and keeps a hidden window with no root, and a window or
+UI-thread failure waits on a message box for a person. Either way a hidden process would keep the
+session's lock, and the GPUI shell of that edition couldn't start. So right after taking the lock,
+before even its first log line (a log write can block), `main` starts a thread of its own that
+waits on a channel with a timeout and then exits 124. It's always armed, in one of three ways:
+
+| Case | Fires at |
+|---|---|
+| With `--quit-after-ms` | The deadline plus the grace. A connection never disarms it and a quit never moves it later |
+| With no flag | `START_LIMIT` after the lock, and again `START_LIMIT` after each `Reconnecting`, unless an open `Connected` is applied before that limit passes, which disarms it |
+| Once a quit begins | The grace from the ask. With the flag, the deadline plus the grace if that's sooner; with no flag, the grace replaces the limit, so a quit just before it still gets its whole grace |
+
+Each notice carries the instant it was decided, so one decided at or after the time the backstop
+would fire changes nothing, however late its thread reads it. Nothing disarms a quit's grace.
+
+Losing the backstop's channel disarms nothing: what's armed still fires. A terminal state or a
+start error asks the quit, which switches to the grace before shutdown begins, so a quit that hangs in `finish_quit` still ends the process.
+The thread writes nothing, since a log write can block; the code is how a run shows the backstop
+fired, because nothing else in this shell or in `run_app` exits with it. If the thread can't
+start, the shell lets go of the lock, logs `can't start the deadline backstop` and exits 1
+without running the app.
+
+The grace, 15 s, is a budget, not a bound: 13 s for `finish_quit` (10 s to connect, 3 s to quit),
+200 ms for quit hooks, and the rest spare, which also covers the pin's 10 s wait for a process it
+replaces (only when `NSH_RESTART_AFTER` is set) at a start with the flag. `START_LIMIT`, 30 s,
+covers a brain launch and one connect attempt, at start or after a loss. One native run measured
+a warm start connecting in 1.1 s, a reconnect after a killed brain in 0.2 s and a healthy linked
+quit ending 68 ms past its deadline, so both limits have wide margins there; a cold start isn't
+measured. Window creation, mounting and the engine's join have no time limit of their own, so a
+start or quit that is slow but healthy can end with 124. The waits are minimums, and a suspended
+machine stretches them.
+
+## What isn't covered
+
+- A brain that is alive but wedged stays `Connected`: nothing here detects it, and with no flag the
+  shell runs on.
+- An engine that hangs while a connection is open and no quit is in progress isn't caught with
+  no flag; with a flag it is caught only at the deadline plus the grace.
+- A Windows session end (`WM_ENDSESSION` stops the surface directly), a killed process and exit
+  124 skip the ordered quit. A forced exit neither guarantees `Quitting` reaches the brain nor
+  undoes one already sent, and a brain that survives may relaunch the shell.
+- A close press or a quit request that arrives before the root has registered its listeners isn't
+  guaranteed to be intercepted: it can close the app without the ordered quit, and with
+  `close_on_press` off an early close press can simply be ignored.
+- The marker and the bind are unproved in the app: the order of the mount's batch, its props and
+  the bind's closure are read from the pin, not run. The tests drive the binding's machine, the
+  two routes, the pump's yield and the quit's waits without a window, and the marker's checks on
+  hidden windows of their own.
+- `ANSWER` is a budget, not a measurement: no UI-thread round trip has been measured.
+- A lost retire is never asked again: it settles only when its window's destruction is told. That
+  notice wakes a waiting pump through `async_channel`, whose wake takes event-listener's short
+  internal lock on the UI thread.
+- The tests run the reducer on `Session::detached` and `LinkHandle::detached()` with
+  `record_controls()`: they show its credit and refusals and that quit is asked once. `Quitting`
+  on the wire, a real reconnect and a real kill are left to the native session.
 
 NativeShell's `log` lines go nowhere: no logger is installed, and no NativeShell crate uses
 `tracing`, so none reach Kumochi's log. Their content isn't vetted for it.
@@ -159,10 +376,10 @@ dependency `nsh-engine` always has. Neither is called on this path.
 
 The framework is consumed from upstream, `github.com/longbridge/nsh`, at one pinned revision:
 NativeShell v0.6.1, `2f51d8611677c8a6bbad937b39756e8d0cc45350`. No local copy or patch of it is
-kept. The pin is written in two `[workspace.dependencies]` entries in the root `Cargo.toml`,
-`nsh-core` and the Windows backend `nsh-platform-windows`, with the same revision; the
-backend's default features are off, and the update and network features are banned (above).
-`deny.toml` allows that one git source.
+kept. The pin is written in three `[workspace.dependencies]` entries in the root `Cargo.toml`,
+`nsh-core`, the Windows backend `nsh-platform-windows` and `nsh-base`, for the theme, with the
+same revision; the backend's and `nsh-base`'s default features are off, and the update and
+network features are banned (above). `deny.toml` allows that one git source.
 
 Moving the pin is its own change, made for a measured failure that a newer revision fixes or
 for a fix of ours that lands upstream, never to follow upstream by habit.

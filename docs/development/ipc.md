@@ -485,11 +485,23 @@ keep the sibling `BRAIN_EXE`. After the spawn, `after_ready` reads exactly one b
 what's left of the attempt's deadline, before the shell writes anything. A byte other than
 READY, or the stream ending, is `Rejected`, and the deadline is `ConnectExpired`; none of them
 touch the Keychain. After READY the shell turns off its core dumps (K-7, session.md); a failure
-is `Harden`, with no read and no byte written. Only then does the shell read the instance item, admitted as
-`Role::Shell`, into a `Secret`: a boxed buffer, allocated before the read, that wipes itself when
+is `Harden`, with no read and no byte written. First light's link then runs its first touch (`AtReady`),
+checked against the clock and custody on each side, so an answer past either doesn't count: the
+shell takes its lock in the product folder the brain made, never creating that folder, and makes
+`logs` only once the lock is held (`InstanceLock::try_acquire_existing`). When `logs` fails the
+lock stays held, with no storage, so its owner keeps it through settlement. A refusal is
+`FirstTouch`, with no read and no byte written, and a busy exit from the child doesn't replace it.
+That link never relaunches: its first failed attempt or loss offers Failed without waiting, ends
+the link thread and keeps the kind as `LinkHandle::refusal` (a child's busy exit is `BrainBusy`,
+a timeout at the deadline `Expired`), and a Quit after a refused first touch keeps that refusal
+beside its own receipt. `prepare_first_light` refuses as `Unsupported`, before any worker,
+outside the macOS Dev edition. After first touch the shell reads the instance item, admitted as
+`Role::Shell`, into a `Secret`: a boxed buffer, allocated before first touch's closing checks, that wipes itself when
 dropped, so a move copies only the pointer. The clock is checked before the read and again after
 it, before its answer counts, so a read that ends past the deadline is `ConnectExpired` whether it
-succeeded or not. A refused read is `Item`. Either way no byte is written. From the spawn on,
+succeeded or not. A refused read is `Item`. Either way no byte is written. Past the item, a
+transport timeout at or past the deadline is `ConnectExpired` too, whether the session layer or a
+frame read reports it, so a peer that authenticates and then never sends Welcome expires. From the spawn on,
 custody of the child ending (reaped, Lost or Unsettled) shuts the shell's two ends down, so the
 READY wait, the initiator and the wait for `Settings` return at once however long the deadline,
 and the attempt is `Custody` on each side of the item read and at the handoff, each asking

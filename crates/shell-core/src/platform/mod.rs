@@ -70,6 +70,8 @@ use windows::launch_detached;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use windows::pipe::test_pair;
 #[cfg(windows)]
+pub use windows::presence;
+#[cfg(windows)]
 pub use windows::{data_dir, keyboard_ticks, session_id};
 
 #[cfg(not(windows))]
@@ -95,6 +97,12 @@ pub(crate) fn brain_path(exe: &std::path::Path) -> std::io::Result<std::path::Pa
     {
         Ok(exe.with_file_name(kumochi_protocol::constants::BRAIN_EXE))
     }
+}
+
+/// Whether first light may run as `identity`: only the macOS pair runs first touch at READY, and
+/// only the Dev edition's names keep it away from another edition's data.
+pub(crate) fn admits_first_light(identity: kumochi_protocol::constants::ProductIdentity) -> bool {
+    cfg!(target_os = "macos") && identity == kumochi_protocol::constants::ProductIdentity::DEV
 }
 
 #[cfg(not(target_os = "macos"))]

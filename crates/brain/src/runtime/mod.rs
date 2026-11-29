@@ -16,6 +16,7 @@ mod data;
 mod draw_stream_tests;
 mod hold;
 mod issues;
+mod local;
 mod recovery;
 mod screen_gate;
 mod settings;
@@ -263,6 +264,8 @@ pub(crate) struct Brain {
     /// The current run's round, aborted when its `Cancel` drops.
     round: Option<(RunId, Cancel)>,
     key_round: Option<(BuildKey, Arc<engines::anthropic::live::Live>)>,
+    /// The local server the local route answers on; none in a shipped build (`LOCAL_CHAT`).
+    local: local::Local,
     /// The key attempts the newest run may still start, kept across its rebuilds.
     key_allowance: engines::anthropic::live::Allowance,
     /// The background job's request, aborted the same way.
@@ -496,6 +499,7 @@ impl Brain {
             engine_events,
             round: None,
             key_round: None,
+            local: local::Local::default(),
             key_allowance: engines::anthropic::live::Allowance::default(),
             job: None,
             compact_at: crate::jobs::compact_at(config.context_tuning().compact_at),
@@ -666,6 +670,7 @@ impl Brain {
     /// the next start, as after a crash. Reports what each later stage was seen to do.
     pub(crate) async fn quit(mut self, deadline: Instant) -> Shutdown {
         self.settings_owed = Some(settings::Owed::default());
+        self.local.cancel_check();
         self.claude.stop();
         self.offline(Input::ShellLost);
         self.voice_quit();
@@ -743,6 +748,7 @@ impl Brain {
     /// was seen to do.
     pub(crate) async fn close(mut self) -> Shutdown {
         self.settings_owed = Some(settings::Owed::default());
+        self.local.cancel_check();
         let deadline = Instant::now() + close_wait();
         self.voice_quit();
         self.pump_settings_offline();
@@ -1727,10 +1733,8 @@ impl Brain {
                 self.key_engine(request)
                     .unwrap_or_else(|| Box::new(engines::Unserved::model_unavailable())),
             ),
-            // No build serves a local server yet; never `None`, which would answer on ChatGPT.
-            Some(ConnectionKind::LocalChat) => {
-                Some(Box::new(engines::Unserved::model_unavailable()))
-            }
+            // Never `None`, which would answer on ChatGPT.
+            Some(ConnectionKind::LocalChat) => Some(self.local_engine(request)),
         }
     }
 

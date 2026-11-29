@@ -69,14 +69,14 @@ back to uncontained workers.
 
 ## The NativeShell shell's exit codes
 
-`kumochi-nsh` ([shell-nsh.md](shell-nsh.md)) isn't started by the brain or relaunched by it yet.
+`kumochi-nsh` ([shell-nsh.md](shell-nsh.md)) starts or is relaunched by a brain only when it is staged beside one as its shell.
 
 | Exit | When |
 |---|---|
-| 0 | NativeShell's message loop ended with 0, which its deadline's quit causes and so does its last window closing; or another shell holds this session's lock |
+| 0 | NativeShell's message loop ended with 0, which its one quit causes (a close press, a quit request, the deadline, or a link that failed, ended or never started) and so does its last window closing; or another shell holds this session's lock |
 | 1 | The lock's admission, the log, the flags or the lock failed; NativeShell's message loop ended with a nonzero result (its quit message's `wParam`), its main window couldn't be created (after its message box is dismissed), its UI thread couldn't start, or its UI thread started and ended without reporting a result (a panic in a build that unwinds; a release build aborts instead); or the deadline backstop couldn't start |
 | 69 | A release-identity build, before anything else, or any system other than Windows, before the lock or the log |
-| 124 | The deadline backstop ended it, once its 15 s budget past `--quit-after-ms` ran out |
+| 124 | The backstop ended it: 15 s past `--quit-after-ms`; with no flag, 30 s after start, or after the pump applied `Reconnecting`, with no open connection applied since; or 15 s after a quit was asked, or the flag's limit if that's sooner |
 
 ## Containment tiers
 
@@ -98,6 +98,30 @@ retirement is needed, it may signal the group once while it still owns the unrea
 refusal or lost custody cannot become a clean exit. That is not proof the group is empty. Group
 does not promise cleanup of descendants after the leader exits or after the owner crashes, and
 cannot contain descendants that leave the group. Other modes without an adapter remain unsupported.
+
+The dormant macOS `Job` keeps custody of leaf workers, the speech workers, which start no
+descendants. It isn't a kernel tier, and nothing admits it yet: `Job::new` and
+`Job::spawn_piped` return `Unsupported` outside test builds, and worker assembly still asks for
+Kernel. A spawn takes `platform::spawn_lock` and the job's lock, refuses once the job is shut
+down or unless SIGCHLD has its default disposition without `SA_NOCLDWAIT`, then
+`posix_spawn`s `[exe, arg]`. The
+worker gets the two pipes on 0 and 1, `/dev/null` on 2, no other descriptor, an empty
+environment, `/` as its folder and the brain's process group. The child is registered before
+either lock is released, so a shutdown either refuses the spawn or kills the child.
+
+The job holds each child by its exact pid until a `waitpid` sees an exit or a fatal signal. A
+stop isn't a reap, and a failed wait latches `Lost`, which is never signalled and never counts
+as an exit. Every wait and signal for one pid runs under that child's lock, and a kill is sent
+only while the child is unreaped, after a fresh wait and the SIGCHLD check. Dropping a
+`Helper` leaves the reap with the job. `Job::new` starts the job's reaper thread before any
+child can exist, and fails if the thread can't start. When the last `Job` handle drops, the
+reaper kills every child still running once and watches every pid on each pass until each is
+reaped or lost, so one child that survives its kill never holds up another's reap. Each spawn
+first reaps children that exited after their `Helper` was dropped. Exact-pid custody holds
+only while nothing else in the brain waits on these children or changes SIGCHLD.
+`terminate` and `shut_down` report any child that couldn't be killed or wasn't reaped within
+five seconds, never an empty job. A worker stopped when the brain dies can't run a parent watch,
+so this tier makes no parent-death claim.
 
 The dormant Darwin parent watch supplies exit evidence for a future parent-bound session. It
 registers just the original parent, verifies the kernel's receipt and checks lineage again

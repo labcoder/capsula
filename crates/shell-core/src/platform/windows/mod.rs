@@ -5,6 +5,7 @@ mod credential;
 mod folders;
 pub(super) mod microphone;
 pub(super) mod pipe;
+pub mod presence;
 mod process;
 
 #[cfg(test)]
@@ -21,4 +22,25 @@ pub fn keyboard_ticks() -> u64 {
 
     // SAFETY: the system clock read takes no arguments and writes no memory.
     unsafe { GetTickCount64() }
+}
+
+/// What a log line or a `Debug` shows of a Win32 failure: its code, never the OS message.
+fn os_code(error: &windows::core::Error) -> impl std::fmt::Display {
+    error.code()
+}
+
+#[cfg(test)]
+#[cfg(feature = "first-light")]
+mod first_light_tests {
+    /// Windows has a transport and a session, so only first light's own guard refuses here.
+    #[test]
+    fn first_lights_link_is_unsupported_before_any_worker() {
+        let (events, _) = async_channel::unbounded();
+        let prepared =
+            crate::link::prepare_first_light(events, crate::link::AtReady::new(|| Ok(())));
+        assert_eq!(
+            prepared.map(drop).map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::Unsupported)
+        );
+    }
 }

@@ -1,28 +1,56 @@
 //! The shell on Windows: the GPUI shell's start-up, then a `NativeShell` app with one hidden main
-//! window and no view that quits on its deadline.
+//! window holding only an invisible marker, whose root runs the pump, the one quit and the
+//! binding of that window on the UI thread.
 
+#[expect(
+    unsafe_code,
+    reason = "makes the marker's window and checks its parent with Win32"
+)]
+mod binding;
+
+use std::pin::pin;
 use std::process::ExitCode;
+use std::rc::Rc;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use async_channel::Sender;
 use kumochi_protocol::constants;
 use kumochi_shell_core::instance::InstanceLock;
 use kumochi_shell_core::logging;
+use kumochi_shell_core::presence::role::{Report, Role};
+use kumochi_shell_core::presence::surface::{Failure, Outcome};
 use kumochi_shell_core::startup::{self, Refused};
+use nsh_core::JsonValue;
 use nsh_core::desktop::MainWindowOptions;
-use nsh_core::element::desktop::quit;
-use nsh_core::element::{Component, IntoElement, NoEvent, Props, Scope, spawn, timer, view};
-use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, Root, run_app};
+use nsh_core::element::desktop::{main_window, on_quit_request, quit};
+use nsh_core::element::{
+    Component, IntoElement, NoEvent, Owner, ParentElement, Props, Scope, Styled, blocking, native,
+    px, run_on_main_thread, spawn, timer, timer_until, view,
+};
+use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, Components, Root, run_app};
 
+use super::backstop::{Backstop, Order};
+use super::shell::{self, ANSWER, Act, Begun, NativeEvent, Next, Post, Quit, Verdict, before};
 use crate::launch::{Launch, LaunchError};
+use crate::ui::theme::{self, Look};
 
-/// The root's one prop: the milliseconds left of the deadline when the engine mounts the root,
-/// since props take numbers, not an `Instant`. The view's timer starts one commit later.
+/// The roles this shell has a backend for, fixed before the app runs: the binding of its own
+/// windows. Every other role reports that it has none, and refuses.
+const REPORT: Report = Report::wired(&[Role::Surfaces]);
+
+/// The backstop's handle for the root, since props take only values the engine can decode.
+static BACKSTOP: OnceLock<Backstop> = OnceLock::new();
+
+/// The root's one prop: the milliseconds left of the deadline, if there is one, when the engine
+/// mounts the root, since props take numbers, not an `Instant`. The view's timer starts one
+/// commit later.
 #[derive(Clone, PartialEq, Props)]
 struct EmptyAppProps {
-    quit_after_ms: u64,
+    quit_after_ms: Option<u64>,
 }
 
-/// An app with nothing to show yet. Its one task quits the app when the deadline passes.
+/// An app with nothing to show yet. Its tasks follow the link, bind its window and quit it once.
 struct EmptyApp;
 
 impl Component for EmptyApp {
@@ -30,12 +58,139 @@ impl Component for EmptyApp {
     type Event = NoEvent;
 
     fn view(props: EmptyAppProps, _: Scope<NoEvent>) -> impl IntoElement {
-        spawn(async move {
-            timer(Duration::from_millis(props.quit_after_ms)).await;
-            quit();
-        });
-        view()
+        let backstop = BACKSTOP
+            .get()
+            .cloned()
+            .expect("`run` keeps the backstop before the app starts");
+        // The quit task belongs to the root, not to the handler that asked: a close press runs in
+        // an effect whose next run would cancel what it spawned.
+        let root = Owner::current();
+        let (link, events) = shell::started();
+        let (natives, heard) = async_channel::unbounded();
+        let owner = Rc::new(Quit::new(backstop.clone(), link.clone()));
+        let asker = |owner: &Rc<Quit>| {
+            let owner = Rc::clone(owner);
+            let natives = natives.clone();
+            move || ask_quit(&owner, root, &natives)
+        };
+        let close = asker(&owner);
+        main_window().on_close_press(move |_| close());
+        on_quit_request(asker(&owner));
+        if let Some(left) = props.quit_after_ms {
+            let ask = asker(&owner);
+            spawn(async move {
+                timer(Duration::from_millis(left)).await;
+                ask();
+            });
+        }
+        let failed = link.is_none();
+        let poster = natives.clone();
+        // Queued before the pump's first request, so the marker's end is told from the bind on.
+        let watcher = natives.clone();
+        drop(run_on_main_thread(move || binding::watch(watcher)));
+        let acts = move |act: Act| match act {
+            Act::Opened => backstop.tell(Order::Connected(Instant::now())),
+            Act::Reconnecting => backstop.tell(Order::Reconnecting(Instant::now())),
+            Act::Quit => ask_quit(&owner, root, &natives),
+            // Detached: ending waits briefly on the output owner's lock, never on this thread.
+            Act::End(link, session) => drop(blocking(move || {
+                link.end(&session);
+                tracing::warn!("the scene refusal was refused; ending the connection");
+            })),
+        };
+        spawn(shell::serve(
+            link,
+            events,
+            heard,
+            REPORT,
+            acts,
+            move |next| match next {
+                Next::Post(next) => post(&next, &poster, root),
+                // From the blocking pool, since this crate writes no log on the engine thread.
+                Next::Bound(Verdict { kind, ms }) => drop(blocking(move || {
+                    tracing::info!(kind, ms, "the hidden window's bind answered");
+                })),
+                Next::Destroyed => drop(blocking(|| {
+                    tracing::info!(
+                        "the hidden window's marker was destroyed before its binding retired"
+                    );
+                })),
+            },
+        ));
+        if failed {
+            drop(blocking(|| tracing::error!("can't start the link")));
+        }
+        // Zero-size, so the pin never shows its window, and with a prop, so the pin hands the marker
+        // its first props as it adopts it (docs/development/shell-nsh.md).
+        view().child(
+            native(binding::MARKER)
+                .prop(binding::ADOPTED, JsonValue::Bool(true))
+                .absolute()
+                .w(px(0.0))
+                .h(px(0.0)),
+        )
     }
+}
+
+/// Runs `next` on the UI thread, after the batches before it, and hands its answer to the pump
+/// from a task `root` owns, as `Lost` if it never comes back. A request with a deadline sends
+/// `Due` instead if the deadline comes first, and the task ends there: the closure still runs, and
+/// the retire the pump then asks is queued behind it.
+fn post(next: &Post, natives: &Sender<NativeEvent>, root: Owner) {
+    let (request, due) = (next.request, next.due);
+    let reply = run_on_main_thread(move || binding::apply(request));
+    let natives = natives.clone();
+    root.run(|| {
+        spawn(async move {
+            let mut reply = pin!(reply);
+            let answered = match due {
+                Some(due) => before(reply.as_mut(), timer_until(due)).await,
+                None => Some(reply.await),
+            };
+            let event = answered.map_or(NativeEvent::Due, |answered| {
+                NativeEvent::Receipt(
+                    answered.unwrap_or_else(|_| request.answer(Outcome::Failed(Failure::Lost))),
+                )
+            });
+            // A pump that has ended needs no answer.
+            natives.try_send(event).ok();
+        })
+    });
+}
+
+/// Asks the one quit. The first ask waits for the link's quit on the blocking pool, since it can
+/// take 13 s and quit hooks get 200 ms, then for the binding's retire, then calls `quit()`, once,
+/// in a task `root` owns.
+fn ask_quit(owner: &Quit, root: Owner, natives: &Sender<NativeEvent>) {
+    let Some(begun) = owner.begin() else {
+        return;
+    };
+    let natives = natives.clone();
+    root.run(|| {
+        spawn(async move {
+            if let Begun::Finish(link) = begun {
+                // Quit goes on however the wait ended.
+                let _ended = blocking(move || link.finish_quit()).await;
+            }
+            retire(&natives).await;
+            quit();
+        })
+    });
+}
+
+/// Retires the binding on the UI thread while it still pumps, before the framework quits: the
+/// pump asks the retire and drops `told` once nothing is owed, or asked it as it ended; then a
+/// no-op runs on the UI thread, after the retire. Both waits end by `ANSWER` from here, and quit
+/// goes on however they ended.
+async fn retire(natives: &Sender<NativeEvent>) {
+    let (told, settled) = async_channel::bounded::<()>(1);
+    let asked = natives.try_send(NativeEvent::Quitting(told)).is_ok();
+    shell::retired(
+        asked.then_some(async move { settled.recv().await }),
+        || run_on_main_thread(|| ()),
+        timer_until(Instant::now() + ANSWER),
+    )
+    .await;
 }
 
 /// The GPUI shell's own start: the same lock and log, so the two shells exclude each other.
@@ -48,21 +203,35 @@ pub(crate) fn start(
     .map_err(Refused::exit_code)
 }
 
-/// Runs the app until it quits at `deadline`, then ends the process: 0 when its message loop
-/// ended with 0, else 1.
-pub(crate) fn run(deadline: Instant) -> ExitCode {
+/// Runs the app until it quits, then ends the process: 0 when its message loop ended with 0, else 1.
+pub(crate) fn run(deadline: Option<Instant>, backstop: Backstop) -> ExitCode {
+    BACKSTOP
+        .set(backstop)
+        .expect("the app runs once in a process");
     let mut window = MainWindowOptions::default();
     window.default_visible = Some(false);
+    // A close press asks the one quit instead of closing at once.
+    window.attributes.close_on_press = Some(false);
     // The engine makes the props as it mounts the root, which can come late: only what's left then,
     // so the quit can trail the deadline by the one commit before the view's timer starts.
-    let root = Root::new::<EmptyApp>(move || {
-        let left = deadline.saturating_duration_since(Instant::now());
-        EmptyAppProps {
-            quit_after_ms: u64::try_from(left.as_millis()).unwrap_or(u64::MAX),
-        }
+    let root = Root::new::<EmptyApp>(move || EmptyAppProps {
+        quit_after_ms: deadline.map(|deadline| {
+            let left = deadline.saturating_duration_since(Instant::now());
+            u64::try_from(left.as_millis()).unwrap_or(u64::MAX)
+        }),
     })
     .app_id(constants::SHELL_APP_ID)
-    .main_window(window);
+    .main_window(window)
+    .appearance(Look::default().appearance());
+    // Read here, on the main thread, since this crate never logs on the engine thread.
+    let root = if let Ok(tokens) = theme::tokens() {
+        root.tokens(tokens)
+    } else {
+        tracing::error!("can't read the theme; drawing with NativeShell's default");
+        root
+    };
+    let components = Components::default();
+    binding::register(&components);
     // shortcut: NativeShell's own `log` lines go nowhere, since their content (paths, foreign
     // error text) isn't vetted for Kumochi's log; bridge them through an allow-list of targets
     // once the shell shows something worth diagnosing.
@@ -72,6 +241,7 @@ pub(crate) fn run(deadline: Instant) -> ExitCode {
             app_id: constants::SHELL_APP_ID.to_owned(),
             title: constants::DISPLAY_NAME.to_owned(),
             skip_taskbar: true,
+            components,
             cache: CacheOptions::off(),
             ..AppOptions::default()
         },

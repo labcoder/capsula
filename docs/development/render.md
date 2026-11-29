@@ -3,7 +3,8 @@
 `crates/render` (package `kumochi-render`) is the renderer the NativeShell shell will draw
 drawings with, in place of the GPUI overlay's painter. It builds each view's geometry into a
 mesh once and writes each frame as a list of small records, so a frame that animates uploads
-records and never tessellates. It has no GPU, window or thread yet; later units add them. No
+records and never tessellates. It draws those records with wgpu on Direct3D 12 into an image;
+it has no window, surface or thread yet, and draws no label text. Later units add them. No
 shell uses it, and nothing ships it.
 
 ## Two sides
@@ -49,10 +50,11 @@ flowchart LR
     frame["Frame"] -->|record| buf["FrameBuf"]
   end
   subgraph stage["Stage thread (later units)"]
-    mesh["Mesh"]
+    mesh["Mesh"] -->|"Gpu::upload"| built["Built"]
+    built -->|"Gpu::draw"| target["Target image"]
   end
   input -->|"begin, extend per batch, finish"| mesh
-  buf -->|"records: object, range, pose"| mesh
+  buf -->|"records: object, range, pose"| target
 ```
 
 Records follow `Frame::paint_items`: every object's ordinary geometry first, then edge-label
@@ -112,6 +114,143 @@ those main refuses included, draws from that mesh. The scene crate's charge does
 the pieces count against this crate's own buffers. A primitive lyon refuses, or one that would
 pass the mesh's reservation, fails its picture as `Failure::Build`.
 
+## Drawing with the GPU
+
+`Gpu` (`src/stage/gpu.rs`, with drawing in `gpu/draw.rs` and its shader `gpu/draw.wgsl`) is the
+stage side's one Direct3D 12 device. Only the stage side names wgpu.
+
+- **Opening.** `Gpu::open` refuses as `GpuFailure::NoAdapter` when the build has no Direct3D
+  12 back end (`wgpu::Instance::enabled_backend_features`, checked before an instance exists,
+  since wgpu panics without one) or no adapter answers. It refuses as `NoDevice` when the
+  adapter lacks what drawing needs: 4x multisampling and resolve of `Bgra8Unorm`,
+  sample-rate shading (`DownlevelFlags::MULTISAMPLED_SHADING`) and storage buffers in the
+  vertex stage. wgpu's native futures for the adapter, the device and its error scopes are ready
+  when made, so each is polled once; one still pending fails closed as `NoDevice` and nothing
+  spins. A device lost while opening answers `NoDevice` too, and so does a pipeline that fails to
+  link: wgpu reports that as an internal error, which neither the validation scope nor the
+  out-of-memory scope catches, so it reaches the uncaptured-error handler and sets the flag.
+- **Loss.** The device-loss callback and the uncaptured-error handler are installed before any
+  resource exists, and both set one sticky flag that carries nothing of the error. An upload or
+  a draw sets it too when wgpu refuses a write with both error scopes clean: wgpu drops a lost
+  device's errors, so nothing else explains it, and an explicit destroy invalidates the device
+  before wgpu runs the callback. Every call checks the flag first, and an upload and a draw
+  check it again before they answer, so once it is set every later call answers `Lost`;
+  releases still take back their slots and charges.
+- **Budget.** `Gpu` keeps a budget of requested resource bytes: the sizes its buffers and
+  textures ask wgpu for, not measured video memory. The record buffer, 3,000 records of 64
+  bytes, is the first charge. An operation reserves its whole charge with checked arithmetic
+  before it creates anything and creates inside validation and out-of-memory error scopes.
+  wgpu holds a resource until the last submission that uses it, so a released charge waits for
+  the last draw that read it, or for the device's next submission, which carries an upload's
+  queued writes, when no draw read it; one that nothing read or queued comes back at once. Only
+  the `Queue::on_submitted_work_done` callback of each counted submission, a draw's or a flush of
+  queued writes with no commands, moves what has retired: a returned submission index proves
+  nothing. Every submission runs inside both error scopes, and only one they and the flag pass is
+  counted and gets that callback: a refused one retires nothing, so what it would have read stays
+  charged. Nothing waits for it. A reservation that doesn't fit submits the queued writes once,
+  with no commands, when a waiting charge needs a submission not yet made, as a released upload's
+  does when nothing has drawn; then it polls the device once without blocking, which runs finished
+  work's callbacks, and tries again. So it can answer `Budget` and a later reservation succeed.
+  That poll runs the loss callback in the same pass as stale work-done callbacks, so the flag is
+  checked before anything is taken back, and a reservation that finds a loss answers `Lost`. Once
+  a loss is latched no reservation is allowed again, whatever the balance says. Eight waits are
+  tracked one by one; past them a release merges into the newest, which only holds that charge
+  longer.
+- **The one poll.** That poll is the one call here wired to wgpu's fatal handler, for a poll
+  error wgpu can't convert. It can't reach it: a non-blocking poll on Direct3D 12 sets no wait,
+  so its only error is reading the fence, which never fails there. It must be rechecked if
+  another back end is ever enabled; check-core pins the feature set.
+- **Upload.** `Gpu::upload` takes the geometry the mesh last finished, `Mesh::geometry`, and
+  stages its vertices, indices and pieces for buffers created unmapped, each encoded field by
+  field, through `Queue::write_buffer_with`, inside the same error scopes. The staged bytes are
+  wgpu's own, outside the budget, and go to the GPU with the device's next submission. A write
+  wgpu refuses answers `Refused` when a scope caught why and `Lost` otherwise. A failure gives
+  the slot back at once and the charge as above. A `Built` is provisional: its buffers were
+  created and its writes handed to wgpu with no error and no loss seen, not confirmed on the
+  GPU. A device lost under a write reports nothing then; once the loss is latched every later
+  upload answers `Lost`, and nothing of that `Built` is drawn. Nothing here maps a buffer,
+  and the one poll can't reach wgpu's fatal handler, so this crate's own calls reach none of
+  the wgpu entries that end there; the known limits below are wgpu's own.
+- **Range tables.** An upload also copies the mesh's range tables into one of five reserved
+  slots (`limits::UPLOADED`): one per picture of a frame and one more for a geometry uploading
+  in place of a shown one. So the mesh can build the next geometry while this one stays, and
+  `Built::range` resolves a record as the mesh did when it was uploaded. With every slot held,
+  an upload answers `Budget`. `Gpu::release_built` gives the slot back at once and the charge
+  as above; one from another device is handed back unreleased, so its own device can still take
+  it. A `Built` dropped instead keeps both for the device's life.
+- **Targets.** A `Target` is a 4x multisampled `Bgra8Unorm` texture resolved into a
+  single-sampled one, as GPUI's Windows renderer draws paths. It charges both: 20 bytes a pixel.
+  It is provisional, as a `Built` is, and a draw of a frame with no records stages no write
+  that could notice a loss.
+  `Gpu::release_target` gives the charge back as above, at once when no draw used it; one from
+  another device is handed back unreleased. A `Target` dropped instead keeps its charge for the
+  device's life.
+- **Drawing.** `Gpu::draw` clears the target and draws one chosen picture or every picture of a
+  frame, each from the `Built` of its geometry. It stages the records through
+  `Queue::write_buffer_with` inside the same error scopes, with an upload's rules: `Refused` when
+  a scope caught why, the flag and `Lost` otherwise, before anything is drawn. The GPU reads
+  them in place: a record's index there is its place in the frame, so the one chosen picture and
+  all of them read the same slots. A target or geometry of another device, a geometry no drawn
+  picture shows, a picture the frame doesn't list or a record outside its geometry is refused as
+  `Mismatch` before any GPU command. `View` places the frame: its origin is subtracted once,
+  then everything is scaled. The answer, `Drawn`, counts commands, not ink: pictures for which
+  an indexed draw was issued, built pictures that issued none (label text only, empty ranges,
+  or opacity 0 or not finite) and pictures whose geometry wasn't given. A stroke-only picture at a
+  reveal of 0 issues a draw and covers nothing. It is provisional, as a `Built` is: submitted with
+  no error and no loss seen, not confirmed on the GPU, and never presented. Text primitives keep
+  their range boundaries, so the label unit can draw them, and draw nothing here.
+
+The fragment stage runs per sample. `along`, `reveal` and `weight` are interpolated at each of
+the four samples, so the end of a reveal or a dash inside a pixel covers part of it, as an edge
+does; `skip`, the piece and the record are read flat from each triangle's first vertex
+(`@interpolate(flat, first)`, Direct3D's provoking vertex). A pixel's alpha is the primitive's
+opacity times the colour override's, when there is one, times the record's, clamped to 0 to 1,
+and the colour is premultiplied by it once and blended over. A full reveal draws a revealed piece
+whole and an empty one nothing, without the comparison; fills are never revealed. A retraced leg
+is skipped when its line is drawn whole and undashed.
+
+The device tests build on Windows only. They ask for Direct3D 12's software adapter
+(`force_fallback_adapter`, a CPU adapter) and fail with a fixed message when it is absent; they
+never skip. They read the resolved image back and check pixels worked by hand. The software
+adapter faults when two devices in one process work on different threads at once, so the device
+tests take turns through one lock. Product code only drops a device and never calls
+`wgpu::Device::destroy`, which those faults needed; `clippy.toml` disallows it everywhere but the
+loss tests' helper. Without Direct3D 12 in the build, on Linux, one test checks that `Gpu::open`
+answers `NoAdapter`.
+
+**Known limits.** This crate's own calls avoid every wgpu entry that reaches wgpu's fatal
+handler, and the carried wgpu-core (below) reports a device removed under a queue write as lost.
+Other Direct3D failures can still panic inside wgpu, and a release build aborts on panic. Known
+examples: wgpu-hal unwraps the timestamp frequency while a device opens (`dx12/mod.rs:1653`,
+reached from wgpu-core's `device/resource.rs:652`), so a removal that makes that query fail
+panics in `Gpu::open`, while one caught as the queue is built returns an error. It also unwraps
+in adapter discovery and the format-capability query (`dx12/adapter.rs` lines 121 to 128 and
+1099 to 1108). Dropping the device after a submission waits for the GPU, and panics when a
+wait fails unexpectedly, or when the last of its waits runs out of memory or times out on a GPU
+that hangs without being removed. These must be closed before a shell hosts the renderer.
+
+Measured with a device removed through `ID3D12Device5::RemoveDevice`, on the software adapter
+and on a hardware one: a removal before a write is refused cleanly, with no view and the loss
+callback fired; a poll, waiting or not, doesn't report a removal; dropping a removed device
+returns.
+
+## The carried wgpu-core
+
+wgpu-core 29.0.4 is carried in `vendor/wgpu-core/`, and `[patch.crates-io]` in `Cargo.toml`
+builds wgpu from it. Upstream, the first queue write after a submission, or the unmap of a buffer
+mapped at creation, whose unmap queues its staging copy, begins the queue's pending-writes command
+list with an `unwrap`, so a device removed under an open write panicked inside wgpu. The copy
+returns that failure instead and loses the device. Dropping the write's view returns nothing and
+wgpu's wrapper swallows the lost-device error, so what the caller sees is the loss callback, and
+the next write gets no view. `crates/render/tests/device_removal.rs` removes the device under an
+open write and fails on the published crate. The whole change is `vendor/wgpu-core/patch.diff`,
+a diff against the published crate. `cargo xtask check-vendor` checks that each recorded change
+is still in the copy and that the copy carries its record; it doesn't compare the rest of the
+copy with upstream. The copy keeps its published bytes on every checkout (`.gitattributes`),
+so the diff always applies.
+Upgrading wgpu means vendoring the matching wgpu-core again and carrying the change over, or
+dropping the copy once upstream returns the error.
+
 ## What is charged and what is fixed
 
 A `RenderCache` is charged with its scene like any paint cache: its `bytes()`, fixed when it
@@ -125,9 +264,14 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 |---|---|---|
 | Three `FrameBuf`s | 4 pictures and 3,000 64-byte records: both passes of 1,500 objects | 3 × 192,144 |
 | One `BuildInput` batch | 1,500 objects, 27,449 primitive headers, 42,048 points, 262,144 bytes of text | 2,038,156 |
-| One `Mesh` | 165,120 28-byte vertices, 376,896 indices, 47,602 16-byte pieces | 7,008,912 |
+| One `Mesh` | 165,120 28-byte vertices, 376,896 indices, 47,602 16-byte pieces | 7,008,928 |
+| Five geometry slots' range tables | 27,450 primitive starts and 1,500 object starts each | 5 × 115,848 |
 | lyon's working memory | an allowance, main's 2 MiB for the same tessellators | 2,097,152 |
-| Total | | 11,720,652 |
+| Total | | 12,299,908 |
+
+The range tables are reserved when a `Gpu` opens. What the GPU's buffers and textures request is
+charged to that device's budget instead, and wgpu's own allocations, such as the staged copies of
+a mesh or a frame's records, are the framework's.
 
 Objects, points and mesh sizes follow from the global caps in `kumochi_scene::limits`: the
 object cap, the fill-vertex and outline-point caps, and the path-segment cap, which bounds

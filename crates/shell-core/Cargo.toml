@@ -66,6 +66,7 @@ windows = { version = "0.62", features = [
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_Variant",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dev-dependencies]
@@ -74,6 +75,8 @@ kumochi-brain = { path = "../brain", features = ["test-support"] }
 [features]
 # The fixtures the shell's tests share with the core's.
 test-support = []
+# First light's link: first touch at READY and no relaunch. Debug builds only.
+first-light = []
 
 [lints]
 workspace = true
