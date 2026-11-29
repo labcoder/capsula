@@ -225,9 +225,9 @@ examples: wgpu-hal unwraps the timestamp frequency while a device opens (`dx12/m
 reached from wgpu-core's `device/resource.rs:652`), so a removal that makes that query fail
 panics in `Gpu::open`, while one caught as the queue is built returns an error. It also unwraps
 in adapter discovery and the format-capability query (`dx12/adapter.rs` lines 121 to 128 and
-1099 to 1108). Dropping the device after a submission waits for the GPU, and panics when that
-last wait runs out of memory, fails unexpectedly, or times out on a GPU that hangs without being
-removed. These must be closed before a shell hosts the renderer.
+1099 to 1108). Dropping the device after a submission waits for the GPU, and panics when a
+wait fails unexpectedly, or when the last of its waits runs out of memory or times out on a GPU
+that hangs without being removed. These must be closed before a shell hosts the renderer.
 
 Measured with a device removed through `ID3D12Device5::RemoveDevice`, on the software adapter
 and on a hardware one: a removal before a write is refused cleanly, with no view and the loss

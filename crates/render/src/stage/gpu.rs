@@ -6,9 +6,9 @@
 //! Known limits: this crate's calls avoid every wgpu entry that reaches wgpu's fatal handler, and
 //! the carried wgpu-core reports a device removed under a queue write as lost. Other Direct3D
 //! failures still panic inside wgpu: for example, wgpu-hal unwraps the timestamp frequency while a
-//! device opens, and dropping the device after a submission panics when its last wait runs out of
-//! memory, fails unexpectedly or meets a hang. A release build aborts on panic, so these must be
-//! closed before a shell hosts the renderer.
+//! device opens, and dropping the device after a submission panics when a wait fails
+//! unexpectedly, or when its last wait runs out of memory or meets a hang. A release build aborts
+//! on panic, so these must be closed before a shell hosts the renderer.
 
 mod draw;
 
