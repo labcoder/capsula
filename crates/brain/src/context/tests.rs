@@ -1860,6 +1860,54 @@ fn a_stored_screen_call_replays_with_the_placeholder_boxes_it_was_stored_with() 
 }
 
 #[test]
+fn a_done_run_ending_on_a_draw_result_replays_the_result_then_the_next_ask() {
+    let mut world = world("ctx-draw-result-final");
+    let (_, high) = world.store.high_water().expect("ids");
+    let at = (world.main, RunId(high.0 + 1));
+    world
+        .store
+        .begin_turn(world.main, None, at.1, "ask")
+        .expect("turn");
+    let args = r#"{"records":[{"begin":{"scene":"boxes","surface":"overlay","alt":"a"}},{"step":{"id":"a","say":"Box A.","put":[]}},{"end":{}}]}"#;
+    let drawn = json!({ "type": "function_call", "id": "fc_d1", "call_id": "d1", "name": "draw", "arguments": args });
+    let items: Vec<Opaque> = [said("assistant", "I'll draw."), drawn.clone()]
+        .iter()
+        .map(|item| Opaque::new(serde_json::to_vec(item).expect("json")).expect("small"))
+        .collect();
+    world
+        .store
+        .append_round(
+            at,
+            crate::context::Route {
+                kind: kumochi_protocol::message::ConnectionKind::ChatGpt,
+                tag: ConnectionTag(7),
+            },
+            Some("I'll draw."),
+            &items,
+            &[(
+                call("d1"),
+                crate::dispatch::ToolOutput::Text("drawn: [a]".into()),
+            )],
+        )
+        .expect("round");
+    world
+        .store
+        .end_run(at.0, at.1, &[], RunEnd::Done)
+        .expect("ended");
+    let (_, next) = world.run(Some(world.main), "next", None);
+    assert_eq!(
+        next_input(&world, next, 7),
+        [
+            said("user", "ask"),
+            said("assistant", "I'll draw."),
+            drawn,
+            json!({ "type": "function_call_output", "call_id": "d1", "output": "drawn: [a]" }),
+            next_ask(),
+        ]
+    );
+}
+
+#[test]
 fn a_run_stopped_in_its_second_round_replays_round_one_then_the_text_after_it() {
     let mut world = world("ctx-rounds-stop");
     let at = first_round(&mut world);
