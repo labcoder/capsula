@@ -14,7 +14,8 @@ pub use cache::{RenderCache, Stager};
 pub use record::record;
 pub use stage::{
     Align, BuildInput, Built, Color, Cursor, Drawn, Failure, FrameBuf, GeometryId, Gpu, GpuFailure,
-    Mesh, Object, Part, Picture, Piece, Record, Shape, Span, Target, Vertex, View,
+    Mesh, Object, Part, Picture, Piece, Record, Released, Shape, Span, Surface, Target, Vertex,
+    View,
 };
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ use std::{
 
 use kumochi_protocol::message::SceneId;
 use kumochi_render::{
-    BuildInput, Cursor, FrameBuf, Gpu, GpuFailure, Mesh, RenderCache, Stager, View, record,
+    BuildInput, Built, Cursor, FrameBuf, Gpu, GpuFailure, Mesh, RenderCache, Stager, View, record,
 };
 use kumochi_scene::GlobalBudget;
 use kumochi_shell_core::presenter::{SceneCache, Stage};
@@ -38,6 +38,7 @@ fn main() -> ExitCode {
     dispatch::run(&[
         ("mesh_at_limits", mesh_at_limits),
         ("upload_at_limits", upload_at_limits),
+        ("draw_at_limits", draw_at_limits),
         ("copy_labels", copy_labels),
         ("record_frame", record_frame),
     ])
@@ -174,6 +175,80 @@ fn upload_at_limits() {
     );
     report("upload-at-limits", &mut uploads, &counts);
     report("submit-after-upload", &mut submits, "");
+}
+
+/// One draw of a frame at the global object cap, the four views of stroked squares
+/// `record_frame` writes, each from its own uploaded geometry, into one image on the default
+/// adapter. Only the draw is timed; setup and the pacing between draws are outside it.
+fn draw_at_limits() {
+    /// Samples the store holds.
+    const MOST: usize = 32_768;
+    let mut budget = GlobalBudget::default();
+    let stager = Stager::new();
+    let views: Vec<_> = [500, 500, 250, 250]
+        .into_iter()
+        .enumerate()
+        .map(|(n, count)| fixture::view(&format!("v{n}"), &fixture::squares(count), &mut budget))
+        .collect();
+    let mut caches: Vec<_> = views.iter().map(|view| stager.stage(view)).collect();
+    let mut gpu = Gpu::open(1 << 30).expect("a Direct3D 12 device");
+    let mut input = BuildInput::new();
+    let mut mesh = Mesh::new();
+    let built: Vec<Built> = caches
+        .iter()
+        .map(|boxed| {
+            let cache = render(&**boxed);
+            input.wipe();
+            let rest = input.add(cache, Cursor::START).expect("the view copies");
+            assert_eq!(rest, None, "the view fits one batch");
+            mesh.begin(cache.id());
+            mesh.extend(&input).expect("the view builds");
+            mesh.finish().expect("in one batch");
+            gpu.upload(&mesh).expect("the mesh uploads")
+        })
+        .collect();
+    let shown: Vec<&Built> = built.iter().collect();
+    let mut buf = FrameBuf::new();
+    for (scene, (view, cache)) in views.iter().zip(&mut caches).enumerate() {
+        let scene = SceneId(u64::try_from(scene).expect("four scenes"));
+        record(&mut buf, scene, &fixture::sample(view), &mut **cache).expect("the frame records");
+    }
+    let target = gpu.target(256, 256).expect("an image");
+    let origin = View {
+        origin: [0.0, 0.0],
+        scale: 1.0,
+    };
+    // Three seconds of draws whatever their pace, so a once-a-second sampler sees whole
+    // intervals; samples are kept only while the store has room.
+    let mut samples = Vec::with_capacity(MOST);
+    let started = Instant::now();
+    let mut run = 0_u32;
+    while run < 72 || started.elapsed() < Duration::from_secs(3) {
+        let timer = Instant::now();
+        let drawn = gpu
+            .draw(&target, black_box(&buf), None, &shown, origin)
+            .expect("the frame draws");
+        let draw = timer.elapsed();
+        black_box(drawn);
+        if run >= 8 && samples.len() < MOST {
+            samples.push(draw);
+        }
+        run += 1;
+        // Paced outside the span: one frame of this size takes the GPU far under a millisecond,
+        // so submissions can't pile up, and three seconds bound them to a few thousand.
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let active = started.elapsed().as_secs_f64();
+    let records: usize = buf
+        .pictures()
+        .iter()
+        .map(|picture| buf.records(picture).len())
+        .sum();
+    let counts = format!(
+        "pictures={} records={records} runs={run} seconds={active:.3}",
+        buf.pictures().len()
+    );
+    report("draw-at-limits", &mut samples, &counts);
 }
 
 /// The owner's copy of a view whose labels pass one batch: thirteen tables at the cell cap,
