@@ -169,8 +169,8 @@ impl Binding {
                 self.state = if receipt.outcome == Outcome::Done {
                     State::Retired
                 } else {
-                    // shortcut: a failed retire stays owed with no way to ask it again; the first
-                    // unit with a real undo (PR 6.2) adds the recovery ask.
+                    // shortcut: a lost retire settles only on its window's destruction; ask it again
+                    // once a retire can fail another way, as PR 6.4's show and hide will.
                     State::Retiring { surface, id: None }
                 };
                 None
@@ -199,6 +199,23 @@ impl Binding {
             State::Binding { surface, .. } | State::Bound(surface) => Some(self.retiring(surface)),
             State::Retiring { .. } | State::Retired => None,
         }
+    }
+
+    /// The adapter saw `surface`'s window destroyed, so nothing of it is bound, out or owed: a
+    /// bind out, a binding, or a retire out or owed settles for good. Another life, a binding never
+    /// asked or one already settled changes nothing. Says whether it settled.
+    pub fn destroyed(&mut self, surface: SurfaceId) -> bool {
+        let held = match self.state {
+            State::Binding { surface: held, .. }
+            | State::Bound(held)
+            | State::Retiring { surface: held, .. } => held,
+            State::Fresh | State::Retired => return false,
+        };
+        if held != surface {
+            return false;
+        }
+        self.state = State::Retired;
+        true
     }
 
     /// Nothing is bound, out or owed, and nothing will be.

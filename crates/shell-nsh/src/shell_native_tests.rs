@@ -37,6 +37,7 @@ fn next_name(next: &Next) -> &'static str {
             Op::Retire => "retire",
         },
         Next::Bound(verdict) => verdict.kind,
+        Next::Destroyed => "destroyed",
     }
 }
 
@@ -585,4 +586,125 @@ fn a_dropped_quit_wait_takes_nothing() {
     }
     pass.try_send(7).expect("room");
     assert_eq!(passed.len(), 1, "dropped, it took nothing");
+}
+
+#[test]
+fn a_bound_windows_destruction_ends_the_quits_wait_at_once_and_nothing_after_counts() {
+    let now = Instant::now();
+    let mut shell = Shell::new(LinkHandle::detached());
+    let bind = shell.start(WIRED, now).expect("the role is wired");
+    let done = NativeEvent::Receipt(bind.request.answer(Outcome::Done));
+    assert!(shell.native(done, now).is_none(), "bound");
+    assert_eq!(
+        shell.decided.take(),
+        Some(Verdict {
+            kind: "done",
+            ms: 0
+        })
+    );
+    let (told, settled) = async_channel::bounded(1);
+    let retire = shell
+        .native(NativeEvent::Quitting(told), now)
+        .expect("the binding retires");
+    assert!(!settled.is_closed(), "the quit waits for the retire");
+    assert!(
+        shell.native(NativeEvent::Destroyed(DOCK), now).is_none(),
+        "nothing to ask"
+    );
+    assert!(settled.is_closed(), "settled: the quit goes on at once");
+    assert!(std::mem::take(&mut shell.ended), "its log line");
+    let answered = NativeEvent::Receipt(retire.request.answer(Outcome::Done));
+    assert!(
+        shell.native(answered, now).is_none(),
+        "the retire's answer after is nothing"
+    );
+    assert!(shell.native(NativeEvent::Destroyed(DOCK), now).is_none());
+    assert!(!shell.ended, "a duplicate logs nothing");
+    assert_eq!(shell.decided, None);
+    assert!(shell.retire().is_none(), "nothing is owed as the pump ends");
+}
+
+#[test]
+fn a_destruction_before_the_binds_answer_decides_it_as_gone_once() {
+    let now = Instant::now();
+    let mut shell = Shell::new(LinkHandle::detached());
+    let bind = shell.start(WIRED, now).expect("the role is wired");
+    let at = now + Duration::from_millis(5);
+    assert!(
+        shell.native(NativeEvent::Destroyed(DOCK), at).is_none(),
+        "nothing to retire"
+    );
+    assert_eq!(
+        shell.decided.take(),
+        Some(Verdict {
+            kind: "gone",
+            ms: 5
+        })
+    );
+    assert!(!shell.ended, "the bind's own line says it");
+    let late = NativeEvent::Receipt(bind.request.answer(Outcome::Done));
+    assert!(shell.native(late, at).is_none());
+    assert!(shell.native(NativeEvent::Due, now + ANSWER).is_none());
+    assert_eq!(shell.decided, None, "once");
+    let (told, settled) = async_channel::bounded(1);
+    assert!(shell.native(NativeEvent::Quitting(told), at).is_none());
+    assert!(settled.is_closed(), "nothing is owed, so the quit goes on");
+
+    let mut shell = Shell::new(LinkHandle::detached());
+    shell.start(WIRED, now).expect("the role is wired");
+    assert!(
+        shell
+            .native(NativeEvent::Destroyed(DOCK), now + ANSWER)
+            .is_none(),
+        "at its deadline, still out and its Due unheard: no retire goes out"
+    );
+    assert_eq!(
+        shell.decided.take(),
+        Some(Verdict {
+            kind: "late",
+            ms: 1000
+        })
+    );
+    assert!(!shell.ended, "the bind's own line says it");
+    let (told, settled) = async_channel::bounded(1);
+    assert!(
+        shell
+            .native(NativeEvent::Quitting(told), now + ANSWER)
+            .is_none()
+    );
+    assert!(settled.is_closed(), "nothing is owed, so the quit goes on");
+}
+
+#[test]
+fn the_pump_logs_a_bound_windows_destruction_once() {
+    let (_links_in, links) = async_channel::unbounded();
+    let (natives_in, natives) = async_channel::unbounded();
+    let bind = Binding::new(Slot::Dock)
+        .bind(WIRED, Instant::now())
+        .expect("wired");
+    for event in [
+        NativeEvent::Receipt(bind.answer(Outcome::Done)),
+        NativeEvent::Destroyed(DOCK),
+        NativeEvent::Destroyed(DOCK),
+    ] {
+        natives_in.try_send(event).expect("unbounded");
+    }
+    let mut posts = Vec::new();
+    {
+        let mut running = pin!(serve(
+            Some(LinkHandle::detached()),
+            links,
+            natives,
+            WIRED,
+            |_| {},
+            |next| posts.push(next_name(&next)),
+        ));
+        assert_eq!(poll(running.as_mut()), Poll::Pending);
+        assert_eq!(poll(running), Poll::Pending, "the link is still there");
+    }
+    assert_eq!(posts, ["bind", "done", "destroyed"]);
+    assert!(
+        natives_in.is_empty(),
+        "the duplicate was heard and changed nothing"
+    );
 }
