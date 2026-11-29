@@ -102,6 +102,34 @@ impl Drawing {
         false
     }
 
+    /// The shell refused `run`'s step in `scene`: it and the open runs whose steps the failed
+    /// cut drops latch it now, before the cut, which may queue behind a write, is applied.
+    pub(super) fn refusal_heard(&mut self, run: RunId, scene: SceneId, cut: &StopCut) {
+        let Some(at) = self.live(scene) else {
+            return;
+        };
+        let from = usize::try_from(cut.activated)
+            .unwrap_or(usize::MAX)
+            .max(self.scenes[at].refused_through);
+        self.latch_refused(at, from, Some(run));
+    }
+
+    /// Latches a shell refusal on `run` and on each open run that committed a step from `from` on.
+    pub(super) fn latch_refused(&mut self, at: usize, from: usize, run: Option<RunId>) {
+        let committers = &self.scenes[at].committers;
+        for ledger in &mut self.runs {
+            if Some(ledger.run) == run
+                || committers
+                    .iter()
+                    .skip(from)
+                    .flatten()
+                    .any(|committer| *committer == ledger.run)
+            {
+                ledger.shell_refused = true;
+            }
+        }
+    }
+
     /// A step's write committed, so its admission commits too and the shell gets it, after the
     /// header for a new scene. A scene that left meanwhile drops it.
     #[expect(
@@ -420,9 +448,10 @@ impl Drawing {
     }
 
     pub(super) fn scene_failed(&mut self, scene: SceneId, out: &mut Output) {
-        if self.live(scene).is_none() {
+        let Some(at) = self.live(scene) else {
             return;
-        }
+        };
+        self.latch_refused(at, 0, None);
         self.replacement_failed(scene, out);
         self.end_calls_in(scene, &super::CallError::Failed, out);
         self.clear_scenes(&[scene], out);

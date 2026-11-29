@@ -69,7 +69,7 @@ impl Replay {
 
     #[cfg(feature = "test-support")]
     pub(crate) fn replacement_chain(gate: Arc<Notify>) -> Self {
-        let round = |draws: &[(&str, &str, bool)]| {
+        let round = |draws: &[(&str, &str, bool)], lookup: bool| {
             let mut sse = String::new();
             for (index, &(id, fill, speech)) in draws.iter().enumerate() {
                 let args = json!({"records":[
@@ -81,24 +81,34 @@ impl Replay {
                     }},
                     {"end":{}}
                 ]});
-                append_draw(&mut sse, index, id, &args.to_string());
+                append_call(&mut sse, index, id, "draw", &args.to_string());
+            }
+            // An unknown tool beside the draws earns the follow-up round.
+            if lookup {
+                append_call(&mut sse, draws.len(), "lookup", "lookup", "{}");
             }
             sse.push_str(COMPLETED);
             Arc::new(Wire::http(&sse, Vec::new()))
         };
         Self {
-            recipe: round(&[
-                ("first", "#aa0000", false),
-                ("middle", "#00bb00", false),
-                ("third", "#0000cc", false),
-            ]),
+            recipe: round(
+                &[
+                    ("first", "#aa0000", false),
+                    ("middle", "#00bb00", false),
+                    ("third", "#0000cc", false),
+                ],
+                true,
+            ),
             later: None,
             followup: Some((
-                round(&[
-                    ("spoken", "#999999", true),
-                    ("eviction", "#dddd00", false),
-                    ("final", "#00eeee", false),
-                ]),
+                round(
+                    &[
+                        ("spoken", "#999999", true),
+                        ("eviction", "#dddd00", false),
+                        ("final", "#00eeee", false),
+                    ],
+                    false,
+                ),
                 gate,
             )),
             receipt: Observation::silent_replay(),
@@ -122,7 +132,7 @@ impl Replay {
         const SILENT: &str = r##"{"records":[{"begin":{"v":1,"scene":"replacement","surface":"overlay","alt":"","others":"clear"}},{"step":{"id":"fresh","start":"now","put":[{"shape":{"id":"box","kind":"rect","box":[0,0,15,15],"fill":"#00eeee","enter":"none"}}]}},{"end":{}}]}"##;
         let mut replay = Self::narrated()?;
         let mut sse = String::new();
-        append_draw(&mut sse, 0, "fixture-replacement", SILENT);
+        append_call(&mut sse, 0, "fixture-replacement", "draw", SILENT);
         sse.push_str(COMPLETED);
         let mut silent = Arc::new(Wire::http(&sse, Vec::new()));
         let first_turns = match turns {
@@ -334,13 +344,13 @@ impl Wire {
 
 fn append_replacement(sse: &mut String) {
     const ARGS: &str = r#"{"records":[{"begin":{"v":1,"scene":"replacement","surface":"overlay","alt":""}},{"step":{"id":"fresh","start":"now","put":[{"shape":{"id":"box","kind":"rect","box":[0,0,15,15],"enter":"none"}}]}},{"end":{}}]}"#;
-    append_draw(sse, 1, "fixture-replacement", ARGS);
+    append_call(sse, 1, "fixture-replacement", "draw", ARGS);
 }
 
-fn append_draw(sse: &mut String, index: usize, id: &str, args: &str) {
+fn append_call(sse: &mut String, index: usize, id: &str, name: &str, args: &str) {
     let item = |arguments: &str| {
         json!({
-            "type": "function_call", "id": id, "call_id": id, "name": "draw", "arguments": arguments,
+            "type": "function_call", "id": id, "call_id": id, "name": name, "arguments": arguments,
         })
     };
     append(

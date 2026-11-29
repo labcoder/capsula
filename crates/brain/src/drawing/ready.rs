@@ -119,11 +119,12 @@ impl Drawing {
         if let Some(error) = self.calls[at].refusal.take() {
             return self.end(at, Some(error), out);
         }
-        let after_records = self.calls[at].after_records;
+        let call = &self.calls[at];
+        let after_records = call.after_records;
+        let confirmed = call.last.is_some_and(|last| call.answered >= Some(last));
         self.end(at, None, out);
-        out.calls
-            .last_mut()
-            .expect("end pushed this call's result")
-            .after_records = after_records;
+        let end = out.calls.last_mut().expect("end pushed this call's result");
+        end.after_records = after_records;
+        end.confirmed = confirmed;
     }
 }

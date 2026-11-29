@@ -608,6 +608,7 @@ impl Drawing {
                 cut,
             } => {
                 if self.committed_by(run, scene, index, &mut out) {
+                    self.refusal_heard(run, scene, &cut);
                     self.replacement_failed(scene, &mut out);
                     self.refused(scene, index, &scenes::failure(reason, &cut));
                     let job = Job::Cut {

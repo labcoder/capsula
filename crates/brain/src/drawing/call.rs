@@ -140,6 +140,8 @@ pub struct CallEnd {
     pub remaining: Remaining,
     /// Text after its closed records array was ignored.
     pub after_records: bool,
+    /// The shell prepared the last step it committed before its result went.
+    pub confirmed: bool,
     /// The picture's size, when the call began a screen scene on it.
     pub picture: Option<[u32; 2]>,
 }
@@ -280,6 +282,10 @@ enum Bound {
 }
 
 /// One open run's draw budgets.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent latches: repair, exhaustion, a told loss and a shell refusal"
+)]
 pub(super) struct RunLedger {
     pub(super) run: RunId,
     calls: usize,
@@ -290,6 +296,8 @@ pub(super) struct RunLedger {
     /// A call failed, so the next calls are the repair round.
     failed: bool,
     exhausted: bool,
+    /// The shell refused a step it committed, or the scene holding one.
+    pub(super) shell_refused: bool,
     /// A replacement it drew failed before anything of it was shown, so this thread's earlier
     /// drawings are gone; told once the run can't repair it, and dropped when the user ended it.
     pub(super) loss: Option<ThreadId>,
@@ -503,6 +511,7 @@ impl Drawing {
                 error: Some(CallError::Exhausted),
                 remaining: Remaining::Nothing,
                 after_records: false,
+                confirmed: false,
                 picture: None,
             });
             return Ok(None);
@@ -983,6 +992,7 @@ impl Drawing {
             error,
             remaining,
             after_records: false,
+            confirmed: false,
             picture: call.picture,
         });
     }
@@ -1191,6 +1201,7 @@ impl Drawing {
                     rejected: 0,
                     failed: false,
                     exhausted: false,
+                    shell_refused: false,
                     loss: None,
                     loss_told: false,
                     canvas: None,
@@ -1199,6 +1210,20 @@ impl Drawing {
                 self.runs.len() - 1
             });
         &mut self.runs[at]
+    }
+
+    /// The shell refused a step `run` committed, or a scene holding one, while the run was open.
+    pub fn shell_refused(&self, run: RunId) -> bool {
+        self.runs
+            .iter()
+            .any(|ledger| ledger.run == run && ledger.shell_refused)
+    }
+
+    /// A call of `run` failed, so its next calls are the repair round.
+    pub fn repairing(&self, run: RunId) -> bool {
+        self.runs
+            .iter()
+            .any(|ledger| ledger.run == run && ledger.failed)
     }
 }
 

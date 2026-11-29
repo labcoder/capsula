@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "closing_tests.rs"]
+mod closing;
+
 const PREFIX: &str = r#"{"records":[{"begin":{"v":1,"scene":"diagram","surface":"overlay","alt":"diagram"}},{"step":{"id":"s1","put":[{"shape":{"id":"a","kind":"rect","box":[0,0,10,10]}}]}}"#;
 const END: &str = r#",{"end":{}}]}"#;
 
@@ -1814,20 +1817,15 @@ fn key_offered() -> Coordinator {
     core
 }
 
-/// Streams one draw call under the reused id and ends the round; acknowledging its stored result
-/// stores the round.
+/// Streams one draw call under the reused id, beside an unknown call, and ends the round;
+/// acknowledging its stored result stores the round.
 fn key_draw_round(
     core: &mut Coordinator,
     store: &mut Store,
     bytes: &str,
     expected: &ToolOutput,
 ) -> Vec<Effect> {
-    start(core, "reused");
-    let mut streamed = delta(core, "reused", bytes);
-    streamed.extend(ready(core, "reused", bytes));
-    let mut effects = drain(core, store, streamed);
-    effects.extend(send(core, TurnEvent::Finished(Finish::Completed)));
-    let result = result(&effects);
+    let result = key_call(core, store, (R, "reused"), bytes);
     assert_eq!(result.output, *expected);
     assert_eq!(
         store.commit_call(&result).expect("real result INSERT"),
@@ -1903,12 +1901,29 @@ fn pictured_key_call(core: &mut Coordinator, store: &mut Store) -> crate::dispat
     key_call(core, store, (R, "pictured-draw"), KEY_MARKS)
 }
 
-/// `run`'s one streamed Key draw `call` of `marks`, through to its result.
+/// `run`'s streamed Key draw `call` of `marks`, through to its result, beside an unknown tool
+/// call that earns the run its next round.
 fn key_call(
+    core: &mut Coordinator,
+    store: &mut Store,
+    run_call: (kumochi_protocol::message::RunId, &str),
+    marks: &str,
+) -> crate::dispatch::CommitCall {
+    key_draw(core, store, run_call, marks, true)
+}
+
+/// `run`'s streamed Key draw `call` of `marks`, through to its result, beside an unknown tool call
+/// when `beside`.
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the closing tests need the draw alone"
+)]
+fn key_draw(
     core: &mut Coordinator,
     store: &mut Store,
     (run, call): (kumochi_protocol::message::RunId, &str),
     marks: &str,
+    beside: bool,
 ) -> crate::dispatch::CommitCall {
     use crate::engines::ToolName;
     use crate::engines::anthropic::encode::ToolUse;
@@ -1944,6 +1959,26 @@ fn key_call(
     ))
     .expect("a valid Key tool_use");
     assert!(send(core, TurnEvent::KeyCall { index: 0, call }).is_empty());
+    let lookup = [
+        TurnEvent::ToolCallStarted {
+            call: id("lookup"),
+            name: ToolName::Unknown,
+        },
+        TurnEvent::ToolCallReady {
+            call: id("lookup"),
+            args: "{}".into(),
+        },
+        TurnEvent::KeyCall {
+            index: 1,
+            call: ToolUse::projected(
+                r#"{"type":"tool_use","id":"lookup","name":"lookup","input":{}}"#,
+            )
+            .expect("a valid Key tool_use"),
+        },
+    ];
+    for event in lookup.into_iter().filter(|_| beside) {
+        assert!(send(core, event).is_empty());
+    }
     effects.extend(send(core, TurnEvent::Finished(Finish::Completed)));
     assert!(
         effects
@@ -4347,7 +4382,7 @@ fn key_rounds_reusing_a_draw_id_draw_twice_and_a_same_round_retry_draws_once() {
     let first = String::from_utf8(args(None)).expect("JSON fixture");
     let first_drawn = ToolOutput::Text("drawn: [s1, s2]".into());
     let ended = key_draw_round(&mut core, &mut store, &first, &first_drawn);
-    assert_eq!(round_calls(&ended), [(id("reused"), first_drawn)]);
+    assert_eq!(round_calls(&ended)[0], (id("reused"), first_drawn));
 
     let effects = core
         .handle(Input::RoundStored { run: R, round: 1 })
@@ -4367,7 +4402,7 @@ fn key_rounds_reusing_a_draw_id_draw_twice_and_a_same_round_retry_draws_once() {
     let second = r#"{"records":[{"begin":{"v":1,"scene":"diagram","surface":"overlay","alt":"second"}},{"step":{"id":"t1","put":[{"shape":{"id":"c","kind":"rect","box":[40,0,10,10]}}]}},{"end":{}}]}"#;
     let second_drawn = ToolOutput::Text("drawn: [t1]".into());
     let ended = key_draw_round(&mut core, &mut store, second, &second_drawn);
-    assert_eq!(round_calls(&ended), [(id("reused"), second_drawn.clone())]);
+    assert_eq!(round_calls(&ended)[0], (id("reused"), second_drawn.clone()));
     let mut retried = Vec::new();
     let again = core.tool_call(
         Caller::ModelRound {

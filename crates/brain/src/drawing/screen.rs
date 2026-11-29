@@ -210,6 +210,7 @@ impl Drawing {
                 ledger.canvas = Some(Err(NoCanvas::Changed));
             }
         }
+        self.latch_refused(at, 0, None);
         self.replacement_failed(scene, out);
         for (run, call) in calls {
             self.end_early(run, &call, CallError::ScreenChanged, out);

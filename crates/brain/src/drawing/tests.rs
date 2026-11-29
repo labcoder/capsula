@@ -583,6 +583,7 @@ fn a_stop_for_a_cleared_scene_never_says_its_drawn_steps_are_on_screen() {
         error: Some(CallError::Step(StepError::new(ErrorCode::SceneCleared))),
         remaining: Remaining::Steps,
         after_records: false,
+        confirmed: false,
         picture: None,
     };
     assert_eq!(
@@ -3456,6 +3457,7 @@ fn debug_and_display_never_carry_drawing_content() {
         ))),
         remaining: Remaining::Steps,
         after_records: false,
+        confirmed: false,
         picture: None,
     };
     let stored = StoredScene {
