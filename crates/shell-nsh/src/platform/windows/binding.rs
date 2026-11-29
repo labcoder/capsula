@@ -293,6 +293,7 @@ mod tests {
     use std::time::Instant;
 
     use async_channel::TryRecvError;
+    use kumochi_shell_core::platform::presence;
     use kumochi_shell_core::presence::exclusion::machine::Slot;
     use kumochi_shell_core::presence::geometry::Position;
     use kumochi_shell_core::presence::role::{Report, Role};
@@ -478,6 +479,31 @@ mod tests {
             "the bound surface's end is told"
         );
         assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty), "once");
+        drop(marker);
+        // Before the turn ends, whatever the outcome: the class goes with the proxy's owner.
+        super::super::dock::forget();
+    }
+
+    #[test]
+    fn a_bound_docks_hide_answers_on_a_hidden_window_and_its_retire_takes_the_proxy() {
+        let _turn = super::super::dock::tests::turn();
+        let parent = Window::top_level();
+        let marker = adopted(parent.0);
+        let (bind, retire) = requests();
+        let hide = Request {
+            op: Op::Hide,
+            ..bind
+        };
+        assert_eq!(outcome(hide), Outcome::Failed(Failure::Gone), "not bound");
+        assert_eq!(outcome(bind), Outcome::Done);
+        assert_eq!(outcome(hide), Outcome::Done, "never placed, so hidden");
+        let proxy = super::super::dock::tests::made(bind.surface);
+        assert_eq!(outcome(hide), Outcome::Done);
+        assert!(!presence::shown(parent.0), "still hidden");
+        assert_eq!(outcome(retire), Outcome::Done);
+        // SAFETY: a read of a handle this test holds.
+        let alive = unsafe { IsWindow(Some(proxy)) }.as_bool();
+        assert!(!alive, "the retire took the proxy");
         drop(marker);
         // Before the turn ends, whatever the outcome: the class goes with the proxy's owner.
         super::super::dock::forget();

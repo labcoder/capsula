@@ -24,9 +24,10 @@ use kumochi_shell_core::presenter::{Naming, Refuser};
 
 use super::backstop::{Backstop, Order};
 
-/// How long a request that asks the UI thread for something new waits for its answer, and how
-/// long a quit waits for the binding's retire. Sized from the backstop's grace, which keeps about
-/// 1.8 s spare past the link's quit and `NativeShell`'s quit hooks: a quit's retire fits in it.
+/// How long a request that asks the UI thread for something new, a bind or a place, waits for its
+/// answer, and how long a quit waits for the binding's retire; an undo, a hide or a retire, has no
+/// deadline. Sized from the backstop's grace, which keeps about 1.8 s spare past the link's quit
+/// and `NativeShell`'s quit hooks: a quit's one retire fits in it.
 // shortcut: a budget, not a measured bound: no UI-thread round trip has been measured; the native
 // session measures the bind's before anything relies on this number.
 pub(crate) const ANSWER: Duration = Duration::from_secs(1);
@@ -59,7 +60,8 @@ pub(crate) enum NativeEvent {
     Receipt(Receipt),
     /// A request's answer was due: whatever is still out by now has failed.
     Due,
-    /// The UI thread saw the bound marker's window destroyed: that surface is gone for good.
+    /// The UI thread saw the bound marker's window or the dock's proxy destroyed: that surface is
+    /// gone for good.
     Destroyed(SurfaceId),
     /// The one quit began: the binding retires, and the pump drops this once nothing is owed.
     Quitting(Sender<()>),
@@ -79,7 +81,8 @@ pub(crate) enum Next {
     Post(Post),
     /// The bind's first final outcome, for its log line.
     Bound(Verdict),
-    /// The binding ended with its window while no bind was out, for its log line.
+    /// The binding ended with its marker's window or its proxy while no bind was out, for its log
+    /// line.
     Destroyed,
 }
 
@@ -145,10 +148,11 @@ impl Shell {
         Some(self.post(request))
     }
 
-    /// Applies one native event at `now`, and says what to ask the UI thread next. A quit ends
-    /// any placement out, hides a dock that may show, then retires the binding once that's
-    /// answered or due; its wait ends once nothing is bound, out or owed. The event that ends the bind still out decides its
-    /// outcome: `done` only as it binds, `late` once it is due, else the failure it answered or
+    /// Applies one native event at `now`, and says what to ask the UI thread next. A quit stops
+    /// the placing, so a placement out ends and nothing more is asked, and retires the binding at
+    /// once, behind whatever is already posted; the retire hides the dock and drops its proxy. Its
+    /// wait ends once nothing is bound, out or owed. The event that ends the bind still out decides
+    /// its outcome: `done` only as it binds, `late` once it is due, else the failure it answered or
     /// `gone` for its window's destruction; a bind the quit retires first decides none.
     pub(crate) fn native(&mut self, event: NativeEvent, now: Instant) -> Option<Post> {
         let out = self.dock.due();
@@ -175,13 +179,10 @@ impl Shell {
             }
             NativeEvent::Quitting(told) => {
                 self.quitting = Some(told);
-                self.placing.quit(&mut self.dock, now)
+                self.placing.stop();
+                self.dock.retire()
             }
         };
-        let next = next.or_else(|| {
-            let hidden = self.quitting.is_some() && self.placing.due().is_none();
-            hidden.then(|| self.dock.retire()).flatten()
-        });
         if decides
             && let (Some(due), Some(asked)) = (out, self.asked)
             && self.dock.due().is_none()

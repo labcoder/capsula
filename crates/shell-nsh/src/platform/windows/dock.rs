@@ -137,8 +137,9 @@ fn attempt(ui: &mut DockUi, window: HWND) -> Outcome {
         window,
     };
     loop {
-        // shortcut: `Line` logs its failures on the UI thread through a synchronous writer; upgrade
-        // when OSC-1214 returns them through `Attempt`.
+        // shortcut: `Line` logs its failures on the UI thread through a synchronous writer, and so
+        // do `Proxy`'s and `HitMask`'s drops (fixed text and a code) as `retire` and `forget` drop
+        // the dock; upgrade when OSC-1214 returns them through `Attempt` and the drops report.
         match ui.line.attempt(&mut desktop) {
             Attempt::Placed(_) => break,
             Attempt::Failed { retry: true, .. } => {}

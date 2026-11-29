@@ -123,7 +123,7 @@ impl Component for EmptyApp {
                 })),
                 Next::Destroyed => drop(blocking(|| {
                     tracing::info!(
-                        "the hidden window's marker was destroyed before its binding retired"
+                        "the hidden window's marker or proxy was destroyed before its binding retired"
                     );
                 })),
             },

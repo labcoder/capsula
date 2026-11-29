@@ -290,12 +290,16 @@ The caller gives each bind its deadline. Once bound, `Binding::ask` mints the bo
 `presence::dock::Dock` asks the dock's placements of its binding, also with no I/O:
 
 - One request is out at a time; a newer want waits for its answer, and only the newest goes then.
-- `Shown` (`Hidden`, `At` or `Uncertain`) changes only on the answer to the request out, before
-  its deadline. A stale or duplicate id changes nothing.
-- At its deadline a request has failed for good: the dock is `Uncertain`, a `Hide` goes out behind
+- `Shown` (`Hidden`, `At` or `Uncertain`) changes only on the answer to the request out: a
+  `Place`'s before its deadline, a `Hide`'s whenever it comes. A stale or duplicate id changes
+  nothing.
+- At its deadline a `Place` has failed for good: the dock is `Uncertain`, a `Hide` goes out behind
   it unless something newer is wanted, and a late `Done` is dropped.
-- A `Refused` or `Gone` answer, the window's destruction and the quit stop it: nothing more is
-  asked. The quit ends what is out and hides a dock that may show.
+- A `Hide` is an undo, so it has no deadline: it waits for its answer or the surface's end, and a
+  newer want waits behind it.
+- A `Refused` or `Gone` answer, the window's destruction and the quit stop it: what is out ends
+  and nothing more is asked. The quit asks no `Hide`: the binding's `Retire` hides the dock and
+  drops its proxy.
 
 Only `kumochi-nsh` uses them yet ([shell-nsh.md](shell-nsh.md#the-dock)).
 

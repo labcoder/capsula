@@ -403,7 +403,7 @@ fn answered(post: &Post) -> NativeEvent {
 }
 
 #[test]
-fn the_settings_place_the_dock_once_bound_and_the_quit_hides_it_before_it_retires() {
+fn the_settings_place_the_dock_once_bound_and_the_quit_retires_it_at_once() {
     let now = Instant::now();
     let mut shell = Shell::new(LinkHandle::detached());
     let bind = shell.start(WIRED, now).expect("wired");
@@ -425,21 +425,56 @@ fn the_settings_place_the_dock_once_bound_and_the_quit_hides_it_before_it_retire
     let next = shell.native(answered(&place), now).expect("then goes");
     assert_eq!(next.request.op, Op::Place(Position::TopLeft));
     let (told, settled) = async_channel::bounded(1);
-    let hide = shell
+    let retire = shell
         .native(NativeEvent::Quitting(told), now)
-        .expect("the quit hides the dock first");
-    assert_eq!((hide.request.op, hide.due), (Op::Hide, Some(now + ANSWER)));
+        .expect("the quit retires the binding at once");
+    assert_eq!((retire.request.op, retire.due), (Op::Retire, None));
+    assert_eq!(shell.placing.due(), None, "the place out ended");
     assert!(
         shell.native(answered(&next), now).is_none(),
         "the place the quit ended asks nothing"
     );
-    let retire = shell
-        .native(answered(&hide), now)
-        .expect("then the binding retires");
-    assert_eq!((retire.request.op, retire.due), (Op::Retire, None));
     assert!(!settled.is_closed(), "the quit waits for the retire");
     assert!(shell.native(answered(&retire), now).is_none());
     assert!(settled.is_closed(), "settled: the quit goes on");
+}
+
+#[test]
+fn a_quit_from_a_placed_idle_dock_asks_the_retire_and_nothing_else() {
+    let now = Instant::now();
+    let mut shell = Shell::new(LinkHandle::detached());
+    let bind = shell.start(WIRED, now).expect("wired");
+    assert!(shell.native(answered(&bind), now).is_none(), "bound");
+    let place = shell.settings(Position::Center, now).expect("asked");
+    assert!(shell.native(answered(&place), now).is_none(), "placed");
+    assert_eq!(shell.placing.shown(), Shown::At(Position::Center));
+    let (told, settled) = async_channel::bounded(1);
+    let retire = shell
+        .native(NativeEvent::Quitting(told), now)
+        .expect("the retire");
+    assert_eq!((retire.request.op, retire.due), (Op::Retire, None));
+    assert!(
+        shell.settings(Position::TopLeft, now).is_none(),
+        "nothing after the quit"
+    );
+    assert!(shell.native(answered(&retire), now).is_none());
+    assert!(settled.is_closed(), "settled: the quit goes on");
+}
+
+#[test]
+fn a_due_place_fails_through_the_pump_and_a_hide_goes_behind_it() {
+    let now = Instant::now();
+    let mut shell = Shell::new(LinkHandle::detached());
+    let bind = shell.start(WIRED, now).expect("wired");
+    assert!(shell.native(answered(&bind), now).is_none(), "bound");
+    let place = shell.settings(Position::Center, now).expect("asked");
+    assert_eq!(place.due, Some(now + ANSWER));
+    assert!(shell.native(NativeEvent::Due, now).is_none(), "not yet due");
+    let hide = shell
+        .native(NativeEvent::Due, now + ANSWER)
+        .expect("the due place failed");
+    assert_eq!((hide.request.op, hide.due), (Op::Hide, None));
+    assert_eq!(shell.placing.shown(), Shown::Uncertain);
 }
 
 #[test]
