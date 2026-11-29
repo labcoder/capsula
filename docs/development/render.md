@@ -132,7 +132,9 @@ stage side's one Direct3D 12 device. Only the stage side names wgpu.
 - **Memory blocks.** The device asks wgpu for its small memory blocks
   (`MemoryHints::MemoryUsage`: 8 MiB for device memory and 4 MiB for host memory, growing to 64
   and 32). wgpu's default reserves a 128 MiB and a 64 MiB block at the first allocation, before
-  anything is drawn.
+  anything is drawn. Measured once on the upload workload below, the small blocks left the
+  median about level and raised the 99th percentile about 1.7 times (0.73 ms to 1.24 ms); the
+  product never uploads that fast, and the frame loop's own measurement decides whether they stay.
 - **Loss.** The device-loss callback and the uncaptured-error handler are installed before any
   resource exists, and both set one sticky flag that carries nothing of the error. An upload or
   a draw sets it too when wgpu refuses a write with both error scopes clean: wgpu drops a lost
