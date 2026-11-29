@@ -1,0 +1,494 @@
+//! The hidden main window's binding, on the UI thread. The root mounts an invisible marker: a
+//! window of its own class that `NativeShell` makes a child of the root's window. The marker keeps
+//! the parent it has when the framework first hands it its props, which the pin does in the same
+//! batch straight after adopting it; the bind takes that parent as the dock's window only while it
+//! is still the marker's immediate parent and a top-level window of this thread and process, and
+//! records the surface it bound until that surface's retire or the marker's destruction, which it
+//! tells the pump while a surface is bound. Nothing else finds it. Nothing here shows, moves or
+//! styles a window.
+
+use std::cell::{Cell, OnceCell};
+use std::rc::Rc;
+use std::sync::OnceLock;
+
+use async_channel::Sender;
+use kumochi_shell_core::presence::surface::{Failure, Op, Outcome, Receipt, Request, SurfaceId};
+use nsh_core::JsonValue;
+use nsh_platform_windows::{Components, NativeComponent};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GA_PARENT, GA_ROOT, GetAncestor,
+    GetWindowThreadProcessId, RegisterClassExW, WINDOW_EX_STYLE, WM_CLOSE, WM_NCDESTROY,
+    WNDCLASSEXW, WS_DISABLED, WS_POPUP,
+};
+use windows::core::{PCWSTR, w};
+
+use crate::platform::shell::NativeEvent;
+
+/// The marker's component name, which the root mounts.
+pub(super) const MARKER: &str = "shell/marker";
+
+/// The marker's one prop, which the root mounts with it, so the pin hands it its first props.
+pub(super) const ADOPTED: &str = "adopted";
+
+/// The marker's window class, registered in this process only.
+const CLASS: PCWSTR = w!("ShellPresenceMarker");
+
+/// The marker class's atom once this process registered it with `procedure`, or `None` if that
+/// failed: then no marker gets a window.
+static REGISTERED: OnceLock<Option<u16>> = OnceLock::new();
+
+/// The one marker of this thread, from its making until its Rust owner drops.
+#[derive(Clone, Copy)]
+struct Life {
+    /// Its window, until Windows destroys it.
+    window: Option<HWND>,
+    /// Its parent when it took its first props, right after the framework adopted it.
+    adopted: Option<HWND>,
+    /// A bind was asked of it: a marker binds once at most.
+    used: bool,
+    /// The surface its bind bound, until that surface retires or the window goes.
+    bound: Option<SurfaceId>,
+}
+
+thread_local! {
+    static LIFE: Cell<Option<Life>> = const { Cell::new(None) };
+    /// Where the bound marker's end is told, once the root has handed it over.
+    static NOTICES: OnceCell<Sender<NativeEvent>> = const { OnceCell::new() };
+}
+
+/// Registers the marker with the app's native components.
+pub(super) fn register(components: &Components) {
+    components.register(MARKER, Rc::new(|_| Box::new(Marker::new())));
+}
+
+/// Keeps where the bound marker's end is told; the root's one call is queued before its bind.
+pub(super) fn watch(notices: Sender<NativeEvent>) {
+    NOTICES.with(|cell| cell.set(notices)).ok();
+}
+
+/// Applies `request` on the UI thread and answers it, once.
+pub(super) fn apply(request: Request) -> Receipt {
+    let outcome = match request.op {
+        Op::Bind => bind(request.surface),
+        Op::Retire => {
+            retire(request.surface);
+            Outcome::Done
+        }
+    };
+    request.answer(outcome)
+}
+
+/// Forgets the binding if `surface` holds it; any other retire changes nothing.
+fn retire(surface: SurfaceId) {
+    if let Some(life) = LIFE.get()
+        && life.bound == Some(surface)
+    {
+        LIFE.set(Some(Life {
+            bound: None,
+            ..life
+        }));
+    }
+}
+
+/// Binds `surface` to the marker's immediate parent, once, if it is still the parent the marker
+/// was adopted under and a top-level window of this thread and process. A missing marker is gone,
+/// never searched for.
+fn bind(surface: SurfaceId) -> Outcome {
+    let Some(life) = LIFE.get() else {
+        return Outcome::Failed(Failure::Gone);
+    };
+    LIFE.set(Some(Life { used: true, ..life }));
+    let Some(marker) = life.window else {
+        return Outcome::Failed(Failure::Gone);
+    };
+    if life.used {
+        return Outcome::Failed(Failure::Refused);
+    }
+    let Some(adopted) = life.adopted else {
+        return Outcome::Failed(Failure::Refused);
+    };
+    // SAFETY: a read of a window of this thread that its witness says Windows hasn't destroyed.
+    let parent = unsafe { GetAncestor(marker, GA_PARENT) };
+    // SAFETY: as above.
+    let root = unsafe { GetAncestor(marker, GA_ROOT) };
+    // Where it was adopted, and a child whose root is its parent: the parent is top-level.
+    if parent.is_invalid() || parent != adopted || parent != root {
+        return Outcome::Failed(Failure::Refused);
+    }
+    let mut process = 0;
+    // SAFETY: a read of a window handle Windows just returned; `process` outlives the call.
+    let thread = unsafe { GetWindowThreadProcessId(parent, Some(&raw mut process)) };
+    // SAFETY: a read of the calling thread's id.
+    let current = unsafe { GetCurrentThreadId() };
+    if thread != current || process != std::process::id() {
+        return Outcome::Failed(Failure::Refused);
+    }
+    LIFE.set(Some(Life {
+        used: true,
+        bound: Some(surface),
+        ..life
+    }));
+    Outcome::Done
+}
+
+/// The marker: a disabled, untitled 0x0 window, made on the UI thread with nothing to draw.
+struct Marker(Option<HWND>);
+
+impl Marker {
+    /// A second marker while one's owner lives gets no window, so only one is ever bound; so does
+    /// one whose class isn't this module's own.
+    fn new() -> Self {
+        if LIFE.get().is_some() {
+            return Self(None);
+        }
+        // SAFETY: a plain call naming this executable's module.
+        let module = unsafe { GetModuleHandleW(PCWSTR::null()) };
+        let Ok(module) = module else {
+            return Self(None);
+        };
+        let module = HINSTANCE::from(module);
+        let Some(atom) = *REGISTERED.get_or_init(|| class(module)) else {
+            return Self(None);
+        };
+        // SAFETY: the class this process registered, named by its atom, and no parent, menu or
+        // creation data.
+        let made = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                PCWSTR(std::ptr::without_provenance(usize::from(atom))),
+                PCWSTR::null(),
+                WS_POPUP | WS_DISABLED,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                Some(module),
+                None,
+            )
+        }
+        .ok();
+        if made.is_some() {
+            LIFE.set(Some(Life {
+                window: made,
+                adopted: None,
+                used: false,
+                bound: None,
+            }));
+        }
+        Self(made)
+    }
+}
+
+/// Registers the marker's class with `procedure`: its atom, or `None` when that fails, a name
+/// already taken included.
+fn class(module: HINSTANCE) -> Option<u16> {
+    let class = WNDCLASSEXW {
+        cbSize: u32::try_from(size_of::<WNDCLASSEXW>()).expect("a class is a few dozen bytes"),
+        lpfnWndProc: Some(procedure),
+        hInstance: module,
+        lpszClassName: CLASS,
+        ..WNDCLASSEXW::default()
+    };
+    // SAFETY: `class` is valid for the call.
+    let atom = unsafe { RegisterClassExW(&raw const class) };
+    (atom != 0).then_some(atom)
+}
+
+impl NativeComponent for Marker {
+    fn window(&self) -> Option<HWND> {
+        self.0
+    }
+
+    /// Its first props come in the batch that adopted it, straight after: its parent then is the
+    /// one it was adopted under. Later props change nothing.
+    fn set_prop(&mut self, _name: &str, _value: Option<&JsonValue>) {
+        if self.0.is_none() {
+            return;
+        }
+        let Some(life) = LIFE.get() else { return };
+        let (Some(window), None) = (life.window, life.adopted) else {
+            return;
+        };
+        // SAFETY: a read of a window of this thread that its witness says Windows hasn't destroyed.
+        let parent = unsafe { GetAncestor(window, GA_PARENT) };
+        LIFE.set(Some(Life {
+            adopted: Some(parent),
+            ..life
+        }));
+    }
+}
+
+impl Drop for Marker {
+    fn drop(&mut self) {
+        // One without a window owns no life; the one with a window owns this thread's.
+        if self.0.is_none() {
+            return;
+        }
+        // Only while its witness says it lives: a handle Windows destroyed with its parent may
+        // name another window by now.
+        if let Some(window) = LIFE.get().and_then(|life| life.window) {
+            // SAFETY: a window this thread made that Windows hasn't destroyed.
+            unsafe { DestroyWindow(window) }.ok();
+        }
+        LIFE.set(None);
+    }
+}
+
+/// The marker's procedure. Only its owner's drop destroys it, so a close from anywhere else does
+/// nothing; if Windows destroys it anyway, with its parent, its life loses the window and its
+/// binding, a binding it held is told to the pump, and nothing here uses the handle after, while
+/// the life keeps the one marker's place until its owner drops.
+extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if message == WM_CLOSE {
+        return LRESULT(0);
+    }
+    if message == WM_NCDESTROY
+        && let Some(life) = LIFE.get()
+        && life.window == Some(hwnd)
+    {
+        if let Some(surface) = life.bound {
+            // A local already torn down, as the thread ends, means nobody is left to tell.
+            NOTICES
+                .try_with(|notices| {
+                    if let Some(notices) = notices.get() {
+                        // Unbounded, so it never waits; a pump that has ended needs nothing.
+                        notices.try_send(NativeEvent::Destroyed(surface)).ok();
+                    }
+                })
+                .ok();
+        }
+        LIFE.set(Some(Life {
+            window: None,
+            bound: None,
+            ..life
+        }));
+    }
+    // SAFETY: the arguments Windows passed to this procedure.
+    unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use async_channel::TryRecvError;
+    use kumochi_shell_core::presence::exclusion::machine::Slot;
+    use kumochi_shell_core::presence::role::{Report, Role};
+    use kumochi_shell_core::presence::surface::Binding;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_STYLE, IsWindow, SendMessageW, SetParent, SetWindowLongPtrW, WINDOW_STYLE, WS_CHILD,
+    };
+
+    use super::*;
+
+    /// A hidden, disabled window of the test's thread, destroyed as it drops.
+    struct Window(HWND);
+
+    impl Window {
+        fn new(style: WINDOW_STYLE, parent: Option<HWND>) -> Self {
+            // SAFETY: a system class and no menu or creation data.
+            let made = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("STATIC"),
+                    PCWSTR::null(),
+                    style | WS_DISABLED,
+                    0,
+                    0,
+                    0,
+                    0,
+                    parent,
+                    None,
+                    None,
+                    None,
+                )
+            };
+            Self(made.expect("a hidden window"))
+        }
+
+        fn top_level() -> Self {
+            Self::new(WS_POPUP, None)
+        }
+    }
+
+    impl Drop for Window {
+        fn drop(&mut self) {
+            // SAFETY: a window this test made; its children drop before it.
+            unsafe { DestroyWindow(self.0) }.ok();
+        }
+    }
+
+    /// Makes `window` a child of `parent`, as the pin's adoption does.
+    fn move_under(window: HWND, parent: HWND) {
+        let style = isize::try_from((WS_CHILD | WS_DISABLED).0).expect("a style fits");
+        // SAFETY: a style change of this thread's live window, a child before it is reparented,
+        // as `SetParent` requires.
+        unsafe { SetWindowLongPtrW(window, GWL_STYLE, style) };
+        // SAFETY: two live windows of this thread.
+        unsafe { SetParent(window, Some(parent)) }.expect("reparented");
+    }
+
+    /// The marker, adopted under `parent`, then given its first props, as the pin mounts it.
+    fn adopted(parent: HWND) -> Marker {
+        let mut marker = Marker::new();
+        move_under(marker.window().expect("the one marker"), parent);
+        marker.set_prop(ADOPTED, Some(&JsonValue::Bool(true)));
+        marker
+    }
+
+    /// The dock's bind and the retire behind it, as the pump asks them.
+    fn requests() -> (Request, Request) {
+        let mut dock = Binding::new(Slot::Dock);
+        let bind = dock
+            .bind(Report::wired(&[Role::Surfaces]), Instant::now())
+            .expect("wired");
+        (bind, dock.retire().expect("the bind is out"))
+    }
+
+    fn outcome(request: Request) -> Outcome {
+        apply(request).outcome
+    }
+
+    /// The surface the marker's record holds.
+    fn bound() -> Option<SurfaceId> {
+        LIFE.get().and_then(|life| life.bound)
+    }
+
+    /// `request`, addressed to another life of its slot.
+    fn elsewhere(request: Request) -> Request {
+        Request {
+            surface: SurfaceId {
+                slot: Slot::Dock,
+                life: 9,
+            },
+            ..request
+        }
+    }
+
+    #[test]
+    fn a_bind_records_its_surface_until_its_retire() {
+        let parent = Window::top_level();
+        let _marker = adopted(parent.0);
+        let (bind, retire) = requests();
+        assert_eq!(bound(), None);
+        assert_eq!(outcome(bind), Outcome::Done);
+        assert_eq!(bound(), Some(bind.surface));
+        assert_eq!(outcome(retire), Outcome::Done);
+        assert_eq!(bound(), None);
+        assert_eq!(
+            outcome(bind),
+            Outcome::Failed(Failure::Refused),
+            "one bind a marker"
+        );
+        assert_eq!(bound(), None);
+    }
+
+    #[test]
+    fn a_retire_for_another_life_leaves_the_binding() {
+        let parent = Window::top_level();
+        let _marker = adopted(parent.0);
+        let (bind, retire) = requests();
+        assert_eq!(outcome(bind), Outcome::Done);
+        assert_eq!(outcome(elsewhere(retire)), Outcome::Done);
+        assert_eq!(bound(), Some(bind.surface));
+    }
+
+    #[test]
+    fn a_retire_for_an_unknown_surface_leaves_a_fresh_marker_able_to_bind() {
+        let parent = Window::top_level();
+        let _marker = adopted(parent.0);
+        let (bind, retire) = requests();
+        assert_eq!(outcome(elsewhere(retire)), Outcome::Done);
+        assert_eq!(outcome(bind), Outcome::Done);
+        assert_eq!(bound(), Some(bind.surface));
+    }
+
+    #[test]
+    fn a_marker_moved_to_another_top_level_window_is_refused_and_records_nothing() {
+        let (first, second) = (Window::top_level(), Window::top_level());
+        let marker = adopted(first.0);
+        move_under(marker.window().expect("the one marker"), second.0);
+        assert_eq!(outcome(requests().0), Outcome::Failed(Failure::Refused));
+        assert_eq!(bound(), None);
+    }
+
+    #[test]
+    fn no_marker_is_gone() {
+        assert_eq!(outcome(requests().0), Outcome::Failed(Failure::Gone));
+    }
+
+    #[test]
+    fn a_marker_under_a_child_window_is_refused() {
+        let parent = Window::top_level();
+        let child = Window::new(WS_CHILD, Some(parent.0));
+        let _marker = adopted(child.0);
+        assert_eq!(outcome(requests().0), Outcome::Failed(Failure::Refused));
+    }
+
+    #[test]
+    fn only_its_owner_ends_the_marker_and_frees_its_place() {
+        let parent = Window::top_level();
+        let marker = adopted(parent.0);
+        let window = marker.window().expect("the one marker");
+        let (bind, _) = requests();
+        assert_eq!(outcome(bind), Outcome::Done);
+        // SAFETY: a message to this thread's live window, handled before the call returns.
+        unsafe { SendMessageW(window, WM_CLOSE, None, None) };
+        // SAFETY: a read of a handle this test holds.
+        let alive = unsafe { IsWindow(Some(window)) }.as_bool();
+        assert!(alive, "a close from elsewhere");
+        assert_eq!(bound(), Some(bind.surface));
+        // SAFETY: this thread's live window, destroyed as its parent's end would.
+        unsafe { DestroyWindow(window) }.expect("destroyed");
+        assert_eq!(
+            LIFE.get().map(|life| (life.window, life.bound)),
+            Some((None, None)),
+            "its end clears the binding and keeps its place"
+        );
+        assert_eq!(outcome(requests().0), Outcome::Failed(Failure::Gone));
+        assert_eq!(
+            Marker::new().window(),
+            None,
+            "its owner still holds its place"
+        );
+        drop(marker);
+        assert!(Marker::new().window().is_some(), "freed as its owner drops");
+    }
+
+    #[test]
+    fn only_a_bound_markers_end_tells_the_engine_and_once() {
+        let (notices, told) = async_channel::unbounded();
+        watch(notices);
+        let parent = Window::top_level();
+        let (bind, retire) = requests();
+        let marker = adopted(parent.0);
+        assert_eq!(outcome(bind), Outcome::Done);
+        // SAFETY: this thread's live window, destroyed as its parent's end would.
+        unsafe { DestroyWindow(marker.window().expect("the one marker")) }.expect("destroyed");
+        assert!(
+            matches!(
+                told.try_recv(),
+                Ok(NativeEvent::Destroyed(surface)) if surface == bind.surface
+            ),
+            "the bound surface's end is told"
+        );
+        assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty), "once");
+        drop(marker);
+        let marker = adopted(parent.0);
+        assert_eq!(outcome(bind), Outcome::Done);
+        assert_eq!(outcome(retire), Outcome::Done);
+        // SAFETY: as above.
+        unsafe { DestroyWindow(marker.window().expect("the one marker")) }.expect("destroyed");
+        drop(marker);
+        assert_eq!(
+            told.try_recv().err(),
+            Some(TryRecvError::Empty),
+            "a retired binding's end tells nothing"
+        );
+    }
+}

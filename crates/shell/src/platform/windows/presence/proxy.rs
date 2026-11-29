@@ -17,10 +17,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HICON,
     HWND_TOPMOST, IDC_ARROW, IDI_APPLICATION, LoadCursorW, LoadIconW, MA_NOACTIVATE,
     RegisterClassExW, RegisterWindowMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, UnregisterClassW, WDA_EXCLUDEFROMCAPTURE,
-    WINDOW_DISPLAY_AFFINITY, WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_LBUTTONDOWN,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, UnregisterClassW, WM_CLOSE, WM_CONTEXTMENU,
+    WM_DISPLAYCHANGE, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY, WNDCLASSEXW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -30,7 +29,7 @@ use super::super::keyboard::{self, EscapeHotkey, Keys};
 use super::super::observer;
 use super::super::observer::ProxyHandle;
 use super::super::{screen_watch, taskbar};
-use super::capture::{Affinity, snapshot_affinity};
+use super::capture::Affinity;
 use super::window::{Hover, hide};
 use super::{
     PresenceError, PresenceEvent, PresenceLabels, performance_counter, send, signed_words,
@@ -265,26 +264,18 @@ impl PresenceNative {
     /// # Errors
     /// Fails when Windows refuses the affinity.
     pub(crate) fn affinity(&self) -> Result<Affinity, PresenceError> {
-        snapshot_affinity(self.hwnd, Rc::clone(&self.state().hover.destroyed))
+        Ok(Affinity::snapshot(
+            self.hwnd,
+            Rc::clone(&self.state().hover.destroyed),
+        )?)
     }
 
     pub(crate) fn exclude(&self, prior: &Affinity) -> Result<(), PresenceError> {
-        prior.apply(
-            self.hwnd,
-            &self.state().hover.destroyed,
-            WDA_EXCLUDEFROMCAPTURE,
-        )
+        Ok(prior.exclude(self.hwnd, &self.state().hover.destroyed)?)
     }
 
     pub(crate) fn restore_affinity(&self, prior: &Affinity) -> Result<(), PresenceError> {
-        if prior.gone() {
-            return Ok(());
-        }
-        prior.apply(
-            self.hwnd,
-            &self.state().hover.destroyed,
-            WINDOW_DISPLAY_AFFINITY(prior.value),
-        )
+        Ok(prior.restore(self.hwnd, &self.state().hover.destroyed)?)
     }
 
     /// `--gate-observer` only: stamps frame completions, harness repaint requests and tagged

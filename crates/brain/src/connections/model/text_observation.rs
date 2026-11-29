@@ -3,9 +3,7 @@
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-#[cfg(debug_assertions)]
-use std::sync::atomic::AtomicU32;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use kumochi_protocol::constants::{
@@ -39,6 +37,8 @@ pub(crate) struct Observation {
     invalid: AtomicBool,
     counts: Mutex<Counts>,
     draw: Option<Mutex<drawing::DrawReceipt>>,
+    /// Final-audio marks that found the drawing receipt busy and were dropped, not waited for.
+    speech_lost: AtomicU32,
 }
 
 struct Counts {
@@ -148,6 +148,7 @@ impl Observation {
                 rows: Vec::with_capacity(usize::try_from(3 * ceiling + MAX_AUX).ok()?),
             }),
             draw: draw.map(Mutex::new),
+            speech_lost: AtomicU32::new(0),
         }))
     }
 
@@ -191,8 +192,10 @@ impl Observation {
         let result: io::Result<()> = Ok(());
         if result.is_ok()
             && self.draw.as_ref().is_none_or(|draw| {
-                draw.lock()
-                    .is_ok_and(|draw| draw.write(pid, &mut out).is_ok())
+                draw.lock().is_ok_and(|draw| {
+                    let lost = self.speech_lost.load(Ordering::Acquire);
+                    draw.write(pid, lost, &mut out).is_ok()
+                })
             })
             && !self.invalid.load(Ordering::Acquire)
             && let Some(at) = qpc_now()

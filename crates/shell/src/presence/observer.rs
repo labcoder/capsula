@@ -20,7 +20,7 @@ use async_channel::{Receiver, Sender};
 use gpui_kit::{App, Bounds, Global, Pixels, ScaledPixels, Window, px};
 use kumochi_protocol::constants::LIVE_CHATGPT_TEXT_ENV;
 #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
-use kumochi_protocol::constants::ProductIdentity;
+use kumochi_protocol::constants::{DRAW_NARRATED_ENV, ProductIdentity};
 use kumochi_protocol::constants::{INPUT_SESSION_MARKER, OBSERVER_REPAINT_MESSAGE};
 use kumochi_shell::QpcClock;
 
@@ -335,6 +335,8 @@ struct Shared {
     /// Cleared at Quit before the final counts are taken, so nothing lands after them.
     active: Cell<bool>,
     draw_timing: Option<Box<PaintReceipts>>,
+    /// The narrated fixture's trial, the only one that records the speech link's rows.
+    narrated: bool,
 }
 
 impl Shared {
@@ -345,6 +347,7 @@ impl Shared {
             dropped: Cell::new(0),
             active: Cell::new(true),
             draw_timing: None,
+            narrated: false,
         }
     }
 
@@ -385,6 +388,8 @@ impl Shared {
 #[derive(Debug)]
 pub(crate) struct Observer {
     clock: QpcClock,
+    /// The counter's frequency, read once here; the startup row records it.
+    frequency: i64,
     shared: Rc<Shared>,
     #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
     draw_fixture: DrawFixture,
@@ -419,6 +424,12 @@ impl Observer {
         observer.draw_fixture.take()
     }
 
+    /// Whether this launch's admitted fixture is the narrated one.
+    #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
+    pub(super) fn draw_narrated(cx: &App) -> bool {
+        cx.has_global::<Self>() && cx.global::<Self>().shared.narrated
+    }
+
     /// Creates the launch's observer file, allocates the queue and starts the writer thread. Called
     /// before GPUI starts, so the UI thread never touches the disk.
     ///
@@ -428,7 +439,12 @@ impl Observer {
     pub(crate) fn prepare(launch: &Launch) -> io::Result<Option<Self>> {
         let mode = std::env::var(LIVE_CHATGPT_TEXT_ENV).ok();
         #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
-        let draw_fixture = DrawFixture::new(ProductIdentity::ACTIVE, launch, mode.as_deref());
+        let draw_fixture = DrawFixture::new(
+            ProductIdentity::ACTIVE,
+            launch,
+            mode.as_deref(),
+            std::env::var(DRAW_NARRATED_ENV).ok().as_deref(),
+        )?;
         #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
         if cfg!(not(debug_assertions)) || mode.as_deref() == Some("draw") {
             draw_fixture.require()?;
@@ -459,8 +475,13 @@ impl Observer {
         if launch.draw_timing {
             shared.draw_timing = Some(Box::default());
         }
+        #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
+        {
+            shared.narrated = draw_fixture.narrated();
+        }
         Ok(Some(Self {
             clock,
+            frequency: clock.frequency(),
             shared: Rc::new(shared),
             #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
             draw_fixture,
@@ -518,7 +539,7 @@ pub(super) fn start(
         startup,
         pid: std::process::id(),
         proxy_hwnd: proxy.value(),
-        qpc_frequency: observer.clock.frequency(),
+        qpc_frequency: observer.frequency,
     });
 }
 

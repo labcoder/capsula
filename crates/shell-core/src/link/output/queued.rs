@@ -191,6 +191,20 @@ impl Queued {
         self.talk_back.is_some() && self.ack.is_none() && self.switching.is_none()
     }
 
+    /// A turn needs the registration answered, the previous run's receipt and nothing reserved;
+    /// while the mic is captured, only a silent pair takes one.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the microphone's capture state is a boolean"
+    )]
+    fn admits_turn(&self, capturing: bool) -> bool {
+        (!capturing || self.talk_back != Some(true))
+            && self.ready()
+            && !self.owes_proof(RECEIPT_QUEUED)
+            && self.pending.is_none()
+            && self.predecessor.is_none()
+    }
+
     /// A speaking pair also needs the previous run's delivered quiet receipt and nothing reserved.
     fn hold_ready(&self) -> bool {
         self.ready()
@@ -341,13 +355,7 @@ impl OutputOwner {
         let capturing = state.inhibit.is_some();
         state
             .queue(session)
-            .filter(move |(_, owner)| !capturing || owner.talk_back != Some(true))
-            .filter(|(_, owner)| {
-                owner.ready()
-                    && !owner.owes_proof(RECEIPT_QUEUED)
-                    && owner.pending.is_none()
-                    && owner.predecessor.is_none()
-            })
+            .filter(|(_, owner)| owner.admits_turn(capturing))
             .is_some_and(|(_, owner)| {
                 if !send() {
                     return false;
@@ -361,6 +369,16 @@ impl OutputOwner {
         if let Some((_, owner)) = self.lock().queue(session) {
             let _pending = owner.pending.take_if(|pending| *pending == turn);
         }
+    }
+
+    /// Whether [`Self::queued_turn`] would take a turn now; a busy owner answers false.
+    pub(in crate::link) fn try_queued_turn_ready(&self, session: u64) -> bool {
+        self.try_lock().is_ok_and(|mut state| {
+            let capturing = state.inhibit.is_some();
+            state
+                .queue(session)
+                .is_some_and(|(_, owner)| owner.admits_turn(capturing))
+        })
     }
 
     pub(in crate::link) fn try_queued_hold_ready(&self, session: u64) -> bool {
@@ -384,6 +402,16 @@ impl OutputOwner {
         self.lock()
             .queue(session)
             .is_some_and(|(_, owner)| owner.talk_back == Some(true))
+    }
+
+    /// Whether the brain acknowledged this pair's Conducted registration to speak. It never
+    /// waits: a busy owner answers false, so a polling caller asks again on its next tick.
+    pub fn try_queued_narrating(&self, session: u64) -> bool {
+        self.try_lock().is_ok_and(|mut state| {
+            state.queue(session).is_some_and(|(_, owner)| {
+                owner.ready() && owner.talk_back == Some(true) && owner.narrated.is_some()
+            })
+        })
     }
 
     #[expect(

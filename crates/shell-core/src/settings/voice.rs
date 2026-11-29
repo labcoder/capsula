@@ -253,6 +253,12 @@ impl Settings {
         })
     }
 
+    /// Whether the brain reported `part` ready on this exact session.
+    pub fn voice_ready(&self, generation: u64, part: VoicePart) -> bool {
+        self.voice.is_some_and(|(current, _)| current == generation)
+            && self.voice_part_state(part) == Some(PartState::Ready)
+    }
+
     pub fn voice_setup_intent(&self, part: VoicePart) -> Option<VoiceIntent> {
         self.view.as_ref()?;
         let action = match self.voice_part_state(part)? {
