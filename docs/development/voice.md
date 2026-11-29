@@ -217,6 +217,9 @@ A spoken run has two pure parts. Neither does any I/O; the coordinator's `speech
 - Past 240 characters the segment is cut at its last whitespace, or on a character boundary inside one long token.
 - A mark at the end of a delta waits for the next character, so `3.` then `5` stays `3.5`.
 - A step's `say` first ends the text before it, so speech keeps the answer's order.
+- A closed text item ends the text before it too: the engine's `TextClosed` flushes the tail,
+  so "I'll draw it." is spoken before a silent first step, not at the run's end. A tool start
+  ends nothing, because text can still stream into a block that stays open beside the call.
 - The producer's close flushes the tail once. Whitespace on its own is never spoken.
 
 **`voice::reply`** holds one run's speech: its segments, the one TTS is making, the audio the shell holds unplayed, and finality.
@@ -341,6 +344,12 @@ sequenceDiagram
   later text in the live reply and in the attempt's unflushed buffer. Chat history reads the
   saved reply; replaying a drawing doesn't emit it again. An assigned segment that later fails
   isn't written as a new Chat line.
+- **A closed text item behind held text.** While a step's write holds the run's text, a
+  `TextClosed` travels behind it on the same queue: it closes the held text of its own
+  attempt, or waits as an empty closed entry, and text after it starts a new entry. The receipt
+  releases the text, then flushes the tail; a stale attempt's close is dropped with its text,
+  and a run without speech ignores the close, so its held text still leaves in one frame. A
+  full queue skips the close, which only leaves the tail waiting as before.
 - **What history keeps of says.** An unreserved say is stored as fallback narration, assistant
   text after its call, so later requests replay it. A reserved say lives only in the call's
   arguments, and a protected (pictured) Anthropic key call is stored with `records: []`, so its

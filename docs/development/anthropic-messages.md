@@ -136,6 +136,8 @@ provider latency or end-to-end throughput.
 message start, unique block indices and tool ids, matching delta kinds, and one stop per
 block. A validation failure is sticky, but the reader's Exhausted, Refused or Provider
 ending takes precedence. Empty initial text is skipped; other text becomes TextDelta.
+A text block's stop queues TextClosed once no text block is still open, charged like any
+queued event.
 Exact `draw` becomes Draw and every
 other bounded tool name becomes Unknown. The coordinator alone decides offers, charges
 calls and dispatches. Tool arguments use concatenated fragments, or the start object when
