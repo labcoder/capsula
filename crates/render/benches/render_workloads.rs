@@ -123,8 +123,12 @@ fn upload_at_limits() {
         origin: [0.0, 0.0],
         scale: 1.0,
     };
-    let (mut uploads, mut submits) = (Vec::with_capacity(64), Vec::with_capacity(64));
-    for run in 0..72 {
+    // At least three seconds of uploads, so a once-a-second sampler sees whole intervals.
+    const MOST: usize = 32_768;
+    let (mut uploads, mut submits) = (Vec::with_capacity(MOST), Vec::with_capacity(MOST));
+    let started = Instant::now();
+    let mut run = 0;
+    while uploads.len() < MOST && (run < 72 || started.elapsed() < Duration::from_secs(3)) {
         let timer = Instant::now();
         let built = gpu.upload(black_box(&mesh)).expect("the mesh uploads");
         let upload = timer.elapsed();
@@ -140,6 +144,7 @@ fn upload_at_limits() {
             uploads.push(upload);
             submits.push(submit);
         }
+        run += 1;
     }
     let counts = format!(
         "vertices={} indices={} pieces={}",
