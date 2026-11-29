@@ -1,25 +1,25 @@
 //! What the stage side needs from the system, one set of names on every system: a compositor
 //! visual of the stage thread, the surface wgpu makes on it, whether Direct3D removed a device,
-//! and the stage thread's wake, timer, wait and messages. Every unsafe block of the stage side
-//! lives here.
+//! and the stage thread's host: its wake, timer and wait, its messages, the refresh, and the
+//! hidden window. Every unsafe block of the stage side lives here.
 
 #[cfg(windows)]
 #[expect(
     unsafe_code,
     reason = "the compositor, the Direct3D calls wgpu doesn't wrap, and the stage thread's event, \
-              timer, wait and message calls"
+              timer, wait, message and window calls"
 )]
 mod windows;
 
 #[cfg(not(windows))]
 #[expect(unused_imports, reason = "the stage thread, not yet started")]
-pub(crate) use self::host::{Signal, Timer, dispatch, wait};
+pub(crate) use self::host::{Signal, Timer, Window, dispatch, refresh, wait};
 #[cfg(windows)]
 #[cfg_attr(
     not(test),
     expect(unused_imports, reason = "the stage thread, not yet started")
 )]
-pub(crate) use self::windows::{Signal, Timer, dispatch, wait};
+pub(crate) use self::windows::{Signal, Timer, Window, dispatch, refresh, wait};
 #[cfg(windows)]
 pub(crate) use self::windows::{Visual, removed, surface};
 #[cfg(all(test, windows))]
@@ -83,16 +83,17 @@ pub(crate) fn removed(_: &wgpu::Device) -> bool {
 }
 
 /// Off Windows the signal, the timer and the wait are std's, so the stage thread's loop is the
-/// same code, and no window is ever there to note anything.
+/// same code, and every open answers `Window` with nothing left.
 #[cfg(not(windows))]
 #[expect(dead_code, reason = "the stage thread, not yet started")]
 mod host {
     use std::{
         sync::{Condvar, Mutex, PoisonError},
-        time::Instant,
+        time::{Duration, Instant},
     };
 
-    use super::{Seen, Woke};
+    use super::{Seen, Visual, Woke};
+    use crate::stage::{HostFailure, OpenFailure, Opened};
 
     /// The stage thread's wake: a raised flag and the condition it is waited on with.
     pub(crate) struct Signal {
@@ -171,5 +172,43 @@ mod host {
     /// Nothing: no window exists to note anything.
     pub(crate) fn dispatch() -> Seen {
         Seen::default()
+    }
+
+    /// None: there is no compositor to read.
+    pub(crate) fn refresh(_: Instant) -> Option<(Instant, Duration)> {
+        None
+    }
+
+    /// No value of this type is ever made.
+    pub(crate) enum Window {}
+
+    impl Window {
+        /// Always `Window`, with nothing left.
+        pub(crate) fn open() -> Result<Self, OpenFailure> {
+            Err(OpenFailure {
+                kind: HostFailure::Window,
+                gone: true,
+            })
+        }
+
+        /// Never reached: no window exists.
+        pub(crate) fn visual(&self) -> &Visual {
+            match *self {}
+        }
+
+        /// Never reached: no window exists.
+        pub(crate) fn opened(&self) -> Opened {
+            match *self {}
+        }
+
+        /// Never reached: no window exists.
+        pub(crate) fn moved(&self) -> bool {
+            match *self {}
+        }
+
+        /// Never reached: no window exists.
+        pub(crate) fn destroy(&mut self) -> bool {
+            match *self {}
+        }
     }
 }

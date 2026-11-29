@@ -31,7 +31,7 @@ pub use input::{Align, BuildInput, Object, Part, Shape, Span};
 pub(crate) use mesh::earliest;
 pub use mesh::{Mesh, Piece, Vertex};
 #[cfg(all(test, windows))]
-pub(crate) use platform::{Signal, Timer, Visual, Woke, dispatch, probe, wait};
+pub(crate) use platform::{Signal, Timer, Visual, Window, Woke, dispatch, probe, refresh, wait};
 #[cfg(test)]
 pub(crate) use show::Geometry;
 pub use show::Outcome;
