@@ -8,6 +8,7 @@ mod fixture;
 #[cfg(windows)]
 mod gpu;
 mod show;
+mod transport;
 
 use std::{any::Any, sync::Arc};
 

@@ -2,7 +2,7 @@
 //! gives back, and an inbox that hands back what was queued in the order it was sent.
 
 use std::{
-    sync::mpsc::{TryRecvError, TrySendError, sync_channel},
+    sync::mpsc::{TryRecvError, TrySendError},
     thread,
     time::Instant,
 };
@@ -11,10 +11,10 @@ use kumochi_protocol::message::SceneId;
 
 use super::{cache, contains, filler, label};
 use crate::{
-    BatchLease, Cursor, Event, EventSink, FrameLease, GeometryId, HostId, Outcome, Record, Report,
-    RequestId, SubmissionId, Swap, Tick,
-    limits::{CONTROL_SLOTS, FRAME_BUFFERS, PICTURES},
-    stage::{Control, Inbox, Submission, fresh},
+    BatchLease, Cursor, Event, EventSink, FrameLease, GeometryId, HostId, Outcome, Record,
+    Renderer, Report, RequestId, SubmissionId, Swap, Tick,
+    limits::{FRAME_BUFFERS, PICTURES},
+    stage::{Control, Inbox, Submission, fresh, queues},
 };
 
 const fn sent<T: Send>() {}
@@ -24,6 +24,7 @@ const _: () = {
     sent::<Submission>();
     sent::<Control>();
     sent::<Inbox>();
+    sent::<Renderer>();
 };
 
 const _: Option<&dyn EventSink> = None;
@@ -51,13 +52,7 @@ fn posed(owner: u64) -> FrameLease {
 
 /// The stage's end of queues nobody sends on, for the renderer `renderer`.
 fn inbox(renderer: u64) -> Inbox {
-    let (_, frames) = sync_channel(FRAME_BUFFERS);
-    let (_, controls) = sync_channel(CONTROL_SLOTS);
-    Inbox {
-        renderer,
-        frames,
-        controls,
-    }
+    queues(renderer).2
 }
 
 fn kept(scene: u64) -> [Option<SceneId>; PICTURES] {
@@ -205,7 +200,7 @@ fn an_event_gives_back_its_report_and_the_leases_it_brought() {
 
 #[test]
 fn a_fourth_frame_is_handed_back() {
-    let (frames, _taken) = sync_channel(FRAME_BUFFERS);
+    let (frames, _controls, _inbox) = queues(fresh());
     let (owner, host) = (fresh(), HostId::next());
     let ids: Vec<SubmissionId> = (0..4).map(|_| SubmissionId::next()).collect();
     let sent: Vec<_> = (ids.iter())
@@ -226,14 +221,8 @@ fn a_fourth_frame_is_handed_back() {
 
 #[test]
 fn an_inbox_hands_back_frames_and_control_in_the_order_sent() {
-    let (frames, frames_in) = sync_channel(FRAME_BUFFERS);
-    let (control, control_in) = sync_channel(CONTROL_SLOTS);
     let owner = fresh();
-    let inbox = Inbox {
-        renderer: owner,
-        frames: frames_in,
-        controls: control_in,
-    };
+    let (frames, control, inbox) = queues(owner);
     let host = HostId::next();
     let ids: Vec<SubmissionId> = (0..FRAME_BUFFERS).map(|_| SubmissionId::next()).collect();
     for (at, &id) in ids.iter().enumerate() {

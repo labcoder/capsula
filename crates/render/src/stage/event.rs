@@ -7,7 +7,7 @@ use std::{
     ops::{Deref, DerefMut},
     sync::{
         atomic::{AtomicU64, Ordering},
-        mpsc::{Receiver, TryRecvError},
+        mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
     },
     time::{Duration, Instant},
 };
@@ -15,7 +15,7 @@ use std::{
 use kumochi_protocol::message::SceneId;
 
 use super::{BuildInput, FrameBuf, Outcome, Swap};
-use crate::limits::PICTURES;
+use crate::limits::{CONTROL_SLOTS, FRAME_BUFFERS, PICTURES};
 
 /// The one count every id in the process is drawn from, so no two renderers share one.
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -29,10 +29,6 @@ pub(crate) fn fresh() -> u64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct HostId(u64);
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the handle, not yet built, mints them")
-)]
 impl HostId {
     pub(crate) fn next() -> Self {
         Self(fresh())
@@ -43,10 +39,6 @@ impl HostId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RequestId(u64);
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the handle, not yet built, mints them")
-)]
 impl RequestId {
     pub(crate) fn next() -> Self {
         Self(fresh())
@@ -57,10 +49,6 @@ impl RequestId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SubmissionId(u64);
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the handle, not yet built, mints them")
-)]
 impl SubmissionId {
     pub(crate) fn next() -> Self {
         Self(fresh())
@@ -209,10 +197,6 @@ pub struct BatchLease {
     owner: u64,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the handle, not yet built, lends them")
-)]
 impl FrameLease {
     pub(crate) fn new(owner: u64) -> Self {
         Self {
@@ -226,10 +210,6 @@ impl FrameLease {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the handle, not yet built, lends it")
-)]
 impl BatchLease {
     pub(crate) fn new(owner: u64) -> Self {
         Self {
@@ -342,7 +322,9 @@ impl Event {
             input,
         }
     }
+}
 
+impl Event {
     /// The renderer whose stage made it.
     pub(crate) fn renderer(&self) -> u64 {
         self.renderer
@@ -357,7 +339,7 @@ impl Event {
 /// counts only.
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "the handle, not yet built, sends them")
+    expect(dead_code, reason = "the stage thread, not yet built, reads them")
 )]
 #[derive(Debug)]
 pub(crate) struct Submission {
@@ -370,7 +352,7 @@ pub(crate) struct Submission {
 /// A request the owner sent; the stage thread answers each with one report.
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "the handle, not yet built, sends them")
+    expect(dead_code, reason = "the stage thread, not yet built, reads them")
 )]
 #[derive(Debug)]
 pub(crate) enum Control {
@@ -390,15 +372,24 @@ pub(crate) enum Control {
 
 /// The stage thread's end of the owner's two queues, frames and control requests, and the id of
 /// the renderer that sends on them, which every event it makes carries.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the stage thread, not yet built, reads it")
-)]
 #[derive(Debug)]
 pub(crate) struct Inbox {
-    pub(crate) renderer: u64,
-    pub(crate) frames: Receiver<Submission>,
-    pub(crate) controls: Receiver<Control>,
+    renderer: u64,
+    frames: Receiver<Submission>,
+    controls: Receiver<Control>,
+}
+
+/// Both queues at their bounds, [`FRAME_BUFFERS`] frames and [`CONTROL_SLOTS`] requests, and the
+/// stage thread's end of them for `renderer`.
+pub(crate) fn queues(renderer: u64) -> (SyncSender<Submission>, SyncSender<Control>, Inbox) {
+    let (frames, frames_in) = sync_channel(FRAME_BUFFERS);
+    let (controls, controls_in) = sync_channel(CONTROL_SLOTS);
+    let inbox = Inbox {
+        renderer,
+        frames: frames_in,
+        controls: controls_in,
+    };
+    (frames, controls, inbox)
 }
 
 #[cfg_attr(
