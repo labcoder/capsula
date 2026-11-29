@@ -305,3 +305,5 @@ name (or `--list`), one at a time, on an otherwise idle machine:
   batches.
 - `record_frame` times writing one frame of four views at the global object cap and fails if
   it allocates or frees; the `record_allocations` test checks the same frame in every test run.
+- `upload_at_limits` times uploading that mesh at the caps to the default adapter, and the
+  submission that carries its writes. It needs a Direct3D 12 device.

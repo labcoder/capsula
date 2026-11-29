@@ -13,7 +13,9 @@ use std::{
 };
 
 use kumochi_protocol::message::SceneId;
-use kumochi_render::{BuildInput, Cursor, FrameBuf, Mesh, RenderCache, Stager, record};
+use kumochi_render::{
+    BuildInput, Cursor, FrameBuf, Gpu, Mesh, RenderCache, Stager, View, record,
+};
 use kumochi_scene::GlobalBudget;
 use kumochi_shell_core::presenter::{SceneCache, Stage};
 
@@ -35,6 +37,7 @@ mod fixture;
 fn main() -> ExitCode {
     dispatch::run(&[
         ("mesh_at_limits", mesh_at_limits),
+        ("upload_at_limits", upload_at_limits),
         ("copy_labels", copy_labels),
         ("record_frame", record_frame),
     ])
@@ -96,6 +99,55 @@ fn mesh_at_limits() {
     );
     report("copy-at-limits", &mut copies, "");
     report("mesh-at-limits", &mut builds, &counts);
+}
+
+/// Uploading one view's mesh at the global paint caps to the default adapter, then the
+/// submission that carries its writes: an empty frame drawn into a small image.
+fn upload_at_limits() {
+    let view = fixture::view(
+        "limits",
+        &fixture::at_limits(),
+        &mut GlobalBudget::default(),
+    );
+    let boxed = Stager::new().stage(&view);
+    let cache = render(&*boxed);
+    let mut input = BuildInput::new();
+    let rest = input.add(cache, Cursor::START).expect("the view copies");
+    assert_eq!(rest, None, "the view fits one batch");
+    let mut mesh = Mesh::new();
+    mesh.begin(cache.id());
+    mesh.extend(&input).expect("the view builds");
+    mesh.finish().expect("in one batch");
+    let mut gpu = Gpu::open(1 << 30).expect("a Direct3D 12 device");
+    let target = gpu.target(64, 64).expect("a small image");
+    let frame = FrameBuf::new();
+    let origin = View {
+        origin: [0.0, 0.0],
+        scale: 1.0,
+    };
+    let (mut uploads, mut submits) = (Vec::with_capacity(64), Vec::with_capacity(64));
+    for run in 0..72 {
+        let timer = Instant::now();
+        let built = gpu.upload(black_box(&mesh)).expect("the mesh uploads");
+        let upload = timer.elapsed();
+        let timer = Instant::now();
+        gpu.draw(&target, &frame, None, &[], origin)
+            .expect("the frame draws");
+        let submit = timer.elapsed();
+        assert!(gpu.release_built(built).is_ok(), "the device's own geometry");
+        if run >= 8 {
+            uploads.push(upload);
+            submits.push(submit);
+        }
+    }
+    let counts = format!(
+        "vertices={} indices={} pieces={}",
+        mesh.vertices().len(),
+        mesh.indices().len(),
+        mesh.pieces().len()
+    );
+    report("upload-at-limits", &mut uploads, &counts);
+    report("submit-after-upload", &mut submits, "");
 }
 
 /// The owner's copy of a view whose labels pass one batch: thirteen tables at the cell cap,
