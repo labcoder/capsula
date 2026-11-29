@@ -453,6 +453,7 @@ impl Narrated {
     }
 
     /// Each promised step with whether it was narrated and fenced.
+    #[cfg(all(windows, debug_assertions))]
     #[cfg(any(test, feature = "test-support"))]
     #[cfg_attr(
         not(test),
@@ -478,6 +479,7 @@ impl Narrated {
             .any(|e| e.assignment == assignment && (e.applied.is_some() || e.sent))
     }
 
+    #[cfg(all(windows, debug_assertions))]
     #[cfg(any(test, feature = "test-support"))]
     #[cfg_attr(
         not(test),
