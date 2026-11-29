@@ -3,9 +3,9 @@
 `crates/render` (package `kumochi-render`) is the renderer the NativeShell shell will draw
 drawings with, in place of the GPUI overlay's painter. It builds each view's geometry into a
 mesh once and writes each frame as a list of small records, so a frame that animates uploads
-records and never tessellates. It draws those records with wgpu on Direct3D 12 into an image;
-it has no window, surface or thread yet, and draws no label text. Later units add them. No
-shell uses it, and nothing ships it.
+records and never tessellates. It draws those records with wgpu on Direct3D 12 into an image or
+presents them to a compositor surface; it has no window or thread yet, and draws no label text.
+Later units add them. No shell uses it, and nothing ships it.
 
 ## Two sides
 
@@ -138,7 +138,8 @@ stage side's one Direct3D 12 device. Only the stage side names wgpu.
   releases still take back their slots and charges.
 - **Budget.** `Gpu` keeps a budget of requested resource bytes: the sizes its buffers and
   textures ask wgpu for, not measured video memory. The record buffer, 6,000 records of 64
-  bytes, the most the stage's own lists hold (`limits::STAGE_RECORDS`), is the first charge.
+  bytes, is the first charge: it is sized ahead for the most the stage's own lists will hold
+  (`limits::STAGE_RECORDS`), and those lists arrive in a later change.
   An operation reserves its whole charge with checked arithmetic
   before it creates anything and creates inside validation and out-of-memory error scopes.
   wgpu holds a resource until the last submission that uses it, so a released charge waits for
@@ -267,23 +268,28 @@ the stage side sits; off Windows the same names exist and `Visual::new` answers 
   and neither latch set after it, which on Direct3D 12 means `IDXGISwapChain::Present` returned
   success: the compositor took the image, which is not ink on the glass. No compositor commit
   happens per frame; a host commits where its visual tree changes. Any answer from Direct3D's
-  present consumes the image, so a loss seen there is clean.
-- **Release.** `Gpu::release_surface` polls without blocking, up to 250 times a millisecond
-  apart, until every submission the device counted has retired by its own callback, then drops
-  the surface and gives its charge back (`Released::Dropped`). Otherwise it forgets the surface,
-  keeps the charge and poisons (`Forgotten`). A surface dropped without a release poisons too,
-  since a drop can't prove the GPU is done with it.
+  present consumes the image, so a loss seen there is clean and answers `Lost`. Anything else
+  caught at the present poisons: on Direct3D 12 every failing `Present` loses the device, so a
+  caught error with the device live is one of core's own refusals before the native call, which
+  leaves the image in doubt.
+- **Release.** `Gpu::release_surface` polls without blocking, up to 2,000 times a millisecond
+  apart, about 2 s, until every submission the device counted has retired by its own callback,
+  then drops the surface and gives its charge back (`Released::Dropped`). Otherwise it forgets
+  the surface, keeps the charge and poisons (`Forgotten`). A surface dropped without a release
+  poisons too, since a drop can't prove the GPU is done with it.
 - **Poison.** One flag for the process, never cleared, set by whatever leaves an image or a
   submission in doubt: no image with something seen, a latch set after the draw or its
-  submission, a submission not counted while a surface is configured, a panic or early return
-  with the image held, and a release whose work didn't retire. It forgets a clone of the device
-  and the queue so wgpu-core never tears them down, `Gpu::open` answers `NoDevice` and every
-  other call `Poisoned`, and a poisoned device is never polled. A loss seen at a clean exit, the
-  records' write or Direct3D's present, doesn't poison: the surface is released, the `Gpu`
-  dropped and a new one opened.
+  submission, a submission not counted while a surface is configured, an error caught at the
+  present with the device live, a panic or early return with the image held, and a release
+  whose work didn't retire. It forgets a clone of the device and the queue so wgpu-core never
+  tears them down, `Gpu::open` answers `NoDevice` and every other call `Poisoned`, and a
+  poisoned device is never polled. A loss seen at a clean exit, the records' write or
+  Direct3D's present, doesn't poison: the surface is released, the `Gpu` dropped and a new one
+  opened.
 - **Waits.** Taking an image can wait up to 1 s for a free buffer, and Direct3D 12 swallows the
-  timeout, so there is no status to act on. Presenting and configuring wait as long as Direct3D
-  does, and dropping a released surface still waits for its present queue.
+  timeout, so there is no status to act on. A configure first waits, without bound, for every
+  earlier submission core tracks. Presenting and configuring wait as long as Direct3D does, and
+  dropping a released surface still waits for its present queue.
 
 ```mermaid
 flowchart TD
@@ -298,12 +304,18 @@ flowchart TD
     S -->|not counted| P
     S --> R[presented]
     R -->|nothing seen| K[Ok]
-    R -->|loss or error| L[Lost or Refused, consumed]
+    R -->|loss| L[Lost, consumed]
+    R -->|anything else seen| P
 ```
 
 The tests present on the software adapter. A case that removes the device or poisons runs alone
 in a copy of the test binary, because both belong to the process. No test reaches a panic inside
-the submission of a draw or a flush while a surface is configured, which poisons too.
+the submission of a draw or a flush while a surface is configured, which poisons too; a removal
+first seen at Direct3D's present on a hardware adapter; a configure Direct3D itself refuses; an
+error caught at the present with the device live, which the `Gpu` and its `Surface` owning the
+surface, image and queue rule out; or real work that outlasts the release's 2,000 polls. A test
+does run a release's polls out against a counted submission that never retires, and shows the
+surface forgotten, its charge kept and the process poisoned.
 
 ## The carried wgpu-core
 

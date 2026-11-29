@@ -4,7 +4,9 @@
 use std::{
     cell::Cell,
     panic::{self, AssertUnwindSafe},
-    process::Command,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 use super::{BUDGET, ORIGIN, RECORDS_BYTES, SQUARE_BYTES, frame, posed, red_square, shared};
@@ -13,6 +15,8 @@ use crate::{Built, Drawn, FrameBuf, Gpu, GpuFailure, Mesh, Released, Surface, st
 
 /// Set in the copy of this binary a case runs in.
 const CHILD: &str = "RENDER_SURFACE_CHILD";
+/// How long a copy may run before it is killed and its case fails.
+const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 /// An 8 by 8 surface: four samples and two buffers of four bytes a pixel.
 const SURFACE_8_BYTES: u64 = 8 * 8 * 24;
 const ONE_DRAWN: Drawn = Drawn {
@@ -21,23 +25,42 @@ const ONE_DRAWN: Drawn = Drawn {
     unbuilt: 0,
 };
 
-/// Runs `case` when this is the copy, or else runs test `name` alone in a copy and checks it
-/// passed. The parent holds the device lock while the copy runs, so device work takes turns.
+/// Runs `case` when this is the copy, or else runs test `name` alone in a copy and checks that
+/// exactly that one test ran and passed within the deadline. The parent holds the device lock
+/// while the copy runs, so device work takes turns.
 fn in_child(name: &str, case: impl FnOnce()) {
     if std::env::var_os(CHILD).is_some() {
         return case();
     }
     let _one_at_a_time = shared();
-    let status = Command::new(std::env::current_exe().expect("this test binary"))
+    let mut copy = Command::new(std::env::current_exe().expect("this test binary"))
         .args([
             &format!("tests::gpu::surface::{name}"),
             "--exact",
             "--test-threads=1",
         ])
         .env(CHILD, "1")
-        .status()
-        .expect("the copy runs");
-    assert!(status.success(), "{name} in a process of its own: {status}");
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the copy starts");
+    let deadline = Instant::now() + CHILD_DEADLINE;
+    while copy.try_wait().expect("the copy's state").is_none() {
+        if Instant::now() > deadline {
+            drop(copy.kill());
+            drop(copy.wait());
+            panic!("{name} in a process of its own ran past {CHILD_DEADLINE:?}");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let output = copy.wait_with_output().expect("the copy's output");
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success()
+            && printed.contains("running 1 test")
+            && printed.contains("test result: ok. 1 passed;"),
+        "{name} in a process of its own: {}\n{printed}",
+        output.status
+    );
 }
 
 fn visual() -> Visual {
@@ -125,6 +148,11 @@ fn a_size_out_of_range_or_past_the_budget_charges_nothing() {
         );
     }
     assert_eq!(
+        gpu.surface(&visual, [most, 1]).err(),
+        Some(GpuFailure::Budget),
+        "the limit itself is in range"
+    );
+    assert_eq!(
         gpu.surface(&visual, [8, 8]).err(),
         Some(GpuFailure::Budget),
         "a byte short"
@@ -137,8 +165,9 @@ fn a_configure_core_refuses_is_refused_with_nothing_charged() {
     let _one_at_a_time = shared();
     let mut gpu = software(BUDGET);
     let visual = visual();
+    let past = [gpu.max_side() + 1, 8];
     assert_eq!(
-        gpu.configure(&visual, [0, 8]).err(),
+        gpu.configure(&visual, past).err(),
         Some(GpuFailure::Refused)
     );
     assert_eq!(gpu.charged(), RECORDS_BYTES, "nothing charged");
@@ -225,6 +254,11 @@ fn a_removal_before_a_frame_is_a_clean_loss_and_a_new_device_presents() {
             let surface = surface(&mut gpu, &visual);
             let mut mesh = Mesh::new();
             let (built, buf) = square(&mut gpu, &mut mesh);
+            assert_eq!(
+                gpu.present(&surface, &buf, &[&built], ORIGIN),
+                Ok(ONE_DRAWN)
+            );
+            assert_eq!(gpu.submitted(), 1, "one frame is out when the device goes");
             gpu.remove();
             assert_eq!(
                 gpu.present(&surface, &buf, &[&built], ORIGIN),
@@ -265,6 +299,10 @@ fn a_panic_with_the_image_held_poisons_and_pins_the_surface_device_and_queue() {
             assert!(unwound.is_err(), "the hook's panic unwound through present");
             assert!(Gpu::poisoned(), "the unwind poisoned");
             assert_eq!(Gpu::software(BUDGET).err(), Some(GpuFailure::NoDevice));
+            assert_eq!(
+                gpu.present(&surface, &buf, &[&built], ORIGIN),
+                Err(GpuFailure::Poisoned)
+            );
             assert_eq!(release(&mut gpu, surface), Released::Forgotten);
             drop(built);
             drop(gpu);
@@ -281,6 +319,53 @@ fn a_panic_with_the_image_held_poisons_and_pins_the_surface_device_and_queue() {
             );
         },
     );
+}
+
+#[test]
+fn a_submission_refused_with_a_surface_configured_poisons_and_the_release_forgets() {
+    in_child(
+        "a_submission_refused_with_a_surface_configured_poisons_and_the_release_forgets",
+        || {
+            let mut gpu = software(BUDGET);
+            let visual = visual();
+            let surface = surface(&mut gpu, &visual);
+            let doomed = gpu.target(8, 8).expect("a target");
+            doomed.destroy_image();
+            assert_eq!(
+                gpu.draw(&doomed, &FrameBuf::new(), None, &[], ORIGIN),
+                Err(GpuFailure::Poisoned)
+            );
+            assert!(Gpu::poisoned(), "an uncounted submission poisons");
+            assert_eq!(release(&mut gpu, surface), Released::Forgotten);
+            gpu.release_target(doomed).expect("its own target");
+        },
+    );
+}
+
+#[test]
+fn a_submission_refused_before_any_surface_leaves_a_later_release_clean() {
+    let _one_at_a_time = shared();
+    let mut gpu = software(BUDGET);
+    let doomed = gpu.target(8, 8).expect("a target");
+    doomed.destroy_image();
+    assert_eq!(
+        gpu.draw(&doomed, &FrameBuf::new(), None, &[], ORIGIN),
+        Err(GpuFailure::Refused)
+    );
+    let visual = visual();
+    let surface = surface(&mut gpu, &visual);
+    let (built, buf) = square(&mut gpu, &mut Mesh::new());
+    assert_eq!(
+        gpu.present(&surface, &buf, &[&built], ORIGIN),
+        Ok(ONE_DRAWN)
+    );
+    assert_eq!(release(&mut gpu, surface), Released::Dropped);
+    assert!(
+        !Gpu::poisoned(),
+        "with no surface up, a refusal poisons nothing"
+    );
+    gpu.release_built(built).expect("its own geometry");
+    gpu.release_target(doomed).expect("its own target");
 }
 
 #[test]
@@ -325,10 +410,12 @@ fn a_release_whose_work_has_not_retired_forgets_the_surface_and_keeps_its_charge
                 gpu.present(&surface, &buf, &[&built], ORIGIN),
                 Ok(ONE_DRAWN)
             );
+            gpu.count_unretired();
             let charged = gpu.charged();
             assert_eq!(
-                gpu.release_polling(surface, 0).ok(),
-                Some(Released::Forgotten)
+                gpu.release_polling(surface, 3).ok(),
+                Some(Released::Forgotten),
+                "three polls and the count never retires"
             );
             assert_eq!(
                 gpu.charged(),

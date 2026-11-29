@@ -15,8 +15,9 @@ use crate::stage::{
     platform::{self, Visual},
 };
 
-/// Non-blocking polls a release makes, a millisecond apart, for the counted work to retire.
-const POLLS: u32 = 250;
+/// Non-blocking polls a release makes, a millisecond apart, about 2 s, for the counted work to
+/// retire.
+const POLLS: u32 = 2_000;
 /// Frames queued ahead of the compositor, so Direct3D 12 keeps two buffers.
 const LATENCY: u32 = 1;
 /// Bytes a surface requests a pixel: four samples, then two buffers, of four bytes each.
@@ -115,7 +116,6 @@ impl Gpu {
         visual: &Visual,
         size: [u32; 2],
     ) -> Result<Surface, GpuFailure> {
-        self.usable()?;
         let most = self.device.limits().max_texture_dimension_2d;
         if size.iter().any(|side| *side == 0 || *side > most) {
             return Err(GpuFailure::Size);
@@ -129,6 +129,7 @@ impl Gpu {
         visual: &Visual,
         size: [u32; 2],
     ) -> Result<Surface, GpuFailure> {
+        self.usable()?;
         let [width, height] = size;
         let bytes = u64::from(width)
             .checked_mul(u64::from(height))
@@ -201,8 +202,9 @@ impl Gpu {
     /// [`GpuFailure::Mismatch`] for a surface of another device or as a draw answers it;
     /// `Lost` or [`GpuFailure::Refused`] from the records' write, with no image taken;
     /// [`GpuFailure::NoImage`] when the surface gave none with nothing seen; `Refused` for a
-    /// draw wgpu refused, its image discarded; `Lost` or `Refused` when Direct3D's present
-    /// reports one, the image consumed either way. `Ok` means Direct3D took the image.
+    /// draw wgpu refused, its image discarded; `Lost` for a loss seen at Direct3D's present,
+    /// the image consumed, and `Poisoned` for anything else caught there. `Ok` means Direct3D
+    /// took the image.
     pub fn present(
         &mut self,
         surface: &Surface,
@@ -270,14 +272,19 @@ impl Gpu {
             return Err(GpuFailure::Poisoned);
         }
         let presented = scoped(&self.device, move || image.present());
-        presented.map_err(|failure| self.live().err().unwrap_or(failure))?;
         self.live()?;
+        if presented.is_err() {
+            // No test reaches this while the Gpu and its Surface own the surface, image and queue:
+            // a failing Direct3D 12 Present loses the device; core refused first, image unconsumed.
+            surface.poison();
+            return Err(GpuFailure::Poisoned);
+        }
         Ok(drawn)
     }
 
     /// Drops `surface` once every submission this device counted has retired, polling without
-    /// blocking up to 250 times a millisecond apart; otherwise, or once poisoned, it forgets the
-    /// surface, keeps its charge and poisons.
+    /// blocking up to 2,000 times a millisecond apart, about 2 s; otherwise, or once poisoned, it
+    /// forgets the surface, keeps its charge and poisons.
     ///
     /// # Errors
     /// Hands `surface` back untouched when another device made it.

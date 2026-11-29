@@ -18,8 +18,9 @@ use kumochi_scene::{
 
 use super::{BuildInput, FrameBuf, Mesh, Record, build, cache, filler, label};
 use crate::{
-    Built, Color, Drawn, GeometryId, Gpu, GpuFailure, View,
+    Built, Color, Drawn, GeometryId, Gpu, GpuFailure, Released, View,
     limits::{RECORDS, UPLOADED},
+    stage::Visual,
 };
 
 mod surface;
@@ -1090,8 +1091,10 @@ fn no_debug_or_error_output_carries_drawing_content() {
     let drawn = gpu
         .draw(&target, &buf, None, &[&built], view)
         .expect("it draws");
+    let visual = Visual::new().expect("a compositor visual");
+    let surface = gpu.surface(&visual, [4, 4]).expect("a surface");
     let printed = format!(
-        "{gpu:?} {built:?} {built:#?} {target:?} {drawn:?} {view:?} {:?}",
+        "{gpu:?} {built:?} {built:#?} {target:?} {drawn:?} {view:?} {surface:?} {:?}",
         [
             GpuFailure::NoAdapter,
             GpuFailure::NoDevice,
@@ -1101,6 +1104,8 @@ fn no_debug_or_error_output_carries_drawing_content() {
             GpuFailure::Unfinished,
             GpuFailure::Mismatch,
             GpuFailure::Lost,
+            GpuFailure::NoImage,
+            GpuFailure::Poisoned,
         ]
         .map(|failure| format!("{failure} {failure:?}"))
     );
@@ -1115,6 +1120,7 @@ fn no_debug_or_error_output_carries_drawing_content() {
     {
         assert!(!printed.contains(marker), "no {marker} in {printed}");
     }
+    assert_eq!(gpu.release_surface(surface).ok(), Some(Released::Dropped));
     gpu.release_target(target).expect("its own target");
     gpu.release_built(built).expect("its own geometry");
 }

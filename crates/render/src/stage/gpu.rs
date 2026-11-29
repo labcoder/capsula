@@ -1,7 +1,8 @@
 //! The GPU half of the stage side: one Direct3D 12 device, a budget of the resource bytes it
-//! requests, meshes uploaded as [`Built`] geometries and [`Target`] images to draw into. Nothing
-//! here waits on the GPU: wgpu answers its native futures at once, and a charge the GPU may still
-//! read is held until the submission that last reads it retires (docs/development/render.md).
+//! requests, meshes uploaded as [`Built`] geometries and [`Target`] images to draw into. Only a
+//! surface waits on the GPU; elsewhere wgpu answers its native futures at once, and a charge the
+//! GPU may still read is held until the submission that last reads it retires
+//! (docs/development/render.md).
 //!
 //! Known limits: this crate's calls avoid every wgpu entry that reaches wgpu's fatal handler, and
 //! the carried wgpu-core reports a device removed under a queue write as lost. Other Direct3D
@@ -861,6 +862,11 @@ impl Gpu {
         self.submitted
     }
 
+    /// Counts one submission more than was made, so its retirement never comes.
+    pub(crate) fn count_unretired(&mut self) {
+        self.submitted += 1;
+    }
+
     pub(crate) fn max_side(&self) -> u32 {
         self.device.limits().max_texture_dimension_2d
     }
@@ -876,7 +882,7 @@ impl Gpu {
 
     /// Removes the Direct3D 12 device under wgpu, for this process only.
     pub(crate) fn remove(&self) {
-        super::platform::remove(&self.device);
+        Self::removing(&self.device);
     }
 
     #[expect(
