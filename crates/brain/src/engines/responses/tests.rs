@@ -1111,8 +1111,9 @@ fn a_call_done_item_is_refused_whole_once_it_would_pass_the_byte_budget() {
     }
 }
 
-/// Before and after for the PR: `cargo test --release -p kumochi-brain --lib measure_ -- --ignored
-/// --nocapture` on a quiet Rez under the lock.
+/// Before and after: `cargo test --release -p kumochi-brain --lib measure_ -- --ignored
+/// --nocapture`, on a quiet Rez under the lock, runs `measure_anthropic_stream`,
+/// `measure_responses_stream` and `measure_claude_stream`.
 #[test]
 #[ignore = "a measurement, run by hand"]
 fn measure_responses_stream() {

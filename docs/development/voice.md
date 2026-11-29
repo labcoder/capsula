@@ -220,6 +220,8 @@ A spoken run has two pure parts. Neither does any I/O; the coordinator's `speech
 - A closed text item ends the text before it too: the engine's `TextClosed` flushes the tail,
   so "I'll draw it." is spoken before a silent first step, not at the run's end. A tool start
   ends nothing, because text can still stream into a block that stays open beside the call.
+  Only the Anthropic-key and Responses mappers emit `TextClosed`; Claude Code emits none, so
+  its preamble still waits for a say, more text or the run's end.
 - The producer's close flushes the tail once. Whitespace on its own is never spoken.
 
 **`voice::reply`** holds one run's speech: its segments, the one TTS is making, the audio the shell holds unplayed, and finality.
@@ -349,7 +351,8 @@ sequenceDiagram
   attempt, or waits as an empty closed entry, and text after it starts a new entry. The receipt
   releases the text, then flushes the tail; a stale attempt's close is dropped with its text,
   and a run without speech ignores the close, so its held text still leaves in one frame. A
-  full queue skips the close, which only leaves the tail waiting as before.
+  full queue skips the close, which only leaves the tail waiting as before. This applies only to
+  Anthropic-key and Responses runs, since Claude Code emits no `TextClosed`.
 - **What history keeps of says.** An unreserved say is stored as fallback narration, assistant
   text after its call, so later requests replay it. A reserved say lives only in the call's
   arguments, and a protected (pictured) Anthropic key call is stored with `records: []`, so its
