@@ -176,8 +176,8 @@ impl Binding {
                 self.state = if receipt.outcome == Outcome::Done {
                     State::Retired
                 } else {
-                    // shortcut: a lost retire settles only on its window's destruction; ask it again
-                    // once a retire can fail another way, as PR 6.4's show and hide will.
+                    // shortcut: a lost retire settles only on its window's destruction, since the
+                    // adapter's retire always answers `Done`; ask it again if a retire can ever fail.
                     State::Retiring { surface, id: None }
                 };
                 None
