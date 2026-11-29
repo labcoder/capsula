@@ -137,7 +137,14 @@ impl Gpu {
         {
             return Err(GpuFailure::NoDevice);
         }
-        let (device, queue) = ready(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+        // wgpu's default hint reserves a 128 MiB and a 64 MiB block at the first allocation.
+        // shortcut: small blocks raised a cap-sized upload's p99 about 1.7x in a loop the product
+        // never runs, go back to the default if the frame loop's measurement shows it in a frame.
+        let descriptor = wgpu::DeviceDescriptor {
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            ..wgpu::DeviceDescriptor::default()
+        };
+        let (device, queue) = ready(adapter.request_device(&descriptor))
             .ok_or(GpuFailure::NoDevice)?
             .map_err(|_| GpuFailure::NoDevice)?;
         let lost = Arc::new(AtomicBool::new(false));
