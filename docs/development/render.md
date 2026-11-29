@@ -367,7 +367,7 @@ clock or touches the GPU, so every rule takes `now` from its caller and runs on 
 - **A hold lives with its entry.** After an entry expires, a raw frame listing its scene frozen
   with a later deadline puts it back; a real presenter freezes a scene once.
 
-The stage thread's turn (a later change) calls it in one order: `expire` at the top; `keep` at a
+The stage thread's turn calls it in one order: `expire` at the top; `keep` at a
 barrier, then the shown list presented; for a frame, `unlist`, the shown list presented first if
 that removed something and a batch rides, the build, `compose` with a fresh `now`, the candidate
 presented with exactly its geometries, then `adopt`, or `clear` and the host ends. After each

@@ -106,9 +106,9 @@ pub struct Shutdown {
 /// How the stage thread ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
-    /// It returned, after its guard.
+    /// It returned, after its guard when it had made a stage.
     Ended,
-    /// It panicked.
+    /// It panicked. Only debug and test builds unwind: a release build aborts the process.
     Panicked,
 }
 

@@ -1,6 +1,7 @@
-//! One turn of a stage built by hand, with no thread. On Windows its host is a real hidden window
-//! the stage makes and destroys, on the software adapter under the device lock; elsewhere every
-//! open answers `Window` with nothing left.
+//! One turn of a stage built by hand, with no thread, and the real thread behind `Renderer::new`.
+//! On Windows a host is a real hidden window the stage makes and destroys, under the device lock:
+//! a stage built by hand draws on the software adapter, and the real thread opens the machine's
+//! default adapter, as the product does. Elsewhere every open answers `Window` with nothing left.
 
 #[cfg(windows)]
 use std::{
@@ -29,15 +30,15 @@ use windows::Win32::Foundation::HWND;
 use super::filler;
 use crate::{
     BatchLease, Cursor, Event, EventSink, Exit, FrameLease, GeometryId, HostFailure, HostId,
-    OpenFailure, Opened, Outcome, Refusal, RenderCache, Renderer, Report, RequestId, SubmissionId,
-    Tick,
+    OpenFailure, Opened, Outcome, Refusal, RenderCache, Renderer, Report, RequestId, Shutdown,
+    SubmissionId, Tick,
     handle::REFUSE_SPAWN,
     limits::PICTURES,
     stage::{Control, Signal, Stage, Submission, Timer, Turn, fresh, queues},
 };
 #[cfg(windows)]
 use crate::{
-    Drawn, Failure, FrameBuf, Gpu, HostEnd, Shutdown, Swap, View,
+    Drawn, Failure, FrameBuf, Gpu, HostEnd, Swap, View,
     limits::{GPU_BUDGET, MAX_IN_FLIGHT, UPLOADED},
     stage::{Step, TRACE, Woke, probe},
 };
@@ -1810,6 +1811,19 @@ fn a_long_geometry_whose_last_upload_passes_the_budget_builds_again_only_from_it
     );
 }
 
+/// How the thread ended, waited for at most ten seconds, so a thread that never ends fails.
+fn joined(exit: Shutdown) -> Exit {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !exit.is_finished() {
+        assert!(
+            Instant::now() < deadline,
+            "the stage thread ends within ten seconds"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    exit.wait()
+}
+
 /// A route that, on the stage's thread, notes the host window it holds and whether the last one
 /// it saw still exists at each post.
 #[cfg(windows)]
@@ -1912,7 +1926,7 @@ fn three_frames_submitted_while_the_thread_waits_are_each_answered_once() {
         })
         .collect();
     let more = watched.events.recv_timeout(Duration::from_millis(200));
-    let exit = renderer.shutdown().wait();
+    let exit = joined(renderer.shutdown());
     assert!(
         matches!(opened, Report::Opened { result: Ok(_), .. }),
         "{opened:?}"
@@ -1930,13 +1944,13 @@ fn a_shut_down_renderer_s_thread_destroys_its_host_says_so_and_a_second_opens_af
     let mut renderer = Renderer::new(sink);
     let (host, _) = renderer.open().expect("the first open starts the thread");
     let opened = watched.next();
-    let exit = renderer.shutdown().wait();
+    let exit = joined(renderer.shutdown());
     let rest = watched.rest();
     let (hwnd, alive) = watched.host();
     let (sink, again) = Watched::new();
     let mut second = Renderer::new(sink);
     let reopened = second.open().map(|_| again.next());
-    let second_exit = second.shutdown().wait();
+    let second_exit = joined(second.shutdown());
     assert!(
         matches!(opened, Report::Opened { result: Ok(_), .. }),
         "{opened:?}"
@@ -1971,7 +1985,7 @@ fn an_open_queued_before_the_renderer_goes_makes_its_window_and_the_guard_destro
     let (sink, watched) = Watched::new();
     let mut renderer = Renderer::new(sink);
     let (host, _) = renderer.open().expect("the first open starts the thread");
-    let exit = renderer.shutdown().wait();
+    let exit = joined(renderer.shutdown());
     let reports = watched.rest();
     let (hwnd, alive) = watched.host();
     assert_eq!(exit, Exit::Ended);
@@ -2005,7 +2019,7 @@ fn a_start_that_fails_closes_the_renderer_and_refuses_every_frame() {
         (false, None, true, Some(Refusal::Closed))
     );
     assert_eq!(
-        renderer.shutdown().wait(),
+        joined(renderer.shutdown()),
         Exit::Ended,
         "no thread to wait for"
     );
@@ -2032,7 +2046,7 @@ fn a_panic_through_the_clock_destroys_the_window_says_so_and_the_wait_answers_pa
                 rig.send(Control::Tick);
                 rig.stage.turn(&|| -> Instant { panic!("the clock fails") });
             });
-            let exit = Shutdown { exit: Some(thread) }.wait();
+            let exit = joined(Shutdown { exit: Some(thread) });
             let reports = watched.rest();
             let (hwnd, alive) = watched.host();
             assert_eq!(exit, Exit::Panicked);

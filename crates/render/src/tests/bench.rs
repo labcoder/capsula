@@ -1,6 +1,6 @@
 //! The hand-over's measurement, run in release by `cargo xtask bench render`: part a's direct
 //! present (A), the same frame through a thread-less turn (B) and through the real thread (C),
-//! paced at the refresh on the four-picture, 1,500-record fixture (docs/development/render.md).
+//! paced at the refresh on the four-picture, 1,500-object fixture (docs/development/render.md).
 
 use std::{
     sync::{
@@ -9,7 +9,7 @@ use std::{
         mpsc::{SyncSender, TrySendError, sync_channel},
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use kumochi_protocol::message::SceneId;
@@ -18,7 +18,7 @@ use kumochi_shell_core::presenter::{SceneCache, Stage as _};
 
 use super::{allocation, fixture, render};
 use crate::{
-    BatchLease, Cursor, Event, EventSink, Exit, FrameBuf, FrameLease, Gpu, HostId, Outcome,
+    BatchLease, Cursor, Drawn, Event, EventSink, Exit, FrameBuf, FrameLease, Gpu, HostId, Outcome,
     Renderer, Report, RequestId, Stager, View,
     limits::GPU_BUDGET,
     record,
@@ -63,6 +63,12 @@ fn write(
         let scene = SceneId(u64::try_from(scene).expect("four scenes"));
         record(buf, scene, last, frame, &mut **cache).expect("the frame records");
     }
+}
+
+/// The wall clock in UTC epoch milliseconds, for lining a block up with outside samples.
+fn epoch_ms() -> u128 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.expect("the clock is past 1970").as_millis()
 }
 
 /// p50 and p99 in microseconds.
@@ -146,22 +152,40 @@ fn the_hand_over_against_a_direct_present() {
     for round in 0..=ROUNDS {
         for arm in (0..3).map(|n| (n + round) % 3) {
             let (mut walls, mut cycles, mut counts) = (Vec::with_capacity(BLOCK), 0, [0; 2]);
-            let mut stage_cycles = 0;
+            let stage_start = probe::cycles(Some(renderer.thread().expect("the stage thread")));
+            let start_ms = epoch_ms();
             for _ in 0..BLOCK {
                 pace();
+                let lent = (arm == 2).then(|| {
+                    let mut lent = renderer.buffer().expect("a buffer at home");
+                    write(&mut lent, &frames, &mut caches, None);
+                    let input = first.then(|| {
+                        let mut batch = renderer.input().expect("the batch at home");
+                        for cache in &caches {
+                            assert_eq!(batch.add(render(&**cache), Cursor::START), Ok(None));
+                        }
+                        batch
+                    });
+                    first = false;
+                    (lent, input)
+                });
                 let started = probe::cycles(None);
                 let timer = Instant::now();
-                match arm {
-                    0 => {
+                match lent {
+                    None if arm == 0 => {
                         let (gpu, surface, slots) = stage.direct();
                         let built: Vec<_> = slots.iter().flatten().collect();
-                        let (drawn, [allocated, freed]) = allocation::activity(|| {
-                            gpu.present(surface, &buf, &built, view).is_ok()
-                        });
-                        assert!(drawn, "a direct present");
+                        let (drawn, [allocated, freed]) =
+                            allocation::activity(|| gpu.present(surface, &buf, &built, view));
+                        let all = Drawn {
+                            drawn: 4,
+                            empty: 0,
+                            unbuilt: 0,
+                        };
+                        assert_eq!(drawn, Ok(all), "a direct present draws all four");
                         counts = [counts[0] + allocated, counts[1] + freed];
                     }
-                    1 => {
+                    None => {
                         let ((report, home, _), [allocated, freed]) =
                             allocation::activity(|| submit(&mut stage, buf, None));
                         buf = home.expect("its buffer");
@@ -172,19 +196,7 @@ fn the_hand_over_against_a_direct_present() {
                         assert!(shown, "{report:?}");
                         counts = [counts[0] + allocated, counts[1] + freed];
                     }
-                    _ => {
-                        let thread = renderer.thread().expect("the stage thread");
-                        let before = probe::cycles(Some(thread));
-                        let mut lent = renderer.buffer().expect("a buffer at home");
-                        write(&mut lent, &frames, &mut caches, None);
-                        let input = first.then(|| {
-                            let mut batch = renderer.input().expect("the batch at home");
-                            for cache in &caches {
-                                assert_eq!(batch.add(render(&**cache), Cursor::START), Ok(None));
-                            }
-                            batch
-                        });
-                        first = false;
+                    Some((lent, input)) => {
                         renderer
                             .submit(thread_host, lent, input)
                             .expect("the frame is admitted");
@@ -195,27 +207,38 @@ fn the_hand_over_against_a_direct_present() {
                             Some(Report::Frame { outcomes, .. }) if outcomes == presented
                         );
                         assert!(shown, "{report:?}");
-                        let thread = renderer.thread().expect("the stage thread");
-                        stage_cycles += probe::cycles(Some(thread)) - before;
                     }
                 }
                 walls.push(timer.elapsed());
                 cycles += probe::cycles(None) - started;
             }
+            let end_ms = epoch_ms();
+            let stage_cycles =
+                probe::cycles(Some(renderer.thread().expect("the stage thread"))) - stage_start;
             if round == 0 {
                 continue;
             }
             let [p50, p99] = spread(&mut walls);
             let frames = u64::try_from(BLOCK).expect("a block");
             totals[arm] = [totals[arm][0] + counts[0], totals[arm][1] + counts[1]];
+            // The counter is this thread's, so the stage thread's allocations are unmeasured.
+            let counted = if arm == 2 {
+                "allocations_per_frame=uncounted frees_per_frame=uncounted held=uncounted"
+                    .to_owned()
+            } else {
+                format!(
+                    "allocations_per_frame={} frees_per_frame={} held={}",
+                    counts[0] / BLOCK,
+                    counts[1] / BLOCK,
+                    counts[0].cast_signed() - counts[1].cast_signed()
+                )
+            };
             eprintln!(
-                "render arm={} round={round} p50_us={p50:.1} p99_us={p99:.1} cycles={} \
-                 stage_cycles={} allocations_per_frame={} frees_per_frame={}",
+                "render arm={} round={round} start_ms={start_ms} end_ms={end_ms} p50_us={p50:.1} \
+                 p99_us={p99:.1} cycles={} stage_cycles={} {counted}",
                 ["A", "B", "C"][arm],
                 cycles / frames,
                 stage_cycles / frames,
-                counts[0] / BLOCK,
-                counts[1] / BLOCK,
             );
         }
     }
