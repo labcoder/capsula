@@ -5,6 +5,7 @@ mod credential;
 mod folders;
 pub(super) mod microphone;
 pub(super) mod pipe;
+pub mod presence;
 mod process;
 
 #[cfg(test)]
