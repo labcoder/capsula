@@ -266,9 +266,9 @@ their first consumer.
 
 `presence::surface` is a surface's binding to its native window as requests and receipts. A
 `SurfaceId` is one of the exclusion's eight slots and a life its owner never reuses. A
-`Request` (`Bind` or `Retire`) quotes its id and surface, and the adapter on the window's own
-thread answers it once with a `Receipt`: `Done` or a fixed `Failure` (`Refused`, `Gone`, or
-`Lost` when the answer never came back). Nothing in them carries a handle, a title or a foreign
+`Request` (`Bind`, `Retire`, `Place` or `Hide`) quotes its id and surface, and the adapter on the
+window's own thread answers it once with a `Receipt`: `Done` or a fixed `Failure` (`Refused`,
+`Gone`, `Lost` when the answer never came back, or `Os` when Windows refused a step). Nothing in them carries a handle, a title or a foreign
 error. `Binding` is one slot's machine, owned by the presence owner and doing no I/O:
 
 - It binds once. An unavailable role, a second bind or any refusal uses it up.
@@ -284,8 +284,20 @@ error. `Binding` is one slot's machine, owned by the presence owner and doing no
   answer after the word changes nothing. Another life, a binding never asked or one already
   settled is unchanged.
 
-The caller gives each bind its deadline. Only `kumochi-nsh` uses it yet
-([shell-nsh.md](shell-nsh.md#the-hidden-windows-binding)).
+The caller gives each bind its deadline. Once bound, `Binding::ask` mints the bound window's
+`Place` and `Hide` from the same counter, so no id repeats.
+
+`presence::dock::Dock` asks the dock's placements of its binding, also with no I/O:
+
+- One request is out at a time; a newer want waits for its answer, and only the newest goes then.
+- `Shown` (`Hidden`, `At` or `Uncertain`) changes only on the answer to the request out, before
+  its deadline. A stale or duplicate id changes nothing.
+- At its deadline a request has failed for good: the dock is `Uncertain`, a `Hide` goes out behind
+  it unless something newer is wanted, and a late `Done` is dropped.
+- A `Refused` or `Gone` answer, the window's destruction and the quit stop it: nothing more is
+  asked. The quit ends what is out and hides a dock that may show.
+
+Only `kumochi-nsh` uses them yet ([shell-nsh.md](shell-nsh.md#the-dock)).
 
 ## The line and hit testing
 

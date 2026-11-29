@@ -80,7 +80,8 @@ with fixed text and exit 1; no argument value reaches the log or an error.
 
 ## The app
 
-The app is a Rust root whose view holds only the invisible marker (below). Its main window is created hidden, with no taskbar entry,
+The app is a Rust root whose view holds the invisible marker and the dock's line (both below). Its
+main window is the dock: created hidden, with no taskbar entry,
 under the app id `SHELL_APP_ID` (`ai.kumochi.dev.shell`, `ai.kumochi.gate.shell`; release's
 `ai.kumochi.shell` stays unused while it's refused) and the title `DISPLAY_NAME`. NativeShell's
 image cache is off. The root runs on NativeShell's engine thread and does everything below in its
@@ -93,7 +94,7 @@ This crate writes no log on the engine thread, since a log write can block and t
 still has work that frees the lock. Its logs there are written on the blocking pool: a link that
 couldn't start, a refused scene refusal, `the hidden window's bind answered` and `the hidden
 window's marker was destroyed before its binding retired` (both below). Nothing on the UI thread
-logs.
+logs, except `Line`'s failure lines (OSC-1214).
 
 ## Theme and tokens
 
@@ -186,8 +187,8 @@ binding below is its backend, and `Pointer`, `Dock`, `Tray` and `Keys` report
 marker, and the root mounts it at 0x0: a disabled, untitled window of its own class that
 NativeShell makes a child of the root's window, the hidden main window, as it mounts the root.
 The pin shows a component's window only when its view has a non-empty visible rectangle, so the
-marker is never shown, takes no input and covers no pixel, and nothing changes the main window's
-styles or visibility.
+marker is never shown, takes no input and covers no pixel. The binding changes nothing about the
+main window; only the dock's placements (below) move, show and hide it.
 
 When the pump starts, the reducer asks the bind (`presence::surface::Binding` for the dock's
 slot) with `ANSWER` (1 s) to answer, and the root runs it on the UI thread with
@@ -238,6 +239,40 @@ the deadline fails the bind first, a success already queued included, and `refus
 the deadline and `late` at or after it, even if `Due` hasn't been heard. A bind the quit retires
 before its answer logs nothing. The line carries no handle, id or other value; the retire logs
 nothing.
+
+## The dock
+
+The main window is the dock. It opens with the Overlay kind's attributes, which a main window can't
+take as a kind: no frame, never focusable or activated, `AboveDock` (topmost), click-through,
+transparent, without a shadow or a taskbar entry, and neither resizable, movable, minimizable nor
+maximizable. `closable` keeps its default: the quit's close route doesn't read it. The root's view
+holds the dock's line, the smallest stand-in for the dock's view: `LineFrame::in_slot` at the
+window's own origin, drawn at the window's scale as it mounted, so it covers exactly the device
+pixels the band is cut from at any whole origin.
+
+The connection's settings carry the saved `DockPosition`; the pump hands it to
+`presence::dock::Dock` ([presence.md](presence.md#roles-and-surface-bindings)), which asks
+`Place` once the bind is confirmed. Nothing shows before both. One placement is out at a time, due
+by `ANSWER`; a newer position waits for its answer. On the UI thread, `Place` checks that the
+surface is still bound (else `Gone`), makes the core's hit proxy at the first placement, reads the
+primary monitor's work area and the window's DPI fresh, and lets the core's `Line` try up to three
+times in that one turn: the proxy's mask, then the window (`SetWindowPos` topmost, shown, not
+activated, on every placement), then the proxy. A placement counts only once Windows reads both
+windows back as shown and topmost; otherwise the line is closed and the answer is `Os`. A proxy
+that could be neither hidden nor emptied answers `Refused`, which stops the dock for good. The
+proxy's window destroyed from outside is told to the pump as the surface's `Destroyed`, and the next
+placement answers `Gone`.
+
+The window is shown by core's `SetWindowPos`, not by the framework's own first show, so the
+framework draws the line on the `WM_SIZE` and `WM_PAINT` that follow. The line can appear up to one
+frame after the show, and the proxy can take the band up to one frame before the line shows. That
+is accepted: the window is transparent and click-through, so the frame before shows nothing and
+blocks nothing, and the GPUI shell behaves the same (it moves, then paints on the next frame).
+
+The quit ends any placement out and hides a dock that may show, then retires the binding once the
+hide is answered or due. `Retire` drops the proxy, whose window goes with it, hides the dock if
+Windows lets it, and answers `Done`. Stack order beyond "both topmost, the proxy last" and the
+panel's anchor come with the first panel.
 
 ## Quit
 
@@ -329,6 +364,10 @@ machine stretches them.
   two routes, the pump's yield and the quit's waits without a window, and the marker's checks on
   hidden windows of their own.
 - `ANSWER` is a budget, not a measurement: no UI-thread round trip has been measured.
+- A placement that shows the dock is native only: the tests show no window, so they drive the
+  dock's machine, the shell's wiring and the failure paths on hidden windows of their own.
+- The line follows no scale change after the root mounts: a placement at another DPI cuts its band
+  at the new scale while the view keeps the old one.
 - A lost retire is never asked again: it settles only when its window's destruction is told. That
   notice wakes a waiting pump through `async_channel`, whose wake takes event-listener's short
   internal lock on the UI thread.
