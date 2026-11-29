@@ -496,10 +496,12 @@ the link thread and keeps the kind as `LinkHandle::refusal` (a child's busy exit
 a timeout at the deadline `Expired`), and a Quit after a refused first touch keeps that refusal
 beside its own receipt. `prepare_first_light` refuses as `Unsupported`, before any worker,
 outside the macOS Dev edition. After first touch the shell reads the instance item, admitted as
-`Role::Shell`, into a `Secret`: a boxed buffer, allocated before the read, that wipes itself when
+`Role::Shell`, into a `Secret`: a boxed buffer, allocated before first touch's closing checks, that wipes itself when
 dropped, so a move copies only the pointer. The clock is checked before the read and again after
 it, before its answer counts, so a read that ends past the deadline is `ConnectExpired` whether it
-succeeded or not. A refused read is `Item`. Either way no byte is written. From the spawn on,
+succeeded or not. A refused read is `Item`. Either way no byte is written. Past the item, a
+transport timeout at or past the deadline is `ConnectExpired` too, whether the session layer or a
+frame read reports it, so a peer that authenticates and then never sends Welcome expires. From the spawn on,
 custody of the child ending (reaped, Lost or Unsettled) shuts the shell's two ends down, so the
 READY wait, the initiator and the wait for `Settings` return at once however long the deadline,
 and the attempt is `Custody` on each side of the item read and at the handoff, each asking

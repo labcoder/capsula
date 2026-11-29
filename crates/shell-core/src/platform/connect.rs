@@ -525,7 +525,7 @@ pub(super) fn connect_pair_with(
         Ok(connection) => Ok((connection, owner)),
         Err(error) => {
             let error = match error {
-                LinkError::Io(error)
+                LinkError::Io(error) | LinkError::Frame(FrameError::Io(error))
                     if error.kind() == std::io::ErrorKind::TimedOut
                         && Instant::now() >= deadline =>
                 {
@@ -619,11 +619,12 @@ pub(super) fn after_ready(
     in_custody()?;
     // The shell's own lock and log come before the item, so a refused first touch reads nothing.
     let touched = at_ready();
+    // Before the fences, so an allocation that stalls past either can't start the read.
+    let mut secret = super::macos::Secret::zeroed();
     // First touch can outlast the attempt too, so its answer counts only within the fences.
     check_attempt(Some(deadline))?;
     in_custody()?;
     touched.map_err(LinkError::FirstTouch)?;
-    let mut secret = super::macos::Secret::zeroed();
     let read = read_item(secret.bytes_mut());
     // The Keychain call can outlast the attempt, so its answer counts only within the deadline.
     check_attempt(Some(deadline))?;
