@@ -1137,8 +1137,9 @@ fn final_failure_usage_has_reserved_space_even_after_queue_budget_failure() {
     }
 }
 
-/// Before and after for the PR: `cargo test --release -p kumochi-brain --lib measure_ -- --ignored
-/// --nocapture` on a quiet Rez under the lock.
+/// Before and after: `cargo test --release -p kumochi-brain --lib measure_ -- --ignored
+/// --nocapture`, on a quiet Rez under the lock, runs `measure_anthropic_stream`,
+/// `measure_responses_stream` and `measure_claude_stream`.
 #[test]
 #[ignore = "a measurement, run by hand"]
 fn measure_anthropic_stream() {
