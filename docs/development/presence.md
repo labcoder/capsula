@@ -203,6 +203,16 @@ leaves wire cancellation and shutdown to the background link owner, without wait
 outbox on the UI thread. It also drops the screen line locally before presenter disconnection,
 without trying to repaint, open a host, or report a scene failure on the closing pair.
 
+The icon and its menu are shell-core's `TrayIcon`
+(`crates/shell-core/src/platform/windows/presence/tray.rs`), on any shell's owner window: the
+owner lends the labels, the checked position and whether Retry is enabled for each menu, and
+turns the pick into its own event. A Retry picked while disabled picks nothing. The icon is
+removed on the window's `WM_NCDESTROY`, while the handle still names it, and from then on
+neither Explorer's `TaskbarCreated` re-add nor the drop touches the handle. A re-add is a plain
+add, so one sent while the icon still exists is refused and leaves one icon. After the menu,
+nothing is posted to the window once its destruction witness is set. The notification area
+returns no error code, so a refusal is `WindowError::Tray`.
+
 `kumochi --smoke` shows the panel programmatically after one second and requests the same
 graceful Quit after ten seconds, without moving the pointer or sending input. Initial surfaces are
 small even before placement, so a transparency failure cannot cover the desktop. This is a
@@ -328,15 +338,17 @@ flowchart LR
   (`crates/shell-core/src/platform/windows/presence/{proxy,hit_mask}.rs`). It owns the window,
   its class, the mask and the destruction witness. Its window procedure refuses activation
   first. When the window is destroyed from outside, it retires the window and sets the witness.
-  Then the owner's callback runs, where the GPUI shell answers the keys, the tray, the observer
-  and the pointer; `None` leaves the message to default processing, which is how the pointer and
-  display handlers fall through after their work. Once retired, `reshape`, `show` and `hide`
-  refuse with `NotWin32` and the drop leaves the handle alone, since Windows may reuse it.
+  Then the owner's callback runs, where the GPUI shell answers the keys, the observer, the tray
+  (one forward to `TrayIcon::on_message`) and the pointer; `None` leaves the message to default
+  processing, which is how the pointer and display handlers fall through after their work. Once
+  retired, `reshape`, `show` and `hide` refuse with `NotWin32` and the drop leaves the handle
+  alone, since Windows may reuse it.
   Owned pixels have alpha 1, which is invisible but hit-tested. The rest have alpha 0, which
   Windows passes through to whatever lies beneath, in any process. It never gets
   `WS_EX_TRANSPARENT` or a region. Its bitmap is allocated once, sized to the dock's slot, and
   the proxy sits exactly on the band. Raw Input, the tray, the Esc hotkey and capture exclusion
-  stay on this same window.
+  stay on this same window. An owner never drops its `Proxy` inside its own `WM_NCDESTROY`: the
+  window still exists there, so the class stays registered and the next `Proxy::new` fails.
 - **Acceptance.** `Line`, in `crates/shell-core/src/presence/line/machine.rs` with no GPUI,
   keeps the accepted placement, the requested one, and what Windows holds: the proxy's mask,
   the overlay's position and whether the proxy is shown. A request becomes current only when all

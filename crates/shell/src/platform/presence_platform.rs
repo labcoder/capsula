@@ -80,6 +80,7 @@ impl From<kumochi_shell_core::platform::presence::WindowError> for PresenceError
         match error {
             WindowError::NotWin32 => Self::NotWin32,
             WindowError::MaskSize => Self::MaskSize,
+            WindowError::Tray => Self::Tray,
             WindowError::Os(error) => Self::Os(error),
         }
     }

@@ -114,7 +114,7 @@ impl HitMask {
     ///
     /// # Errors
     /// Fails when `window` is bigger than the mask or Windows refuses the update.
-    pub fn update(
+    pub(super) fn update(
         &mut self,
         hwnd: HWND,
         window: [i32; 4],
