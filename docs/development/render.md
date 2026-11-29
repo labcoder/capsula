@@ -372,6 +372,8 @@ name (or `--list`), one at a time, on an otherwise idle machine:
 
 - `mesh_at_limits` times the owner's copy and the mesh build of one view at the global paint
   caps.
+- `draw_at_limits` times one `Gpu::draw` of `record_frame`'s frame into one image on the
+  default adapter, paced a millisecond apart for at least 72 draws and three seconds.
 - `copy_labels` times copying thirteen tables at the cell cap, whose labels take several
   batches.
 - `record_frame` times writing one frame of four views at the global object cap and fails if
