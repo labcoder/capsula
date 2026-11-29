@@ -30,6 +30,11 @@ pub const CONTROL_SLOTS: usize = 4;
 /// a picture's while that one still draws. Each slot's range tables hold a geometry at the caps.
 pub const UPLOADED: usize = PICTURES + 1;
 
+/// The bytes each renderer's device may charge [proposal; RB-4c fixes it]: 64 MiB for geometry
+/// and the record buffer, and one surface at 24 bytes a pixel on the largest display accepted,
+/// 7680 by 4320, since one device outlives its hosts.
+pub const GPU_BUDGET: u64 = 64 * 1024 * 1024 + 24 * 7680 * 4320;
+
 /// Objects in one batch: the global object cap holds across every listed picture.
 pub const INPUT_OBJECTS: usize = MAX_GLOBAL_LIVE_OBJECTS;
 /// The fewest fallback outline points the scene charges a rect, `(0 + 1) * 4 + 1`.

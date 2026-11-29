@@ -16,6 +16,11 @@ mod platform;
     )
 )]
 mod show;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the stage thread, not yet started")
+)]
+mod thread;
 
 use std::fmt;
 
@@ -30,12 +35,16 @@ pub use input::{Align, BuildInput, Object, Part, Shape, Span};
 #[cfg(test)]
 pub(crate) use mesh::earliest;
 pub use mesh::{Mesh, Piece, Vertex};
+#[cfg(test)]
+pub(crate) use platform::{Signal, Timer};
 #[cfg(all(test, windows))]
-pub(crate) use platform::{Signal, Timer, Visual, Window, Woke, dispatch, probe, refresh, wait};
+pub(crate) use platform::{Visual, Window, Woke, dispatch, probe, refresh, wait};
 #[cfg(test)]
 pub(crate) use show::Geometry;
 pub use show::Outcome;
 pub(crate) use show::Show;
+#[cfg(test)]
+pub(crate) use thread::{Stage, Turn};
 
 /// One staged view's geometry, numbered by the stager that staged it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
