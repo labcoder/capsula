@@ -91,3 +91,44 @@ pub fn cursor_position() -> windows::core::Result<[i32; 2]> {
     unsafe { GetCursorPos(&raw mut point) }?;
     Ok([point.x, point.y])
 }
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WS_DISABLED, WS_EX_TOPMOST, WS_POPUP,
+    };
+    use windows::core::{PCWSTR, w};
+
+    use super::{shown, shown_topmost};
+
+    #[test]
+    fn a_hidden_or_destroyed_window_reads_back_as_not_shown() {
+        // SAFETY: creates a hidden, disabled, topmost window of the system STATIC class on this
+        // thread.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOPMOST,
+                w!("STATIC"),
+                PCWSTR::null(),
+                WS_POPUP | WS_DISABLED,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("Windows creates a hidden test window");
+        assert_eq!((shown(hwnd), shown_topmost(hwnd)), (false, false), "hidden");
+        // SAFETY: the window this test made, on its thread.
+        unsafe { DestroyWindow(hwnd) }.expect("destroyed");
+        assert_eq!(
+            (shown(hwnd), shown_topmost(hwnd)),
+            (false, false),
+            "destroyed"
+        );
+    }
+}

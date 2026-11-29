@@ -1,6 +1,7 @@
 //! The dock's placements as requests and receipts, beside its surface's binding: the presence
-//! owner wants a position, one request is out at a time, and only the answer to that request,
-//! before its deadline, says where the dock is. It owns no handle and does no I/O.
+//! owner wants a position, one request is out at a time, and only the answer to that request says
+//! where the dock is: a `Place`'s before its deadline, a `Hide`'s whenever it comes. It owns no
+//! handle and does no I/O.
 
 use std::time::{Duration, Instant};
 
@@ -24,10 +25,10 @@ pub struct Dock {
     answer: Duration,
     /// The newest `Place` or `Hide` wanted and not yet asked.
     want: Option<Op>,
-    /// The one request out, and when it's due.
-    out: Option<(Request, Instant)>,
+    /// The one request out, and when it's due: a `Hide`, an undo, is never due.
+    out: Option<(Request, Option<Instant>)>,
     shown: Shown,
-    /// The surface refused or went, or the shell quit: nothing more is asked.
+    /// The surface refused or went, or the shell quits: nothing more is asked.
     stopped: bool,
 }
 
@@ -53,7 +54,7 @@ impl Dock {
         self.send(binding, now)
     }
 
-    /// Takes `receipt` at `now`, after failing a request due by then. Only the answer to the
+    /// Takes `receipt` at `now`, after failing a `Place` due by then. Only the answer to the
     /// request out counts, once; a refusal or a gone window stops the dock. Then the newest want
     /// goes out, a bind's answer included.
     pub fn receipt(
@@ -83,10 +84,11 @@ impl Dock {
         self.send(binding, now)
     }
 
-    /// At or after its deadline the request out has failed, for good, and the dock may be where
-    /// it asked: a hide goes out behind it unless something newer is wanted.
+    /// At or after its deadline the `Place` out has failed, for good, and the dock may be where
+    /// it asked: a hide goes out behind it unless something newer is wanted. A `Hide` out waits
+    /// for its answer or the surface's end.
     pub fn overdue(&mut self, binding: &mut Binding, now: Instant) -> Option<Request> {
-        let (_, due) = self.out?;
+        let due = self.due()?;
         if now < due {
             return None;
         }
@@ -96,27 +98,17 @@ impl Dock {
         self.send(binding, now)
     }
 
-    /// The quit: what is out or wanted ends, and a dock that may show is hidden. Nothing is asked
-    /// after.
-    pub fn quit(&mut self, binding: &mut Binding, now: Instant) -> Option<Request> {
-        let showing = self.out.is_some() || self.shown != Shown::Hidden;
-        self.stop();
-        if !showing {
-            return None;
-        }
-        self.ask(Op::Hide, binding, now)
-    }
-
-    /// The surface is gone: nothing is out or wanted, and nothing is asked again.
+    /// The surface is gone, or the shell quits and retires it: nothing is out or wanted, and
+    /// nothing is asked again.
     pub fn stop(&mut self) {
         self.stopped = true;
         self.want = None;
         self.out = None;
     }
 
-    /// When the request out is due.
+    /// When the `Place` out is due.
     pub fn due(&self) -> Option<Instant> {
-        self.out.map(|(_, due)| due)
+        self.out.and_then(|(_, due)| due)
     }
 
     pub fn shown(&self) -> Shown {
@@ -139,15 +131,13 @@ impl Dock {
             self.want = None;
             return None;
         }
-        let request = self.ask(op, binding, now)?;
-        self.want = None;
-        Some(request)
-    }
-
-    fn ask(&mut self, op: Op, binding: &mut Binding, now: Instant) -> Option<Request> {
-        let due = now.checked_add(self.answer)?;
+        let due = match op {
+            Op::Hide => None,
+            _ => Some(now.checked_add(self.answer)?),
+        };
         let request = binding.ask(op)?;
         self.out = Some((request, due));
+        self.want = None;
         Some(request)
     }
 }

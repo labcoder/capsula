@@ -61,12 +61,58 @@ fn an_answer_at_its_deadline_is_late_and_a_hide_goes_out_behind_it() {
         .expect("due: the hide goes out");
     assert_eq!(
         (hide.op, dock.shown(), dock.due()),
-        (Op::Hide, Shown::Uncertain, Some(due + ANSWER))
+        (Op::Hide, Shown::Uncertain, None)
     );
     assert_eq!(dock.receipt(a.answer(DONE), &mut binding, due), None);
     assert_eq!(dock.shown(), Shown::Uncertain, "the late answer is dropped");
     assert_eq!(dock.receipt(hide.answer(DONE), &mut binding, due), None);
     assert_eq!((dock.shown(), dock.due()), (Shown::Hidden, None));
+}
+
+#[test]
+fn an_overdue_place_sends_the_newer_want_instead_of_a_hide() {
+    let now = Instant::now();
+    let (mut binding, mut dock) = bound(now);
+    let a = dock.want(A, &mut binding, now).expect("asked");
+    assert_eq!(dock.want(B, &mut binding, now), None, "waits");
+    let due = now + ANSWER;
+    let b = dock.overdue(&mut binding, due).expect("the newer want");
+    assert_eq!(
+        (b.op, dock.shown(), dock.due()),
+        (Op::Place(B), Shown::Uncertain, Some(due + ANSWER))
+    );
+    assert_eq!(dock.receipt(a.answer(DONE), &mut binding, due), None);
+    assert_eq!(dock.shown(), Shown::Uncertain, "A's late answer is dropped");
+}
+
+#[test]
+fn a_hide_out_is_never_due_and_its_answer_counts_whenever_it_comes() {
+    let now = Instant::now();
+    let (mut binding, mut dock) = bound(now);
+    dock.want(A, &mut binding, now).expect("asked");
+    let due = now + ANSWER;
+    let hide = dock.overdue(&mut binding, due).expect("a hide behind it");
+    assert_eq!(
+        (hide.op, dock.due()),
+        (Op::Hide, None),
+        "an undo has no deadline"
+    );
+    let later = due + ANSWER * 100;
+    assert_eq!(dock.overdue(&mut binding, later), None, "not failed");
+    assert_eq!(
+        dock.want(B, &mut binding, later),
+        None,
+        "a place waits behind it"
+    );
+    assert_eq!(
+        dock.overdue(&mut binding, later),
+        None,
+        "nothing asked again"
+    );
+    let b = dock
+        .receipt(hide.answer(DONE), &mut binding, later)
+        .expect("then the place goes");
+    assert_eq!((dock.shown(), b.op), (Shown::Hidden, Op::Place(B)));
 }
 
 #[test]
@@ -112,21 +158,31 @@ fn a_failed_hide_leaves_the_dock_uncertain_and_asked_again() {
 }
 
 #[test]
-fn a_refusal_stops_the_dock_for_good() {
-    let now = Instant::now();
-    let (mut binding, mut dock) = bound(now);
-    let a = dock.want(A, &mut binding, now).expect("asked");
-    let refused = a.answer(Outcome::Failed(Failure::Refused));
-    assert_eq!(dock.receipt(refused, &mut binding, now), None);
-    assert_eq!((dock.shown(), dock.due()), (Shown::Uncertain, None));
-    assert_eq!(dock.want(B, &mut binding, now), None, "stopped");
-    assert_eq!(dock.receipt(a.answer(DONE), &mut binding, now), None);
-    assert_eq!(
-        dock.shown(),
-        Shown::Uncertain,
-        "a good answer after doesn't revive it"
-    );
-    assert_eq!(dock.want(B, &mut binding, now), None, "still stopped");
+fn a_refusal_or_a_gone_window_stops_the_dock_for_good() {
+    for failure in [Failure::Refused, Failure::Gone] {
+        let now = Instant::now();
+        let (mut binding, mut dock) = bound(now);
+        let a = dock.want(A, &mut binding, now).expect("asked");
+        let failed = a.answer(Outcome::Failed(failure));
+        assert_eq!(dock.receipt(failed, &mut binding, now), None);
+        assert_eq!((dock.shown(), dock.due()), (Shown::Uncertain, None));
+        assert_eq!(
+            dock.want(B, &mut binding, now),
+            None,
+            "{failure:?}: stopped"
+        );
+        assert_eq!(dock.receipt(a.answer(DONE), &mut binding, now), None);
+        assert_eq!(
+            dock.shown(),
+            Shown::Uncertain,
+            "{failure:?}: a good answer after doesn't revive it"
+        );
+        assert_eq!(
+            dock.want(B, &mut binding, now),
+            None,
+            "{failure:?}: still stopped"
+        );
+    }
 }
 
 #[test]
@@ -181,35 +237,4 @@ fn a_stop_ends_the_request_out_and_nothing_is_asked_after() {
     assert_eq!(dock.receipt(a.answer(DONE), &mut binding, now), None);
     assert_eq!(dock.shown(), Shown::Hidden, "its answer counts for nothing");
     assert_eq!(dock.want(B, &mut binding, now), None);
-}
-
-#[test]
-fn a_quit_ends_the_request_out_and_hides_the_dock_once() {
-    let now = Instant::now();
-    let (mut binding, mut dock) = bound(now);
-    let a = dock.want(A, &mut binding, now).expect("asked");
-    let hide = dock
-        .quit(&mut binding, now)
-        .expect("a dock that may show is hidden");
-    assert_eq!((hide.op, dock.due()), (Op::Hide, Some(now + ANSWER)));
-    assert_eq!(dock.receipt(a.answer(DONE), &mut binding, now), None);
-    assert_eq!(
-        dock.shown(),
-        Shown::Hidden,
-        "the place it ended counts for nothing"
-    );
-    assert_eq!(dock.receipt(hide.answer(DONE), &mut binding, now), None);
-    assert_eq!((dock.shown(), dock.due()), (Shown::Hidden, None));
-    assert_eq!(
-        dock.want(B, &mut binding, now),
-        None,
-        "nothing after the quit"
-    );
-
-    let (mut binding, mut dock) = bound(now);
-    assert_eq!(
-        dock.quit(&mut binding, now),
-        None,
-        "never shown, so nothing to hide"
-    );
 }
