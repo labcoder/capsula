@@ -18,7 +18,7 @@ use windows::{
     core::PCWSTR,
 };
 
-use super::super::{Seen, Woke};
+use crate::stage::platform::{Seen, Woke};
 
 /// The stage thread's wake: an auto-reset event any thread may raise. One wait takes every raise
 /// made before it, so a send between the stage's last look and its wait is never lost.
