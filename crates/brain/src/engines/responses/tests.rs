@@ -558,10 +558,22 @@ fn text_of(id: Option<&str>, delta: &str) -> Value {
     event
 }
 
+/// Each case's round, completed, maps to its expected events and then its completion.
+fn plays_as(cases: Vec<(&str, Vec<Value>, Vec<TurnEvent>)>) {
+    for (case, mut events, mut expected) in cases {
+        events.push(completed());
+        expected.push(finished(Finish::Completed));
+        assert_eq!(play(&sse(&events), usize::MAX), expected, "{case}");
+    }
+}
+
+fn message(id: &str, index: u32) -> TurnEvent {
+    item(index, &message_item(Some(id)))
+}
+
 #[test]
 fn text_closes_only_when_every_announced_message_item_is_done() {
-    let done = |id, index| item(index, &message_item(Some(id)));
-    let cases: Vec<(&str, Vec<Value>, Vec<TurnEvent>)> = vec![
+    plays_as(vec![
         (
             "a tool between a message's deltas",
             vec![
@@ -582,7 +594,7 @@ fn text_closes_only_when_every_announced_message_item_is_done() {
                     &json!({"type":"function_call", "id":"fc_1", "call_id":"call_1", "name":"look", "arguments":""}),
                 ),
                 TurnEvent::TextClosed,
-                done("msg_1", 0),
+                message("msg_1", 0),
             ],
         ),
         (
@@ -598,37 +610,10 @@ fn text_closes_only_when_every_announced_message_item_is_done() {
             vec![
                 text("a"),
                 text("b"),
-                done("msg_1", 0),
+                message("msg_1", 0),
                 TurnEvent::TextClosed,
-                done("msg_2", 1),
+                message("msg_2", 1),
             ],
-        ),
-        (
-            "a delta before its message is announced",
-            vec![
-                text_of(Some("msg_1"), "a"),
-                message_added("msg_1", 0),
-                message_done(Some("msg_1"), 0),
-            ],
-            vec![text("a"), done("msg_1", 0)],
-        ),
-        (
-            "a delta for an item that isn't open",
-            vec![
-                message_added("msg_1", 0),
-                text_of(Some("msg_9"), "a"),
-                message_done(Some("msg_1"), 0),
-            ],
-            vec![text("a"), done("msg_1", 0)],
-        ),
-        (
-            "a delta with no item id",
-            vec![
-                message_added("msg_1", 0),
-                text_of(None, "a"),
-                message_done(Some("msg_1"), 0),
-            ],
-            vec![text("a"), done("msg_1", 0)],
         ),
         (
             "a done for a message never announced",
@@ -640,10 +625,43 @@ fn text_closes_only_when_every_announced_message_item_is_done() {
             ],
             vec![
                 text("a"),
-                done("msg_9", 1),
+                message("msg_9", 1),
                 TurnEvent::TextClosed,
-                done("msg_1", 0),
+                message("msg_1", 0),
             ],
+        ),
+    ]);
+}
+
+#[test]
+fn text_no_open_message_item_accounts_for_never_closes() {
+    plays_as(vec![
+        (
+            "a delta before its message is announced",
+            vec![
+                text_of(Some("msg_1"), "a"),
+                message_added("msg_1", 0),
+                message_done(Some("msg_1"), 0),
+            ],
+            vec![text("a"), message("msg_1", 0)],
+        ),
+        (
+            "a delta for an item that isn't open",
+            vec![
+                message_added("msg_1", 0),
+                text_of(Some("msg_9"), "a"),
+                message_done(Some("msg_1"), 0),
+            ],
+            vec![text("a"), message("msg_1", 0)],
+        ),
+        (
+            "a delta with no item id",
+            vec![
+                message_added("msg_1", 0),
+                text_of(None, "a"),
+                message_done(Some("msg_1"), 0),
+            ],
+            vec![text("a"), message("msg_1", 0)],
         ),
         (
             "a message done with no id",
@@ -653,14 +671,9 @@ fn text_closes_only_when_every_announced_message_item_is_done() {
                 message_done(None, 1),
                 message_done(Some("msg_1"), 0),
             ],
-            vec![text("a"), item(1, &message_item(None)), done("msg_1", 0)],
+            vec![text("a"), item(1, &message_item(None)), message("msg_1", 0)],
         ),
-    ];
-    for (case, mut events, mut expected) in cases {
-        events.push(completed());
-        expected.push(finished(Finish::Completed));
-        assert_eq!(play(&sse(&events), usize::MAX), expected, "{case}");
-    }
+    ]);
 }
 
 fn completed() -> Value {
