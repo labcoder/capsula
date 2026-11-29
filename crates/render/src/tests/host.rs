@@ -64,13 +64,13 @@ fn a_host_opens_hidden_over_the_primary_monitor_with_all_six_styles() {
 #[test]
 fn a_destroyed_host_stays_gone_and_its_handle_is_never_touched_again() {
     let (mut window, hwnd) = open();
-    let first = (window.destroy(), probe::exists(hwnd));
+    let first = (window.destroy(), probe::exists(hwnd), dispatch().gone);
     let later = [window.destroy(), window.destroy()];
     let (mut second, _) = open();
     let opened_again = second.destroy();
     assert_eq!(
         (first, later, window.handle(), opened_again),
-        ((true, false), [true, true], None, true)
+        ((true, false, false), [true, true], None, true)
     );
 }
 

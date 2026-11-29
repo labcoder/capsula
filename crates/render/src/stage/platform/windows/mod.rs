@@ -67,11 +67,17 @@ impl Visual {
 )]
 impl Visual {
     /// Makes the visual's device the topmost compositor target of `hwnd`, a window of this
-    /// thread; false when the compositor refuses, as it does a second target for one window.
+    /// thread; false when the compositor refuses, as it does a second target for one window, and
+    /// then any earlier target stays.
     pub(crate) fn bind(&mut self, hwnd: HWND) -> bool {
-        // SAFETY: `hwnd` is a live window of this thread, the thread that owns the device.
-        self.target = unsafe { self.device.CreateTargetForHwnd(hwnd, true) }.ok();
-        self.target.is_some()
+        // SAFETY: the caller passes a live window of this thread, the thread that owns the device.
+        // The signature can't enforce that, but a wrong handle only makes the compositor refuse.
+        let made = unsafe { self.device.CreateTargetForHwnd(hwnd, true) };
+        let Ok(target) = made else {
+            return false;
+        };
+        self.target = Some(target);
+        true
     }
 
     /// Puts the visual in its target's tree and commits; false with no target or a refusal.

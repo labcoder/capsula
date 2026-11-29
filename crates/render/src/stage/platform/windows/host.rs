@@ -196,7 +196,8 @@ extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
         _ => 0,
     };
     SEEN.set(SEEN.get() | seen);
-    // SAFETY: passes this window's own message on unchanged, on the window's own thread.
+    // SAFETY: passes this window's own message on unchanged, on the window's own thread; the
+    // default may call this procedure again, which touches only this thread's `SEEN`.
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
 }
 
@@ -318,7 +319,8 @@ impl Window {
             return Err(WINDOW);
         };
         // SAFETY: the class is registered for `module` and its name outlives the call; there is no
-        // parent, menu or creation data, and no visible style, so the window stays hidden.
+        // parent, menu or creation data, and no visible style, so the window stays hidden. It
+        // joins this thread's queue, which `dispatch` pumps.
         let hwnd = unsafe {
             CreateWindowExW(
                 STYLES,
@@ -375,7 +377,8 @@ impl Window {
         };
         // SAFETY: this thread made `hwnd`, and only the thread that made a window may destroy it.
         let destroyed = unsafe { DestroyWindow(hwnd) };
-        // SAFETY: reads only whether the handle names a window; it may name none.
+        // SAFETY: reads only whether the handle names a window; it may name none. Read once,
+        // straight after the destroy, because handle values are recycled.
         let alive = unsafe { IsWindow(Some(hwnd)) }.as_bool();
         // A window closed from outside fails the destroy and is gone: only the read proves it.
         drop(destroyed);
