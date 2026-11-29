@@ -3,19 +3,29 @@
 //! (docs/development/render.md).
 
 use std::{
-    fmt,
-    sync::mpsc::{SyncSender, TrySendError},
+    fmt, io,
+    sync::{
+        Arc,
+        mpsc::{SyncSender, TrySendError},
+    },
+    thread::{self, JoinHandle},
 };
 
-use kumochi_protocol::message::SceneId;
+use kumochi_protocol::{constants::OBJECT_PREFIX, message::SceneId};
 
 use crate::{
     limits::{FRAME_BUFFERS, PICTURES},
     stage::{
-        BatchLease, Control, Event, FrameLease, HostId, Inbox, Report, RequestId, Submission,
-        SubmissionId, Swap, fresh, queues,
+        BatchLease, Control, Event, EventSink, FrameLease, HostId, Inbox, Report, RequestId,
+        Signal, Submission, SubmissionId, Swap, fresh, queues, run,
     },
 };
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test to make this thread's next start fail as a refused spawn would.
+    pub(crate) static REFUSE_SPAWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// Why a submission was refused: the first of these that applies, in this order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +64,13 @@ struct Queues {
     controls: SyncSender<Control>,
 }
 
+/// What the first open moves into the stage thread.
+struct Start {
+    inbox: Inbox,
+    sink: Box<dyn EventSink>,
+    signal: Arc<Signal>,
+}
+
 /// A barrier that waits behind the one that is out.
 #[derive(Clone, Copy)]
 struct Cut {
@@ -76,14 +93,103 @@ pub struct Renderer {
     barrier: Option<RequestId>,
     waiting: Option<Cut>,
     tick: bool,
+    start: Option<Start>,
+    thread: Option<JoinHandle<()>>,
+}
+
+/// A renderer's stage thread after [`Renderer::shutdown`], to see it end.
+#[derive(Debug)]
+pub struct Shutdown {
+    pub(crate) exit: Option<JoinHandle<()>>,
+}
+
+/// How the stage thread ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    /// It returned, after its guard.
+    Ended,
+    /// It panicked.
+    Panicked,
+}
+
+impl Shutdown {
+    /// Whether the thread has ended, so [`Shutdown::wait`] returns at once; true with no thread.
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        self.exit.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
+    /// Waits for the thread to end, as long as its guard's release takes. Never call it from the
+    /// UI thread, which never blocks, or from the sink, which runs on the stage thread itself.
+    #[must_use]
+    pub fn wait(self) -> Exit {
+        match self.exit.map(JoinHandle::join) {
+            // The payload is dropped unread: it may hold content.
+            Some(Err(_)) => Exit::Panicked,
+            _ => Exit::Ended,
+        }
+    }
 }
 
 impl Renderer {
+    /// A handle whose stage thread posts every event to `sink`. It starts nothing: the first
+    /// [`Renderer::open`] starts the thread. Without a wake it comes back closed.
+    #[must_use]
+    pub fn new(sink: Box<dyn EventSink>) -> Self {
+        let Some(signal) = Signal::new().map(Arc::new) else {
+            let (mut renderer, _) = Self::linked(|| {});
+            renderer.queues = None;
+            return renderer;
+        };
+        let raised = Arc::clone(&signal);
+        let (mut renderer, inbox) = Self::linked(move || raised.raise());
+        renderer.start = Some(Start {
+            inbox,
+            sink,
+            signal,
+        });
+        renderer
+    }
+
+    /// Whether the queues are closed for good, so nothing more is answered.
+    #[must_use]
+    pub fn closed(&self) -> bool {
+        self.queues.is_none()
+    }
+
+    /// The stage thread, once started.
+    #[cfg(all(test, windows))]
+    pub(crate) fn thread(&self) -> Option<&JoinHandle<()>> {
+        self.thread.as_ref()
+    }
+
+    /// Closes the queues and wakes the thread, which ends after the controls already sent.
+    #[must_use]
+    pub fn shutdown(mut self) -> Shutdown {
+        Shutdown {
+            exit: self.thread.take(),
+        }
+    }
+
+    /// Starts the stage thread on the first call; false when it couldn't, and then the queues
+    /// are closed.
+    fn started(&mut self) -> bool {
+        let Some(Start {
+            inbox,
+            sink,
+            signal,
+        }) = self.start.take()
+        else {
+            return true;
+        };
+        self.thread = spawn(inbox, sink, signal).ok();
+        if self.thread.is_none() {
+            self.queues = None;
+        }
+        self.thread.is_some()
+    }
+
     /// A handle and the stage thread's end of its queues; every send calls `wake` after it.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the stage thread, not yet built, is linked here")
-    )]
     pub(crate) fn linked(wake: impl Fn() + Send + Sync + 'static) -> (Self, Inbox) {
         let id = fresh();
         let (frames, controls, inbox) = queues(id);
@@ -103,6 +209,8 @@ impl Renderer {
             barrier: None,
             waiting: None,
             tick: false,
+            start: None,
+            thread: None,
         };
         (renderer, inbox)
     }
@@ -245,9 +353,10 @@ impl Renderer {
         Some(request)
     }
 
-    /// Opens the one host, once the last is proved gone and no retire is outstanding.
+    /// Opens the one host, once the last is proved gone and no retire is outstanding. The first
+    /// call starts the stage thread.
     pub fn open(&mut self) -> Option<(HostId, RequestId)> {
-        if self.unproved.is_some() || self.stuck || self.retiring.is_some() {
+        if self.unproved.is_some() || self.stuck || self.retiring.is_some() || !self.started() {
             return None;
         }
         let (host, request) = (HostId::next(), RequestId::next());
@@ -333,6 +442,21 @@ impl Renderer {
         }
         Some(answer)
     }
+}
+
+/// The stage thread, named for the product, running the stage until its owner is gone.
+fn spawn(
+    inbox: Inbox,
+    sink: Box<dyn EventSink>,
+    signal: Arc<Signal>,
+) -> io::Result<JoinHandle<()>> {
+    #[cfg(test)]
+    if REFUSE_SPAWN.get() {
+        return Err(io::ErrorKind::OutOfMemory.into());
+    }
+    thread::Builder::new()
+        .name(format!("{OBJECT_PREFIX}-stage"))
+        .spawn(move || run(inbox, sink, signal))
 }
 
 /// The queues close before the last wake, so the stage thread finds them closed.

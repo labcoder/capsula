@@ -2,16 +2,23 @@
 //! the stage makes and destroys, on the software adapter under the device lock; elsewhere every
 //! open answers `Window` with nothing left.
 
+#[cfg(windows)]
+use std::{
+    ptr,
+    sync::{
+        atomic::{AtomicBool, AtomicUsize},
+        mpsc::RecvTimeoutError,
+    },
+    thread,
+};
 use std::{
     sync::{
         Arc,
         atomic::{AtomicU32, Ordering},
         mpsc::{Receiver, SyncSender, TrySendError, sync_channel},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
-#[cfg(windows)]
-use std::{thread, time::Duration};
 
 use kumochi_protocol::message::SceneId;
 #[cfg(windows)]
@@ -21,14 +28,16 @@ use windows::Win32::Foundation::HWND;
 
 use super::filler;
 use crate::{
-    BatchLease, Cursor, Event, EventSink, FrameLease, GeometryId, HostFailure, HostId, OpenFailure,
-    Opened, Outcome, RenderCache, Renderer, Report, RequestId, SubmissionId, Tick,
+    BatchLease, Cursor, Event, EventSink, Exit, FrameLease, GeometryId, HostFailure, HostId,
+    OpenFailure, Opened, Outcome, Refusal, RenderCache, Renderer, Report, RequestId, SubmissionId,
+    Tick,
+    handle::REFUSE_SPAWN,
     limits::PICTURES,
     stage::{Control, Signal, Stage, Submission, Timer, Turn, fresh, queues},
 };
 #[cfg(windows)]
 use crate::{
-    Drawn, Failure, FrameBuf, Gpu, HostEnd, Swap, View,
+    Drawn, Failure, FrameBuf, Gpu, HostEnd, Shutdown, Swap, View,
     limits::{GPU_BUDGET, MAX_IN_FLIGHT, UPLOADED},
     stage::{Step, TRACE, Woke, probe},
 };
@@ -279,6 +288,12 @@ fn every_control_taken_gets_one_report_in_the_order_sent() {
     let Turn::Idle(Some(due)) = first else {
         panic!("a wanted tick is due: {first:?}");
     };
+    #[cfg(not(windows))]
+    assert_eq!(
+        due,
+        start + Duration::from_micros(16_667),
+        "a sixtieth of a second on, with no refresh to read"
+    );
     let at_due = (rig.stage.turn(&|| due), rig.reports());
     let after = (rig.stage.turn(&|| due), rig.reports());
     #[cfg(windows)]
@@ -1792,5 +1807,250 @@ fn a_long_geometry_whose_last_upload_passes_the_budget_builds_again_only_from_it
             (earned(&[drawn]), Some(1)),
         ],
         "the last part again takes nothing; a restart builds it"
+    );
+}
+
+/// A route that, on the stage's thread, notes the host window it holds and whether the last one
+/// it saw still exists at each post.
+#[cfg(windows)]
+struct Watching {
+    route: SyncSender<Event>,
+    window: Arc<AtomicUsize>,
+    alive: Arc<AtomicBool>,
+}
+
+#[cfg(windows)]
+impl EventSink for Watching {
+    fn post(&self, event: Event) -> Result<(), Event> {
+        if let Some(hwnd) = probe::host() {
+            self.window
+                .store(hwnd.0.expose_provenance(), Ordering::Relaxed);
+        }
+        let hwnd = HWND(ptr::with_exposed_provenance_mut(
+            self.window.load(Ordering::Relaxed),
+        ));
+        let alive = !hwnd.is_invalid() && probe::exists(hwnd);
+        self.alive.store(alive, Ordering::Relaxed);
+        Route(self.route.clone()).post(event)
+    }
+}
+
+/// What a watching route saw.
+#[cfg(windows)]
+struct Watched {
+    events: Receiver<Event>,
+    window: Arc<AtomicUsize>,
+    alive: Arc<AtomicBool>,
+}
+
+#[cfg(windows)]
+impl Watched {
+    fn new() -> (Box<dyn EventSink>, Self) {
+        let (route, events) = sync_channel(9);
+        let (window, alive) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let sink = Watching {
+            route,
+            window: Arc::clone(&window),
+            alive: Arc::clone(&alive),
+        };
+        let watched = Self {
+            events,
+            window,
+            alive,
+        };
+        (Box::new(sink), watched)
+    }
+
+    fn next(&self) -> Report {
+        let event = self.events.recv_timeout(Duration::from_secs(10));
+        event.expect("an event within ten seconds").into_parts().0
+    }
+
+    /// Every event until the route closes, which it does once the thread is gone.
+    fn rest(&self) -> Vec<Report> {
+        let mut reports = Vec::new();
+        loop {
+            match self.events.recv_timeout(Duration::from_secs(10)) {
+                Ok(event) => reports.push(event.into_parts().0),
+                Err(RecvTimeoutError::Disconnected) => return reports,
+                Err(RecvTimeoutError::Timeout) => panic!("the route stays open: {reports:?}"),
+            }
+        }
+    }
+
+    /// The host window the route saw, and whether it existed at the last post.
+    fn host(&self) -> (HWND, bool) {
+        let at = self.window.load(Ordering::Relaxed);
+        (
+            HWND(ptr::with_exposed_provenance_mut(at)),
+            self.alive.load(Ordering::Relaxed),
+        )
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn three_frames_submitted_while_the_thread_waits_are_each_answered_once() {
+    let _lock = super::gpu::shared();
+    let (sink, watched) = Watched::new();
+    let mut renderer = Renderer::new(sink);
+    let (host, _) = renderer.open().expect("the first open starts the thread");
+    let opened = watched.next();
+    let sent: Vec<_> = (0..3)
+        .map(|_| {
+            let buf = renderer.buffer().expect("a buffer at home");
+            renderer.submit(host, buf, None).ok()
+        })
+        .collect();
+    let answered: Vec<_> = (0..3)
+        .map(|_| match watched.next() {
+            Report::Frame { submission, .. } => Some(submission),
+            _ => None,
+        })
+        .collect();
+    let more = watched.events.recv_timeout(Duration::from_millis(200));
+    let exit = renderer.shutdown().wait();
+    assert!(
+        matches!(opened, Report::Opened { result: Ok(_), .. }),
+        "{opened:?}"
+    );
+    assert_eq!(answered, sent, "each frame answered once, in order");
+    assert!(more.is_err(), "nothing more is answered");
+    assert_eq!(exit, Exit::Ended);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_shut_down_renderer_s_thread_destroys_its_host_says_so_and_a_second_opens_after_its_wait() {
+    let _lock = super::gpu::shared();
+    let (sink, watched) = Watched::new();
+    let mut renderer = Renderer::new(sink);
+    let (host, _) = renderer.open().expect("the first open starts the thread");
+    let opened = watched.next();
+    let exit = renderer.shutdown().wait();
+    let rest = watched.rest();
+    let (hwnd, alive) = watched.host();
+    let (sink, again) = Watched::new();
+    let mut second = Renderer::new(sink);
+    let reopened = second.open().map(|_| again.next());
+    let second_exit = second.shutdown().wait();
+    assert!(
+        matches!(opened, Report::Opened { result: Ok(_), .. }),
+        "{opened:?}"
+    );
+    assert_eq!(
+        (exit, rest),
+        (
+            Exit::Ended,
+            vec![Report::Stopped {
+                host: Some(host),
+                gone: true
+            }]
+        ),
+        "the guard's report is the last, then the route closes"
+    );
+    assert_eq!(
+        (hwnd.is_invalid(), alive, probe::exists(hwnd)),
+        (false, false, false),
+        "the window was made, and gone when the guard posted"
+    );
+    assert!(
+        matches!(reopened, Some(Report::Opened { result: Ok(_), .. })),
+        "{reopened:?}"
+    );
+    assert_eq!(second_exit, Exit::Ended);
+}
+
+#[cfg(windows)]
+#[test]
+fn an_open_queued_before_the_renderer_goes_makes_its_window_and_the_guard_destroys_it() {
+    let _lock = super::gpu::shared();
+    let (sink, watched) = Watched::new();
+    let mut renderer = Renderer::new(sink);
+    let (host, _) = renderer.open().expect("the first open starts the thread");
+    let exit = renderer.shutdown().wait();
+    let reports = watched.rest();
+    let (hwnd, alive) = watched.host();
+    assert_eq!(exit, Exit::Ended);
+    assert!(
+        matches!(
+            reports[..],
+            [
+                Report::Opened { host: opened, result: Ok(_), .. },
+                Report::Stopped { host: Some(stopped), gone: true },
+            ] if opened == host && stopped == host
+        ),
+        "{reports:?}"
+    );
+    assert_eq!((hwnd.is_invalid(), alive), (false, false));
+}
+
+#[test]
+fn a_start_that_fails_closes_the_renderer_and_refuses_every_frame() {
+    let (route, _events) = sync_channel(9);
+    let mut renderer = Renderer::new(Box::new(Route(route)));
+    let before = renderer.closed();
+    REFUSE_SPAWN.set(true);
+    let opened = renderer.open();
+    REFUSE_SPAWN.set(false);
+    let buf = renderer.buffer().expect("a buffer at home");
+    let refused = renderer
+        .submit(HostId::next(), buf, None)
+        .map_err(|refused| refused.why);
+    assert_eq!(
+        (before, opened, renderer.closed(), refused.err()),
+        (false, None, true, Some(Refusal::Closed))
+    );
+    assert_eq!(
+        renderer.shutdown().wait(),
+        Exit::Ended,
+        "no thread to wait for"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_panic_through_the_clock_destroys_the_window_says_so_and_the_wait_answers_panicked() {
+    super::gpu::surface::in_child_at(
+        concat!(
+            "tests::turn::",
+            "a_panic_through_the_clock_destroys_the_window_says_so_and_the_wait_answers_panicked"
+        ),
+        || {
+            let (sink, watched) = Watched::new();
+            let host = HostId::next();
+            let thread = thread::spawn(move || {
+                let mut rig = rig_with(sink, sync_channel(1).1);
+                rig.send(Control::Open {
+                    request: RequestId::next(),
+                    host,
+                });
+                rig.turn();
+                rig.send(Control::Tick);
+                rig.stage.turn(&|| -> Instant { panic!("the clock fails") });
+            });
+            let exit = Shutdown { exit: Some(thread) }.wait();
+            let reports = watched.rest();
+            let (hwnd, alive) = watched.host();
+            assert_eq!(exit, Exit::Panicked);
+            assert!(
+                matches!(
+                    reports[..],
+                    [
+                        Report::Opened { result: Ok(_), .. },
+                        Report::Stopped { host: Some(stopped), gone: true },
+                    ] if stopped == host
+                ),
+                "{reports:?}"
+            );
+            assert_eq!(
+                (hwnd.is_invalid(), alive),
+                (false, false),
+                "the window was gone when the guard posted"
+            );
+        },
     );
 }

@@ -91,7 +91,6 @@ pub(crate) struct Stage {
 
 /// The thread's body: turns until the owner is gone, the route fails or the wait does. Dropping
 /// the stage runs the guard.
-#[expect(dead_code, reason = "the stage thread, not yet started")]
 pub(crate) fn run(inbox: Inbox, sink: Box<dyn EventSink>, signal: Arc<Signal>) {
     let Some(timer) = Timer::new() else {
         // With no timer nothing could be due on time, so the thread stops with nothing made; a
@@ -169,7 +168,11 @@ impl Stage {
         if !self.cut_short && self.show.expire(clock()) && self.redraw() == Some(false) {
             self.end(HostEnd::Device);
         }
+        #[cfg(test)]
+        let flying = self.gpu.as_ref().map_or(0, Gpu::in_flight);
         let full = !self.cut_short && self.full();
+        #[cfg(test)]
+        count::turned(flying, u64::from(full));
         if !self.cut_short
             && !full
             && let Ok(submission) = self.inbox.frame()
@@ -709,5 +712,24 @@ impl Drop for Stage {
             Some(mut live) => (Some(live.id), live.window.destroy()),
         };
         self.post(Report::Stopped { host, gone });
+    }
+}
+
+/// What every stage in a test process did, for the measurement to read.
+#[cfg(test)]
+pub(crate) mod count {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// Turns that reached the frame take.
+    pub(crate) static TURNS: AtomicU64 = AtomicU64::new(0);
+    /// The most submissions a turn found unretired.
+    pub(crate) static MOST: AtomicU64 = AtomicU64::new(0);
+    /// Turns that found the device at the in-flight limit.
+    pub(crate) static FULL: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn turned(in_flight: u64, full: u64) {
+        TURNS.fetch_add(1, Ordering::Relaxed);
+        MOST.fetch_max(in_flight, Ordering::Relaxed);
+        FULL.fetch_add(full, Ordering::Relaxed);
     }
 }

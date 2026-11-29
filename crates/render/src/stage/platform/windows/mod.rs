@@ -2,10 +2,6 @@
 //! release makes, the stage thread's host in `host`, and for tests the Direct3D reads and the
 //! removal wgpu doesn't wrap.
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the stage thread, not yet started")
-)]
 mod host;
 
 use std::fmt;
@@ -28,25 +24,13 @@ pub(crate) use self::host::{Signal, Timer, Window, dispatch, refresh, wait};
 /// A live compositor visual of this thread, with the compositor device that made it and, once
 /// bound, the window target whose tree it can be put in.
 pub(crate) struct Visual {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the stage thread, not yet started")
-    )]
     device: IDCompositionDesktopDevice,
     raw: IDCompositionVisual,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the stage thread, not yet started")
-    )]
     target: Option<IDCompositionTarget>,
 }
 
 impl Visual {
     /// A new visual on a compositor device of its own, or none when the compositor refuses.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the stage thread, not yet started, opens hosts")
-    )]
     pub(crate) fn new() -> Option<Self> {
         // SAFETY: no rendering device is passed, so the compositor device depends on nothing else.
         let device: IDCompositionDesktopDevice =
@@ -61,10 +45,6 @@ impl Visual {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the stage thread, not yet started")
-)]
 impl Visual {
     /// Makes the visual's device the topmost compositor target of `hwnd`, a window of this
     /// thread; false when the compositor refuses, as it does a second target for one window, and

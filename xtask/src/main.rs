@@ -113,6 +113,8 @@ tasks:
                     prebuilt verifies sibling release Gate images and never starts Cargo
                     panel opens the current shell's panel before settling, without input
                     the current shell must paint no dock frame from the settle to Quit
+  bench render      the renderer's hand-over measurement in release on the default adapter:
+                    direct present, thread-less turn and stage thread, paced at the refresh
   live account      print only the dev brain's non-secret account state; never signs in
                     or sends a model request; refuses while any product process runs
   live signin       sign the dev brain in to its account: the brain opens the browser,

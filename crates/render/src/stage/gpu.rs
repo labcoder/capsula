@@ -511,13 +511,6 @@ impl Gpu {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the stage thread, not yet started, limits frames by them"
-    )
-)]
 impl Gpu {
     /// Submissions counted and not yet retired.
     pub(crate) fn in_flight(&self) -> u64 {

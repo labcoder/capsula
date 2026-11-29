@@ -8,18 +8,7 @@ mod gpu;
 mod input;
 mod mesh;
 mod platform;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the stage thread, not yet started, keeps a show per host"
-    )
-)]
 mod show;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the stage thread, not yet started")
-)]
 mod thread;
 
 use std::fmt;
@@ -35,18 +24,20 @@ pub use input::{Align, BuildInput, Object, Part, Shape, Span};
 #[cfg(test)]
 pub(crate) use mesh::earliest;
 pub use mesh::{Mesh, Piece, Vertex};
+pub(crate) use platform::Signal;
 #[cfg(test)]
-pub(crate) use platform::{Signal, Timer};
+pub(crate) use platform::Timer;
 #[cfg(all(test, windows))]
 pub(crate) use platform::{Visual, Window, Woke, dispatch, probe, refresh, wait};
 #[cfg(test)]
 pub(crate) use show::Geometry;
 pub use show::Outcome;
 pub(crate) use show::Show;
+pub(crate) use thread::run;
 #[cfg(test)]
 pub(crate) use thread::{Stage, Turn};
 #[cfg(all(test, windows))]
-pub(crate) use thread::{Step, TRACE};
+pub(crate) use thread::{Step, TRACE, count};
 
 /// One staged view's geometry, numbered by the stager that staged it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
