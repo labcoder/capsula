@@ -543,7 +543,9 @@ by hand, with the turn's clock passed in.
   left out, and presented with exactly the geometries it draws from. Only then is it adopted and
   `Presented` let stand.
 - **What fails.** lyon's refusal or the mesh's reservation answers `Failed(Build)`, and an upload
-  past the budget `Failed(Budget)`, which a later frame may build; each for that picture alone.
+  past the budget `Failed(Budget)`; each for that picture alone. The upload took the geometry's
+  last part, so its geometry is built again only from its first primitive: that last part again
+  is not taken.
   A failed present, or an upload that answers anything else, leaves nothing `Presented` and ends
   the host with `Ended { Device }` after the frame's answer. A loss while the surface is
   configured then fails closed at the retire: the release forgets the surface and poisons.
@@ -552,9 +554,11 @@ by hand, with the turn's clock passed in.
   and a retire give every one back, empty both lists and drop the unfinished mesh.
 - **Allocations.** Once warm, a frame through the stage allocates exactly what part a's direct
   `Gpu::present` of the same list on the same surface does (74 allocations and 43 frees a frame
-  on the software adapter), and a host-less hand-over allocates nothing. wgpu allocates inside
-  every present (core's command buffer and image, and the work-done callback part a boxes), so
-  the frame path isn't allocation-free: a known limit, marked `shortcut:` in `present`.
+  on the software adapter with wgpu 29.0.4; recount on each wgpu upgrade), and a host-less
+  hand-over allocates nothing. Neither count covers the wake and the wait (`Signal`, `wait`,
+  `Timer::arm`), system calls on stack arguments by inspection. wgpu allocates inside every
+  present, so the frame path isn't allocation-free: a known limit, marked `shortcut:` in
+  `present`.
 - **A dropped frame.** A frame for a host that ended or isn't held, and every frame a barrier
   drains: each listed picture is `Dropped`, a batch that rode is wiped and counted
   `taken: Some(0)`, and both leases come home on the frame's own report, the only report that

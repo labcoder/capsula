@@ -28,7 +28,7 @@ use crate::{
 };
 #[cfg(windows)]
 use crate::{
-    Failure, Gpu, HostEnd, View,
+    Drawn, Failure, FrameBuf, Gpu, HostEnd, View,
     limits::{GPU_BUDGET, MAX_IN_FLIGHT, UPLOADED},
     stage::{Step, TRACE, Woke, probe},
 };
@@ -1010,14 +1010,54 @@ fn at_the_in_flight_limit_a_turn_takes_no_frame_and_drops_nothing_until_work_ret
         ),
         "{drained:?}"
     );
-    rig.stage.direct().0.settle();
     let taken = rig.submit(host, None);
-    let turn = rig.turn();
+    let mut turns = 1;
+    while rig.turn() != Turn::Again {
+        assert!(
+            turns < 2_000,
+            "the stage's own poll retires the barrier's present"
+        );
+        thread::sleep(Duration::from_millis(1));
+        turns += 1;
+    }
     let answered = rig.reports();
-    assert_eq!(turn, Turn::Again);
     assert!(
         matches!(answered[..], [Report::Frame { submission, .. }] if submission == taken),
         "{answered:?}"
+    );
+    let gpu = rig.stage.direct().0;
+    while gpu.in_flight() < MAX_IN_FLIGHT {
+        gpu.count_unretired();
+    }
+    let scale = rig.stage.window().expect("a live host").opened().scale;
+    let (gpu, surface, _) = rig.stage.direct();
+    let view = View {
+        origin: [0.0; 2],
+        scale,
+    };
+    let real = gpu.present(surface, &FrameBuf::new(), &[], view);
+    assert_eq!(
+        real,
+        Ok(Drawn::default()),
+        "one real present after the counts, so the release can retire them"
+    );
+    let retire = RequestId::next();
+    rig.send(Control::Retire {
+        request: retire,
+        host,
+    });
+    rig.turn();
+    assert_eq!(
+        (rig.reports(), Gpu::poisoned()),
+        (
+            vec![Report::Retired {
+                request: retire,
+                host,
+                gone: true
+            }],
+            false
+        ),
+        "a retire at the limit is answered"
     );
 }
 
@@ -1419,9 +1459,240 @@ fn a_frame_through_the_stage_allocates_what_a_direct_present_of_it_does() {
         let presented = matches!(report, Report::Frame { outcomes, .. } if outcomes == shown);
         staged.push((presented, counts));
     }
+    assert!(
+        direct[8..]
+            .iter()
+            .chain(&staged[8..])
+            .all(|(drawn, _)| *drawn),
+        "both arms drew every counted frame"
+    );
     assert_eq!(
         staged[8..],
         direct[8..],
         "frame by frame, once warm: drawn, then allocations and frees"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_barrier_whose_present_fails_answers_not_cleared_then_ends_the_host() {
+    super::gpu::surface::in_child_at(
+        concat!(
+            "tests::turn::",
+            "a_barrier_whose_present_fails_answers_not_cleared_then_ends_the_host"
+        ),
+        || {
+            let (mut rig, host, _) = opened();
+            let one = shape(1);
+            rig.list(host, &[(1, &one, None)], Some(rig.batch(&[&one])));
+            rig.turn();
+            let shown = answers(&rig.reports());
+            rig.stage.direct().0.remove();
+            let request = RequestId::next();
+            let mut keep = [None; PICTURES];
+            keep[0] = Some(SceneId(1));
+            rig.send(Control::Barrier {
+                request,
+                keep,
+                swap: None,
+            });
+            rig.turn();
+            assert_eq!(shown, [(earned(&[Outcome::Presented]), Some(1))]);
+            assert_eq!(
+                rig.reports(),
+                [
+                    Report::Barrier {
+                        request,
+                        cleared: false
+                    },
+                    Report::Ended {
+                        host,
+                        why: HostEnd::Device
+                    }
+                ],
+                "the receipt claims no cut, then the host ends"
+            );
+        },
+    );
+}
+
+/// A batch of `whole` and the first part of `long`, and where `long` stopped.
+#[cfg(windows)]
+fn half(rig: &Rig, whole: &RenderCache, long: &RenderCache) -> (BatchLease, Cursor) {
+    let mut batch = BatchLease::new(rig.renderer);
+    assert_eq!(batch.add(whole, Cursor::START), Ok(None));
+    let rest = batch
+        .add(long, Cursor::START)
+        .expect("it copies")
+        .expect("it needs another batch");
+    (batch, rest)
+}
+
+/// A batch of `view` from `from` to its end.
+#[cfg(windows)]
+fn rest(rig: &Rig, view: &RenderCache, from: Cursor) -> BatchLease {
+    let mut batch = BatchLease::new(rig.renderer);
+    assert_eq!(batch.add(view, from), Ok(None));
+    batch
+}
+
+#[cfg(windows)]
+#[test]
+fn a_host_s_end_and_a_retire_give_every_geometry_back_and_drop_the_unfinished_build() {
+    let (mut rig, host, hwnd) = opened();
+    let (one, tall) = (shape(1), long(2));
+    let both = [(1, &one, None), (2, &tall, None)];
+    let (batch, from) = half(&rig, &one, &tall);
+    rig.list(host, &both, Some(batch));
+    rig.turn();
+    elsewhere(&mut rig);
+    probe::display(hwnd);
+    rig.turn();
+    let ended = rig.free();
+    rig.send(Control::Retire {
+        request: RequestId::next(),
+        host,
+    });
+    rig.turn();
+    let first = rig.reports();
+    let (second, _) = open(&mut rig);
+    rig.list(second, &both[1..], Some(rest(&rig, &tall, from)));
+    rig.turn();
+    let (batch, from) = half(&rig, &one, &tall);
+    rig.list(second, &both, Some(batch));
+    rig.turn();
+    rig.send(Control::Retire {
+        request: RequestId::next(),
+        host: second,
+    });
+    rig.turn();
+    let then = rig.reports();
+    let (third, _) = open(&mut rig);
+    let retired = rig.free();
+    rig.list(third, &both[1..], Some(rest(&rig, &tall, from)));
+    rig.turn();
+    let (drawn, dropped) = (Outcome::Presented, Outcome::Dropped);
+    let half_built = (earned(&[drawn, dropped]), Some(2));
+    let not_taken = (earned(&[dropped]), Some(0));
+    assert_eq!(answers(&first), [half_built]);
+    assert!(
+        matches!(
+            first[1..],
+            [
+                Report::Ended {
+                    why: HostEnd::Display,
+                    ..
+                },
+                Report::Retired { gone: true, .. }
+            ]
+        ),
+        "{first:?}"
+    );
+    assert_eq!(
+        answers(&then),
+        [not_taken, half_built],
+        "no continuation after the end"
+    );
+    assert_eq!(
+        answers(&rig.reports()),
+        [not_taken],
+        "none after the retire"
+    );
+    assert_eq!((ended, retired), (UPLOADED, UPLOADED), "every slot back");
+}
+
+#[cfg(windows)]
+#[test]
+fn an_upload_the_device_refuses_answers_nothing_presented_and_ends_the_host_after_it() {
+    let (mut rig, host, _) = opened();
+    let one = shape(1);
+    rig.stage.direct().0.refuse_second();
+    rig.list(host, &[(1, &one, None)], Some(rig.batch(&[&one])));
+    rig.turn();
+    let reports = rig.reports();
+    let free = rig.free();
+    let retire = RequestId::next();
+    rig.send(Control::Retire {
+        request: retire,
+        host,
+    });
+    rig.turn();
+    assert_eq!(answers(&reports), [(earned(&[Outcome::Dropped]), Some(0))]);
+    assert_eq!(
+        (&reports[1..], free),
+        (
+            &[Report::Ended {
+                host,
+                why: HostEnd::Device
+            }][..],
+            UPLOADED
+        )
+    );
+    assert_eq!(
+        (rig.reports(), Gpu::poisoned()),
+        (
+            vec![Report::Retired {
+                request: retire,
+                host,
+                gone: true
+            }],
+            false
+        )
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_long_geometry_whose_last_upload_passes_the_budget_builds_again_only_from_its_start() {
+    let (one, tall) = (shape(1), long(2));
+    let both = [(1, &one, None), (2, &tall, None)];
+    let (opened_at, held, needed) = {
+        let (mut rig, host, _) = opened();
+        let opened_at = rig.stage.direct().0.charged();
+        let (batch, from) = half(&rig, &one, &tall);
+        rig.list(host, &both, Some(batch));
+        rig.turn();
+        let held = rig.stage.direct().0.charged() - opened_at;
+        rig.list(host, &both, Some(rest(&rig, &tall, from)));
+        rig.turn();
+        (
+            opened_at,
+            held,
+            rig.stage.direct().0.charged() - opened_at - held,
+        )
+    };
+    let mut rig = rig();
+    let budget = opened_at + held + needed - 1;
+    rig.stage
+        .lend(Gpu::software(budget).expect("Direct3D 12's software adapter"));
+    let (host, _) = open(&mut rig);
+    let (batch, from) = half(&rig, &one, &tall);
+    rig.list(host, &both, Some(batch));
+    rig.turn();
+    rig.list(host, &both, Some(rest(&rig, &tall, from)));
+    rig.turn();
+    rig.stage.direct().0.settle();
+    rig.list(host, &both[1..], Some(rest(&rig, &tall, from)));
+    rig.turn();
+    let mut batch = BatchLease::new(rig.renderer);
+    let again = batch
+        .add(&tall, Cursor::START)
+        .expect("it copies")
+        .expect("two batches");
+    rig.list(host, &both[1..], Some(batch));
+    rig.turn();
+    rig.list(host, &both[1..], Some(rest(&rig, &tall, again)));
+    rig.turn();
+    let (drawn, dropped) = (Outcome::Presented, Outcome::Dropped);
+    assert_eq!(
+        answers(&rig.reports()),
+        [
+            (earned(&[drawn, dropped]), Some(2)),
+            (earned(&[drawn, Outcome::Failed(Failure::Budget)]), Some(0)),
+            (earned(&[dropped]), Some(0)),
+            (earned(&[dropped]), Some(1)),
+            (earned(&[drawn]), Some(1)),
+        ],
+        "the last part again takes nothing; a restart builds it"
     );
 }

@@ -95,7 +95,8 @@ pub enum Failure {
     /// cursor no copy returned or a view its batch already holds.
     #[error("a drawing's batch arrived out of order")]
     Order,
-    /// The geometry's upload passed the GPU budget; a later frame may build it.
+    /// The geometry's upload passed the GPU budget. The upload took its last part, so a later frame
+    /// builds it only from its first primitive again.
     #[error("a drawing's geometry passes the GPU budget")]
     Budget,
 }

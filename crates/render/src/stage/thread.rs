@@ -448,8 +448,8 @@ impl Stage {
                 .iter()
                 .any(|picture| picture.geometry == built.geometry())
         });
-        // shortcut: wgpu allocates inside every present (core's command buffer and image, and the
-        // work-done callback part a boxes), so a frame isn't allocation-free; upgrade with wgpu.
+        // shortcut: wgpu allocates inside every present (A2 counts 74 allocations and 43 frees a
+        // frame on wgpu 29.0.4), so a frame isn't allocation-free; recount A2 on each wgpu upgrade.
         let Some(first) = named.next() else {
             return gpu.present(surface, list, &[], view).is_ok();
         };
