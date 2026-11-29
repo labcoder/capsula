@@ -3,9 +3,9 @@
 `crates/render` (package `kumochi-render`) is the renderer the NativeShell shell will draw
 drawings with, in place of the GPUI overlay's painter. It builds each view's geometry into a
 mesh once and writes each frame as a list of small records, so a frame that animates uploads
-records and never tessellates. It draws those records with wgpu on Direct3D 12 into an image;
-it has no window, surface or thread yet, and draws no label text. Later units add them. No
-shell uses it, and nothing ships it.
+records and never tessellates. It draws those records with wgpu on Direct3D 12 into an image or
+presents them to a compositor surface; it has no window or thread yet, and draws no label text.
+Later units add them. No shell uses it, and nothing ships it.
 
 ## Two sides
 
@@ -129,16 +129,25 @@ stage side's one Direct3D 12 device. Only the stage side names wgpu.
   spins. A device lost while opening answers `NoDevice` too, and so does a pipeline that fails to
   link: wgpu reports that as an internal error, which neither the validation scope nor the
   out-of-memory scope catches, so it reaches the uncaptured-error handler and sets the flag.
+- **Memory blocks.** The device asks wgpu for its small memory blocks
+  (`MemoryHints::MemoryUsage`: 8 MiB for device memory and 4 MiB for host memory, growing to 64
+  and 32). wgpu's default reserves a 128 MiB and a 64 MiB block at the first allocation, before
+  anything is drawn. Measured once on the upload workload below, the small blocks left the
+  median about level and raised the 99th percentile about 1.7 times (0.73 ms to 1.24 ms); the
+  product never uploads that fast, and the frame loop's own measurement decides whether they stay.
 - **Loss.** The device-loss callback and the uncaptured-error handler are installed before any
   resource exists, and both set one sticky flag that carries nothing of the error. An upload or
   a draw sets it too when wgpu refuses a write with both error scopes clean: wgpu drops a lost
   device's errors, so nothing else explains it, and an explicit destroy invalidates the device
   before wgpu runs the callback. Every call checks the flag first, and an upload and a draw
-  check it again before they answer, so once it is set every later call answers `Lost`;
-  releases still take back their slots and charges.
+  check it again before they answer, so once it is set every later call answers `Lost`.
+  Releases of geometry and targets still take back their slots and charges; a surface's
+  release forgets it and poisons (below).
 - **Budget.** `Gpu` keeps a budget of requested resource bytes: the sizes its buffers and
-  textures ask wgpu for, not measured video memory. The record buffer, 3,000 records of 64
-  bytes, is the first charge. An operation reserves its whole charge with checked arithmetic
+  textures ask wgpu for, not measured video memory. The record buffer, 6,000 records of 64
+  bytes, is the first charge: it is sized ahead for the most the stage's own lists will hold
+  (`limits::STAGE_RECORDS`), and those lists arrive in a later change.
+  An operation reserves its whole charge with checked arithmetic
   before it creates anything and creates inside validation and out-of-memory error scopes.
   wgpu holds a resource until the last submission that uses it, so a released charge waits for
   the last draw that read it, or for the device's next submission, which carries an upload's
@@ -228,11 +237,101 @@ in adapter discovery and the format-capability query (`dx12/adapter.rs` lines 12
 1099 to 1108). Dropping the device after a submission waits for the GPU, and panics when a
 wait fails unexpectedly, or when the last of its waits runs out of memory or times out on a GPU
 that hangs without being removed. These must be closed before a shell hosts the renderer.
+A poison (below) leaves drawing unavailable until the app restarts; OSC-1210 is to contain it to
+one device. A device lost once a surface exists poisons too, at that surface's release, so
+drawing stays off until restart after any such loss; recovery in the process is OSC-1210.
+Poison can't reach inside `Queue::submit`: when Direct3D 12 runs the command lists
+and then fails to signal the fence, wgpu-core drops the submission's encoders and temporary
+resources on its way out, before this crate sees the error (`dx12/mod.rs` 1611 to 1617;
+wgpu-core's `device/queue.rs` 1204 to 1224 and 1451 to 1475). That path is `Gpu::draw`'s too,
+and it stays a known limit under OSC-1210. A configure that fails after Direct3D 12 made the
+swap chain, because a buffer can't be fetched, can leak one handle each time (`dx12/mod.rs`
+1504 to 1533).
 
 Measured with a device removed through `ID3D12Device5::RemoveDevice`, on the software adapter
 and on a hardware one: a removal before a write is refused cleanly, with no view and the loss
 callback fired; a poll, waiting or not, doesn't report a removal; dropping a removed device
-returns.
+returns while no surface was configured on it. With a surface configured when the device was
+removed, releasing that surface and then dropping the device crashed the test process with an
+access violation in 81 of 140 runs on the software adapter.
+
+## Presenting to a surface
+
+A `Surface` (`src/stage/gpu/surface.rs`) is one swap chain of two buffers on a
+`DirectComposition` visual, with the 4x multisampled image its draws resolve from. The visual
+comes from the stage side's platform module (`src/stage/platform/`), where every unsafe block of
+the stage side sits; off Windows the same names exist and `Visual::new` answers none.
+
+- **Opening.** `Gpu::surface` refuses a zero side or one past the device's limit as `Size`, then
+  makes the wgpu surface and answers `NoDevice` unless the adapter presents `Bgra8Unorm` with
+  premultiplied alpha first in first out. It charges 24 bytes a pixel, 16 for the samples and 8
+  for the two buffers, then configures with a latency of one frame inside both error scopes. On
+  any error the surface is dropped there: it was never acquired, viewed or submitted to, and no
+  image is ever asked of it.
+- **A frame.** `Gpu::present` stages the records as a draw does, takes the next image, draws
+  every picture into it and presents it; the image never leaves the call, and a guard holds it
+  from before the take. A failure before the take is clean. With no image, `NoImage` is clean
+  only when the scopes caught nothing and neither latch is set, since Direct3D 12's acquire fails
+  before it counts an image out. The draw is prepared, encoded and finished inside the scopes; a
+  refusal there with both latches clear discards the image and answers `Refused`. The
+  submission is checked alone, and counted with its callback.
+- **The receipt point.** `Ok` only when the present ran inside both scopes with nothing caught
+  and neither latch set after it, which on Direct3D 12 means `IDXGISwapChain::Present` returned
+  success: the compositor took the image, which is not ink on the glass. No compositor commit
+  happens per frame; a host commits where its visual tree changes. Any answer from Direct3D's
+  present consumes the image, so a loss seen there holds no image and answers `Lost`. Anything else
+  caught at the present poisons: on Direct3D 12 every failing `Present` loses the device, so a
+  caught error with the device live is one of core's own refusals before the native call, which
+  leaves the image in doubt.
+- **Release.** `Gpu::release_surface` polls without blocking, up to 2,000 times a millisecond
+  apart, about 2 s, until every submission the device counted has retired by its own callback,
+  then drops the surface and gives its charge back (`Released::Dropped`). Otherwise it forgets
+  the surface, keeps the charge and poisons (`Forgotten`). A lost device, latched or reported
+  removed by Direct3D, answers `Forgotten` too: the release checks before each poll and again
+  just before it would drop the surface, since unconfiguring a swap chain whose device was
+  removed, or tearing that device down, can crash the process. A surface dropped without a
+  release poisons too, since a drop can't prove the GPU is done with it.
+- **Poison.** One flag for the process, never cleared, set by whatever leaves an image or a
+  submission in doubt: no image with something seen, a latch set after the draw or its
+  submission, a submission not counted while a surface is configured, an error caught at the
+  present with the device live, a panic or early return with the image held, a release
+  whose work didn't retire, and a device lost while a surface is configured, decided at the
+  surface's release. It forgets a clone of the device and the queue so wgpu-core never tears
+  them down, `Gpu::open` answers `NoDevice` and every other call `Poisoned`, and a poisoned
+  device is never polled. A loss seen at the records' write or Direct3D's present answers
+  `Lost` and doesn't poison there; the surface's release poisons.
+- **Waits.** Taking an image can wait up to 1 s for a free buffer, and Direct3D 12 swallows the
+  timeout, so there is no status to act on. A configure first waits, without bound, for every
+  earlier submission core tracks. Presenting and configuring wait as long as Direct3D does, and
+  dropping a released surface still waits for its present queue.
+
+```mermaid
+flowchart TD
+    W[records staged] -->|loss or refusal| C[Lost or Refused, clean]
+    W --> T[image taken]
+    T -->|none, nothing seen| N[NoImage]
+    T -->|none, or something seen| P[poison]
+    T --> D[draw prepared]
+    D -->|refused, latches clear| X[discarded: Refused]
+    D -->|a latch set| P
+    D --> S[submitted]
+    S -->|not counted| P
+    S --> R[presented]
+    R -->|nothing seen| K[Ok]
+    R -->|loss| L[Lost, consumed]
+    R -->|anything else seen| P
+    C -->|loss, at the release| P
+    L -->|at the release| P
+```
+
+The tests present on the software adapter. A case that removes the device or poisons runs alone
+in a copy of the test binary, because both belong to the process. No test reaches a panic inside
+the submission of a draw or a flush while a surface is configured, which poisons too; a removal
+first seen at Direct3D's present on a hardware adapter; a configure Direct3D itself refuses; an
+error caught at the present with the device live, which the `Gpu` and its `Surface` owning the
+surface, image and queue rule out; or real work that outlasts the release's 2,000 polls. A test
+does run a release's polls out against a counted submission that never retires, and shows the
+surface forgotten, its charge kept and the process poisoned.
 
 ## The carried wgpu-core
 
@@ -301,7 +400,14 @@ name (or `--list`), one at a time, on an otherwise idle machine:
 
 - `mesh_at_limits` times the owner's copy and the mesh build of one view at the global paint
   caps.
+- `draw_at_limits` times one `Gpu::draw` of `record_frame`'s frame into one image on the
+  default adapter, paced a millisecond apart for at least 72 draws and three seconds.
 - `copy_labels` times copying thirteen tables at the cell cap, whose labels take several
   batches.
 - `record_frame` times writing one frame of four views at the global object cap and fails if
   it allocates or frees; the `record_allocations` test checks the same frame in every test run.
+- `upload_at_limits` times uploading that mesh at the caps to the default adapter, and the
+  submission that carries its writes, for at least three seconds. Its budget holds about
+  forty of the mesh: when the GPU falls behind, an upload answers `Budget`, the loop waits a
+  millisecond outside the timed spans, and the result line counts the waits. It needs a
+  Direct3D 12 device.

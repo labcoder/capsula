@@ -18,10 +18,13 @@ wgpu = { version = "=29.0.4", default-features = false, features = ["std", "park
 
 [target.'cfg(windows)'.dependencies]
 wgpu = { version = "=29.0.4", default-features = false, features = ["dx12"] }
-
-[target.'cfg(windows)'.dev-dependencies]
-# The device-removal test's one Direct3D 12 call, at the version wgpu already locks.
-windows = { version = "0.62", features = ["Win32_Graphics_Direct3D12"] }
+# The compositor visual a surface presents to, and the Direct3D reads and removal the device
+# tests make, at the version wgpu already locks.
+windows = { version = "0.62", features = [
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_DirectComposition",
+    "Win32_Graphics_Dxgi",
+] }
 
 [[bench]]
 name = "render-workloads"

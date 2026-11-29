@@ -6,15 +6,18 @@ mod frame;
 mod gpu;
 mod input;
 mod mesh;
+mod platform;
 
 use std::fmt;
 
 pub use frame::{FrameBuf, Picture, Record};
-pub use gpu::{Built, Drawn, Gpu, GpuFailure, Target, View};
+pub use gpu::{Built, Drawn, Gpu, GpuFailure, Released, Surface, Target, View};
 pub use input::{Align, BuildInput, Object, Part, Shape, Span};
 #[cfg(test)]
 pub(crate) use mesh::earliest;
 pub use mesh::{Mesh, Piece, Vertex};
+#[cfg(all(test, windows))]
+pub(crate) use platform::Visual;
 
 /// One staged view's geometry, numbered by the stager that staged it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

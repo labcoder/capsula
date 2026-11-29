@@ -49,7 +49,7 @@ const DEPENDENCIES: [&str; 24] = [
 const FRAMEWORKS: [&str; 2] = ["gpui", "nsh"];
 
 /// The crates the renderer may depend on directly, dev-dependencies included. `windows` is the
-/// device-removal test's, for the one Direct3D 12 call wgpu does not wrap.
+/// stage side's platform module's: the compositor visual, and the Direct3D calls wgpu doesn't wrap.
 const RENDER_DEPENDENCIES: [&str; 7] = [
     "kumochi-protocol",
     "kumochi-scene",

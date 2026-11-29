@@ -1,7 +1,8 @@
 //! The GPU half of the stage side: one Direct3D 12 device, a budget of the resource bytes it
-//! requests, meshes uploaded as [`Built`] geometries and [`Target`] images to draw into. Nothing
-//! here waits on the GPU: wgpu answers its native futures at once, and a charge the GPU may still
-//! read is held until the submission that last reads it retires (docs/development/render.md).
+//! requests, meshes uploaded as [`Built`] geometries and [`Target`] images to draw into. Only a
+//! surface waits on the GPU; elsewhere wgpu answers its native futures at once, and a charge the
+//! GPU may still read is held until the submission that last reads it retires
+//! (docs/development/render.md).
 //!
 //! Known limits: this crate's calls avoid every wgpu entry that reaches wgpu's fatal handler, and
 //! the carried wgpu-core reports a device removed under a queue write as lost. Other Direct3D
@@ -11,6 +12,7 @@
 //! on panic, so these must be closed before a shell hosts the renderer.
 
 mod draw;
+mod surface;
 
 use std::{
     cell::Cell,
@@ -25,9 +27,10 @@ use std::{
 };
 
 pub use draw::{Drawn, View};
+pub use surface::{Released, Surface};
 
 use super::{GeometryId, Mesh, Piece, Record, Vertex, mesh::range};
-use crate::limits::{INPUT_OBJECTS, INPUT_PRIMS, RECORDS, UPLOADED};
+use crate::limits::{INPUT_OBJECTS, INPUT_PRIMS, STAGE_RECORDS, UPLOADED};
 
 /// The image format drawing needs, as GPUI's Windows renderer draws paths.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
@@ -61,20 +64,33 @@ pub enum GpuFailure {
     /// doesn't list or a record outside its geometry.
     #[error("a resource or picture that doesn't belong to the draw")]
     Mismatch,
-    /// The device is lost: every later upload, target and draw answers this, and releases still
-    /// take back their slots.
+    /// The device is lost: every later upload, target and draw answers this. Releases of geometry
+    /// and targets still take back their slots; a surface's release forgets it and poisons.
     #[error("the GPU device was lost")]
     Lost,
+    /// The surface gave no image, with no loss and no error seen: nothing is held.
+    #[error("the surface gave no image")]
+    NoImage,
+    /// A failure left an image or a submission in doubt: every GPU call refuses until the app
+    /// restarts.
+    #[error("the GPU side is poisoned until the app restarts")]
+    Poisoned,
 }
 
 /// One Direct3D 12 device and what every draw on it shares.
 pub struct Gpu {
     id: u64,
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
     /// Set once, by the loss callback, the uncaptured-error handler or an upload or draw whose
     /// write wgpu refused with no error to say why; never cleared.
     lost: Arc<AtomicBool>,
+    /// Set once, by the loss callback alone, so a loss can be told from a failure.
+    invalid: Arc<AtomicBool>,
+    /// Surfaces configured and not yet released, whose release counts on every submission.
+    surfaces: u32,
     /// The newest submission the GPU has finished, moved only by each draw's work-done callback.
     retired: Arc<AtomicU64>,
     /// Submissions made so far; the next one carries every write queued since.
@@ -100,7 +116,8 @@ impl Gpu {
     /// [`GpuFailure::NoAdapter`] without Direct3D 12 or an adapter; [`GpuFailure::NoDevice`]
     /// when the adapter lacks 4x multisampling and resolve of the image format, sample-rate
     /// shading or vertex-stage storage buffers, or when the device is lost or refuses its
-    /// pipeline while opening; [`GpuFailure::Budget`] when the record buffer doesn't fit.
+    /// pipeline while opening, or once the process is poisoned; [`GpuFailure::Budget`] when the
+    /// record buffer doesn't fit.
     pub fn open(budget: u64) -> Result<Self, GpuFailure> {
         Self::open_with(&wgpu::RequestAdapterOptions::default(), budget)
     }
@@ -110,11 +127,14 @@ impl Gpu {
         budget: u64,
     ) -> Result<Self, GpuFailure> {
         static DEVICES: AtomicU64 = AtomicU64::new(0);
+        if surface::poisoned() {
+            return Err(GpuFailure::NoDevice);
+        }
         if !wgpu::Instance::enabled_backend_features().contains(wgpu::Backends::DX12) {
             return Err(GpuFailure::NoAdapter);
         }
         let mut budget = Budget::new(budget);
-        let records_bytes = bytes(RECORDS, draw::RECORD_BYTES)?;
+        let records_bytes = bytes(STAGE_RECORDS, draw::RECORD_BYTES)?;
         budget.reserve(records_bytes)?;
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::DX12,
@@ -137,12 +157,23 @@ impl Gpu {
         {
             return Err(GpuFailure::NoDevice);
         }
-        let (device, queue) = ready(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+        // wgpu's default hint reserves a 128 MiB and a 64 MiB block at the first allocation.
+        // shortcut: small blocks raised a cap-sized upload's p99 about 1.7x in a loop the product
+        // never runs, go back to the default if the frame loop's measurement shows it in a frame.
+        let descriptor = wgpu::DeviceDescriptor {
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            ..wgpu::DeviceDescriptor::default()
+        };
+        let (device, queue) = ready(adapter.request_device(&descriptor))
             .ok_or(GpuFailure::NoDevice)?
             .map_err(|_| GpuFailure::NoDevice)?;
         let lost = Arc::new(AtomicBool::new(false));
-        let latch = Arc::clone(&lost);
-        device.set_device_lost_callback(move |_, _| latch.store(true, Ordering::Release));
+        let invalid = Arc::new(AtomicBool::new(false));
+        let (latch, gone) = (Arc::clone(&lost), Arc::clone(&invalid));
+        device.set_device_lost_callback(move |_, _| {
+            gone.store(true, Ordering::Release);
+            latch.store(true, Ordering::Release);
+        });
         let latch = Arc::clone(&lost);
         device.on_uncaptured_error(Arc::new(move |_| latch.store(true, Ordering::Release)));
         let (records, layout, pipeline) =
@@ -160,9 +191,13 @@ impl Gpu {
             on_cpu: adapter.get_info().device_type == wgpu::DeviceType::Cpu,
             #[cfg(all(test, windows))]
             refuse_second: false,
+            instance,
+            adapter,
             device,
             queue,
             lost,
+            invalid,
+            surfaces: 0,
             retired: Arc::new(AtomicU64::new(0)),
             submitted: 0,
             budget,
@@ -182,7 +217,7 @@ impl Gpu {
     /// either texture, and [`GpuFailure::Lost`]; nothing is charged then. A reservation that
     /// waits for a release can answer `Budget` and a later one succeed, as [`Gpu::upload`]'s does.
     pub fn target(&mut self, width: u32, height: u32) -> Result<Target, GpuFailure> {
-        self.live()?;
+        self.usable()?;
         let most = self.device.limits().max_texture_dimension_2d;
         if width == 0 || height == 0 || width > most || height > most {
             return Err(GpuFailure::Size);
@@ -251,7 +286,7 @@ impl Gpu {
     /// still holds submits once and polls without waiting, so it can answer `Budget` and a
     /// later one succeed.
     pub fn upload(&mut self, mesh: &Mesh) -> Result<Built, GpuFailure> {
-        self.live()?;
+        self.usable()?;
         let geometry = mesh.geometry().ok_or(GpuFailure::Unfinished)?;
         let sizes = [
             bytes(mesh.vertices().len(), VERTEX_WORDS * 4)?,
@@ -426,18 +461,46 @@ impl Gpu {
     /// Submits `commands`, or only the queued writes, in error scopes. Only a submission that
     /// both scopes and the loss flag pass is counted and gets the callback that retires it.
     fn submit(&mut self, commands: Option<wgpu::CommandEncoder>) -> Result<(), GpuFailure> {
+        self.submit_with(|| commands.map(wgpu::CommandEncoder::finish))
+    }
+
+    /// [`Gpu::submit`] for commands `finish` makes inside the submission's scopes. While a
+    /// surface is configured an attempt that isn't counted poisons, an unwind included.
+    fn submit_with(
+        &mut self,
+        finish: impl FnOnce() -> Option<wgpu::CommandBuffer>,
+    ) -> Result<(), GpuFailure> {
+        self.usable()?;
+        let mut uncounted =
+            Uncounted((self.surfaces > 0).then(|| (self.device.clone(), self.queue.clone())));
         let submitted = scoped(&self.device, || {
-            self.queue
-                .submit(commands.map(wgpu::CommandEncoder::finish));
+            self.queue.submit(finish());
         });
-        submitted.map_err(|failure| self.live().err().unwrap_or(failure))?;
-        self.live()?;
+        let counted = submitted
+            .map_err(|failure| self.live().err().unwrap_or(failure))
+            .and_then(|()| self.live());
+        if let Err(failure) = counted {
+            return Err(if uncounted.0.is_some() {
+                GpuFailure::Poisoned
+            } else {
+                failure
+            });
+        }
         self.submitted += 1;
         let (retired, done) = (Arc::clone(&self.retired), self.submitted);
         self.queue.on_submitted_work_done(move || {
             retired.fetch_max(done, Ordering::AcqRel);
         });
+        uncounted.0 = None;
         Ok(())
+    }
+
+    /// Refuses once the process is poisoned, then as [`Gpu::live`] does.
+    fn usable(&self) -> Result<(), GpuFailure> {
+        if surface::poisoned() {
+            return Err(GpuFailure::Poisoned);
+        }
+        self.live()
     }
 
     fn live(&self) -> Result<(), GpuFailure> {
@@ -448,11 +511,25 @@ impl Gpu {
     }
 }
 
+/// A submission attempted while a surface is configured and not yet counted. Dropped armed, on
+/// a refusal or an unwind out of `Queue::submit`, it poisons: a surface's release trusts the
+/// count.
+struct Uncounted(Option<(wgpu::Device, wgpu::Queue)>);
+
+impl Drop for Uncounted {
+    fn drop(&mut self) {
+        if let Some((device, queue)) = &self.0 {
+            surface::poison(device, queue);
+        }
+    }
+}
+
 /// Counts only: nothing here is the drawing's.
 impl fmt::Debug for Gpu {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Gpu")
             .field("submitted", &self.submitted)
+            .field("surfaces", &self.surfaces)
             .field("budget", &self.budget)
             .field("free_tables", &self.tables.len())
             .finish_non_exhaustive()
@@ -781,6 +858,38 @@ impl Gpu {
     /// Whether the loss flag is set, without polling.
     pub(crate) fn flagged(&self) -> bool {
         self.lost.load(Ordering::Acquire)
+    }
+
+    /// Whether wgpu's own loss callback has run.
+    pub(crate) fn invalid(&self) -> bool {
+        self.invalid.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn submitted(&self) -> u64 {
+        self.submitted
+    }
+
+    /// Counts one submission more than was made, so its retirement never comes.
+    pub(crate) fn count_unretired(&mut self) {
+        self.submitted += 1;
+    }
+
+    pub(crate) fn max_side(&self) -> u32 {
+        self.device.limits().max_texture_dimension_2d
+    }
+
+    pub(crate) fn poisoned() -> bool {
+        surface::poisoned()
+    }
+
+    /// The instance, whose report still counts what a poison pinned once the `Gpu` is gone.
+    pub(crate) fn instance(&self) -> wgpu::Instance {
+        self.instance.clone()
+    }
+
+    /// Removes the Direct3D 12 device under wgpu, for this process only.
+    pub(crate) fn remove(&self) {
+        Self::removing(&self.device);
     }
 
     #[expect(
