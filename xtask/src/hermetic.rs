@@ -302,6 +302,20 @@ impl Folders {
         .context("writing the gate settings")
     }
 
+    /// Makes the drawing replay the default, caps frames at `max_frame_rate` and lists spoken
+    /// replies as installed with talk-back on, so the brain loads the voice the run placed in
+    /// [`Self::models`] and speaks the narrated replay.
+    pub(crate) fn narrate_drawing(&self, max_frame_rate: u16) -> Result<()> {
+        fs::write(
+            self.roaming.join(GATE.data_dir).join(CONFIG_FILE),
+            format!(
+                "default_model = {{ connection = \"ChatGpt\", model = \"draw-replay\", effort = \"Low\" }}\nmax_frame_rate = {max_frame_rate}\n{SETTINGS}\n[voice]\ninstalled = [\"{}\"]\ntalk_back = true\n",
+                kumochi_protocol::voice::VoicePart::SpokenReplies.dir()
+            ),
+        )
+        .context("writing the gate settings")
+    }
+
     /// Leaves onboarding owed, so the shell opens the onboarding window at start.
     pub(crate) fn owe_onboarding(&self) -> Result<()> {
         fs::write(
@@ -1048,6 +1062,27 @@ mod tests {
             fs::read_to_string(dir.join("roaming/Kumochi Gate/config.toml")).expect("settings"),
             "onboarded = true\n\n[claude_code]\nenabled = false\n\n[voice]\n\
              installed = [\"speech-input\"]\nhold_to_talk = true\n"
+        );
+        folders
+            .narrate_drawing(60)
+            .expect("narrated drawing settings");
+        let settings: toml::Table =
+            fs::read_to_string(dir.join("roaming/Kumochi Gate/config.toml"))
+                .expect("settings")
+                .parse()
+                .expect("the narrated settings are TOML");
+        assert_eq!(
+            settings,
+            toml::toml! {
+                default_model = { connection = "ChatGpt", model = "draw-replay", effort = "Low" }
+                max_frame_rate = 60
+                onboarded = true
+                [claude_code]
+                enabled = false
+                [voice]
+                installed = ["spoken-replies"]
+                talk_back = true
+            }
         );
         folders.owe_onboarding().expect("owing onboarding");
         assert_eq!(
