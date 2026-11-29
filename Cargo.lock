@@ -4247,6 +4247,7 @@ dependencies = [
  "lyon",
  "thiserror 2.0.21",
  "wgpu 29.0.4",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -4344,6 +4345,7 @@ dependencies = [
  "nsh-platform-windows",
  "thiserror 2.0.21",
  "tracing",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -9133,8 +9135,6 @@ dependencies = [
 [[package]]
 name = "wgpu-core"
 version = "29.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f519832254e56965a9940c4af57dcb75f702b6f6fa4a0b172f685395843a4d7"
 dependencies = [
  "arrayvec",
  "bit-set 0.9.1",
