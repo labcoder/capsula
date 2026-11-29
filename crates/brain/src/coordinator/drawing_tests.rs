@@ -270,6 +270,180 @@ fn removal(core: &mut Coordinator, scene: SceneId, route: SceneRemoval) -> Vec<E
     speech_crossing(effects)
 }
 
+/// Run R's draw of one silent step, its lookup written: the effects that issue the step's write.
+fn silent_step_pending(core: &mut Coordinator, store: &mut Store) -> Vec<Effect> {
+    let args = serde_json::to_vec(&json!({"records":[
+        {"begin":{"v":1,"scene":"diagram","surface":"overlay","alt":"test diagram"}},
+        {"step":{"id":"s1","put":[{"shape":{"id":"a","kind":"rect","box":[0,0,10,10]}}]}},
+        {"end":{}}
+    ]}))
+    .expect("arguments");
+    let mut lookup = Vec::new();
+    let dispatched = core.drawing_call(
+        T,
+        &crate::dispatch::LedgerKey {
+            run: R,
+            route: crate::dispatch::Route::Model,
+            call: "draw".into(),
+        },
+        crate::dispatch::DrawAction::Complete(crate::dispatch::validate_draw(&args)),
+        &mut lookup,
+    );
+    assert_eq!(dispatched, crate::dispatch::Dispatch::Committing);
+    commit(core, store, &lookup)
+}
+
+fn sent(core: &mut Coordinator, event: TurnEvent) -> Vec<Effect> {
+    core.handle(Input::Engine {
+        key: super::engine_key(core, R),
+        event,
+    })
+    .expect("the current attempt")
+}
+
+fn say(core: &mut Coordinator, delta: &str) -> Vec<Effect> {
+    sent(core, TurnEvent::TextDelta(delta.into()))
+}
+
+/// The text frames, queued segments and speak requests among `effects`, in order.
+fn voiced(effects: &[Effect]) -> Vec<String> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Data(DataToShell::AssistantText { delta, .. }) => {
+                Some(format!("text {}", &delta[..]))
+            }
+            Effect::Data(DataToShell::SegmentQueued { segment, .. }) => {
+                Some(format!("queued {}", segment.0))
+            }
+            Effect::Speak { segment, text, .. } => {
+                Some(format!("speak {} {}", segment.0, &text[..]))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Segment `n`'s speech is made: the next segment's speak request follows.
+fn tts_done(core: &mut Coordinator, n: u32) -> Vec<Effect> {
+    core.handle(Input::Tts {
+        run: R,
+        segment: SegmentId(n),
+        made: Synthesized::Done,
+    })
+    .expect("the speaking segment")
+}
+
+#[test]
+fn a_text_close_behind_a_silent_step_speaks_the_tail_at_the_step_s_receipt() {
+    let scratch = Scratch::new("drawing-close-held");
+    let mut store = open(&scratch);
+    let mut core = super::spoken();
+    say(&mut core, "I'll draw it.");
+    let step_write = silent_step_pending(&mut core, &mut store);
+    assert_eq!(
+        voiced(&sent(&mut core, TurnEvent::TextClosed)),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        voiced(&commit(&mut core, &mut store, &step_write)),
+        ["queued 0", "speak 0 I'll draw it."]
+    );
+}
+
+#[test]
+fn a_held_text_close_releases_its_text_first_and_closes_only_its_own_item() {
+    let scratch = Scratch::new("drawing-close-carry");
+    let mut store = open(&scratch);
+    let mut core = super::spoken();
+    say(&mut core, "I'll draw it.");
+    assert_eq!(
+        voiced(&say(&mut core, " It's 3.")),
+        ["text  It's 3.", "queued 0", "speak 0 I'll draw it."]
+    );
+    let step_write = silent_step_pending(&mut core, &mut store);
+    assert_eq!(voiced(&say(&mut core, "5")), Vec::<String>::new());
+    assert_eq!(
+        voiced(&sent(&mut core, TurnEvent::TextClosed)),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        voiced(&commit(&mut core, &mut store, &step_write)),
+        ["text 5", "queued 1"]
+    );
+    assert_eq!(voiced(&tts_done(&mut core, 0)), ["speak 1  It's 3.5"]);
+
+    let scratch = Scratch::new("drawing-close-items");
+    let mut store = open(&scratch);
+    let mut core = super::spoken();
+    let step_write = silent_step_pending(&mut core, &mut store);
+    for event in [
+        TurnEvent::TextDelta(" a.".into()),
+        TurnEvent::TextClosed,
+        TurnEvent::TextDelta("b".into()),
+        TurnEvent::TextClosed,
+    ] {
+        assert_eq!(voiced(&sent(&mut core, event)), Vec::<String>::new());
+    }
+    assert_eq!(
+        voiced(&commit(&mut core, &mut store, &step_write)),
+        ["text  a.", "queued 0", "speak 0  a.", "text b", "queued 1"]
+    );
+    assert_eq!(voiced(&tts_done(&mut core, 0)), ["speak 1 b"]);
+}
+
+#[test]
+fn a_held_close_with_no_text_announces_no_answer() {
+    let scratch = Scratch::new("drawing-close-empty");
+    let mut store = open(&scratch);
+    let mut core = super::spoken();
+    let step_write = silent_step_pending(&mut core, &mut store);
+    assert_eq!(sent(&mut core, TurnEvent::TextClosed), Vec::new());
+    let receipt = commit(&mut core, &mut store, &step_write);
+    assert_eq!(voiced(&receipt), Vec::<String>::new());
+    assert!(!receipt.contains(&super::state(R, T, Phase::Answering)));
+}
+
+#[test]
+fn without_speech_a_text_close_keeps_held_text_in_one_frame() {
+    let scratch = Scratch::new("drawing-close-unspoken");
+    let mut store = open(&scratch);
+    let mut core = started();
+    let step_write = silent_step_pending(&mut core, &mut store);
+    for event in [
+        TurnEvent::TextDelta("a".into()),
+        TurnEvent::TextClosed,
+        TurnEvent::TextDelta("b".into()),
+    ] {
+        sent(&mut core, event);
+    }
+    assert_eq!(
+        voiced(&commit(&mut core, &mut store, &step_write)),
+        ["text ab"]
+    );
+}
+
+#[test]
+fn a_stop_drops_a_held_text_close() {
+    let scratch = Scratch::new("drawing-close-stop");
+    let mut store = open(&scratch);
+    let mut core = super::spoken();
+    say(&mut core, "I'll draw it.");
+    let step_write = silent_step_pending(&mut core, &mut store);
+    sent(&mut core, TurnEvent::TextClosed);
+    let mut after = core
+        .handle(Input::Stop {
+            run: R,
+            revealed: vec![],
+        })
+        .expect("the current run");
+    after.extend(commit(&mut core, &mut store, &step_write));
+    assert!(!after.iter().any(|effect| matches!(
+        effect,
+        Effect::Data(DataToShell::SegmentQueued { .. }) | Effect::Speak { .. }
+    )));
+}
+
 fn speech_crossing(effects: Vec<Effect>) -> Vec<Effect> {
     effects
         .into_iter()

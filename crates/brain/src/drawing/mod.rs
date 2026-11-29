@@ -300,10 +300,20 @@ impl Author {
 }
 
 /// Work that waits for the store to answer.
+/// Whether held reply text ends where its provider closed its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextEnd {
+    /// More text may follow it.
+    Open,
+    /// The provider closed its text after it.
+    Closed,
+}
+
 enum Job {
     ReplyText {
         key: BuildKey,
         text: Content,
+        end: TextEnd,
     },
     Record {
         run: RunId,
@@ -704,6 +714,7 @@ impl Drawing {
         if let Some(Job::ReplyText {
             key: owner,
             text: held,
+            end: TextEnd::Open,
         }) = self.queue.back_mut()
             && *owner == key
         {
@@ -713,11 +724,30 @@ impl Drawing {
                 Job::ReplyText {
                     key,
                     text: text.into(),
+                    end: TextEnd::Open,
                 },
                 &mut out,
             );
         }
         out
+    }
+
+    /// Marks the held text of `key` closed, behind everything already queued. A full queue
+    /// skips it: a lost boundary only leaves the tail waiting, as it did before.
+    pub(crate) fn close_reply_text(&mut self, key: BuildKey) {
+        if let Some(Job::ReplyText {
+            key: owner, end, ..
+        }) = self.queue.back_mut()
+            && *owner == key
+        {
+            *end = TextEnd::Closed;
+        } else if self.queue.len() < MAX_QUEUED_JOBS {
+            self.queue.push_back(Job::ReplyText {
+                key,
+                text: "".into(),
+                end: TextEnd::Closed,
+            });
+        }
     }
 
     pub(crate) fn writing_call(&self, serial: u64) -> Option<&CallId> {
@@ -803,8 +833,9 @@ impl Drawing {
                 return;
             };
             match job {
-                Job::ReplyText { key, text } => {
-                    out.effects.push(Effect::DrawingReplyText { key, text });
+                Job::ReplyText { key, text, end } => {
+                    out.effects
+                        .push(Effect::DrawingReplyText { key, text, end });
                 }
                 Job::Record { run, call, record } => self.record(run, &call, *record, out),
                 Job::Reject { run, call, error } => {
