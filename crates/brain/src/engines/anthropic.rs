@@ -415,6 +415,7 @@ impl Mapper {
     fn stop(&mut self, index: u32) -> Result<(), ()> {
         let at = self.at(index)?;
         let old = std::mem::replace(&mut self.blocks[at].1, Block::Closed);
+        let was_text = matches!(old, Block::Text(_));
         let retained = match &old {
             Block::Tool {
                 call, start, args, ..
@@ -483,6 +484,9 @@ impl Mapper {
             Block::Closed => return Err(()),
         };
         self.bytes -= retained;
+        if was_text && !self.blocks.iter().any(|(_, b)| matches!(b, Block::Text(_))) {
+            self.queue(TurnEvent::TextClosed)?;
+        }
         self.keep(index, kept)
     }
 

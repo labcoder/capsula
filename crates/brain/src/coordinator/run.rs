@@ -12,6 +12,7 @@ use super::{
     BuildKey, Coordinator, Effect, MAX_DELTA, MAX_TEXT, Notify, Run, Stale, StoreOp, admission,
     run_state, unstored,
 };
+use crate::drawing::TextEnd;
 use crate::engines::{CallId, Finish, ToolName, TurnEvent};
 use crate::store::{Failure, Interruption, RunEnd, SceneTarget};
 
@@ -86,6 +87,7 @@ impl Coordinator {
         let current = self.current(run)?;
         match event {
             TurnEvent::TextDelta(delta) => self.text(key, &delta, effects)?,
+            TurnEvent::TextClosed => self.text_closed(key, effects),
             // Charged before anything of the call is kept (D13-M2).
             TurnEvent::ToolCallStarted { .. } if !current.tools.charge(limit) => {
                 self.fail(run, Failure::Budget, effects)?;
@@ -214,18 +216,41 @@ impl Coordinator {
         Ok(())
     }
 
+    /// The provider closed its text: a spoken run's tail is spoken now, unless text of the run
+    /// is still held.
+    fn text_closed(&mut self, key: BuildKey, effects: &mut Vec<Effect>) {
+        let run = key.run;
+        if !self
+            .current(run)
+            .is_ok_and(|current| current.reply.is_some())
+        {
+            return;
+        }
+        if self.drawing.pending_for(run) {
+            self.drawing.close_reply_text(key);
+        } else {
+            self.spoken_text_closed(run, effects);
+        }
+    }
+
     pub(super) fn release_reply_text(
         &mut self,
         key: BuildKey,
         delta: &str,
+        end: TextEnd,
         effects: &mut Vec<Effect>,
     ) {
         let Some(current) = self.current_attempt(key) else {
             return;
         };
-        current.unstored.released(delta.len());
-        Self::carry_reply_text(current, delta, effects);
-        self.spoken_text(key.run, delta, effects);
+        if !delta.is_empty() {
+            current.unstored.released(delta.len());
+            Self::carry_reply_text(current, delta, effects);
+            self.spoken_text(key.run, delta, effects);
+        }
+        if end == TextEnd::Closed {
+            self.spoken_text_closed(key.run, effects);
+        }
     }
 
     pub(super) fn carry_reply_text(current: &mut Run, delta: &str, effects: &mut Vec<Effect>) {

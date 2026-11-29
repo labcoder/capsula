@@ -3,7 +3,7 @@
 use kumochi_protocol::message::{Effort, ModelChoice, ModelSlug};
 use serde_json::{Value, json};
 
-use super::{BodyError, ROUND_BYTES, ROUND_ITEMS, Round, body, wipe_images};
+use super::{BodyError, MAX_TEXT_ID, ROUND_BYTES, ROUND_ITEMS, Round, body, wipe_images};
 use crate::connections::model::error::{Code, Failure, ProviderError};
 use crate::connections::model::sse::Reader;
 use crate::context::{BODY_CEILING, BOUND, InputItem, Jpeg, ModelRequest, Role, ToolSchema};
@@ -390,6 +390,7 @@ fn the_fixture_tool_round_maps_in_order_with_the_name_before_any_delta() {
         ),
         text("Done"),
         text("."),
+        TurnEvent::TextClosed,
         item(
             2,
             &json!({
@@ -456,6 +457,7 @@ fn a_stream_cut_before_its_end_has_no_ending_of_its_own() {
             ),
             text("Done"),
             text("."),
+            TurnEvent::TextClosed,
             item(
                 2,
                 &json!({
@@ -526,6 +528,250 @@ fn args_of(call: &str, delta: &str) -> TurnEvent {
         call: call_id(call),
         delta: delta.to_owned(),
     }
+}
+
+fn message_added(id: &str, index: u32) -> Value {
+    json!({
+        "type": "response.output_item.added",
+        "output_index": index,
+        "item": { "type": "message", "id": id, "role": "assistant", "content": [] },
+    })
+}
+
+fn message_item(id: Option<&str>) -> Value {
+    let mut item = json!({ "type": "message", "role": "assistant", "content": [] });
+    if let Some(id) = id {
+        item["id"] = json!(id);
+    }
+    item
+}
+
+fn message_done(id: Option<&str>, index: u32) -> Value {
+    json!({ "type": "response.output_item.done", "output_index": index, "item": message_item(id) })
+}
+
+fn text_of(id: Option<&str>, delta: &str) -> Value {
+    let mut event = json!({ "type": "response.output_text.delta", "delta": delta });
+    if let Some(id) = id {
+        event["item_id"] = json!(id);
+    }
+    event
+}
+
+/// Each case's round, completed, maps to its expected events and then its completion.
+fn plays_as(cases: Vec<(&str, Vec<Value>, Vec<TurnEvent>)>) {
+    for (case, mut events, mut expected) in cases {
+        events.push(completed());
+        expected.push(finished(Finish::Completed));
+        assert_eq!(play(&sse(&events), usize::MAX), expected, "{case}");
+    }
+}
+
+fn message(id: &str, index: u32) -> TurnEvent {
+    item(index, &message_item(Some(id)))
+}
+
+#[test]
+fn text_closes_only_when_every_announced_message_item_is_done() {
+    plays_as(vec![
+        (
+            "a tool between a message's deltas",
+            vec![
+                message_added("msg_1", 0),
+                text_of(Some("msg_1"), "3."),
+                added_as("fc_1", "call_1", "look", 1),
+                text_of(Some("msg_1"), "5"),
+                call_done_as("fc_1", "call_1", "look", "", 1),
+                message_done(Some("msg_1"), 0),
+            ],
+            vec![
+                text("3."),
+                started("call_1"),
+                text("5"),
+                ready("call_1", ""),
+                item(
+                    1,
+                    &json!({"type":"function_call", "id":"fc_1", "call_id":"call_1", "name":"look", "arguments":""}),
+                ),
+                TurnEvent::TextClosed,
+                message("msg_1", 0),
+            ],
+        ),
+        (
+            "two open messages",
+            vec![
+                message_added("msg_1", 0),
+                message_added("msg_2", 1),
+                text_of(Some("msg_1"), "a"),
+                text_of(Some("msg_2"), "b"),
+                message_done(Some("msg_1"), 0),
+                message_done(Some("msg_2"), 1),
+            ],
+            vec![
+                text("a"),
+                text("b"),
+                message("msg_1", 0),
+                TurnEvent::TextClosed,
+                message("msg_2", 1),
+            ],
+        ),
+        (
+            "a done for a message never announced",
+            vec![
+                message_added("msg_1", 0),
+                text_of(Some("msg_1"), "a"),
+                message_done(Some("msg_9"), 1),
+                message_done(Some("msg_1"), 0),
+            ],
+            vec![
+                text("a"),
+                message("msg_9", 1),
+                TurnEvent::TextClosed,
+                message("msg_1", 0),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn text_no_open_message_item_accounts_for_never_closes() {
+    plays_as(vec![
+        (
+            "a delta before its message is announced",
+            vec![
+                text_of(Some("msg_1"), "a"),
+                message_added("msg_1", 0),
+                message_done(Some("msg_1"), 0),
+            ],
+            vec![text("a"), message("msg_1", 0)],
+        ),
+        (
+            "a delta for an item that isn't open",
+            vec![
+                message_added("msg_1", 0),
+                text_of(Some("msg_9"), "a"),
+                message_done(Some("msg_1"), 0),
+            ],
+            vec![text("a"), message("msg_1", 0)],
+        ),
+        (
+            "a delta with no item id",
+            vec![
+                message_added("msg_1", 0),
+                text_of(None, "a"),
+                message_done(Some("msg_1"), 0),
+            ],
+            vec![text("a"), message("msg_1", 0)],
+        ),
+        (
+            "a message done with no id",
+            vec![
+                message_added("msg_1", 0),
+                text_of(Some("msg_1"), "a"),
+                message_done(None, 1),
+                message_done(Some("msg_1"), 0),
+            ],
+            vec![text("a"), item(1, &message_item(None)), message("msg_1", 0)],
+        ),
+    ]);
+}
+
+#[test]
+fn text_closes_only_for_a_message_id_within_its_bounds() {
+    let (fits, over) = ("m".repeat(MAX_TEXT_ID), "m".repeat(MAX_TEXT_ID + 1));
+    let no_id =
+        json!({"type":"response.output_item.added", "output_index":0, "item":message_item(None)});
+    let number_id = json!({"type":"response.output_item.added", "output_index":0, "item":{"type":"message", "id":7, "role":"assistant", "content":[]}});
+    plays_as(vec![
+        (
+            "an id at the length bound",
+            vec![
+                message_added(&fits, 0),
+                text_of(Some(&fits), "a"),
+                message_done(Some(&fits), 0),
+            ],
+            vec![text("a"), TurnEvent::TextClosed, message(&fits, 0)],
+        ),
+        (
+            "an id one byte over it",
+            vec![
+                message_added(&over, 0),
+                text_of(Some(&over), "a"),
+                message_done(Some(&over), 0),
+            ],
+            vec![text("a"), message(&over, 0)],
+        ),
+        (
+            "an id announced twice",
+            vec![
+                message_added("msg_1", 0),
+                message_added("msg_1", 1),
+                text_of(Some("msg_1"), "a"),
+                message_done(Some("msg_1"), 0),
+                message_done(Some("msg_1"), 1),
+            ],
+            vec![text("a"), message("msg_1", 0), message("msg_1", 1)],
+        ),
+        (
+            "a message announced with no id",
+            vec![
+                no_id,
+                message_added("msg_1", 1),
+                text_of(Some("msg_1"), "a"),
+                message_done(Some("msg_1"), 1),
+            ],
+            vec![text("a"), message("msg_1", 1)],
+        ),
+        (
+            "a message announced with an id that isn't a string",
+            vec![
+                number_id.clone(),
+                message_added("msg_1", 1),
+                text_of(Some("msg_1"), "a"),
+                message_done(Some("msg_1"), 1),
+            ],
+            vec![text("a"), message("msg_1", 1)],
+        ),
+    ]);
+    let mut round = Round::default();
+    Reader::default()
+        .feed(&sse(&[number_id]), &mut |event| round.event(event))
+        .expect("reads");
+    assert_eq!((round.texts.len(), round.loose), (0, true));
+}
+
+#[test]
+fn text_closes_for_at_most_round_items_open_messages() {
+    let ids: Vec<(String, u32)> = (0..=ROUND_ITEMS)
+        .map(|i| (format!("msg_{i}"), u32::try_from(i).expect("small")))
+        .collect();
+    let added: Vec<Value> = ids.iter().map(|(id, i)| message_added(id, *i)).collect();
+    let done = ids[..ROUND_ITEMS]
+        .iter()
+        .map(|(id, i)| message_done(Some(id), *i));
+    let items: Vec<TurnEvent> = ids[..ROUND_ITEMS]
+        .iter()
+        .map(|(id, i)| message(id, *i))
+        .collect();
+    let mut closed = items.clone();
+    closed.insert(ROUND_ITEMS - 1, TurnEvent::TextClosed);
+    plays_as(vec![
+        (
+            "every open message done",
+            [&added[..ROUND_ITEMS], &done.clone().collect::<Vec<_>>()].concat(),
+            closed,
+        ),
+        (
+            "one message past the bound",
+            [&added[..], &done.collect::<Vec<_>>()].concat(),
+            items,
+        ),
+    ]);
+    let mut round = Round::default();
+    Reader::default()
+        .feed(&sse(&added), &mut |event| round.event(event))
+        .expect("reads");
+    assert_eq!((round.texts.len(), round.loose), (ROUND_ITEMS, true));
 }
 
 fn completed() -> Value {
@@ -879,4 +1125,52 @@ fn a_call_done_item_is_refused_whole_once_it_would_pass_the_byte_budget() {
         }
         assert_eq!(play(&sse(&events), usize::MAX), expected, "{extra} over");
     }
+}
+
+/// Before and after, on a quiet machine: `cargo test --release -p kumochi-brain --lib --
+/// measure_anthropic_stream measure_responses_stream measure_claude_stream --ignored
+/// --nocapture`.
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn measure_responses_stream() {
+    let item = json!({"type":"message", "id":"msg_1", "role":"assistant", "content":[]});
+    let delta = format!(
+        "data: {}\n\n",
+        json!({"type":"response.output_text.delta", "item_id":"msg_1", "output_index":0, "content_index":0, "delta":"word "})
+    );
+    let mut bytes =
+        sse(&[json!({"type":"response.output_item.added", "output_index":0, "item":item})]);
+    while bytes.len() < 1 << 20 {
+        bytes.extend_from_slice(delta.as_bytes());
+    }
+    bytes.extend(sse(&[
+        json!({"type":"response.output_item.done", "output_index":0, "item":item}),
+        completed(),
+    ]));
+    let mut times = Vec::new();
+    for _ in 0..200 {
+        let started = std::time::Instant::now();
+        let mut reader = Reader::default();
+        let mut round = Round::default();
+        let mut deltas = 0;
+        for chunk in bytes.chunks(16 * 1024) {
+            reader
+                .feed(chunk, &mut |event| round.event(event))
+                .expect("reads");
+            deltas += round
+                .take()
+                .iter()
+                .filter(|event| matches!(event, TurnEvent::TextDelta(_)))
+                .count();
+        }
+        times.push(started.elapsed());
+        assert!(deltas > 1_000);
+    }
+    times.sort();
+    println!(
+        "responses stream: {} bytes, median {:?}, p95 {:?}",
+        bytes.len(),
+        times[times.len() / 2],
+        times[times.len() * 95 / 100]
+    );
 }

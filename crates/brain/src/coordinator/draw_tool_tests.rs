@@ -761,6 +761,111 @@ fn model_and_mcp_ids_and_two_launches_never_share_a_reducer_call() {
     );
 }
 
+/// Run R offered draw with `sources`, its speech made at 24 kHz, and its tail "I'll draw it."
+/// still unspoken.
+fn spoken_with_a_tail(sources: Vec<ThreadId>) -> Coordinator {
+    let mut core = offered(sources);
+    core.current.as_mut().expect("run").reply = Some(crate::voice::reply::Reply::new(
+        R,
+        24_000,
+        kumochi_protocol::message::OutputGeneration(1),
+        crate::voice::reply::ReportMode::Legacy,
+    ));
+    core.handle(Input::Engine {
+        key: super::engine_key(&core, R),
+        event: TurnEvent::TextDelta("I'll draw it.".into()),
+    })
+    .expect("current");
+    core
+}
+
+fn speaks(effects: &[Effect]) -> bool {
+    effects.iter().any(|effect| {
+        matches!(
+            effect,
+            Effect::Data(DataToShell::SegmentQueued { .. } | DataToShell::AssistantText { .. })
+                | Effect::Speak { .. }
+        )
+    })
+}
+
+#[test]
+fn a_voided_attempt_s_held_text_close_and_its_late_events_do_nothing() {
+    let scratch = Scratch::new("draw-tool-voided-close");
+    let mut store = store(&scratch);
+    let source = ThreadId(2);
+    let mut core = spoken_with_a_tail(vec![T, source]);
+    let lookup = core
+        .handle(Input::Drawing(crate::drawing::Input::Call {
+            thread: T,
+            run: R,
+            call: id("fixture"),
+            args: args(None),
+        }))
+        .expect("pending drawing");
+    let first = super::engine_key(&core, R);
+    assert_eq!(
+        core.handle(Input::Engine {
+            key: first,
+            event: TurnEvent::TextClosed
+        }),
+        Ok(Vec::new())
+    );
+    core.handle(Input::Delete {
+        thread: source,
+        after_turns: 1,
+        resend: false,
+    })
+    .expect("delete accepted");
+    core.handle(Input::Deleted {
+        thread: source,
+        outcome: kumochi_protocol::message::Deleted::Hidden,
+        last_run: None,
+    })
+    .expect("deleted");
+    let (_, rebuild) = call(&mut core, "after", &args(None));
+    let key = rebuild
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Store(StoreOp::BuildContext(build)) => Some(build.key),
+            _ => None,
+        })
+        .expect("replacement build");
+    core.handle(built(key, vec![T]))
+        .expect("replacement admitted");
+    let first_write = write(&mut core, &mut store, &lookup);
+    assert!(!speaks(&first_write));
+    let second = write(&mut core, &mut store, &first_write);
+    assert!(!speaks(&second));
+    assert!(!speaks(&write(&mut core, &mut store, &second)));
+    assert_eq!(
+        core.handle(Input::Engine {
+            key: first,
+            event: TurnEvent::TextClosed
+        }),
+        Err(super::Stale)
+    );
+
+    let mut core = spoken_with_a_tail(vec![T]);
+    core.tuning.calls = 0;
+    let key = super::engine_key(&core, R);
+    core.handle(Input::Engine {
+        key,
+        event: TurnEvent::ToolCallStarted {
+            call: id("over"),
+            name: crate::engines::ToolName::Unknown,
+        },
+    })
+    .expect("fails its budget");
+    assert_eq!(
+        core.handle(Input::Engine {
+            key,
+            event: TurnEvent::TextClosed
+        }),
+        Err(super::Stale)
+    );
+}
+
 #[test]
 fn source_deletion_rebuilds_an_items_only_round_held_by_drawing_without_finishing_it() {
     let scratch = Scratch::new("draw-tool-voided-finishing");

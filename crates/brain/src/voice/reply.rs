@@ -231,6 +231,17 @@ impl Reply {
         self.pump(out);
     }
 
+    /// The provider closed its text: the tail becomes a segment now. Nothing to flush is a no-op.
+    pub(crate) fn text_closed(&mut self, out: &mut Vec<Speech>) {
+        if self.closed {
+            return;
+        }
+        let mut cuts = Vec::new();
+        self.segmenter.flush(&mut cuts);
+        self.add_cuts(cuts, out);
+        self.pump(out);
+    }
+
     /// Reserves the next segment id for a step about to commit. The caller holds later text
     /// until the step settles.
     pub(crate) fn reserve_say(&mut self, say: &str, out: &mut Vec<Speech>) -> Option<SegmentId> {
