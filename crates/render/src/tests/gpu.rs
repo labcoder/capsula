@@ -115,7 +115,7 @@ fn posed(object: u32, first: u32, count: u32, at: [f32; 2]) -> Record {
 fn frame(pictures: &[(GeometryId, &[Record])]) -> FrameBuf {
     let mut buf = FrameBuf::new();
     for (scene, (geometry, records)) in (1..).zip(pictures) {
-        buf.picture(SceneId(scene), *geometry, |list| {
+        buf.picture(SceneId(scene), *geometry, None, |list| {
             records.iter().try_for_each(|record| list.push(*record))
         })
         .expect("the frame fits");

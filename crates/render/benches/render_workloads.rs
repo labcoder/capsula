@@ -211,7 +211,8 @@ fn draw_at_limits() {
     let mut buf = FrameBuf::new();
     for (scene, (view, cache)) in views.iter().zip(&mut caches).enumerate() {
         let scene = SceneId(u64::try_from(scene).expect("four scenes"));
-        record(&mut buf, scene, &fixture::sample(view), &mut **cache).expect("the frame records");
+        record(&mut buf, scene, None, &fixture::sample(view), &mut **cache)
+            .expect("the frame records");
     }
     let target = gpu.target(256, 256).expect("an image");
     let origin = View {
@@ -278,6 +279,8 @@ fn copy_labels() {
 
 /// Writing one frame's records for four views at the global object cap.
 fn record_frame() {
+    /// Samples the store holds.
+    const MOST: usize = 1 << 18;
     let mut budget = GlobalBudget::default();
     let stager = Stager::new();
     let views: Vec<_> = [500, 500, 250, 250]
@@ -292,20 +295,29 @@ fn record_frame() {
         buf.clear();
         for (scene, (frame, cache)) in frames.iter().zip(&mut caches).enumerate() {
             let scene = SceneId(u64::try_from(scene).expect("four scenes"));
-            record(buf, scene, black_box(frame), &mut **cache).expect("the frame records");
+            record(buf, scene, None, black_box(frame), &mut **cache).expect("the frame records");
         }
     };
     for _ in 0..64 {
         write(&mut buf);
     }
-    let mut samples = Vec::with_capacity(1024);
+    // Three seconds of writes whatever their pace, so a once-a-second sampler sees whole
+    // intervals; samples are kept only while the store has room, so nothing allocates.
+    let mut samples = Vec::with_capacity(MOST);
+    let mut run = 0_u32;
+    let started = Instant::now();
     let ((), [allocations, frees]) = allocation::activity(|| {
-        for _ in 0..1024 {
+        while run < 1024 || started.elapsed() < Duration::from_secs(3) {
             let start = Instant::now();
             write(&mut buf);
-            samples.push(start.elapsed());
+            let took = start.elapsed();
+            if samples.len() < MOST {
+                samples.push(took);
+            }
+            run += 1;
         }
     });
+    let active = started.elapsed().as_secs_f64();
     assert_eq!(allocations, 0, "writing records allocates nothing");
     assert_eq!(frees, 0, "writing records frees nothing");
     let records: usize = buf
@@ -316,6 +328,9 @@ fn record_frame() {
     report(
         "record-four-views",
         &mut samples,
-        &format!("allocations={allocations} frees={frees} records={records}"),
+        &format!(
+            "allocations={allocations} frees={frees} records={records} runs={run} \
+             seconds={active:.3}"
+        ),
     );
 }
