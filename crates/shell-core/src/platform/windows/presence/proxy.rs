@@ -232,7 +232,8 @@ impl Drop for Proxy {
                 self.state().destroyed.set(true);
             }
         }
-        // SAFETY: consumes this owner's original Rc::into_raw reference; no window slot holds it.
+        // SAFETY: consumes this owner's original Rc::into_raw reference. A live window's slot was
+        // cleared above; a retired window gets no more messages, and a running call holds its own.
         drop(unsafe { Rc::from_raw(self.state) });
         if self.atom != 0 {
             // SAFETY: the class is ours and its only window is gone.
