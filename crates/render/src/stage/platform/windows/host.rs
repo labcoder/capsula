@@ -55,7 +55,8 @@ impl Drop for Signal {
 }
 
 /// The stage thread's one timer, armed only while something is due. It keeps the due it was last
-/// set for, so asking again for that due sets nothing; a wake by the timer forgets it.
+/// set for, so asking again for that due sets nothing; a wake by the timer forgets it. It is
+/// `!Send` by design, through its raw handle: the stage thread makes its own.
 pub(crate) struct Timer {
     handle: HANDLE,
     due: Option<Instant>,
@@ -96,6 +97,9 @@ impl Timer {
         let set =
             unsafe { SetWaitableTimer(self.handle, &raw const relative, 0, None, None, false) };
         debug_assert!(set.is_ok(), "an open timer can be set");
+        if set.is_err() {
+            self.due = None;
+        }
     }
 }
 
@@ -158,11 +162,16 @@ pub(crate) mod probe {
     use windows::Win32::{
         Foundation::{LPARAM, WPARAM},
         System::Threading::GetCurrentThreadId,
-        UI::WindowsAndMessaging::{PostThreadMessageW, WM_APP},
+        UI::WindowsAndMessaging::{
+            MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_APP, WM_USER,
+        },
     };
 
-    /// Posts a message to this thread, for no window.
+    /// Posts a message to this thread, for no window, after making sure the thread has a queue.
     pub(crate) fn post() {
+        let mut message = MSG::default();
+        // SAFETY: `message` is writable; a peek that removes nothing gives the thread its queue.
+        let _any = unsafe { PeekMessageW(&raw mut message, None, WM_USER, WM_USER, PM_NOREMOVE) };
         // SAFETY: takes nothing and reads this thread's id.
         let thread = unsafe { GetCurrentThreadId() };
         // SAFETY: posts a message with no pointers in it to a thread that has a queue.

@@ -6,7 +6,8 @@
 #[cfg(windows)]
 #[expect(
     unsafe_code,
-    reason = "the compositor and the Direct3D calls wgpu doesn't wrap"
+    reason = "the compositor, the Direct3D calls wgpu doesn't wrap, and the stage thread's event, \
+              timer, wait and message calls"
 )]
 mod windows;
 

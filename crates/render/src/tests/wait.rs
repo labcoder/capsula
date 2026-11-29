@@ -9,6 +9,25 @@ use std::{
 use crate::stage::{Signal, Timer, Woke, dispatch, probe, wait};
 
 #[test]
+fn a_raise_before_the_wait_is_kept_and_two_raises_wake_it_once() {
+    let signal = Signal::new().expect("an event");
+    let mut timer = Timer::new().expect("a timer");
+    let due = Instant::now() + Duration::from_millis(100);
+    let mut woke = Vec::new();
+    for raises in [1, 2, 0] {
+        for _ in 0..raises {
+            signal.raise();
+        }
+        timer.arm(Some(due), Instant::now());
+        woke.push(wait(&signal, &mut timer));
+    }
+    assert_eq!(
+        woke,
+        [Some(Woke::Signal), Some(Woke::Signal), Some(Woke::Timer)]
+    );
+}
+
+#[test]
 fn a_timer_wake_read_a_millisecond_early_arms_again_and_fires() {
     let signal = Arc::new(Signal::new().expect("an event"));
     let mut timer = Timer::new().expect("a timer");
