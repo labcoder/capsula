@@ -381,9 +381,9 @@ successor is drawn, a delay of at most one build. On main the swap has already h
 
 ## What crosses to the stage thread
 
-The owner and the stage thread share two queues and the leases in them, and in a later change a
-wake; the types are in `stage/event.rs`, and the handle that sends on the queues and the thread
-that reads them come in later changes.
+The owner and the stage thread share two queues and the leases in them, and a wake; the types
+are in `stage/event.rs`. The handle that sends on the queues is the next section, and the
+thread that reads them comes in a later change.
 
 - **Ids.** `HostId`, `RequestId`, `SubmissionId` and the renderer id every lease carries are
   drawn from one process-wide count. Every event carries the id of the renderer whose stage
@@ -405,6 +405,37 @@ that reads them come in later changes.
   per frame buffer (`limits::FRAME_BUFFERS`), and control requests, one slot each for a
   barrier, an open, a retire and a tick (`limits::CONTROL_SLOTS`). Both are read without
   waiting.
+
+## The owner's handle
+
+`Renderer` (`handle.rs`) is the owner thread's end, and no call on it waits: every send is a
+`try_send`. No thread starts yet: `Renderer::linked` pairs a handle with its stage's `Inbox`
+and a wake, and a later change starts the stage thread behind it.
+
+- **Leases.** It lends the three frame buffers and the batch (`buffer`, `input`) and takes them
+  back cleared or wiped, from an event or through `restore_buffer` and `restore_input`. A lease
+  from another renderer is refused and handed back, and never pooled.
+- **Frames.** `submit` hands a frame and its batch to the stage. A refusal hands both leases
+  back and names the first reason that applies, in order: the queues are closed, a lease is
+  another renderer's, a barrier is out or waiting, or the host isn't the open one.
+- **Barriers.** One is out at a time, sent even with every buffer in flight. Another waits, a
+  newer one replaces it with its own keep list and swap, and the receipt for the one out sends
+  the one waiting. While either exists no frame is admitted.
+- **Hosts.** One window at a time: `open` gives a host only once the last is proved gone, by a
+  `Retired { gone: true }` or a failed open that left no window, and while no retire is out.
+  `retire` ends frame admission at once, and a settled `Ended` or failed open ends it too. A
+  host not shown gone, `gone: false` from either, is final: `open` and `retire` answer none
+  for the rest of the renderer's life. The stage takes controls in the order they were sent,
+  never by kind, because a `Retire` can queue behind an `Open` for the same host.
+- **Receipts.** `settle` takes events in the order the route delivered them. It reports nothing
+  of one from another renderer and counts a receipt only for the exact request and host
+  outstanding, so a stray, duplicated or late one changes nothing. One tick is outstanding
+  until a report carries it.
+- **Closing.** A `Stopped`, or a send that finds the stage's end gone or its queue full, closes
+  the handle for good, and that send's leases come back. A dropped `Renderer` closes its
+  queues before its last wake, so the stage finds them closed.
+- **The wake.** Each send that queues something calls the wake once, after the item is in the
+  queue; a refused send calls none.
 
 ## The carried wgpu-core
 
@@ -444,7 +475,8 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 
 The range tables are reserved when a `Gpu` opens. What the GPU's buffers and textures request is
 charged to that device's budget instead, and wgpu's own allocations, such as the staged copies of
-a mesh or a frame's records, are the framework's.
+a mesh or a frame's records, are the framework's. The handle's two queues allocate their slots,
+three frames and four control requests, once when it is linked; that heap is outside the sum.
 
 Objects, points and mesh sizes follow from the global caps in `kumochi_scene::limits`: the
 object cap, the fill-vertex and outline-point caps, and the path-segment cap, which bounds

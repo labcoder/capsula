@@ -23,8 +23,7 @@ pub use event::{
     BatchLease, Event, EventSink, FrameLease, HostEnd, HostFailure, HostId, OpenFailure, Opened,
     Report, RequestId, SubmissionId, Tick,
 };
-#[cfg(test)]
-pub(crate) use event::{Control, Inbox, Submission, fresh};
+pub(crate) use event::{Control, Inbox, Submission, fresh, queues};
 pub use frame::{FrameBuf, Picture, Record, Swap};
 pub use gpu::{Built, Drawn, Gpu, GpuFailure, Released, Surface, Target, View};
 pub use input::{Align, BuildInput, Object, Part, Shape, Span};
