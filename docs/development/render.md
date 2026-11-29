@@ -511,9 +511,10 @@ building and presenting come in the next.
   - `Open` makes the window and its visual, opens the `Gpu` if there is none, on
     `limits::GPU_BUDGET` (64 MiB and a surface on a 7680 by 4320 display, since the device
     outlives its hosts), makes the surface at the display's size, then attaches and commits. A
-    failure destroys what was made and answers whether a window is left. An `Open` while a host
-    is held can't come, since the handle opens only once the last is proved gone; it would answer
-    `Window` with `gone: false`, for the window that is left.
+    failure destroys what was made and answers whether a window is left; one that isn't gone
+    stays held, ended, like a retired one that isn't. An `Open` while a host is held can't come,
+    since the handle opens only once the last is proved gone; it would answer `Window` with
+    `gone: false`, for the window that is left.
   - `Retire` blanks, gives the surface back through the device, destroys the window and reads
     once that it is gone. A window that isn't stays held, so no second one opens beside it. A
     retire for a host the stage holds no window for touches nothing and answers `gone: true`.

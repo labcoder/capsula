@@ -419,7 +419,7 @@ pub(crate) mod probe {
             UI::{
                 HiDpi::GetDpiForWindow,
                 WindowsAndMessaging::{
-                    EnumThreadWindows, GWL_EXSTYLE, GetClassNameW, GetSystemMetrics,
+                    DestroyWindow, EnumThreadWindows, GWL_EXSTYLE, GetClassNameW, GetSystemMetrics,
                     GetWindowLongPtrW, GetWindowRect, IsWindow, IsWindowVisible, MSG, PM_NOREMOVE,
                     PeekMessageW, PostMessageW, PostThreadMessageW, SM_CXSCREEN, SM_CYSCREEN,
                     SendMessageW, WM_APP, WM_CLOSE, WM_DISPLAYCHANGE, WM_USER,
@@ -444,6 +444,12 @@ pub(crate) mod probe {
         /// The window's handle while it has one.
         pub(crate) fn handle(&self) -> Option<HWND> {
             self.hwnd
+        }
+
+        /// Points the window at `hwnd`, a window another thread made, so its destroy fails and it
+        /// still reads as alive; answers the handle it had.
+        pub(crate) fn adopt(&mut self, hwnd: HWND) -> Option<HWND> {
+            self.hwnd.replace(hwnd)
         }
 
         /// Lets the visual's target go, so every later blank or attach fails.
@@ -545,6 +551,13 @@ pub(crate) mod probe {
         // SAFETY: the callback reads class names and counts through `at`, alive for the call.
         let _all = unsafe { EnumThreadWindows(thread, Some(count), at) };
         seen
+    }
+
+    /// Destroys a window of this thread whose `Window` no longer holds it; whether it is gone.
+    pub(crate) fn destroy(hwnd: HWND) -> bool {
+        // SAFETY: a window this thread made; the read after it answers whether that worked.
+        let destroyed = unsafe { DestroyWindow(hwnd) };
+        destroyed.is_ok() && !exists(hwnd)
     }
 
     /// Sends the window a display change, and returns once its thread has taken it.

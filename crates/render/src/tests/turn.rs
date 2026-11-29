@@ -666,6 +666,104 @@ fn a_refused_surface_leaves_no_window_and_open_retire_open_then_succeeds() {
 
 #[cfg(windows)]
 #[test]
+fn a_window_not_proved_gone_stays_held_refuses_a_second_and_the_guard_names_it() {
+    let (made, foreign) = sync_channel(1);
+    let (finish, finished) = sync_channel::<()>(1);
+    let helper = thread::spawn(move || {
+        let mut window = crate::stage::Window::open().expect("a host on another thread");
+        let raw = window.handle().expect("a window").0.addr();
+        made.send(raw).expect("the test waits for it");
+        finished.recv().expect("the test says when");
+        window.destroy()
+    });
+    let foreign = HWND(std::ptr::without_provenance_mut(
+        foreign.recv().expect("a window of another thread"),
+    ));
+    let (mut rig, host, hwnd) = opened();
+    let own = rig.stage.window().expect("a live host").adopt(foreign);
+    let [retire, second] = [RequestId::next(), RequestId::next()];
+    let other = HostId::next();
+    rig.send(Control::Retire {
+        request: retire,
+        host,
+    });
+    rig.send(Control::Open {
+        request: second,
+        host: other,
+    });
+    rig.turn();
+    let answered = rig.reports();
+    let Rig { stage, events, .. } = rig;
+    drop(stage);
+    let stopped = reports(&events);
+    let own_gone = probe::destroy(hwnd);
+    finish.send(()).expect("the helper waits");
+    let foreign_gone = helper.join().expect("the helper ends");
+    assert_eq!(
+        answered,
+        [
+            Report::Retired {
+                request: retire,
+                host,
+                gone: false
+            },
+            Report::Opened {
+                request: second,
+                host: other,
+                result: Err(crate::OpenFailure {
+                    kind: crate::HostFailure::Window,
+                    gone: false
+                })
+            }
+        ]
+    );
+    assert_eq!(
+        (stopped, own, own_gone, foreign_gone, probe::hosts()),
+        (
+            vec![Report::Stopped {
+                host: Some(host),
+                gone: false
+            }],
+            Some(hwnd),
+            true,
+            true,
+            0
+        )
+    );
+}
+
+#[test]
+fn a_closed_control_queue_ends_the_turn_after_every_control_sent_before_it() {
+    let mut rig = rig();
+    let host = HostId::next();
+    let [open, retire] = [RequestId::next(), RequestId::next()];
+    rig.send(Control::Open {
+        request: open,
+        host,
+    });
+    rig.send(Control::Retire {
+        request: retire,
+        host,
+    });
+    drop(rig.controls);
+    drop(rig.frames);
+    let turn = rig.stage.turn(&Instant::now);
+    let answered: Vec<_> = reports(&rig.events)
+        .into_iter()
+        .map(|report| match report {
+            Report::Opened { request, .. } | Report::Retired { request, .. } => request,
+            other => panic!("only receipts: {other:?}"),
+        })
+        .collect();
+    #[cfg(windows)]
+    let left = probe::hosts();
+    #[cfg(not(windows))]
+    let left = 0;
+    assert_eq!((turn, answered, left), (Turn::End, vec![open, retire], 0));
+}
+
+#[cfg(windows)]
+#[test]
 fn a_display_change_sent_while_the_stage_waits_wakes_it_and_is_seen() {
     let (mut rig, host, hwnd) = opened();
     elsewhere(&mut rig);

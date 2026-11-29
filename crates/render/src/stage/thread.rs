@@ -187,20 +187,14 @@ impl Stage {
     /// size, then attach and commit. A failure destroys what was made and says whether a window
     /// is left.
     fn make(&mut self, id: HostId) -> Result<Opened, OpenFailure> {
-        let mut window = Window::open()?;
+        let window = Window::open()?;
         let opened = window.opened();
         let Ok(surface) = self.surface(&window, opened.size) else {
-            return Err(OpenFailure {
-                kind: HostFailure::Device,
-                gone: window.destroy(),
-            });
+            return Err(self.refuse(id, window, HostFailure::Device));
         };
         if !window.visual().attach() {
             self.release(surface);
-            return Err(OpenFailure {
-                kind: HostFailure::Window,
-                gone: window.destroy(),
-            });
+            return Err(self.refuse(id, window, HostFailure::Window));
         }
         self.live = Some(Live {
             id,
@@ -209,6 +203,21 @@ impl Stage {
             ended: false,
         });
         Ok(opened)
+    }
+
+    /// Destroys the window of a failed open and reads it once. A window that isn't gone stays
+    /// held, ended, so a retire and the guard act on it and no other opens beside it.
+    fn refuse(&mut self, id: HostId, mut window: Window, kind: HostFailure) -> OpenFailure {
+        let gone = window.destroy();
+        if !gone {
+            self.live = Some(Live {
+                id,
+                window,
+                surface: None,
+                ended: true,
+            });
+        }
+        OpenFailure { kind, gone }
     }
 
     fn surface(&mut self, window: &Window, size: [u32; 2]) -> Result<Surface, GpuFailure> {
