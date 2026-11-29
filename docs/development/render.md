@@ -381,9 +381,9 @@ successor is drawn, a delay of at most one build. On main the swap has already h
 
 ## What crosses to the stage thread
 
-The owner and the stage thread share two queues and the leases in them, and in a later change a
-wake; the types are in `stage/event.rs`. The handle that sends on the queues is the next
-section, and the thread that reads them comes in a later change.
+The owner and the stage thread share two queues and the leases in them, and a wake; the types
+are in `stage/event.rs`. The handle that sends on the queues is the next section, and the
+thread that reads them comes in a later change.
 
 - **Ids.** `HostId`, `RequestId`, `SubmissionId` and the renderer id every lease carries are
   drawn from one process-wide count. Every event carries the id of the renderer whose stage
@@ -425,14 +425,15 @@ and a wake, and a later change starts the stage thread behind it.
   `Retired { gone: true }` or a failed open that left no window, and while no retire is out.
   `retire` ends frame admission at once, and a settled `Ended` or failed open ends it too. A
   host not shown gone, `gone: false` from either, is final: `open` and `retire` answer none
-  for the rest of the renderer's life.
-- **Receipts.** `settle` takes events in the order the route delivered them. It drops one from
-  another renderer unread and counts a receipt only for the exact request and host outstanding,
-  so a stray, duplicated or late one changes nothing. One tick is outstanding until a report
-  carries it.
-- **Closing.** A `Stopped`, or a send that finds the stage's end gone, closes the handle for
-  good, and that send's leases come back. A dropped `Renderer` closes its queues before its
-  last wake, so the stage finds them closed.
+  for the rest of the renderer's life. The stage takes controls in the order they were sent,
+  never by kind, because a `Retire` can queue behind an `Open` for the same host.
+- **Receipts.** `settle` takes events in the order the route delivered them. It reports nothing
+  of one from another renderer and counts a receipt only for the exact request and host
+  outstanding, so a stray, duplicated or late one changes nothing. One tick is outstanding
+  until a report carries it.
+- **Closing.** A `Stopped`, or a send that finds the stage's end gone or its queue full, closes
+  the handle for good, and that send's leases come back. A dropped `Renderer` closes its
+  queues before its last wake, so the stage finds them closed.
 - **The wake.** Each send that queues something calls the wake once, after the item is in the
   queue; a refused send calls none.
 

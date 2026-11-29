@@ -151,7 +151,7 @@ impl Renderer {
         self.input = Some(lease);
     }
 
-    /// Queues one item and wakes the stage thread. A queue found gone closes both for good.
+    /// Queues one item and wakes the stage thread. A queue found full or gone closes both for good.
     fn send<T>(&mut self, pick: fn(&Queues) -> &SyncSender<T>, item: T) -> Result<(), T> {
         let Some(queues) = &self.queues else {
             return Err(item);
@@ -161,8 +161,7 @@ impl Renderer {
                 (self.wake)();
                 Ok(())
             }
-            Err(TrySendError::Full(item)) => Err(item),
-            Err(TrySendError::Disconnected(item)) => {
+            Err(TrySendError::Full(item) | TrySendError::Disconnected(item)) => {
                 self.queues = None;
                 Err(item)
             }
@@ -274,14 +273,14 @@ impl Renderer {
     }
 
     /// Takes an event's leases home, cleared, and counts back what it answers. Settle events in
-    /// the order the route delivered them. An event from another renderer changes nothing, and a
-    /// receipt counts only for the exact request and host outstanding.
-    pub fn settle(&mut self, event: Event) -> Answer {
+    /// the order the route delivered them. An event from another renderer changes nothing and
+    /// answers none. A receipt counts only for the exact request and host outstanding.
+    pub fn settle(&mut self, event: Event) -> Option<Answer> {
         let ours = event.renderer() == self.id;
         let (report, frame, input) = event.into_parts();
         let mut answer = Answer { report, sent: None };
         if !ours {
-            return answer;
+            return None;
         }
         if let Some(lease) = frame.filter(|lease| lease.owner() == self.id)
             && self.frames.len() < FRAME_BUFFERS
@@ -333,7 +332,7 @@ impl Renderer {
                 }
             }
         }
-        answer
+        Some(answer)
     }
 }
 

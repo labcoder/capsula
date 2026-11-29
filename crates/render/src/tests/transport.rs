@@ -224,6 +224,12 @@ fn another_renderers_lease_is_never_pooled() {
     }
     let stray = other.buffer().expect("its buffer");
     let stray = one.restore_buffer(stray).expect_err("not this renderer's");
+    let batch = one.input().expect("its batch");
+    let theirs = one
+        .restore_input(other.input().expect("their batch"))
+        .expect_err("not this renderer's");
+    other.restore_input(theirs).expect("its own batch");
+    one.restore_input(batch).expect("its own batch");
     let report = Report::Frame {
         host,
         submission: SubmissionId::next(),
@@ -258,6 +264,23 @@ fn a_submission_refused_for_a_barrier_hands_both_leases_back() {
 }
 
 #[test]
+fn a_refusal_names_the_first_reason_that_applies_in_order() {
+    let (mut one, inbox, _) = linked();
+    let (mut other, _, _) = linked();
+    open(&mut one, &inbox);
+    one.barrier(keeping(1), None).expect("sent");
+    let wrong = HostId::next();
+    let theirs = other.buffer().expect("their buffer");
+    let Refused { why, buf, .. } = one.submit(wrong, theirs, None).expect_err("refused");
+    assert_eq!(why, Refusal::Foreign);
+    assert_eq!(refusal(&mut one, wrong), Refusal::Barrier);
+    drop(inbox);
+    one.want_tick();
+    let Refused { why, .. } = one.submit(wrong, buf, None).expect_err("refused");
+    assert_eq!(why, Refusal::Closed);
+}
+
+#[test]
 fn a_barrier_goes_out_with_every_buffer_in_flight_and_carries_its_cut() {
     let (mut renderer, inbox, _) = linked();
     let host = open(&mut renderer, &inbox);
@@ -286,7 +309,7 @@ fn no_frame_is_admitted_while_a_barrier_is_out_or_waiting() {
     assert_eq!((out, waiting), (Refusal::Barrier, Refusal::Barrier));
     let second = renderer
         .settle(receipt(&inbox, first))
-        .sent
+        .and_then(|answer| answer.sent)
         .expect("the waiting one");
     assert_eq!(refusal(&mut renderer, host), Refusal::Barrier);
     renderer.settle(receipt(&inbox, second));
@@ -306,7 +329,7 @@ fn a_third_barrier_replaces_the_waiting_one_and_only_it_goes_out() {
     assert_eq!(renderer.barrier(keeping(3), Some(third)), None);
     let sent = renderer
         .settle(receipt(&inbox, first))
-        .sent
+        .and_then(|answer| answer.sent)
         .expect("one goes out");
     assert!(matches!(
         inbox.control(),
@@ -327,16 +350,18 @@ fn only_the_receipt_of_the_barrier_out_lets_the_waiting_one_go() {
     assert_eq!(renderer.barrier(keeping(2), None), None);
     let second = renderer
         .settle(receipt(&inbox, first))
-        .sent
+        .and_then(|answer| answer.sent)
         .expect("B2 goes");
     assert_eq!(renderer.barrier(keeping(3), None), None, "B3 waits");
     assert_eq!(queued(&inbox), ["barrier", "barrier"]);
     for stray in [receipt(&inbox, first), receipt(&inbox, RequestId::next())] {
-        assert_eq!(renderer.settle(stray).sent, None);
+        assert_eq!(renderer.settle(stray).map(|answer| answer.sent), Some(None));
     }
     assert_eq!(inbox.control().err(), Some(TryRecvError::Empty));
     assert_eq!(refusal(&mut renderer, host), Refusal::Barrier);
-    let third = renderer.settle(receipt(&inbox, second)).sent;
+    let third = renderer
+        .settle(receipt(&inbox, second))
+        .and_then(|answer| answer.sent);
     assert!(matches!(
         inbox.control(),
         Ok(Control::Barrier { request, keep, .. }) if Some(request) == third && keep == keeping(3)
@@ -618,12 +643,12 @@ fn a_replaced_renderers_late_events_change_nothing_on_its_successor() {
         },
     ];
     for report in late {
-        new.settle(Event::report(&old_inbox, report));
+        assert_eq!(new.settle(Event::report(&old_inbox, report)), None);
     }
     new.want_tick();
     submit(&mut new, host);
     let request = new.retire(host).expect("sent");
-    new.settle(retired(&old_inbox, request, host));
+    assert_eq!(new.settle(retired(&old_inbox, request, host)), None);
     assert_eq!(new.open(), None, "a stranger's receipt proves nothing");
     assert_eq!(queued(&inbox), ["tick", "retire"]);
 }
@@ -743,7 +768,10 @@ fn every_lease_comes_home_whatever_order_the_answers_come_in() {
         second,
     ];
     for (posted, event) in order {
-        assert_eq!(renderer.settle(event).report, posted);
+        assert_eq!(
+            renderer.settle(event).map(|answer| answer.report),
+            Some(posted)
+        );
     }
     assert_eq!(home(&mut renderer), (3, true));
 }
