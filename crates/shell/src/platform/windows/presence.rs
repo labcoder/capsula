@@ -12,6 +12,7 @@ use async_channel::Sender;
 
 pub(crate) use crate::platform::{PresenceError, PresenceEvent, PresenceLabels, PresenceSurface};
 pub(crate) use kumochi_shell_core::platform::presence::performance_counter;
+pub(super) use kumochi_shell_core::platform::presence::struct_size;
 
 pub(crate) use capture::{Affinity, exclude_window, restore_window_affinity, window_affinity};
 pub(super) use focus::process_of;
@@ -38,13 +39,4 @@ pub(super) fn signed_words(value: usize) -> [i32; 2] {
             .cast_signed()
     };
     [i32::from(word(0)), i32::from(word(16))]
-}
-
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    reason = "Win32 structs are a few hundred bytes"
-)]
-pub(super) const fn struct_size<T>() -> u32 {
-    size_of::<T>() as u32
 }

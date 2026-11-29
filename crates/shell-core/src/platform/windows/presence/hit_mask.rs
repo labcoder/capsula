@@ -13,16 +13,15 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
 
-use super::presence::{PresenceError, struct_size};
-pub(crate) use crate::platform::MaskUpdate;
-use crate::platform::{ROW_SPANS, RowSpans};
+use super::{WindowError, struct_size};
+use crate::presence::line::machine::{MaskUpdate, ROW_SPANS, RowSpans};
 
 /// Premultiplied BGRA with alpha 1: invisible, but Windows hit-tests it.
 const OWNED: u32 = 0x0100_0000;
 
 /// A 32-bit top-down DIB in a memory DC, and the owned spans each of its rows holds.
 #[derive(Debug)]
-pub(super) struct HitMask {
+pub struct HitMask {
     dc: HDC,
     bitmap: HBITMAP,
     previous: HGDIOBJ,
@@ -39,12 +38,12 @@ impl HitMask {
     ///
     /// # Errors
     /// Fails when the size is empty or Windows refuses the bitmap.
-    pub(super) fn new([width, height]: [i32; 2]) -> Result<Self, PresenceError> {
+    pub fn new([width, height]: [i32; 2]) -> Result<Self, WindowError> {
         let (Ok(columns), Ok(rows)) = (usize::try_from(width), usize::try_from(height)) else {
-            return Err(PresenceError::MaskSize);
+            return Err(WindowError::MaskSize);
         };
         if columns == 0 || rows == 0 {
-            return Err(PresenceError::MaskSize);
+            return Err(WindowError::MaskSize);
         }
         // SAFETY: creates a memory DC compatible with the screen; this mask owns it.
         let dc = unsafe { CreateCompatibleDC(None) };
@@ -86,7 +85,7 @@ impl HitMask {
                 let _deleted = unsafe { DeleteDC(dc) };
                 return Err(failed
                     .err()
-                    .map_or(PresenceError::MaskSize, PresenceError::from));
+                    .map_or(WindowError::MaskSize, WindowError::from));
             }
         };
         // SAFETY: selects a bitmap this mask owns into a DC it owns.
@@ -108,18 +107,18 @@ impl HitMask {
     ///
     /// # Errors
     /// Fails when `window` is bigger than the mask or Windows refuses the update.
-    pub(super) fn update(
+    pub fn update(
         &mut self,
         hwnd: HWND,
         window: [i32; 4],
         spans: impl Fn(i32) -> RowSpans,
-    ) -> Result<MaskUpdate, PresenceError> {
+    ) -> Result<MaskUpdate, WindowError> {
         let [x, y, width, height] = window;
         let (Ok(columns), Ok(rows)) = (usize::try_from(width), usize::try_from(height)) else {
-            return Err(PresenceError::MaskSize);
+            return Err(WindowError::MaskSize);
         };
         if columns > self.width || rows > self.rows.len() {
-            return Err(PresenceError::MaskSize);
+            return Err(WindowError::MaskSize);
         }
         // SAFETY: the DIB holds width x rows pixels for as long as this mask, and &mut self
         // makes this the only view of them.
@@ -213,3 +212,7 @@ impl Drop for HitMask {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "hit_mask_tests.rs"]
+mod tests;

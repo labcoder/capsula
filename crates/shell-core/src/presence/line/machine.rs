@@ -16,6 +16,17 @@ pub const ROW_SPANS: usize = 4;
 /// One screen row's owned columns.
 pub type RowSpans = [Option<[i32; 2]>; ROW_SPANS];
 
+/// What one mask update did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaskUpdate {
+    /// No pixel changed, so Windows wasn't called.
+    Unchanged,
+    /// Pixels changed in place.
+    Shape,
+    /// The proxy moved or resized, with its pixels, in the same call.
+    Moved,
+}
+
 /// The line's size, in logical pixels.
 const LINE: [f32; 2] = [56.0, 3.0];
 /// How far above and below the line the pointer still finds it, in logical pixels.

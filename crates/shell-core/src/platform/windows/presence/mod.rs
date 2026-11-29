@@ -1,7 +1,10 @@
 //! Win32 operations on presence windows that every shell shares: placement, hiding, the pointer,
-//! the input clock and capture exclusion. Callers hand in the window and its destruction witness.
+//! the input clock, capture exclusion and the dock's hit proxy. Callers hand in the window and its
+//! destruction witness.
 
 mod capture;
+mod hit_mask;
+mod proxy;
 mod window;
 
 use std::fmt;
@@ -10,6 +13,8 @@ use windows::Win32::System::Performance::QueryPerformanceCounter;
 
 use super::os_code;
 pub use capture::Affinity;
+pub use hit_mask::HitMask;
+pub use proxy::{Messages, Proxy, proxy_proc};
 pub use window::{cursor_position, hide, place};
 
 /// Why a presence window operation was refused.
@@ -18,6 +23,9 @@ pub enum WindowError {
     /// The window is gone, its handle is invalid, or the witness belongs to another window.
     #[error("not a live Win32 window")]
     NotWin32,
+    /// The hit mask was empty, couldn't be allocated, or was smaller than the proxy.
+    #[error("the hit mask doesn't fit the proxy")]
+    MaskSize,
     /// A Win32 call failed.
     #[error("a Win32 call failed")]
     Os(#[from] windows::core::Error),
@@ -28,6 +36,7 @@ impl fmt::Debug for WindowError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotWin32 => f.write_str("NotWin32"),
+            Self::MaskSize => f.write_str("MaskSize"),
             Self::Os(error) => write!(f, "Os({})", os_code(error)),
         }
     }
@@ -41,6 +50,16 @@ pub fn performance_counter() -> i64 {
         tracing::debug!(code = %os_code(&error), "can't read the performance counter");
     }
     counter
+}
+
+/// A Win32 struct's size, for the size field Windows reads first.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "Win32 structs are a few hundred bytes"
+)]
+pub const fn struct_size<T>() -> u32 {
+    size_of::<T>() as u32
 }
 
 #[cfg(test)]
