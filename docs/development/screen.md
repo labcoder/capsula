@@ -137,7 +137,8 @@ The snapshot and the witness checks are shell-core's `Affinity`
 (`platform/windows/presence/capture.rs`), with no UI framework. It compares witnesses, not
 windows, so the recycled-handle refusal also rests on the adapter: the GPUI shell reads each
 handle and its witness from the same owner, the window's hover subclass or the proxy's own
-state, and those still set the witness.
+state, and those still set the witness: the hover subclass in the GPUI shell, and shell-core's
+`Proxy` for the proxy.
 
 One weak-owner timer carries the full session/input/checked lease-generation key and ends the
 lease after three seconds. CaptureDone/Failed travel with the actual reader's connection

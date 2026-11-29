@@ -308,7 +308,10 @@ flowchart LR
     Overlay -->|refused: mask put back| Retry
 ```
 
-- **The hit proxy** is a per-pixel-alpha layered window (`platform/windows/hit_mask.rs`).
+- **The hit proxy** is a per-pixel-alpha layered window, shell-core's `Proxy`
+  (`crates/shell-core/src/platform/windows/presence/{proxy,hit_mask}.rs`). It owns the window,
+  its class, the mask and the destruction witness, and hands every other message to its owner's
+  callback, where the GPUI shell answers the keys, the tray, the observer and the pointer.
   Owned pixels have alpha 1, which is invisible but hit-tested. The rest have alpha 0, which
   Windows passes through to whatever lies beneath, in any process. It never gets
   `WS_EX_TRANSPARENT` or a region. Its bitmap is allocated once, sized to the dock's slot, and
