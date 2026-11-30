@@ -65,7 +65,7 @@ pub struct Painter {
     lost: bool,
     opening: Option<(HostId, Instant)>,
     retiring: Option<(HostId, Instant)>,
-    barrier: Option<(RequestId, Instant)>,
+    barrier: Option<(RequestId, Instant, Option<HostId>)>,
     seq: u64,
     fence: u64,
     owed: bool,
@@ -124,16 +124,20 @@ impl Painter {
         Some(request)
     }
 
-    /// Whether `host`'s show is confirmed. Nothing is submitted before it, and a confirmed show
-    /// owes a frame. An uncertain host is never shown again.
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "the presence owner's receipts confirm a show or revoke it"
-    )]
-    pub fn shown(&mut self, host: HostId, shown: bool) {
+    /// `host`'s show is confirmed: a frame is owed. Nothing is submitted before it, and an
+    /// uncertain host is never shown again.
+    pub fn shown(&mut self, host: HostId) {
         if self.host == Some(host) && !self.uncertain {
-            self.shown = shown;
-            self.owed |= shown;
+            self.shown = true;
+            self.owed = true;
+        }
+    }
+
+    /// `host`'s show is revoked: nothing more is submitted for it or counted from it, and nothing
+    /// is owed.
+    pub fn hidden(&mut self, host: HostId) {
+        if self.host == Some(host) {
+            self.shown = false;
         }
     }
 
@@ -173,7 +177,7 @@ impl Painter {
         self.fence = self.seq;
         self.listed = keep;
         if let Some(request) = self.renderer.barrier(keep, frames.swap().map(swap_of)) {
-            self.barrier = Some((request, now + BARRIER_DEADLINE));
+            self.barrier = Some((request, now + BARRIER_DEADLINE, self.host));
         }
     }
 
@@ -262,9 +266,9 @@ impl Painter {
                 ..
             } => self.answer(frames, submission, outcomes, &mut taken),
             Report::Barrier { request, cleared } => {
-                if self.barrier.is_some_and(|(out, _)| out == request) {
-                    self.barrier = sent.map(|next| (next, now + BARRIER_DEADLINE));
-                    self.uncertain |= !cleared;
+                if let Some((_, _, stamped)) = self.barrier.filter(|&(out, ..)| out == request) {
+                    self.barrier = sent.map(|next| (next, now + BARRIER_DEADLINE, self.host));
+                    self.uncertain |= !cleared && stamped.is_some() && stamped == self.host;
                     self.owed = true;
                 }
             }
@@ -295,10 +299,14 @@ impl Painter {
     }
 
     /// The host the owner must retire, refusing what it showed: a receipt of it is past its
-    /// deadline, or a barrier left its cut uncleared. Asked again, it answers again.
+    /// deadline, or a barrier sent while it was current left its cut uncleared. Asked again, it
+    /// answers again.
     pub fn overdue(&mut self, now: Instant) -> Option<HostId> {
         let late = |due: Instant| now >= due;
-        let barrier = self.barrier.filter(|&(_, due)| late(due)).and(self.host);
+        let barrier = self
+            .barrier
+            .filter(|&(_, due, stamped)| late(due) && stamped.is_some() && stamped == self.host)
+            .and(self.host);
         let flight = self
             .flights
             .iter()

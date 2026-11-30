@@ -2496,8 +2496,9 @@ peer. So a caller also drops a failure that depended on where the picture was pl
 label that would be clamped or a pose over budget, when the picture was re-placed since the
 paint, by any path. A failure that doesn't depend on placement still applies, and a presentation
 earned before a move still counts. `Frames::placements` counts those re-placements, one per
-pose placed again in place, so the caller notes the count with each paint; a sample, an adoption
-or an activation doesn't move it.
+pose placed again in place, so the caller notes the count with each paint. A sample or an
+adoption doesn't move it, and an activation or a cut moves it only when it places a kept peer
+again.
 
 A painter reads two more things from the frames it already borrows. `Frames::on_screen` names
 the scenes a shown overlay paints now. `Frames::swap` answers the waiting replacement as plain

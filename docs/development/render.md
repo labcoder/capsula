@@ -467,10 +467,11 @@ the host shell delivers an event only to the painter whose sink posted it: an ev
 another renderer answers `Taken::report == None` and its leases are lost to their own. It doesn't
 copy geometry yet, so a picture whose geometry the host lacks answers `Dropped`.
 
-- **The host.** `open` and `retire` call the handle and stamp a deadline; `shown(host, true)`
-  confirms the show from the presence owner's receipts, and only then is anything submitted. A
-  confirmed show owes a frame. `Ended`, a `Stopped` naming the host, a failed open and a retire
-  forget the host and its show, so the next host owes only on its own show.
+- **The host.** `open` and `retire` call the handle and stamp a deadline. From the presence
+  owner's receipts, `shown(host)` confirms the show, and only then is anything submitted; a
+  confirmed show owes a frame. `hidden(host)` revokes it and owes nothing. `Ended`, a `Stopped`
+  naming the host, a failed open and a retire forget the host and its show, so the next host owes
+  only on its own show.
 - **A frame.** `paint(frames, now)` records every picture `Frames::paint_with` hands it, sets
   the waiting swap (`Frames::swap`) on the buffer and submits, keeping a flight: the submission,
   the connection, the host, a sequence number, the time, the placement count and the tickets.
@@ -491,8 +492,9 @@ copy geometry yet, so a picture whose geometry the host lacks answers `Dropped`.
   by itself when a picture it last listed is no longer on screen and the swap doesn't name it.
 - **Deadlines.** `overdue(now)` names the host to retire, refusing what it showed: an open, a
   retire, a barrier or a current host's frame past its deadline, or a barrier answered
-  `cleared: false`. That host is uncertain from then until it is retired. Asked again, it answers
-  again.
+  `cleared: false`. A barrier counts only for the host that was current when it was sent: the
+  stage answers one taken with no host `cleared: false`, and that says nothing of a host opened
+  since. The host named is uncertain from then until it is retired. Asked again, it answers again.
 - **Leases.** Each path returns every lease it took, and a flight leaves its slot in the same
   `take` that brings its buffer home. A refused buffer that can't be restored, a buffer home with
   no free flight, or no buffer home with none in flight means a lease was lost: a debug build
