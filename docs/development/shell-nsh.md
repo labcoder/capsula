@@ -156,9 +156,10 @@ the framework. What it does with each event:
 - **`Connected`** keeps the session and tells the refuser. An open one disarms the start limit.
 - **Any other state** drops the session and tells the refuser, and nothing is credited until the
   next `Connected`. `Reconnecting` waits for the link, which reconnects on its own after a first
-  loss, and with no flag re-arms the backstop's attempt limit. `Failed` and
-  `OutputUnavailable` mean it won't come back, since nobody can press Retry on a shell with no
-  window: the shell quits. That's final; nothing after it is taken.
+  loss, and with no flag re-arms the backstop's attempt limit. `OutputUnavailable` means it won't
+  come back: the shell quits, and that's final; nothing after it is taken. `Failed` quits the same
+  way, unless the dock is placed with a live tray that confirms it shows Retry: then the shell
+  waits for a Retry or Quit pick ([the tray](#the-tray)).
 - **`Data` and `SceneData`**: every delivered frame goes to `Refuser::data` once, with
   `link::scene_naming`'s naming, or `Naming::Other` when it names none. Its credit is granted on
   that frame's own connection, so the brain's writer refills its 512 KiB window, and a scene a call
