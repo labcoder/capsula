@@ -14,6 +14,13 @@ All identifiers, text, tool names and token counts are invented.
   response bodies replayed with HTTP 401 and 402. They contain no key,
   credentials, identity, or original error text.
 
+One fixture is a recording, from a live check of the draw tool's wording:
+
+- `draw-string-records.json` is the `draw` input a Haiku 5.5 call sent with
+  `records` as a string holding the array and one stray closing brace. The
+  input object was recorded after parsing, so this compact form may space it
+  differently from the original stream. It holds no key, identity or user text.
+
 Boundary cases are generated in the reader tests rather than stored as large
 fixtures. No live API call or credential is needed for these offline tests.
 

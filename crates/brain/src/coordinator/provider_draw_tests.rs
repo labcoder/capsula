@@ -780,6 +780,104 @@ fn recorded_desk_draws_without_a_version_draw_their_steps() {
     }
 }
 
+const QUOTED: &str = include_str!("../../fixtures/anthropic/draw-string-records.json");
+
+fn quoted_call(deltas: &[&str], args: &str) -> (Scratch, Store, Vec<Effect>) {
+    let scratch = Scratch::new("string-records");
+    let mut store = store(&scratch);
+    let mut core = offered(vec![T]);
+    start(&mut core, "quoted");
+    let mut streamed = Vec::new();
+    for part in deltas {
+        streamed.extend(delta(&mut core, "quoted", part));
+    }
+    streamed.extend(ready(&mut core, "quoted", args));
+    let mut effects = drain(&mut core, &mut store, streamed);
+    effects.extend(send(&mut core, TurnEvent::Finished(Finish::Completed)));
+    (scratch, store, effects)
+}
+
+#[test]
+fn recorded_string_records_with_one_stray_brace_draw_their_steps() {
+    let chunks = |args: &str| -> Vec<String> {
+        let chars: Vec<char> = args.chars().collect();
+        chars
+            .chunks(48)
+            .map(|chunk| chunk.iter().collect())
+            .collect()
+    };
+    let open = r#"{"records": "#;
+    let spaced = QUOTED.replacen(r#"{"records":"#, open, 1);
+    let mut quote_first = vec![open.to_owned()];
+    quote_first.extend(chunks(&spaced[open.len()..]));
+    for (args, deltas) in [(QUOTED, chunks(QUOTED)), (spaced.as_str(), quote_first)] {
+        let deltas: Vec<&str> = deltas.iter().map(String::as_str).collect();
+        let (_scratch, store, effects) = quoted_call(&deltas, args);
+        assert_eq!(
+            result(&effects).output,
+            ToolOutput::Text("drawn: [main, returns]".into())
+        );
+        assert_eq!(ends(&effects), [true]);
+        assert_prefix(&store, &["main", "returns"]);
+    }
+}
+
+#[test]
+fn string_records_whose_ready_arguments_differ_from_the_stream_draw_nothing() {
+    let changed = QUOTED.replace("Returns come back", "Returns came back");
+    assert_ne!(changed, QUOTED);
+    let (_scratch, store, effects) = quoted_call(&[QUOTED], &changed);
+    assert_eq!(
+        result(&effects).output,
+        ToolOutput::Text(format!(
+            "drawn: []; stopped: malformed drawing at byte {}{RETRY}",
+            QUOTED.len()
+        ))
+    );
+    assert!(store.drawing_scenes().expect("no scene").scenes.is_empty());
+}
+
+#[test]
+fn repaired_string_records_with_a_bad_step_keep_the_steps_before_it() {
+    let bad = QUOTED.replace(r#"\"dash\":true"#, r#"\"dash\":true,\"typo\":1"#);
+    assert_ne!(bad, QUOTED);
+    let (_scratch, store, effects) = quoted_call(&[&bad], &bad);
+    assert_eq!(
+        result(&effects).output,
+        ToolOutput::Text(format!(
+            "drawn: [main]; stopped: step returns: put[1].edge: scene.UnknownField{DRAWN_RETRY}"
+        ))
+    );
+    assert_prefix(&store, &["main"]);
+}
+
+#[test]
+fn string_records_in_any_other_shape_stay_malformed_and_draw_nothing() {
+    let whole = format!("{PREFIX}{END}");
+    let array = &whole[r#"{"records":"#.len()..whole.len() - 1];
+    for records in [
+        format!("{array}}}]"),
+        array.to_owned(),
+        format!("{array}}}}}"),
+    ] {
+        let args = serde_json::json!({ "records": records }).to_string();
+        let scratch = Scratch::new("string-records-refused");
+        let mut store = store(&scratch);
+        let mut core = offered(vec![T]);
+        start(&mut core, "quoted");
+        let mut effects = delta(&mut core, "quoted", &args);
+        effects.extend(ready(&mut core, "quoted", &args));
+        let effects = drain(&mut core, &mut store, effects);
+        assert_eq!(
+            result(&effects).output,
+            ToolOutput::Text(format!(
+                "drawn: []; stopped: malformed drawing at byte 11{RETRY}"
+            ))
+        );
+        assert!(store.drawing_scenes().expect("no scene").scenes.is_empty());
+    }
+}
+
 #[test]
 fn the_recorded_water_cycle_draws_without_a_diagram_container() {
     struct Measure;
