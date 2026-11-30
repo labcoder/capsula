@@ -111,6 +111,39 @@ fn a_word_wider_than_its_line_breaks_inside_it() {
 
 #[cfg(windows)]
 #[test]
+fn bold_is_wider_than_regular() {
+    let mut measure = segoe();
+    let bold = TextStyle {
+        size: 15.0,
+        bold: true,
+    };
+    let [regular, _] = measure.measure("WWWW", REGULAR, None).expect("shaped");
+    let [wide, _] = measure.measure("WWWW", bold, None).expect("shaped");
+    assert!(wide > regular, "{wide} > {regular}");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_size_asked_again_measures_as_a_fresh_measure_does() {
+    let at = |size| TextStyle { size, bold: false };
+    let fresh = |size| segoe().measure("WWWW", at(size), None);
+    let mut measure = segoe();
+    let again = [15.0, 30.0, 15.0].map(|size| measure.measure("WWWW", at(size), None));
+    assert_eq!(again, [fresh(15.0), fresh(30.0), fresh(15.0)]);
+    assert_ne!(again[0], again[1]);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_trailing_space_counts_in_the_width() {
+    let mut measure = segoe();
+    let [bare, _] = measure.measure("a", REGULAR, None).expect("shaped");
+    let [spaced, _] = measure.measure("a ", REGULAR, None).expect("shaped");
+    assert!(spaced > bare, "{spaced} > {bare}");
+}
+
+#[cfg(windows)]
+#[test]
 fn a_measure_prints_no_label_and_zeroes_its_copy() {
     let marker = "MARKER-3a-label-5e1d";
     let mut measure = segoe();
