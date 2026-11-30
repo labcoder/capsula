@@ -1,0 +1,408 @@
+//! The typing panel: a `Panel` window the root opens at the shell's request, against the placed
+//! dock, and reuses for every opening, and on the UI thread, never inside a dock turn, its frame,
+//! its one activation per opening and the foreground's return.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use async_channel::Sender;
+use kumochi_shell_core::platform::presence::focus::{self, Foreground};
+use kumochi_shell_core::platform::presence::{self, WindowError};
+use kumochi_shell_core::presence::geometry::Position;
+use kumochi_shell_core::presence::line::machine::slot;
+use nsh_core::JsonValue;
+use nsh_core::desktop::{WindowAttributes, WindowFrame, WindowKind, WindowPosition};
+use nsh_core::element::desktop::{WindowRef, current_window, open_window, window};
+use nsh_core::element::{
+    ElementRef, IntoElement, Owner, ParentElement, Styled, effect, element_ref, native, point, px,
+    size, stored, view,
+};
+use windows::Win32::Foundation::HWND;
+
+use super::{binding, dock, typing_view};
+use crate::platform::shell::{NativeEvent, TypingAsk, TypingEvent};
+
+/// The panel's content size, in points.
+const SIZE: [f32; 2] = [360.0, 48.0];
+
+/// The panel as the root holds it, on the engine thread.
+pub(super) struct Panel {
+    /// The pump, told what the panel reports.
+    natives: Sender<NativeEvent>,
+    /// The root, which owns the panel's tasks.
+    root: Owner,
+    /// Its window, from the first open until a refusal closes it.
+    window: RefCell<Option<WindowRef>>,
+    /// The opening it serves, until it is asked to hide.
+    opening: Cell<Option<u64>>,
+    /// Its field, once its content rendered.
+    field: Cell<Option<ElementRef>>,
+}
+
+impl Panel {
+    /// A panel with no window yet, reporting to `natives` from tasks `root` owns.
+    pub(super) fn new(natives: Sender<NativeEvent>, root: Owner) -> Rc<Self> {
+        let (window, opening, field) = Default::default();
+        Rc::new(Self {
+            natives,
+            root,
+            window,
+            opening,
+            field,
+        })
+    }
+
+    /// Carries out `ask`. A hide forgets the opening at once, so an open or show still on its way
+    /// for it does nothing, and the window hides only if no later open took it meanwhile.
+    pub(super) fn ask(self: &Rc<Self>, ask: TypingAsk) {
+        let panel = Rc::clone(self);
+        match ask {
+            TypingAsk::Open { opening, position } => {
+                self.opening.set(Some(opening));
+                let task = move || frame(opening, position);
+                super::ask(task, None, self.root, move |frame| {
+                    panel.open(opening, frame.flatten().and_then(Result::ok));
+                });
+            }
+            TypingAsk::Hide { .. } => {
+                self.opening.set(None);
+                let task = move || hide(ask);
+                super::ask(task, None, self.root, move |hid| {
+                    if hid == Some(Some(true))
+                        && panel.opening.get().is_none()
+                        && let Some(window) = &*panel.window.borrow()
+                    {
+                        window.hide();
+                    }
+                });
+            }
+        }
+    }
+
+    /// Shows the panel at `frame`, in points, for `opening` unless a hide came first: its window
+    /// opens the first time, already there and not activated, and moves and shows after. Escape,
+    /// losing the focus and the quit close it, so it has no close of its own. No frame refuses the
+    /// opening.
+    fn open(self: &Rc<Self>, opening: u64, frame: Option<[f32; 4]>) {
+        if self.opening.get() != Some(opening) {
+            return;
+        }
+        let Some([x, y, width, height]) = frame else {
+            self.tell(TypingEvent::Refused(opening));
+            return;
+        };
+        if let Some(window) = &*self.window.borrow() {
+            let mut moved = WindowFrame::default();
+            (moved.x, moved.y) = (Some(px(x)), Some(px(y)));
+            window.set_bounds(moved);
+            window.show();
+            return;
+        }
+        let mut attributes = WindowAttributes::default();
+        attributes.closable = Some(false);
+        let panel = Rc::clone(self);
+        let opened = open_window(
+            window()
+                .id("typing")
+                .kind(WindowKind::Panel)
+                .attributes(attributes)
+                .default_size(size(px(width), px(height)))
+                .default_position(WindowPosition::At(point(px(x), px(y))))
+                .content(move || panel.content()),
+        );
+        if opened.is_none() {
+            self.tell(TypingEvent::Refused(opening));
+        }
+        *self.window.borrow_mut() = opened;
+    }
+
+    /// The panel's content: its marker and its field. Each time Windows shows it, the UI thread
+    /// activates it for the opening it serves, and each loss of the focus is told.
+    fn content(self: &Rc<Self>) -> impl IntoElement + use<> {
+        let window = current_window();
+        let seen = stored(false);
+        let (panel, watched) = (Rc::clone(self), window.clone());
+        effect(move || {
+            let visible = watched.state().is_some_and(|state| state.visible);
+            if !seen.replace(visible)
+                && visible
+                && let Some(opening) = panel.opening.get()
+            {
+                panel.activate(opening);
+            }
+        });
+        let panel = Rc::clone(self);
+        let told = move |event: fn(u64) -> TypingEvent| {
+            if let Some(opening) = panel.opening.get() {
+                panel.tell(event(opening));
+            }
+        };
+        let blurred = told.clone();
+        window.on_focus_change(move |focused| {
+            if !focused {
+                blurred(TypingEvent::Deactivated);
+            }
+        });
+        let field = element_ref();
+        self.field.set(Some(field));
+        view()
+            .size_full()
+            .child(
+                native(binding::PANEL_MARKER)
+                    .prop(binding::ADOPTED, JsonValue::Bool(true))
+                    .absolute()
+                    .w(px(0.0))
+                    .h(px(0.0)),
+            )
+            .child(typing_view::field(field, move || {
+                told(TypingEvent::Dismissed);
+            }))
+    }
+
+    /// Asks the UI thread to activate the visible panel for `opening`, then tells the shell it
+    /// showed and how that went. The field takes the focus only once the panel is confirmed in
+    /// front; a refusal closes the window, so the next opening makes a new one.
+    fn activate(self: &Rc<Self>, opening: u64) {
+        let panel = Rc::clone(self);
+        let task = move || show(opening, focus::activate, focus::foreground);
+        super::ask(task, None, self.root, move |answer| {
+            let event = answer.flatten().unwrap_or(TypingEvent::Refused(opening));
+            panel.tell(TypingEvent::Shown(opening));
+            match event {
+                TypingEvent::Activated(_) => panel.field.get().iter().for_each(ElementRef::focus),
+                TypingEvent::Refused(_) => panel.window.take().iter().for_each(WindowRef::close),
+                _ => return,
+            }
+            panel.tell(event);
+        });
+    }
+
+    /// Tells the pump `event`; a pump that has ended needs nothing.
+    fn tell(&self, event: TypingEvent) {
+        self.natives.try_send(NativeEvent::Typing(event)).ok();
+    }
+}
+
+/// The opening the UI thread serves.
+#[derive(Clone, Copy, Default)]
+struct Serving {
+    opening: u64,
+    /// Its one activation was tried.
+    activated: bool,
+    /// The window in front before it.
+    previous: Option<Foreground>,
+}
+
+thread_local! {
+    static SERVING: Cell<Option<Serving>> = const { Cell::new(None) };
+}
+
+/// Serves `opening` from now, and gives its frame in points against the dock placed at
+/// `position` in the primary work area, at the dock's scale; `NotWin32` without the dock to
+/// measure, and `None` inside a dock turn, to ask again.
+fn frame(opening: u64, position: Position) -> Option<Result<[f32; 4], WindowError>> {
+    if dock::busy() {
+        return None;
+    }
+    SERVING.set(Some(Serving {
+        opening,
+        ..Serving::default()
+    }));
+    let scale = binding::dock().map_or(Err(WindowError::NotWin32), presence::scale);
+    let area = presence::primary_work_area().map_err(WindowError::from);
+    Some(
+        scale
+            .and_then(|scale| Ok((scale, area?)))
+            .map(|(scale, area)| {
+                let layout =
+                    position.layout(area, slot(scale), SIZE.map(|side| pixels(side, scale)), 0);
+                layout
+                    .panel
+                    .map(|pixel| f32::from(i16::try_from(pixel).unwrap_or_default()) / scale)
+            }),
+    )
+}
+
+/// `points` in whole device pixels at `scale`, rounded up.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "a panel's side is a few hundred points"
+)]
+fn pixels(points: f32, scale: f32) -> i32 {
+    (points * scale).ceil() as i32
+}
+
+/// Takes the foreground for the visible panel, once for the opening it serves: `Activated` once
+/// `front` reads it back in front, else `Refused`, as when its window isn't identified or shown.
+/// `Shown`, nothing new, for another opening or one already tried, and `None` inside a dock turn.
+fn show(
+    opening: u64,
+    activate: impl FnOnce(HWND) -> Result<Option<Foreground>, WindowError>,
+    front: impl FnOnce() -> HWND,
+) -> Option<TypingEvent> {
+    if dock::busy() {
+        return None;
+    }
+    let Some(serving) = SERVING
+        .get()
+        .filter(|s| s.opening == opening && !s.activated)
+    else {
+        return Some(TypingEvent::Shown(opening));
+    };
+    let window = binding::panel().filter(|&window| presence::shown(window));
+    let activated = window.map(|window| (window, activate(window)));
+    let previous = activated
+        .as_ref()
+        .and_then(|(_, activation)| activation.as_ref().ok().copied().flatten());
+    SERVING.set(Some(Serving {
+        activated: true,
+        previous,
+        ..serving
+    }));
+    Some(match activated {
+        Some((window, Ok(_))) if front() == window => TypingEvent::Activated(opening),
+        _ => TypingEvent::Refused(opening),
+    })
+}
+
+/// Stops serving the hide's opening, giving the foreground back first for its `restore` while the
+/// panel still holds it: `Some(true)` then, `Some(false)` for another opening or ask, `None`
+/// inside a dock turn.
+fn hide(ask: TypingAsk) -> Option<bool> {
+    if dock::busy() {
+        return None;
+    }
+    let TypingAsk::Hide { opening, restore } = ask else {
+        return Some(false);
+    };
+    let Some(serving) = SERVING.get().filter(|s| s.opening == opening) else {
+        return Some(false);
+    };
+    SERVING.set(None);
+    if restore && let (Some(previous), Some(window)) = (serving.previous, binding::panel()) {
+        focus::restore(window, previous);
+    }
+    Some(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use kumochi_shell_core::presence::exclusion::machine::Slot;
+    use kumochi_shell_core::presence::surface::{Outcome, SurfaceId};
+
+    use super::super::binding::tests::{Window, panel_under};
+    use super::super::dock::tests::inside;
+    use super::*;
+
+    /// A top-level window of the test's thread, 0x0 and shown without activation, as the pin
+    /// shows the panel.
+    fn shown() -> Window {
+        let window = Window::top_level();
+        presence::place(window.0, [0, 0, 0, 0]).expect("shown");
+        window
+    }
+
+    /// An activation that counts its calls and takes nothing.
+    fn counted(tries: &Cell<u32>) -> impl Fn(HWND) -> Result<Option<Foreground>, WindowError> {
+        move |_| {
+            tries.set(tries.get() + 1);
+            Ok(None)
+        }
+    }
+
+    /// Serves `opening`; the tests have no dock to measure.
+    fn serve(opening: u64) {
+        let frame = frame(opening, Position::Center);
+        assert!(matches!(frame, Some(Err(WindowError::NotWin32))), "no dock");
+    }
+
+    fn hidden<const RESTORE: bool>(opening: u64) -> Option<bool> {
+        hide(TypingAsk::Hide {
+            opening,
+            restore: RESTORE,
+        })
+    }
+
+    #[test]
+    fn an_opening_activates_once() {
+        let window = shown();
+        let _marker = panel_under(window.0);
+        let tries = Cell::new(0);
+        serve(1);
+        let activated = Some(TypingEvent::Activated(1));
+        assert_eq!(show(1, counted(&tries), || window.0), activated);
+        let again = show(1, counted(&tries), || window.0);
+        assert_eq!(again, Some(TypingEvent::Shown(1)), "once");
+        assert_eq!(tries.get(), 1);
+    }
+
+    #[test]
+    fn the_field_is_offered_only_once_the_panel_is_read_back_in_front() {
+        let window = shown();
+        let _marker = panel_under(window.0);
+        serve(1);
+        let refused = show(1, |_| Ok(None), HWND::default);
+        assert_eq!(refused, Some(TypingEvent::Refused(1)), "not in front");
+        serve(2);
+        let refused = show(2, |_| Err(WindowError::Activate), || window.0);
+        assert_eq!(refused, Some(TypingEvent::Refused(2)), "kept out");
+        serve(3);
+        let activated = show(3, |_| Ok(None), || window.0);
+        assert_eq!(activated, Some(TypingEvent::Activated(3)));
+    }
+
+    #[test]
+    fn an_unidentified_or_hidden_panel_is_refused() {
+        let window = Window::top_level();
+        let tries = Cell::new(0);
+        serve(1);
+        let refused = show(1, counted(&tries), || window.0);
+        assert_eq!(refused, Some(TypingEvent::Refused(1)), "no marker");
+        let _marker = panel_under(window.0);
+        serve(2);
+        let refused = show(2, counted(&tries), || window.0);
+        assert_eq!(refused, Some(TypingEvent::Refused(2)), "not shown");
+        assert_eq!(tries.get(), 0, "never activated");
+    }
+
+    #[test]
+    fn an_older_openings_asks_do_nothing() {
+        let window = shown();
+        let _marker = panel_under(window.0);
+        let tries = Cell::new(0);
+        serve(1);
+        serve(2);
+        let stale = show(1, counted(&tries), || window.0);
+        assert_eq!(stale, Some(TypingEvent::Shown(1)));
+        assert_eq!(hidden::<true>(1), Some(false));
+        assert_eq!(tries.get(), 0, "never activated for the older one");
+        let activated = Some(TypingEvent::Activated(2));
+        assert_eq!(show(2, counted(&tries), || window.0), activated);
+        assert_eq!(hidden::<false>(2), Some(true));
+        assert_eq!(hidden::<false>(2), Some(false), "served once");
+    }
+
+    #[test]
+    fn a_typing_ask_inside_a_dock_turn_waits_for_it() {
+        let window = shown();
+        let _marker = panel_under(window.0);
+        let dock = Window::top_level();
+        let surface = SurfaceId {
+            slot: Slot::Dock,
+            life: 1,
+        };
+        let turn = inside(surface, dock.0, Outcome::Done, || {
+            assert!(frame(1, Position::Center).is_none());
+            assert_eq!(show(1, |_| Ok(None), || window.0), None);
+            assert_eq!(hidden::<false>(1), None);
+        });
+        assert_eq!(turn, Outcome::Done);
+        serve(1);
+        let activated = show(1, |_| Ok(None), || window.0);
+        assert_eq!(activated, Some(TypingEvent::Activated(1)));
+        assert_eq!(hidden::<false>(1), Some(true));
+    }
+}

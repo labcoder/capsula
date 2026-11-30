@@ -555,6 +555,7 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Note(_)) => "note".to_owned(),
             Owed::Next(Next::Post(post)) => format!("{:?}", post.request.op),
             Owed::Next(Next::Bound(_) | Next::Destroyed) => "log".to_owned(),
+            Owed::Next(Next::Typing(ask)) => format!("{ask:?}"),
         })
         .collect()
 }
@@ -780,4 +781,153 @@ fn a_position_pick_saves_and_moves_and_a_refusal_puts_it_back() {
     );
     assert!(shell.apply(settings_at(2, DockPosition::Center)).is_none());
     assert!(controls(&heard).is_empty(), "once");
+}
+
+/// The typing panel's `events` in order, then what they owed the root.
+fn typed(shell: &mut Shell, events: impl IntoIterator<Item = TypingEvent>) -> Vec<String> {
+    for event in events {
+        let next = shell.native(NativeEvent::Typing(event), Instant::now());
+        assert!(next.is_none(), "the panel asks no request of the binding");
+    }
+    owed(shell)
+}
+
+/// The explicit request to type, then what it owed the root.
+fn open(shell: &mut Shell) -> Vec<String> {
+    assert!(
+        shell
+            .native(NativeEvent::OpenTyping, Instant::now())
+            .is_none()
+    );
+    owed(shell)
+}
+
+/// Opening `opening` shown and activated, owing nothing.
+fn active(shell: &mut Shell, opening: u64) {
+    let events = [TypingEvent::Shown(opening), TypingEvent::Activated(opening)];
+    assert!(typed(shell, events).is_empty());
+}
+
+#[test]
+fn only_the_explicit_request_opens_the_panel() {
+    let now = Instant::now();
+    let mut unplaced = Shell::new(LinkHandle::detached());
+    assert!(open(&mut unplaced).is_empty(), "no dock to open against");
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    let place = pick(&mut shell, Pick::Position(DockPosition::TopLeft), now).expect("moved");
+    assert!(shell.native(answered(&place), now).is_none());
+    assert!(shell.apply(LinkEvent::Connected(session(1))).is_some());
+    assert!(shell.apply(settings_at(1, DockPosition::TopLeft)).is_none());
+    assert!(
+        shell
+            .apply(LinkEvent::State(LinkState::Reconnecting))
+            .is_some()
+    );
+    assert!(pick(&mut shell, Pick::Retry, now).is_none());
+    assert!(owed(&mut shell).is_empty(), "nothing passive opens it");
+    assert_eq!(open(&mut shell), ["Open { opening: 1, position: TopLeft }"]);
+    assert!(open(&mut shell).is_empty(), "once until it closes");
+}
+
+#[test]
+fn a_refused_opening_closes_and_the_next_gets_a_new_opening() {
+    let (mut shell, _) = placed(LinkHandle::detached(), Instant::now());
+    assert_eq!(open(&mut shell), ["Open { opening: 1, position: Center }"]);
+    let refused = [TypingEvent::Shown(1), TypingEvent::Refused(1)];
+    assert!(
+        typed(&mut shell, refused).is_empty(),
+        "nothing to give back"
+    );
+    assert_eq!(open(&mut shell), ["Open { opening: 2, position: Center }"]);
+}
+
+#[test]
+fn only_a_dismissal_gives_the_foreground_back() {
+    let (mut shell, _) = placed(LinkHandle::detached(), Instant::now());
+    assert_eq!(open(&mut shell).len(), 1);
+    active(&mut shell, 1);
+    assert_eq!(
+        typed(&mut shell, [TypingEvent::Deactivated(1)]),
+        ["Hide { opening: 1, restore: false }"]
+    );
+    assert_eq!(open(&mut shell).len(), 1);
+    active(&mut shell, 2);
+    assert_eq!(
+        typed(&mut shell, [TypingEvent::Dismissed(2)]),
+        ["Hide { opening: 2, restore: true }"]
+    );
+}
+
+#[test]
+fn a_deactivation_before_the_activation_keeps_the_panel() {
+    let (mut shell, _) = placed(LinkHandle::detached(), Instant::now());
+    assert_eq!(open(&mut shell).len(), 1);
+    let early = [TypingEvent::Shown(1), TypingEvent::Deactivated(1)];
+    assert!(typed(&mut shell, early).is_empty());
+    assert!(typed(&mut shell, [TypingEvent::Activated(1)]).is_empty());
+    assert_eq!(
+        typed(&mut shell, [TypingEvent::Deactivated(1)]),
+        ["Hide { opening: 1, restore: false }"]
+    );
+}
+
+#[test]
+fn nothing_hides_the_panel_before_it_shows() {
+    let (mut shell, _) = placed(LinkHandle::detached(), Instant::now());
+    assert_eq!(open(&mut shell).len(), 1);
+    let early = [
+        TypingEvent::Dismissed(1),
+        TypingEvent::Activated(1),
+        TypingEvent::Deactivated(1),
+    ];
+    assert!(typed(&mut shell, early).is_empty(), "still asked");
+    assert!(typed(&mut shell, [TypingEvent::Refused(1)]).is_empty());
+    assert_eq!(open(&mut shell), ["Open { opening: 2, position: Center }"]);
+}
+
+#[test]
+fn an_older_openings_report_changes_nothing() {
+    let (mut shell, _) = placed(LinkHandle::detached(), Instant::now());
+    assert_eq!(open(&mut shell).len(), 1);
+    assert!(typed(&mut shell, [TypingEvent::Refused(1)]).is_empty());
+    assert_eq!(open(&mut shell).len(), 1);
+    let stale = [
+        TypingEvent::Shown(1),
+        TypingEvent::Activated(1),
+        TypingEvent::Dismissed(1),
+        TypingEvent::Refused(1),
+    ];
+    assert!(typed(&mut shell, stale).is_empty());
+    active(&mut shell, 2);
+    assert_eq!(
+        typed(&mut shell, [TypingEvent::Deactivated(2)]),
+        ["Hide { opening: 2, restore: false }"],
+        "opening 2 stands"
+    );
+}
+
+#[test]
+fn the_quit_closes_the_panel_once_without_giving_the_foreground_back() {
+    let now = Instant::now();
+    let (mut asked, _) = placed(LinkHandle::detached(), now);
+    assert_eq!(open(&mut asked).len(), 1);
+    let (told, _settled) = async_channel::bounded(1);
+    let retire = asked
+        .native(NativeEvent::Quitting(told), now)
+        .expect("the retire");
+    assert_eq!(retire.request.op, Op::Retire);
+    assert_eq!(owed(&mut asked), ["Hide { opening: 1, restore: false }"]);
+    assert!(asked.close_panel().is_none(), "once");
+    assert!(open(&mut asked).is_empty(), "nothing opens after the quit");
+
+    let (mut shown, _) = placed(LinkHandle::detached(), now);
+    assert_eq!(open(&mut shown).len(), 1);
+    active(&mut shown, 1);
+    let (told, _settled) = async_channel::bounded(1);
+    assert!(shown.native(NativeEvent::Quitting(told), now).is_some());
+    assert_eq!(owed(&mut shown), ["Hide { opening: 1, restore: false }"]);
+    assert!(
+        typed(&mut shown, [TypingEvent::Dismissed(1)]).is_empty(),
+        "final"
+    );
 }
