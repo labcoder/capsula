@@ -81,6 +81,7 @@ pub use refuse::{Disposal, Naming, Refuser};
 use scene::{Cut, Out, Ready, Running, Scene, Ticket};
 use screen::{left, on_screen};
 use snapshot::Assembler;
+pub use swap::Replacement;
 pub use timing::{DrawKey, DrawTiming};
 use watch::Watch;
 

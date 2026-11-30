@@ -35,6 +35,10 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[dev-dependencies]
+# The presenter fixtures the painter's tests drive.
+kumochi-shell-core = { workspace = true, features = ["test-support"] }
+
 # The measurement test reads thread cycles; nothing shipped calls it.
 [target.'cfg(windows)'.dev-dependencies]
 windows = { version = "0.62", features = ["Win32_System_WindowsProgramming"] }

@@ -278,6 +278,80 @@ fn placement_is_installed_for_live_steps_and_kept_after_stop() {
 }
 
 #[test]
+fn the_placement_count_rises_for_each_pose_placed_again_and_for_nothing_else() {
+    let placements = |presenter: &Presenter| presenter.frames().borrow().placements();
+    let mut presenter = presenter();
+    let now = std::time::Instant::now();
+    let next = SceneId(LIVE.0 + 1);
+    presenter.set_stage(WIDE);
+    described(&mut presenter, &[next, LIVE], now);
+    let mut effects = Vec::new();
+    for (id, name, others) in [(next, "new", Others::Keep), (LIVE, "old", Others::Clear)] {
+        let picture = step(
+            r#"{"step":{"id":"draw","put":[{"shape":{"id":"r","kind":"rect","box":[0,0,360,260]}}]}}"#,
+        );
+        let mut frame = snapshot(id, picture);
+        let DataToShell::SceneSnapshotV1 { chunk } = &mut frame else {
+            panic!("a snapshot chunk");
+        };
+        let begin = &mut chunk.header.as_mut().expect("first chunk header").begin;
+        begin.scene = WireId::try_from(name.to_owned()).expect("scene name");
+        begin.others = others;
+        begin.size = Some([360.0, 260.0].map(|axis| axis.try_into().expect("canvas dimension")));
+        effects.extend(data(&mut presenter, frame, now).expect("a snapshot chunk"));
+    }
+    presenter
+        .completed(recovery(effects).run(&mut Shaper), now)
+        .expect("recovered both");
+    presenter.sample(60_000);
+    assert_eq!(
+        placements(&presenter),
+        0,
+        "an adoption and a sample place nothing again"
+    );
+
+    let extend = step(
+        r#"{"step":{"id":"extend","put":[{"shape":{"id":"extra","kind":"rect","box":[360,0,160,260]}}]}}"#,
+    );
+    activate_step(&mut presenter, LIVE, 1, extend, now);
+    assert_eq!(
+        placements(&presenter),
+        1,
+        "the kept peer moved in the consumption"
+    );
+    presenter.sample(60_000);
+    assert_eq!(placements(&presenter), 1);
+
+    let delayed = step(
+        r#"{"step":{"id":"delayed","put":[{"shape":{"id":"late","kind":"rect","box":[0,300,700,10],"delay":800}}]}}"#,
+    );
+    activate_step(&mut presenter, LIVE, 2, delayed, now);
+    let moved = placements(&presenter);
+    presenter.sample(0);
+    let effects = presenter.stop(RUN, now).expect("stop");
+    let cut = controls(&effects)
+        .into_iter()
+        .find_map(|control| match control {
+            ControlToBrain::StopScenes { cuts, .. } => cuts.iter().find(|cut| cut.scene == LIVE),
+            _ => None,
+        })
+        .expect("the older drawing's cut");
+    acknowledge(&mut presenter, LIVE, 3, cut.cut.clone(), now).expect("cut the delayed rectangle");
+    assert_eq!(
+        placements(&presenter),
+        moved + 1,
+        "the kept peer moved in the cut"
+    );
+
+    assert!(presenter.set_stage(stage()));
+    assert_eq!(
+        placements(&presenter),
+        moved + 3,
+        "a stage change places both again"
+    );
+}
+
+#[test]
 fn recovery_uses_the_latest_stage_and_a_stage_change_repaints_without_preparing() {
     let (mut presenter, now, job) = recovering(vec![(LIVE, rect("r"))]);
     presenter.stage = Box::new(Witness);
