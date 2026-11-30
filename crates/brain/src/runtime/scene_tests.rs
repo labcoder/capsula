@@ -893,7 +893,7 @@ async fn stopped_with_both_outcomes_failed(scratch: &Scratch) -> (Brain, SceneId
 #[tokio::test]
 async fn a_clear_two_failed_outcomes_left_keeps_a_quit_incomplete_while_it_fails() {
     let scratch = Scratch::new("owed-clear-failing");
-    let (brain, scene) = stopped_with_both_outcomes_failed(&scratch).await;
+    let (brain, scene) = Box::pin(stopped_with_both_outcomes_failed(&scratch)).await;
     assert!(!brain.coordinator.settled(), "the clear is still owed");
     let deadline = tokio::time::Instant::now() + CLOSE_WAIT;
     assert_eq!(brain.quit(deadline).await.quit, Some(Quit::Incomplete));
@@ -904,7 +904,7 @@ async fn a_clear_two_failed_outcomes_left_keeps_a_quit_incomplete_while_it_fails
 #[tokio::test]
 async fn a_clear_two_failed_outcomes_left_commits_once_the_store_takes_it() {
     let scratch = Scratch::new("owed-clear-commits");
-    let (mut brain, _) = stopped_with_both_outcomes_failed(&scratch).await;
+    let (mut brain, _) = Box::pin(stopped_with_both_outcomes_failed(&scratch)).await;
     sql(&scratch, "DROP TRIGGER full;");
     assert_eq!(scenes_on_reconnect(&mut brain).await, []);
     brain.close().await;
