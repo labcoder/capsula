@@ -2495,7 +2495,18 @@ it can come from the overlay's placement call or from an activation or cut that 
 peer. So a caller also drops a failure that depended on where the picture was placed, such as a
 label that would be clamped or a pose over budget, when the picture was re-placed since the
 paint, by any path. A failure that doesn't depend on placement still applies, and a presentation
-earned before a move still counts.
+earned before a move still counts. `Frames::placements` counts those re-placements, one per
+pose placed again in place, so the caller notes the count with each paint. A sample or an
+adoption doesn't move it, and an activation or a cut moves it only when it places a kept peer
+again.
+
+A painter reads two more things from the frames it already borrows. `Frames::on_screen` names
+the scenes a shown overlay paints now. `Frames::swap` answers the waiting replacement as plain
+data: the successor, the scenes whose pictures were frozen and the retirement's expiry. It
+answers from the replacement through the handoff, which drops the frozen pictures but not their
+names, until the successor's first paint, the expiry or a discard. A scene replaced with nothing
+sampled, an empty or failed frame, or a screen scene froze no picture and isn't named, a frozen
+picture that fails leaves it, and with none named there is no swap.
 
 With [drawing timing enabled](input.md#offline-drawing-timing), the shell saves a QPC
 stamp at the first successful paint for that scene, epoch and bound. It reports the

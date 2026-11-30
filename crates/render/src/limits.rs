@@ -2,6 +2,8 @@
 //! is reserved once at these sizes, whether or not a drawing shows, and [`FIXED_BYTES`] is
 //! what `Stager::fixed_bytes` charges for all of them.
 
+use std::time::Duration;
+
 use kumochi_scene::{
     display,
     limits::{
@@ -34,6 +36,20 @@ pub const UPLOADED: usize = PICTURES + 1;
 /// and the record buffer, and one surface at 24 bytes a pixel on the largest display accepted,
 /// 7680 by 4320, since one device outlives its hosts.
 pub const GPU_BUDGET: u64 = 64 * 1024 * 1024 + 24 * 7680 * 4320;
+/// How long an open may go unanswered before its host is uncertain [proposal, unmeasured]: a
+/// release of up to about 2 s, which an open can wait behind, and a second more.
+pub const OPEN_DEADLINE: Duration = Duration::from_secs(3);
+/// How long a retire may go unanswered before its host is uncertain [proposal, unmeasured]: the
+/// same release and a second more.
+pub const RETIRE_DEADLINE: Duration = Duration::from_secs(3);
+/// How long a frame may go unanswered from its submit [proposal, unmeasured]: the stage
+/// thread's image wait takes up to 1 s that nothing reports, and the draw follows it. RB-4c sets
+/// it from the cold at-limit build.
+pub const PRESENT_DEADLINE: Duration = Duration::from_millis(1500);
+/// How long a barrier may go unanswered [proposal, unmeasured]: it presents once, as a frame
+/// does.
+pub const BARRIER_DEADLINE: Duration = Duration::from_millis(1500);
+
 /// Submissions a device may have unretired before the stage thread takes another frame
 /// [proposal]: the swap chain's two images, a present and the submit a short reservation makes.
 pub const MAX_IN_FLIGHT: u64 = 4;
