@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// One of the two parts a user installs separately. Append only: the tags travel.
+/// One of the parts a user installs separately. Append only: the tags travel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum VoicePart {
     /// Parakeet TDT 0.6B v3 (int8), speech to text.
@@ -14,8 +14,11 @@ pub enum VoicePart {
 }
 
 impl VoicePart {
-    /// Both parts, in the order the UI lists them.
+    /// Every part, in the order the UI lists them.
     pub const ALL: [Self; 2] = [Self::SpeechInput, Self::SpokenReplies];
+
+    /// How many parts there are.
+    pub const COUNT: usize = Self::ALL.len();
 
     /// The part's folder under [`MODELS_DIR`].
     pub const fn dir(self) -> &'static str {
