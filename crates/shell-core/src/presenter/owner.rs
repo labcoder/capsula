@@ -7,13 +7,13 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{ControlToBrain, MaxFrameRate};
 use kumochi_scene::display::TextMeasure;
-use kumochi_shell_core::presence::frame_rate::FrameLoop;
 
 use crate::escape::{RunStop, run_stop};
+use crate::presence::frame_rate::FrameLoop;
 use crate::presenter::{Broken, Completion, Effect, Presenter, Sample};
 
 /// What the sequences read from the shell that owns the drawing, and do to it.
-pub(super) trait Port {
+pub trait Port {
     type Error: std::fmt::Display;
 
     fn presenter(&mut self) -> &mut Presenter;
@@ -71,7 +71,7 @@ pub(super) trait Port {
     clippy::fn_params_excessive_bools,
     reason = "whether the paint failed, as observe takes it"
 )]
-pub(super) fn ack_paint<P: Port>(p: &mut P, failed: bool) -> Result<(), P::Error> {
+pub fn ack_paint<P: Port>(p: &mut P, failed: bool) -> Result<(), P::Error> {
     let effects = p.presenter().paint_failed();
     if failed {
         p.applying(&effects);
@@ -110,7 +110,7 @@ pub(super) fn ack_paint<P: Port>(p: &mut P, failed: bool) -> Result<(), P::Error
     clippy::fn_params_excessive_bools,
     reason = "whether the scene is moving, as the frame reports it"
 )]
-pub(super) fn watchdog<P: Port>(p: &mut P, now: Instant, moving: bool) {
+pub fn watchdog<P: Port>(p: &mut P, now: Instant, moving: bool) {
     let wake = (!moving).then(|| p.presenter().next_wake(now)).flatten();
     let deadline = p.presenter().deadline().into_iter().chain(wake).min();
     if p.armed() == deadline {
@@ -121,7 +121,7 @@ pub(super) fn watchdog<P: Port>(p: &mut P, now: Instant, moving: bool) {
 
 /// The watchdog's timer for `deadline` fired, armed in the session `generation`. One rearmed
 /// since or from another session does nothing; otherwise the presenter ticks.
-pub(super) fn watchdog_fired<P: Port>(
+pub fn watchdog_fired<P: Port>(
     p: &mut P,
     deadline: Instant,
     generation: Option<u64>,
@@ -136,7 +136,7 @@ pub(super) fn watchdog_fired<P: Port>(
 }
 
 /// Applies the presenter's effects now, and asks for frames while the drawing moves.
-pub(super) fn scene_effects<P: Port>(p: &mut P, result: Result<Vec<Effect>, Broken>) {
+pub fn scene_effects<P: Port>(p: &mut P, result: Result<Vec<Effect>, Broken>) {
     if scene_effects_at(p, result, Instant::now()) {
         want_frames(p);
     }
@@ -144,7 +144,7 @@ pub(super) fn scene_effects<P: Port>(p: &mut P, result: Result<Vec<Effect>, Brok
 
 /// Applies the presenter's effects in order, then reconciles narration and redraws; true when the
 /// drawing moves. A broken stream or a refused control ends the connection.
-pub(super) fn scene_effects_at<P: Port>(
+pub fn scene_effects_at<P: Port>(
     p: &mut P,
     result: Result<Vec<Effect>, Broken>,
     now: Instant,
@@ -202,7 +202,7 @@ pub(super) fn scene_effects_at<P: Port>(
 
 /// A worker's preparation is done: the drawings are placed, then the effects the presenter had
 /// ready apply before the completion's own.
-pub(super) fn completed<P: Port>(p: &mut P, done: Completion) -> Result<(), P::Error> {
+pub fn completed<P: Port>(p: &mut P, done: Completion) -> Result<(), P::Error> {
     p.place();
     let effects = p.presenter().completed(done, Instant::now());
     let ready = p.presenter().take_ready();
@@ -214,7 +214,7 @@ pub(super) fn completed<P: Port>(p: &mut P, done: Completion) -> Result<(), P::E
 }
 
 /// Ends the session, then forgets it and its drawings.
-pub(super) fn end_scene_connection<P: Port>(p: &mut P) {
+pub fn end_scene_connection<P: Port>(p: &mut P) {
     p.end_connection();
     forget_scene_connection(p);
 }
@@ -228,7 +228,7 @@ fn forget_scene_connection<P: Port>(p: &mut P) {
 }
 
 /// Stops a run's drawing where the presenter can, or tells the brain the stop.
-pub(super) fn stop_run<P: Port>(p: &mut P, message: ControlToBrain) {
+pub fn stop_run<P: Port>(p: &mut P, message: ControlToBrain) {
     let now = Instant::now();
     match run_stop(p.presenter(), message, now) {
         RunStop::PlaceAndStop(run) => {
@@ -241,7 +241,7 @@ pub(super) fn stop_run<P: Port>(p: &mut P, message: ControlToBrain) {
 }
 
 /// Arms the drawing's frames, unless they're armed already. A failed arm leaves the loop idle.
-pub(super) fn want_frames<P: Port>(p: &mut P) {
+pub fn want_frames<P: Port>(p: &mut P) {
     if !p.frames().want(Instant::now()) {
         return;
     }
@@ -252,7 +252,7 @@ pub(super) fn want_frames<P: Port>(p: &mut P) {
 
 /// One frame callback at `now`, the pacer first, so a skipped frame does no animation work: true
 /// while the loop wants another frame. A failed runs update ends the loop with its error.
-pub(super) fn frame_at<P: Port>(
+pub fn frame_at<P: Port>(
     p: &mut P,
     now: Instant,
     refresh: Option<Duration>,
@@ -272,7 +272,7 @@ pub(super) fn frame_at<P: Port>(
 }
 
 /// Follows a change in the mirrored scenes now, and asks for frames while the drawing moves.
-pub(super) fn draw_changed<P: Port>(p: &mut P) {
+pub fn draw_changed<P: Port>(p: &mut P) {
     if draw_changed_at(p, Instant::now()) {
         want_frames(p);
     }
@@ -287,7 +287,7 @@ fn reconcile_narration_at<P: Port>(p: &mut P, now: Instant) {
 
 /// Draws the scenes at `now`, retries a waiting narration and lets the open panels follow what
 /// is drawn; true while the drawing moves.
-pub(super) fn draw_changed_at<P: Port>(p: &mut P, now: Instant) -> bool {
+pub fn draw_changed_at<P: Port>(p: &mut P, now: Instant) -> bool {
     let moving = draw_current_at(p, now);
     p.retry_narration();
     p.follow_drawn();
@@ -333,7 +333,7 @@ fn draw_current_at<P: Port>(p: &mut P, now: Instant) -> bool {
 }
 
 /// Follows a change in a screen hold's line: a shown overlay with a line only repaints.
-pub(super) fn line_changed<P: Port>(p: &mut P) {
+pub fn line_changed<P: Port>(p: &mut P) {
     if p.repaint_line() {
         return;
     }

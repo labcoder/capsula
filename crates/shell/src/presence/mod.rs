@@ -34,7 +34,6 @@ mod overlay;
 mod overlay_fixture;
 mod overlay_input;
 mod overlay_visibility;
-mod owner;
 #[cfg_attr(not(any(test, feature = "gate-recorder")), path = "paint_off.rs")]
 mod paint;
 mod paint_cache;
@@ -85,6 +84,7 @@ use gpui_kit::{
 };
 use kumochi_protocol::constants;
 use kumochi_shell_core::presence::{frame_rate, geometry, kumo, perch, pulling, thread_selection};
+use kumochi_shell_core::presenter::owner;
 
 use crate::escape::{
     Activity, Escape, EscapeHold, Panel as EscapePanel, SpeechEscapeOwner, SpeechPress, TalkEscape,
