@@ -8,8 +8,10 @@ use kumochi_protocol::message::{ControlToBrain, MaxFrameRate, RunId};
 use kumochi_scene::display::TextMeasure;
 
 use super::{
-    Port, ack_paint, completed, frame_at, line_changed, scene_effects_at, stop_run, watchdog_fired,
+    Port, ack_paint, completed, end_scene_connection, forget_scene_connection, frame_at,
+    line_changed, overdue, scene_effects_at, stop_run, watchdog_fired,
 };
+use crate::escape::stop_drawing;
 use crate::presence::frame_rate::FrameLoop;
 use crate::presenter::fixture::{
     GENERATION, LIVE, RUN, Shaper, begin, commit, commit_as, live, only_job, preparing, presenter,
@@ -27,6 +29,8 @@ enum Event {
     Synced,
     Arm(Option<Instant>),
     Runs,
+    Cut,
+    Retired,
 }
 
 /// A shell that records what the sequences do to it.
@@ -39,6 +43,7 @@ struct Fake {
     refuse_narration: bool,
     repaints: bool,
     runs: Result<(), &'static str>,
+    overdue: bool,
     log: Vec<Event>,
 }
 
@@ -52,6 +57,7 @@ impl Fake {
             refuse_narration: false,
             repaints: false,
             runs: Ok(()),
+            overdue: false,
             log: Vec::new(),
         }
     }
@@ -175,6 +181,31 @@ impl Port for Fake {
         self.log.push(Event::Arm(deadline));
         self.armed = deadline;
     }
+
+    fn cut(&mut self) {
+        self.log.push(Event::Cut);
+    }
+
+    fn host_overdue(&mut self, _: Instant) -> bool {
+        if self.overdue {
+            self.log.push(Event::Retired);
+        }
+        self.overdue
+    }
+}
+
+/// A live scene, drawn and shown.
+fn shown() -> (Presenter, Instant) {
+    let (mut shown, now) = live();
+    begin(&mut shown, LIVE, now);
+    let job = only_job(commit_as(&mut shown, RUN, LIVE, 0, rect("a"), now).expect("commit"));
+    shown
+        .completed(job.run(&mut Shaper), now)
+        .expect("prepared");
+    shown.advance(GENERATION, now).expect("activate");
+    shown.sample_at(now).expect("a sample");
+    shown.frames.borrow_mut().shown = true;
+    (shown, now)
 }
 
 #[test]
@@ -290,4 +321,98 @@ fn a_frame_whose_runs_update_fails_returns_the_error() {
     assert!(fake.frames.want(now));
     assert_eq!(frame_at(&mut fake, now, None), Err("refused"));
     assert_eq!(fake.count(&Event::Runs), 1);
+}
+
+#[test]
+fn every_path_that_clears_stops_or_fails_a_shown_scene_cuts_once() {
+    let stop = ControlToBrain::Stop {
+        run: RUN,
+        revealed: Vec::new(),
+    };
+    let cases: [(&str, &dyn Fn(&mut Fake, Instant)); 7] = [
+        ("stop", &|fake, _| stop_run(fake, stop.clone())),
+        ("Esc's stop", &|fake, now| {
+            let effects = stop_drawing(&mut fake.presenter, now).expect("a run to stop");
+            scene_effects_at(fake, effects, now);
+        }),
+        ("clear", &|fake, now| {
+            let effects = fake.presenter.clear(now);
+            scene_effects_at(fake, effects, now);
+        }),
+        ("refuse all", &|fake, now| {
+            let effects = fake.presenter.refuse_all(now);
+            scene_effects_at(fake, effects, now);
+        }),
+        ("paint failed", &|fake, _| {
+            assert!(
+                fake.presenter
+                    .frames
+                    .borrow()
+                    .paint(|_, _| Err(std::fmt::Error))
+            );
+            assert_eq!(ack_paint(fake, true), Ok(()));
+        }),
+        ("connection ended", &|fake, _| end_scene_connection(fake)),
+        ("connection forgotten", &|fake, _| {
+            forget_scene_connection(fake)
+        }),
+    ];
+    for (case, run) in cases {
+        let (presenter, now) = shown();
+        let mut fake = Fake::new(presenter);
+        run(&mut fake, now);
+        assert_eq!(fake.count(&Event::Cut), 1, "{case}: {:?}", fake.log);
+    }
+}
+
+#[test]
+fn a_dispatch_that_clears_nothing_does_not_cut() {
+    let mut fake = Fake::new(presenter());
+    let ready = ControlToBrain::StepReady {
+        run: RUN,
+        scene: LIVE,
+        index: 0,
+    };
+    let effects = vec![Effect::Control(ready.clone())];
+    scene_effects_at(&mut fake, Ok(effects), Instant::now());
+    assert_eq!(fake.log.first(), Some(&Event::Sent(ready)));
+    assert_eq!(fake.count(&Event::Cut), 0);
+}
+
+#[test]
+fn a_dispatch_that_fails_and_clears_cuts_once_after_its_controls() {
+    let mut fake = Fake::new(presenter());
+    let failed = ControlToBrain::SceneFailed { scene: LIVE };
+    let cleared = ControlToBrain::ClearDrawing {
+        scene_ids: vec![LIVE],
+    };
+    let effects = vec![
+        Effect::Control(failed.clone()),
+        Effect::Control(cleared.clone()),
+    ];
+    scene_effects_at(&mut fake, Ok(effects), Instant::now());
+    assert_eq!(
+        fake.log[..3],
+        [Event::Sent(failed), Event::Sent(cleared), Event::Cut]
+    );
+    assert_eq!(fake.count(&Event::Cut), 1);
+}
+
+#[test]
+fn an_overdue_host_is_retired_then_its_drawings_refused() {
+    let (presenter, now) = shown();
+    let mut fake = Fake::new(presenter);
+    overdue(&mut fake, now);
+    assert_eq!(fake.log, [], "a host on time changes nothing");
+    fake.overdue = true;
+    overdue(&mut fake, now);
+    assert_eq!(
+        fake.log[..3],
+        [
+            Event::Retired,
+            Event::Sent(ControlToBrain::SceneFailed { scene: LIVE }),
+            Event::Cut,
+        ]
+    );
+    assert_eq!(fake.count(&Event::Cut), 1);
 }

@@ -63,6 +63,13 @@ pub trait Port {
     fn arm(&mut self, deadline: Option<Instant>);
     /// Sees a failed paint's effects before they apply.
     fn applying(&mut self, _effects: &[Effect]) {}
+    /// What was drawn stops being current: a scene was cleared, stopped or failed, or the session
+    /// ended.
+    fn cut(&mut self) {}
+    /// Retires the host if it is past a deadline; true when it was.
+    fn host_overdue(&mut self, _now: Instant) -> bool {
+        false
+    }
 }
 
 /// Acknowledges a paint: a failure's effects first, then, while the paint counts and a session
@@ -142,8 +149,9 @@ pub fn scene_effects<P: Port>(p: &mut P, result: Result<Vec<Effect>, Broken>) {
     }
 }
 
-/// Applies the presenter's effects in order, then reconciles narration and redraws; true when the
-/// drawing moves. A broken stream or a refused control ends the connection.
+/// Applies the presenter's effects in order, cuts once if one cleared, stopped or failed a scene,
+/// then reconciles narration and redraws; true when the drawing moves. A broken stream or a
+/// refused control ends the connection.
 pub fn scene_effects_at<P: Port>(
     p: &mut P,
     result: Result<Vec<Effect>, Broken>,
@@ -157,11 +165,17 @@ pub fn scene_effects_at<P: Port>(
             return draw_changed_at(p, now);
         }
     };
+    let mut cut = false;
     for effect in effects {
         match effect {
             Effect::Credit(bytes) => p.grant(bytes),
             Effect::Control(message) => {
                 let cleared = matches!(&message, ControlToBrain::ClearDrawing { .. });
+                cut |= cleared
+                    || matches!(
+                        &message,
+                        ControlToBrain::StopScenes { .. } | ControlToBrain::SceneFailed { .. }
+                    );
                 let sent = p.send_stop(message);
                 if !sent {
                     // A refused control already ended the session (`send_stop`), off this thread.
@@ -196,6 +210,9 @@ pub fn scene_effects_at<P: Port>(
             }
         }
     }
+    if cut {
+        p.cut();
+    }
     reconcile_narration_at(p, now);
     draw_changed_at(p, now)
 }
@@ -219,10 +236,11 @@ pub fn end_scene_connection<P: Port>(p: &mut P) {
     forget_scene_connection(p);
 }
 
-/// Forgets the session and its drawings at once, without ending it.
-fn forget_scene_connection<P: Port>(p: &mut P) {
+/// Forgets the session and its drawings at once, without ending it, and cuts.
+pub fn forget_scene_connection<P: Port>(p: &mut P) {
     p.forget_connection();
     p.presenter().disconnected();
+    p.cut();
     p.arm(None);
     p.publish_plain_escape();
 }
@@ -237,6 +255,15 @@ pub fn stop_run<P: Port>(p: &mut P, message: ControlToBrain) {
             scene_effects(p, effects);
         }
         RunStop::Tell(message) => p.tell(message),
+    }
+}
+
+/// Retires a host past its deadline, then refuses its drawings as failures; a host on time
+/// changes nothing. Asked on a tick and at the painter's next deadline, never per frame.
+pub fn overdue<P: Port>(p: &mut P, now: Instant) {
+    if p.host_overdue(now) {
+        let effects = p.presenter().refuse_all(now);
+        scene_effects(p, effects);
     }
 }
 
