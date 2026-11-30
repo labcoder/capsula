@@ -341,7 +341,7 @@ fn a_failure_stays_failed_after_a_later_valid_presentation() {
 fn a_picture_leaving_with_every_buffer_out_is_cut_by_one_barrier() {
     let (mut presenter, frames, now) = presenter(&[OTHER, LIVE]);
     let (mut painter, inbox) = painter();
-    shown_host(&mut painter, &inbox, &frames, now);
+    let host = shown_host(&mut painter, &inbox, &frames, now);
     for _ in 0..FRAME_BUFFERS {
         assert!(painter.paint(&frames.borrow(), now).submitted);
     }
@@ -365,8 +365,12 @@ fn a_picture_leaving_with_every_buffer_out_is_cut_by_one_barrier() {
     let (second, ..) = barrier(&inbox);
     assert_eq!(painter.paint(&frames.borrow(), now), Pass::default());
     assert!(inbox.frame().is_err(), "nothing between the two cuts");
-    painter.take(receipt(&inbox, second, true), &frames.borrow(), now);
-    assert!(painter.paint(&frames.borrow(), now).submitted);
+    painter.take(receipt(&inbox, second, false), &frames.borrow(), now);
+    assert_eq!(
+        painter.overdue(now),
+        Some(host),
+        "the released barrier was sent for the host"
+    );
 }
 
 #[test]
@@ -496,11 +500,18 @@ fn an_ended_host_drops_its_frames_and_the_next_owes_only_on_its_own_show() {
         result: OPENED,
     };
     painter.take(Event::report(&inbox, opened), &frames.borrow(), now);
+    painter.shown(host);
+    assert!(!painter.owed(), "the old host's show is no one's");
     assert_eq!(painter.paint(&frames.borrow(), now), Pass::default());
     assert!(inbox.frame().is_err(), "nothing before the new show");
     painter.shown(next);
     assert!(painter.owed());
     assert!(painter.paint(&frames.borrow(), now).submitted);
+    painter.hidden(host);
+    assert!(
+        painter.paint(&frames.borrow(), now).submitted,
+        "the old host's hide leaves the new show"
+    );
 }
 
 /// Answers the oldest frame without its buffer, as a stage that lost it would.
@@ -645,7 +656,7 @@ fn a_barrier_sent_with_no_host_leaves_the_next_host_certain() {
     );
     assert!(painter.paint(&frames.borrow(), now).submitted);
     assert_eq!(
-        painter.overdue(now + BARRIER_DEADLINE),
+        painter.overdue(now + PRESENT_DEADLINE),
         Some(host),
         "its frame's own deadline"
     );
