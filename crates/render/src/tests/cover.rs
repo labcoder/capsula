@@ -8,10 +8,10 @@ use windows::Win32::UI::WindowsAndMessaging::{WDA_EXCLUDEFROMCAPTURE, WDA_MONITO
 use super::{
     stack::{destroy, opening, window},
     transport::{linked, open, queued},
-    turn::{Rig, opened, rig, trace, traced},
+    turn::{Rig, elsewhere, opened, rig, trace, traced},
 };
 use crate::{
-    Event, HostFailure, HostId, Open, OpenFailure, Opened, Report, RequestId,
+    Event, HostEnd, HostFailure, HostId, Open, OpenFailure, Opened, Report, RequestId,
     stage::{Control, HOOK, Step, Window, probe},
 };
 
@@ -249,12 +249,41 @@ fn an_exclude_under_another_lease_changes_nothing_and_says_no() {
 
 #[test]
 fn a_cover_request_for_a_host_not_held_touches_nothing() {
-    let (mut rig, _, hwnd) = opened();
+    let (mut rig, host, hwnd) = opened();
     probe::exclude(hwnd, MONITOR);
     let other = HostId::next();
     assert_eq!(exclude(&mut rig, other, L1), Some(false));
     assert_eq!(restore(&mut rig, other, L1), Some(true));
-    assert_eq!(probe::affinity(hwnd), MONITOR);
+    let uncovered = probe::affinity(hwnd);
+    assert_eq!(exclude(&mut rig, host, L1), Some(true));
+    assert_eq!(restore(&mut rig, other, L1), Some(true));
+    assert_eq!((uncovered, probe::affinity(hwnd)), (MONITOR, COVERED));
+}
+
+#[test]
+fn an_ended_host_refuses_an_exclude_and_its_restore_still_puts_back_the_prior() {
+    let (mut rig, host, hwnd) = opened();
+    probe::exclude(hwnd, MONITOR);
+    assert_eq!(exclude(&mut rig, host, L1), Some(true));
+    elsewhere(&mut rig);
+    probe::display(hwnd);
+    rig.turn();
+    let ended = rig.reports();
+    assert_eq!(exclude(&mut rig, host, L2), Some(false));
+    assert_eq!(restore(&mut rig, host, L1), Some(true));
+    let restored = probe::affinity(hwnd);
+    assert_eq!(exclude(&mut rig, host, L2), Some(false));
+    assert_eq!(
+        (ended, restored, probe::affinity(hwnd)),
+        (
+            vec![Report::Ended {
+                host,
+                why: HostEnd::Display
+            }],
+            MONITOR,
+            MONITOR
+        )
+    );
 }
 
 #[test]
@@ -316,5 +345,72 @@ fn one_exclude_and_one_restore_go_out_at_a_time_and_only_for_the_unproved_host()
     assert!(
         renderer.exclude(host, L2).is_some(),
         "the next goes once it is answered"
+    );
+}
+
+#[test]
+fn a_restore_reaches_a_host_a_retire_left_and_only_its_own_receipt_lets_the_next_go() {
+    let (mut proved, proved_inbox, _) = linked();
+    let gone = open(&mut proved, &proved_inbox);
+    let retire = proved.retire(gone).expect("a retire is sent");
+    let answer = Report::Retired {
+        request: retire,
+        host: gone,
+        gone: true,
+    };
+    proved.settle(Event::report(&proved_inbox, answer));
+    let (mut renderer, inbox, _) = linked();
+    let host = open(&mut renderer, &inbox);
+    let retire = renderer.retire(host).expect("a retire is sent");
+    let left = Report::Retired {
+        request: retire,
+        host,
+        gone: false,
+    };
+    renderer.settle(Event::report(&inbox, left));
+    let out = renderer.exclude(host, L1).expect("an exclude is sent");
+    let back = renderer.restore(host, L1).expect("a restore reaches the window left");
+    let strays = [
+        Report::Excluded {
+            request: RequestId::next(),
+            host,
+            lease: L1,
+            ok: true,
+        },
+        Report::Restored {
+            request: RequestId::next(),
+            host,
+            lease: L1,
+            ok: true,
+        },
+    ];
+    for stray in strays {
+        renderer.settle(Event::report(&inbox, stray));
+    }
+    let held = (renderer.exclude(host, L1), renderer.restore(host, L1));
+    let answers = [
+        Report::Excluded {
+            request: out,
+            host,
+            lease: L1,
+            ok: false,
+        },
+        Report::Restored {
+            request: back,
+            host,
+            lease: L1,
+            ok: true,
+        },
+    ];
+    for answer in answers {
+        renderer.settle(Event::report(&inbox, answer));
+    }
+    let next = (
+        renderer.exclude(host, L1).is_some(),
+        renderer.restore(host, L1).is_some(),
+    );
+    assert_eq!(
+        (proved.restore(gone, L1), held, next),
+        (None, (None, None), (true, true))
     );
 }
