@@ -1063,11 +1063,24 @@ fn next_due_is_none_while_no_deadline_of_the_current_host_is_out() {
     assert_eq!(cutting.next_due(), None, "no host");
     cutting.cut(&frames.borrow(), now);
     barrier(&inbox);
+    assert_eq!(cutting.next_due(), None, "a barrier sent with no host");
     shown_host(&mut cutting, &inbox, &frames, now);
     assert_eq!(
         cutting.next_due(),
         None,
         "an answered open, and a barrier sent with no host"
+    );
+
+    let (mut stale, inbox) = painter();
+    let first = shown_host(&mut stale, &inbox, &frames, now);
+    stale.cut(&frames.borrow(), now);
+    barrier(&inbox);
+    retired(&mut stale, &inbox, first, &frames, now);
+    shown_host(&mut stale, &inbox, &frames, now);
+    assert_eq!(
+        stale.next_due(),
+        None,
+        "a barrier sent while an old host stood"
     );
 
     let (mut replaced, inbox) = painter();
@@ -1146,6 +1159,7 @@ fn a_successors_presented_frame_is_acknowledged_once() {
             .collect::<Vec<_>>()
     };
     assert!(painter.paint(&frames.borrow(), now).submitted);
+    assert!(shown().is_empty(), "nothing counts before the presentation");
     let taken = painter.take(answer(&inbox, Outcome::Presented), &frames.borrow(), now);
     assert!(taken.counted);
     assert_eq!(shown(), [(RUN, NEXT, 0)]);
@@ -1153,4 +1167,70 @@ fn a_successors_presented_frame_is_acknowledged_once() {
     let taken = painter.take(answer(&inbox, Outcome::Presented), &frames.borrow(), now);
     assert!(taken.counted, "a later paint counts too");
     assert!(shown().is_empty(), "but its step is acknowledged once");
+}
+
+#[test]
+fn next_due_is_where_overdue_first_names_the_host() {
+    let (_presenter, frames, now) = presenter(&[LIVE]);
+    let agrees = |painter: &mut Painter, host: HostId, due: Instant, case: &str| {
+        assert_eq!(painter.next_due(), Some(due), "{case}");
+        let before = due.checked_sub(Duration::from_nanos(1)).expect("a due");
+        assert_eq!(painter.overdue(before), None, "{case}");
+        assert_eq!(painter.overdue(due), Some(host), "{case}");
+    };
+    let (mut opening, _inbox) = painter();
+    let (host, _) = opening.open(now).expect("an open is sent");
+    agrees(&mut opening, host, now + OPEN_DEADLINE, "open");
+
+    let (mut drawing, inbox) = painter();
+    let host = shown_host(&mut drawing, &inbox, &frames, now);
+    assert!(drawing.paint(&frames.borrow(), now).submitted);
+    agrees(&mut drawing, host, now + PRESENT_DEADLINE, "frame");
+
+    let (mut cutting, inbox) = painter();
+    let host = shown_host(&mut cutting, &inbox, &frames, now);
+    cutting.cut(&frames.borrow(), now);
+    agrees(&mut cutting, host, now + BARRIER_DEADLINE, "barrier");
+
+    let (mut retiring, inbox) = painter();
+    let host = shown_host(&mut retiring, &inbox, &frames, now);
+    retiring.retire(host, now).expect("a retire is sent");
+    agrees(&mut retiring, host, now + RETIRE_DEADLINE, "retire");
+
+    let much_later = now + Duration::from_secs(3600);
+    let (mut replaced, inbox) = painter();
+    let host = shown_host(&mut replaced, &inbox, &frames, now);
+    assert!(replaced.paint(&frames.borrow(), now).submitted);
+    retired(&mut replaced, &inbox, host, &frames, now);
+    shown_host(&mut replaced, &inbox, &frames, now);
+    assert_eq!(replaced.next_due(), None);
+    assert_eq!(replaced.overdue(much_later), None, "an old host's frame");
+
+    let (mut unhosted, inbox) = painter();
+    unhosted.cut(&frames.borrow(), now);
+    barrier(&inbox);
+    shown_host(&mut unhosted, &inbox, &frames, now);
+    assert_eq!(unhosted.next_due(), None);
+    assert_eq!(
+        unhosted.overdue(much_later),
+        None,
+        "a barrier sent with no host"
+    );
+
+    let (mut doubted, inbox) = painter();
+    let host = shown_host(&mut doubted, &inbox, &frames, now);
+    doubted.cut(&frames.borrow(), now);
+    let (request, ..) = barrier(&inbox);
+    doubted.take(receipt(&inbox, request, false), &frames.borrow(), now);
+    assert_eq!(
+        doubted.next_due(),
+        None,
+        "an uncertain host has no deadline"
+    );
+    assert_eq!(doubted.overdue(now), Some(host));
+    assert_eq!(
+        doubted.overdue(much_later),
+        Some(host),
+        "only the uncertain host"
+    );
 }

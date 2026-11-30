@@ -385,7 +385,9 @@ impl Painter {
 
     /// The earliest deadline [`Painter::overdue`] would act on: an open, a retire, a barrier
     /// sent while the current host stood or one of its frames; none while nothing is out. An owner
-    /// at rest arms one timer for it.
+    /// at rest arms one timer for it, and stops once [`Painter::closed`]. A due may be past, and
+    /// stays until its receipt comes or the host is retired. An uncertain host has no deadline:
+    /// ask `overdue` after every `take` that returns a barrier report.
     #[must_use]
     pub fn next_due(&self) -> Option<Instant> {
         let barrier = self

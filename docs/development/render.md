@@ -515,8 +515,10 @@ another renderer answers `Taken::report == None` and its leases are lost to thei
   except for a late retire, which it names once: the renderer refuses a second retire, so the
   owner acts on it once, failing what that window drew. `next_due()` names the earliest of
   those deadlines still out, or none, so an owner at rest arms one timer and asks `overdue` when
-  it fires. It allocates nothing; an uncertain host has no deadline of its own, and `overdue`
-  names it at the next ask.
+  it fires. It allocates nothing. A due may already be past, and it stays named until its
+  receipt comes or the host is retired. An uncertain host has no deadline of its own, so the
+  owner also asks `overdue` after every `take` that returns a barrier report. Once `closed()`
+  is true, the owner stops arming.
 - **Leases.** Each path returns every lease it took, and a flight leaves its slot in the same
   `take` that brings its buffer home. A refused buffer that can't be restored, a buffer home with
   no free flight, or no buffer home with none in flight means a lease was lost: a debug build
