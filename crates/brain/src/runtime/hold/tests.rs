@@ -1713,9 +1713,7 @@ fn start_capture(brain: &mut Brain, key: HoldKey, deadline: CaptureDeadline) -> 
         excluded: 1,
         ink: kumochi_protocol::geometry::PointerPath(Vec::new()),
     };
-    brain
-        .holds
-        .start(key, aim, LEASE, deadline)
+    brain.holds.start(key, aim, LEASE, deadline)
 }
 
 const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xD9];
@@ -2153,7 +2151,10 @@ async fn a_part_closed_during_its_capture_retires_the_frame_without_a_walk() {
     brain.holds.display_capture = true;
     screen_hold(&mut brain, KEY, ScreenPart::None);
     assert!(start_capture(&mut brain, KEY, screen_deadline()));
-    assert!(!start_capture(&mut brain, KEY, screen_deadline()), "one part per hold");
+    assert!(
+        !start_capture(&mut brain, KEY, screen_deadline()),
+        "one part per hold"
+    );
     let (id, capture) = rig.next().await;
     brain.holds.lost();
     crate::screen::release_next(&mut rig, KEY).await;
