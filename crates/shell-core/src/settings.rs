@@ -174,7 +174,7 @@ pub struct Settings {
     pending: VecDeque<Pending>,
     offline_position: Option<DockIntent>,
     voice: Option<(u64, VoiceView)>,
-    voice_feedback: [VoiceFeedback; 2],
+    voice_feedback: [VoiceFeedback; VoicePart::COUNT],
     stt_error: Option<UserError>,
     stt_send_failed: bool,
     talk_back_send_error: Option<Text>,
