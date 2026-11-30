@@ -538,6 +538,15 @@ mod tests {
             })
             .collect();
         assert_eq!(steps, ["main", "returns"]);
+        let quoted: serde_json::Value = serde_json::from_slice(recorded).expect("fixture");
+        let inner = quoted["records"].as_str().expect("string records");
+        let array: serde_json::Value =
+            serde_json::from_str(&inner[..inner.len() - 1]).expect("the array before the brace");
+        let sent_as_array = serde_json::to_vec(&json!({ "records": array })).expect("fixture");
+        assert_eq!(
+            draw.hash,
+            validate(&sent_as_array).expect("array form").hash
+        );
 
         let array = r#"[{"begin":{"scene":"s","alt":"a"}},{"end":{}}]"#;
         for args in [

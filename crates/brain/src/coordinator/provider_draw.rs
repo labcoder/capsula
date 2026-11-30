@@ -231,7 +231,7 @@ impl Coordinator {
         delta: &str,
         effects: &mut Vec<Effect>,
     ) -> Result<(), Stale> {
-        let (accepted, quoted) = {
+        let accepted = {
             let current = self.current(run)?;
             let p = current.provider_draw(call)?;
             if p.ready {
@@ -239,9 +239,9 @@ impl Coordinator {
             }
             let take = delta.len().min(crate::dispatch::MAX_ARGS - p.raw.len());
             p.raw.extend_from_slice(&delta.as_bytes()[..take]);
-            (take, p.tail == Tail::Quoted)
+            take
         };
-        let mut rest = &delta.as_bytes()[..if quoted { 0 } else { accepted }];
+        let mut rest = &delta.as_bytes()[..accepted];
         loop {
             let next = {
                 let current = self.current(run)?;
