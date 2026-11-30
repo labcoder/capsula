@@ -25,10 +25,30 @@ impl Kind for Large {
     const ARG: &'static str = "--large";
     const NAME: &'static str = "large";
     const MAX_REQUEST: usize = 1024;
-    const MAX_REPLY: usize = MAX_STREAM_BYTES + 1;
+    const MAX_REPLY: usize = Self::MAX_STREAM_BYTES + 1;
     type Request = Vec<u8>;
     type Reply = Vec<u8>;
     type Assembly = crate::supervise::Assembly;
+}
+
+/// A kind with its own stream budget: more messages and bytes, and a deeper queue.
+struct Long;
+
+impl Kind for Long {
+    const ARG: &'static str = "--long";
+    const NAME: &'static str = "long";
+    const MAX_REQUEST: usize = 1024;
+    const MAX_REPLY: usize = MIB_4;
+    const STREAM_QUEUE: usize = 6;
+    const MAX_MESSAGES: usize = 20;
+    const MAX_STREAM_BYTES: usize = 16 * 1024 * 1024;
+    type Request = Vec<u8>;
+    type Reply = String;
+    type Assembly = crate::supervise::Assembly;
+
+    fn is_terminal(reply: &String) -> bool {
+        Staged::is_terminal(reply)
+    }
 }
 
 const SERVED: Generation = Generation(3);
@@ -109,19 +129,22 @@ fn sized(len: usize) -> String {
 }
 
 /// A pending stream with room for every message it may receive.
-type Streaming = (
-    BTreeMap<u64, Pending<Staged>>,
+type Streaming<K> = (
+    BTreeMap<u64, Pending<K>>,
     mpsc::Receiver<(String, Generation)>,
 );
 
-fn streaming() -> Streaming {
-    let (stages, replies) = mpsc::channel(MAX_MESSAGES);
+fn streaming<K: Kind<Reply = String>>() -> Streaming<K> {
+    let (stages, replies) = mpsc::channel(K::MAX_MESSAGES);
     let pending = Pending::new(far(), Destination::Stream(stages));
     (BTreeMap::from([(1, pending)]), replies)
 }
 
-fn push(pending: &mut BTreeMap<u64, Pending<Staged>>, reply: &str) -> Result<(), WorkerLost> {
-    frames(1, &reply, Staged::MAX_REPLY)
+fn push<K: Kind<Reply = String>>(
+    pending: &mut BTreeMap<u64, Pending<K>>,
+    reply: &str,
+) -> Result<(), WorkerLost> {
+    frames(1, &reply, K::MAX_REPLY)
         .into_iter()
         .try_for_each(|frame| accept(pending, frame, SERVED))
 }
@@ -220,14 +243,14 @@ async fn a_stream_that_falls_behind_ends_without_losing_the_worker() {
 
 #[test]
 fn sixteen_messages_fit_and_a_seventeenth_loses_the_worker() {
-    let (mut pending, replies) = streaming();
+    let (mut pending, replies) = streaming::<Staged>();
     for _ in 0..15 {
         assert_eq!(push(&mut pending, "stage"), Ok(()));
     }
     assert_eq!(push(&mut pending, "done"), Ok(()));
     assert_eq!(replies.len(), 16);
     assert!(pending.is_empty());
-    let (mut pending, _replies) = streaming();
+    let (mut pending, _replies) = streaming::<Staged>();
     for _ in 0..16 {
         assert_eq!(push(&mut pending, "stage"), Ok(()));
     }
@@ -236,14 +259,14 @@ fn sixteen_messages_fit_and_a_seventeenth_loses_the_worker() {
 
 #[test]
 fn twelve_mib_fit_across_messages_and_one_more_chunk_is_refused_unfinished() {
-    let (mut pending, replies) = streaming();
+    let (mut pending, replies) = streaming::<Staged>();
     for len in [MIB_4, MIB_4, MIB_4 - 1] {
         assert_eq!(push(&mut pending, &sized(len)), Ok(()));
     }
     assert_eq!(push(&mut pending, ""), Ok(()), "the last byte of 12 MiB");
     assert_eq!(replies.len(), 4);
     assert!(pending.is_empty());
-    let (mut pending, _replies) = streaming();
+    let (mut pending, _replies) = streaming::<Staged>();
     for _ in 0..3 {
         assert_eq!(push(&mut pending, &sized(MIB_4)), Ok(()));
     }
@@ -254,6 +277,61 @@ fn twelve_mib_fit_across_messages_and_one_more_chunk_is_refused_unfinished() {
         body: vec![0],
     };
     assert_eq!(accept(&mut pending, partial, SERVED), Err(WorkerLost::Lost));
+}
+
+#[test]
+fn a_kinds_own_message_cap_fits_and_one_more_loses_the_worker() {
+    let (mut pending, replies) = streaming::<Long>();
+    for _ in 0..19 {
+        assert_eq!(push(&mut pending, "stage"), Ok(()));
+    }
+    assert_eq!(push(&mut pending, "done"), Ok(()));
+    assert_eq!(replies.len(), 20);
+    assert!(pending.is_empty());
+    let (mut pending, _replies) = streaming::<Long>();
+    for _ in 0..20 {
+        assert_eq!(push(&mut pending, "stage"), Ok(()));
+    }
+    assert_eq!(push(&mut pending, "done"), Err(WorkerLost::Lost));
+}
+
+#[test]
+fn a_kinds_own_stream_bytes_fit_and_one_more_chunk_is_refused_unfinished() {
+    let (mut pending, replies) = streaming::<Long>();
+    for len in [MIB_4, MIB_4, MIB_4, MIB_4 - 1] {
+        assert_eq!(push(&mut pending, &sized(len)), Ok(()));
+    }
+    assert_eq!(push(&mut pending, ""), Ok(()), "the last byte of 16 MiB");
+    assert_eq!(replies.len(), 5);
+    assert!(pending.is_empty());
+    let (mut pending, _replies) = streaming::<Long>();
+    for _ in 0..4 {
+        assert_eq!(push(&mut pending, &sized(MIB_4)), Ok(()));
+    }
+    let partial = Frame {
+        id: 1,
+        chunk: 0,
+        last: false,
+        body: vec![0],
+    };
+    assert_eq!(accept(&mut pending, partial, SERVED), Err(WorkerLost::Lost));
+}
+
+#[test]
+fn a_kinds_own_stream_queue_holds_its_depth_and_refuses_one_more() {
+    let (commands, mut receive) = mpsc::channel(QUEUE);
+    let (handle, _intents) = Handle::<Long>::new(commands);
+    let _stream = handle.request_stream(vec![], far()).expect("queued");
+    let Destination::Stream(stages) = receive.try_recv().expect("queued").answer else {
+        panic!("a stream");
+    };
+    for number in 1..=6 {
+        assert_eq!(stages.try_send(stage(&format!("stage {number}"))), Ok(()));
+    }
+    assert!(matches!(
+        stages.try_send(stage("stage 7")),
+        Err(mpsc::error::TrySendError::Full(_))
+    ));
 }
 
 #[test]

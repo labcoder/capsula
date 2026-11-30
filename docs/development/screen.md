@@ -39,13 +39,15 @@ A request takes at most 16 messages. A stream also takes at most 12 MiB of seria
 total, counted on every chunk before it is stored, partial messages included; a plain request
 keeps its kind's cap. Going over either bound loses the worker, and so does any reply after the
 terminal one, whose id is no longer pending. A stream queues 4 whole replies for its reader
-[guess]. A reader that falls behind gets `WorkerLost` after the replies already queued: the
-supervisor keeps the id and discards its replies until the terminal one or the
-deadline. Closing a stream does not itself lose the worker, but its deadline still can.
+[guess]. These three are `Kind` defaults (`MAX_MESSAGES`, `MAX_STREAM_BYTES`, `STREAM_QUEUE`),
+and a kind that streams more sets its own. A reader that falls behind gets `WorkerLost` after
+the replies already queued: the supervisor keeps the id and discards its replies until the
+terminal one or the deadline. Closing a stream does not itself lose the worker, but its deadline still can.
 No reply extends the stream's absolute deadline. A loss ends each stream after the replies it had
 already queued. Dropping a stream doesn't tell the
 worker yet; the screen kind sends its Drop control with the capture streams that come next.
-A hostile worker can make the brain hold up to 16 × 12 MiB of streamed replies for one deadline.
+A hostile worker can make the brain hold up to 16 times its kind's stream bytes (16 × 12 MiB by
+default) of streamed replies for one deadline.
 
 Each request carries its caller's absolute deadline, including queue time; a hold's screen work
 stays within the 1.5 s screen budget (`MAX_TTL`) [guess], and fixtures pass their own.
