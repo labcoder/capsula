@@ -5,7 +5,6 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use async_channel::Receiver;
-use kumochi_shell_core::platform::screen_watch::{Changed, Sources};
 use windows::Win32::UI::WindowsAndMessaging::{
     IsWindow, RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_4_UP, RI_MOUSE_BUTTON_5_DOWN,
     RI_MOUSE_BUTTON_5_UP, RI_MOUSE_HWHEEL, RI_MOUSE_MIDDLE_BUTTON_DOWN, RI_MOUSE_MIDDLE_BUTTON_UP,
@@ -14,10 +13,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::HSTRING;
 
 use super::{
-    Armed, Ending, MOUSE_WATCH, Mouse, Native, PresenceEvent, Registration, ScreenSources, Shared,
-    Win32, window,
+    Armed, Ending, MOUSE_WATCH, Mouse, Native, Registration, ScreenSources, Shared, Win32, window,
 };
 use crate::input::{Edge, Event, Key, TalkHeld};
+use crate::platform::screen_watch::{Changed, Sources};
 
 /// Windows, scripted: every call is logged, and a call named in `fail` fails once. A failed
 /// `registration` is one that couldn't be read.
@@ -105,15 +104,15 @@ impl Native for Fake {
     }
 }
 
-fn sources() -> (ScreenSources<Fake>, Fake, Receiver<PresenceEvent>) {
+fn sources() -> (ScreenSources<Fake>, Fake, Receiver<()>) {
     let fake = Fake::default();
-    let (events, wakes) = async_channel::unbounded();
+    let (events, wakes) = super::super::tests::wake();
     (ScreenSources::over(fake.clone(), events), fake, wakes)
 }
 
 /// Whether the UI thread's half hears a key in another app, which only an armed watch does.
 fn hears(bit: &Changed) -> bool {
-    super::super::heard_for_test(Event::Key {
+    super::super::tests::heard_for_test(Event::Key {
         key: Key::Other(crate::input::PhysicalKey::new(0x1E).unwrap()),
         edge: Edge::Down,
     });
@@ -136,7 +135,7 @@ fn start_arms_before_it_registers_and_stop_gives_everything_back_once() {
     assert_eq!(fake.registration.get(), Some(Registration::Ours));
     assert!(fake.hook.get().is_some(), "the foreground hook is owned");
     assert!(hears(&bit));
-    assert_eq!(wakes.try_recv(), Ok(PresenceEvent::ScreenWoke));
+    assert_eq!(wakes.try_recv(), Ok(()));
     assert!(!fake.armed.borrow().as_ref().expect("the mouse arm").set());
 
     sources.stop();
@@ -203,7 +202,7 @@ fn start_refuses_over_another_component_s_mouse_registration_and_takes_nothing()
         assert!(sources.start(bit.clone(), TalkHeld::default()));
         assert_eq!(fake.registration.get(), Some(Registration::Ours));
         assert!(hears(&bit));
-        assert_eq!(wakes.try_recv(), Ok(PresenceEvent::ScreenWoke));
+        assert_eq!(wakes.try_recv(), Ok(()));
         assert!(wakes.is_empty());
     }
 }
@@ -335,7 +334,7 @@ fn a_registration_another_component_replaced_is_forgotten_not_removed() {
     );
     assert_eq!(fake.registration.get(), Some(Registration::Ours));
     assert!(hears(&bit));
-    assert_eq!(wakes.try_recv(), Ok(PresenceEvent::ScreenWoke));
+    assert_eq!(wakes.try_recv(), Ok(()));
     assert!(wakes.is_empty());
 }
 
@@ -400,7 +399,7 @@ fn a_hook_that_cannot_be_removed_keeps_the_next_start_from_arming() {
             .expect("the new mouse arm")
             .set()
     );
-    assert_eq!(wakes.try_recv(), Ok(PresenceEvent::ScreenWoke));
+    assert_eq!(wakes.try_recv(), Ok(()));
     assert!(wakes.is_empty());
     assert!(original.set(), "the original watch stays clear");
     assert!(refused.set(), "the refused watch stays clear");
@@ -564,10 +563,10 @@ fn end(shared: &Shared) {
 }
 
 /// This thread as a mouse thread whose wakes can be counted.
-fn mouse_thread(shared: &Arc<Shared>) -> Receiver<PresenceEvent> {
-    let (events, wakes) = async_channel::unbounded();
+fn mouse_thread(shared: &Arc<Shared>) -> Receiver<()> {
+    let (events, wakes) = super::super::tests::wake();
     MOUSE_WATCH.with_borrow_mut(|mouse| {
-        mouse.events = Some(events);
+        mouse.wake = Some(events);
         mouse.shared = Some(Arc::clone(shared));
     });
     wakes
@@ -598,7 +597,7 @@ fn quit_before_and_after_publication_ends_the_thread_with_nothing_published() {
         !bit.set(),
         "the arm that was never dispatched counts as changed"
     );
-    assert_eq!(wakes.try_recv(), Ok(PresenceEvent::ScreenWoke));
+    assert_eq!(wakes.try_recv(), Ok(()));
     assert!(wakes.is_empty());
 }
 
@@ -611,7 +610,7 @@ fn a_mouse_thread_that_ends_invalidates_its_armed_watch_once() {
     MOUSE_WATCH.with_borrow_mut(|mouse| mouse.armed = Some(watching(&bit, 100)));
     end(&shared);
     assert!(!bit.set(), "a watch with no mouse source counts as changed");
-    assert_eq!(wakes.try_recv(), Ok(PresenceEvent::ScreenWoke));
+    assert_eq!(wakes.try_recv(), Ok(()));
     assert!(wakes.is_empty(), "one wake");
     MOUSE_WATCH.with_borrow(|mouse| assert!(mouse.armed.is_none()));
     assert_eq!(shared.window(), None);
@@ -638,7 +637,7 @@ fn a_mouse_thread_that_ends_invalidates_an_arm_it_never_dispatched() {
     shared.pending().push_back(waiting.clone());
     end(&shared);
     assert!(!waiting.set(), "the waiting watch counts as changed");
-    assert_eq!(wakes.try_recv(), Ok(PresenceEvent::ScreenWoke));
+    assert_eq!(wakes.try_recv(), Ok(()));
     assert!(wakes.is_empty(), "one wake");
     assert!(shared.pending().is_empty(), "and its bit waits no longer");
 }
@@ -662,7 +661,7 @@ fn each_arm_takes_the_oldest_waiting_bit() {
 }
 
 /// Registers the mouse's Raw Input and a foreground hook for milliseconds, so it runs only in
-/// an approved desktop session: `cargo test -p kumochi-shell -- --ignored the_real_sources`.
+/// an approved desktop session: `cargo test -p kumochi-shell-core -- --ignored the_real_sources`.
 #[test]
 #[ignore = "registers the mouse's Raw Input and a foreground hook briefly; run only in an approved session"]
 fn the_real_sources_register_the_mouse_to_their_own_window_and_leave_nothing() {
@@ -673,7 +672,7 @@ fn the_real_sources_register_the_mouse_to_their_own_window_and_leave_nothing() {
         }
         ready()
     };
-    let (events, _wakes) = async_channel::unbounded();
+    let (events, _wakes) = super::super::tests::wake();
     let mut sources = ScreenSources::new(events);
     let shared = Arc::clone(&sources.native.shared);
     assert!(wait(&|| shared.window().is_some()), "the mouse window");
@@ -710,7 +709,7 @@ fn the_real_sources_register_the_mouse_to_their_own_window_and_leave_nothing() {
 /// ends with its registration standing, and the registrations are read once its window is
 /// really gone. Registers the mouse's Raw Input and a foreground hook for milliseconds, so it
 /// runs only in an approved desktop session, and alone, since the registration is the
-/// process's: `cargo test -p kumochi-shell -- --ignored --exact` with this test's path.
+/// process's: `cargo test -p kumochi-shell-core -- --ignored --exact` with this test's path.
 #[test]
 #[ignore = "registers the mouse's Raw Input and a foreground hook briefly; run only in an approved session"]
 fn a_mouse_registration_ends_with_the_worker_s_window() {
@@ -721,7 +720,7 @@ fn a_mouse_registration_ends_with_the_worker_s_window() {
         }
         ready()
     };
-    let (events, _wakes) = async_channel::unbounded();
+    let (events, _wakes) = super::super::tests::wake();
     let mut sources = ScreenSources::new(events);
     let shared = Arc::clone(&sources.native.shared);
     assert!(wait(&|| shared.window().is_some()), "the mouse window");

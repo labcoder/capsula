@@ -1133,7 +1133,7 @@ pub(crate) fn open(
         cx.global::<Observer>().observe_draw_timing(&mut presenter);
     }
     #[cfg(windows)]
-    presenter.watch_sources(Box::new(platform::ScreenSources::new(events.clone())));
+    presenter.watch_sources(Box::new(platform::screen_sources(events.clone())));
     let (threads, chat) = Threads::pair();
     let owner = cx.new(|cx| {
         listen(states, event_changes.clone(), cx);

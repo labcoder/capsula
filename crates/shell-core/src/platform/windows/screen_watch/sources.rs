@@ -15,9 +15,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use async_channel::Sender;
 use kumochi_protocol::constants::OBJECT_PREFIX;
-use kumochi_shell_core::platform::screen_watch::{Changed, Sources};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
@@ -36,8 +34,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR};
 
-use super::super::presence::{PresenceEvent, send, struct_size};
+use super::super::presence::struct_size;
+use super::Wake;
 use crate::input::TalkHeld;
+use crate::platform::screen_watch::{Changed, Sources};
 
 /// Posted to the mouse window: arm it for the oldest watch whose bit waits in [`Shared`].
 const ARM: u32 = WM_APP + 1;
@@ -64,7 +64,7 @@ thread_local! {
 #[derive(Default)]
 struct Mouse {
     armed: Option<Armed>,
-    events: Option<Sender<PresenceEvent>>,
+    wake: Option<Wake>,
     /// Where the bits of arms not dispatched yet wait.
     shared: Option<Arc<Shared>>,
     /// The window was destroyed, so the thread's end has none to destroy.
@@ -137,7 +137,7 @@ impl Mouse {
 /// What the UI thread and the mouse thread share: the mouse window's handle, the thread's end
 /// and the arms on their way. Each side writes its own flag and then reads the other's, so
 /// the orderings are sequentially consistent: one of the two always sees the other's write.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Shared {
     /// The mouse window once it is published; 0 before, and after the thread ends.
     window: AtomicIsize,
@@ -194,7 +194,7 @@ fn window(handle: isize) -> HWND {
 
 /// The process's mouse registration, as `start` and a retried removal need to know it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Registration {
+pub enum Registration {
     None,
     /// It targets the mouse window, so this source made it.
     Ours,
@@ -205,7 +205,7 @@ pub(crate) enum Registration {
 }
 
 /// What `start` and `stop` ask of Windows, so tests can script their order and failures.
-pub(crate) trait Native {
+pub trait Native {
     fn registration(&self) -> Registration;
     /// Posts the mouse thread its arm for `changed`. False when it has no window.
     fn arm(&self, changed: Changed) -> bool;
@@ -219,7 +219,8 @@ pub(crate) trait Native {
 }
 
 /// The real thing.
-pub(crate) struct Win32 {
+#[derive(Debug)]
+pub struct Win32 {
     shared: Arc<Shared>,
     hook: Option<HWINEVENTHOOK>,
 }
@@ -348,9 +349,9 @@ impl Native for Win32 {
 
 /// The screen watch's sources. The presenter owns them and starts and stops them on the UI
 /// thread. What a failed `stop` leaves behind is remembered here, and nothing is armed over it.
-pub(crate) struct ScreenSources<N: Native = Win32> {
+pub struct ScreenSources<N: Native = Win32> {
     native: N,
-    events: Sender<PresenceEvent>,
+    wake: Wake,
     armed: bool,
     /// The mouse registration `start` made and `stop` hasn't removed.
     registered: bool,
@@ -360,12 +361,12 @@ pub(crate) struct ScreenSources<N: Native = Win32> {
 impl ScreenSources {
     /// Spawns the mouse thread, which lives as long as the process. If it can't be spawned or
     /// can't make its window, every `start` says no and no marks are shown.
-    pub(crate) fn new(events: Sender<PresenceEvent>) -> Self {
+    pub fn new(wake: Wake) -> Self {
         let shared = Arc::new(Shared::default());
-        let (thread, wake) = (Arc::clone(&shared), events.clone());
+        let (thread, thread_wake) = (Arc::clone(&shared), Arc::clone(&wake));
         let spawned = std::thread::Builder::new()
             .name("screen-watch".to_owned())
-            .spawn(move || mouse_thread(&thread, wake));
+            .spawn(move || mouse_thread(&thread, thread_wake));
         if let Err(error) = spawned {
             let code = error.raw_os_error();
             tracing::warn!(
@@ -375,15 +376,25 @@ impl ScreenSources {
             );
             shared.exit();
         }
-        Self::over(Win32 { shared, hook: None }, events)
+        Self::over(Win32 { shared, hook: None }, wake)
+    }
+}
+
+impl<N: Native> std::fmt::Debug for ScreenSources<N> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScreenSources")
+            .field("armed", &self.armed)
+            .field("registered", &self.registered)
+            .field("hooked", &self.hooked)
+            .finish_non_exhaustive()
     }
 }
 
 impl<N: Native> ScreenSources<N> {
-    fn over(native: N, events: Sender<PresenceEvent>) -> Self {
+    fn over(native: N, wake: Wake) -> Self {
         Self {
             native,
-            events,
+            wake,
             armed: false,
             registered: false,
             hooked: false,
@@ -435,7 +446,7 @@ impl<N: Native> Sources for ScreenSources<N> {
             return false;
         }
         self.armed = true;
-        super::arm(changed, self.events.clone(), held);
+        super::arm(changed, Arc::clone(&self.wake), held);
         true
     }
 
@@ -477,10 +488,10 @@ unsafe extern "system" fn foreground_changed(
 /// The mouse thread: one message-only window, read until it closes.
 // shortcut: a mouse thread that ends is never started again, so every later `start` says no
 // and no marks show until the app restarts; respawn it if that is ever seen in use.
-fn mouse_thread(shared: &Arc<Shared>, events: Sender<PresenceEvent>) {
+fn mouse_thread(shared: &Arc<Shared>, wake: Wake) {
     let class = HSTRING::from(format!("{OBJECT_PREFIX}-screen-watch"));
     MOUSE_WATCH.with_borrow_mut(|mouse| {
-        mouse.events = Some(events);
+        mouse.wake = Some(wake);
         mouse.shared = Some(Arc::clone(shared));
     });
     let mut ending = Ending {
@@ -545,10 +556,10 @@ impl Drop for Ending<'_> {
         // and one posted before is in `pending`.
         self.shared.exit();
         let pending = std::mem::take(&mut *self.shared.pending());
-        let (woke, events, closed) = MOUSE_WATCH
-            .with_borrow_mut(|mouse| (mouse.lost(pending), mouse.events.take(), mouse.closed));
-        if woke && let Some(events) = &events {
-            send(events, PresenceEvent::ScreenWoke);
+        let (woke, ui, closed) = MOUSE_WATCH
+            .with_borrow_mut(|mouse| (mouse.lost(pending), mouse.wake.take(), mouse.closed));
+        if woke && let Some(ui) = &ui {
+            ui();
         }
         let Some((instance, target)) = self.made else {
             return;
@@ -643,8 +654,8 @@ unsafe extern "system" fn mouse_proc(
                 }
                 None => mouse.unread(),
             };
-            if woke && let Some(events) = &mouse.events {
-                send(events, PresenceEvent::ScreenWoke);
+            if woke && let Some(wake) = &mouse.wake {
+                wake();
             }
         }),
         WM_DESTROY => {

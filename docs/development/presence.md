@@ -751,8 +751,11 @@ of 2, 256 and 2,048 points, and a sampler's worst case of a new point on every f
 
 Screen marks stay up only while nothing may have changed the screen
 ([Screen scenes in the shell](scene.md#screen-scenes-in-the-shell)). What tells the
-watch on Windows is `platform/windows/screen_watch.rs`, the shell's side of shell-core's
-`Sources`. `Presenter::watch_sources` installs it once when a Windows presence is created.
+watch on Windows is shell-core's `platform/windows/screen_watch.rs`, beside the `Sources` trait
+it implements, so any shell can start it. The GPUI shell makes it with a wake (`Wake`, an
+`Arc<dyn Fn()>`) that queues a `PresenceEvent::ScreenWoke`, and `Presenter::watch_sources`
+installs it once when a Windows presence is created. The shell's keyboard arm, proxy and overlay
+call its `heard` and `changed`.
 The Windows platform guard stays: other platforms install no source, so the watch refuses
 and a screen scene is skipped. There is no evidence-only feature or launch switch. The
 former check-shipped task was removed with its now-empty evidence-feature list; clean builds
@@ -764,9 +767,9 @@ where each report is made is in [The shell's reports](scene.md#the-shells-report
 release is reported only when sources are installed. Without them no watch runs, and a
 screen scene that arrives all the same is skipped.
 
-Every source does one thing: it sets the watch's bit and queues a `PresenceEvent::ScreenWoke`,
-which carries nothing. The keys, the window in front and the proxy's messages queue at most
-one wake while a watch listens, because the presenter's read of a set bit ends the watch. The
+Every source does one thing: it sets the watch's bit and calls the wake, which carries nothing
+and allocates nothing; the GPUI shell's queues a `PresenceEvent::ScreenWoke`. The keys, the
+window in front and the proxy's messages queue at most one wake while a watch listens, because the presenter's read of a set bit ends the watch. The
 mouse thread queues at most one for each arm, however often its bit is read and set again,
 and that one can arrive after the watch has stopped. The event loop answers with
 `Presenter::source_woke`. Which key it was, where the pointer was and which window came

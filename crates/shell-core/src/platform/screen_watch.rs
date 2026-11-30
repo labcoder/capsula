@@ -1,11 +1,16 @@
 //! What may have changed the screen while marks point at it, as the platform reports it: one
-//! bit. The Windows sources live in the shell's platform module, and the rules that use the bit
+//! bit. The Windows sources live in `windows/screen_watch.rs`, and the rules that use the bit
 //! in `presenter/watch.rs`. How it fits: docs/development/scene.md, "Screen scenes in the
 //! shell".
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(windows)]
+pub use super::windows::screen_watch::{ScreenSources, Wake, changed, heard};
+#[cfg(windows)]
+#[cfg(any(test, feature = "test-support"))]
+pub use super::windows::screen_watch::{arm, disarm};
 use crate::input::TalkHeld;
 
 /// The watch's one bit: something may have changed the screen. Which key went down, where the

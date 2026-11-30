@@ -17,7 +17,6 @@ pub(super) use kumochi_shell_core::platform::presence::signed_words;
 pub(super) use kumochi_shell_core::platform::presence::struct_size;
 
 pub(crate) use capture::{Affinity, exclude_window, restore_window_affinity, window_affinity};
-pub(super) use focus::process_of;
 pub(crate) use focus::{Foreground, activate_presence_window, restore_foreground};
 pub(crate) use proxy::PresenceNative;
 pub(crate) use window::{
