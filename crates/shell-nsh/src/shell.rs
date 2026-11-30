@@ -9,11 +9,12 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, RecvError, Sender};
-use kumochi_protocol::message::{AudioSession, ControlToBrain, Narration};
+use kumochi_protocol::message::{AudioSession, ControlToBrain, DockPosition, Narration};
+use kumochi_shell_core::chat_notice::Source;
 use kumochi_shell_core::link::{
     self, DrawingText, LinkEvent, LinkHandle, LinkState, Session, batch, scene_naming,
 };
-use kumochi_shell_core::presence::dock::Dock;
+use kumochi_shell_core::presence::dock::{Dock, Shown};
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::role::Report;
@@ -21,6 +22,7 @@ use kumochi_shell_core::presence::surface::{
     Binding, Failure, Op, Outcome, Receipt, Request, SurfaceId,
 };
 use kumochi_shell_core::presenter::{Naming, Refuser};
+use kumochi_shell_core::settings::{Save, Settings, Update};
 
 use super::backstop::{Backstop, Order};
 
@@ -50,6 +52,19 @@ pub(crate) enum Act {
     /// The mailbox refused a scene refusal, so the connection is sealed here: end it off the
     /// engine thread, and the link reconnects.
     End(LinkHandle, Session),
+    /// The tray shows Retry for the failed link, so the attempt limit waits for the user.
+    Waiting,
+    /// The user picked Retry: ask the link off the engine thread, since a retry already pending
+    /// logs.
+    Retry(LinkHandle),
+}
+
+/// What the user picked from the tray.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pick {
+    Position(DockPosition),
+    Retry,
+    Quit,
 }
 
 /// What reaches the pump beside the link: the UI thread's answers, their deadlines, the bound
@@ -65,6 +80,14 @@ pub(crate) enum NativeEvent {
     Destroyed(SurfaceId),
     /// The one quit began: the binding retires, and the pump drops this once nothing is owed.
     Quitting(Sender<()>),
+    /// The user picked from the tray.
+    Picked(Pick),
+    /// The tray answered the offer `id`: whether its menu can show Retry.
+    Offered { id: u64, shown: bool },
+    /// The tray's icon was refused or couldn't come back: its fixed line to log.
+    TrayLost(&'static str),
+    /// The tray's menu failed: its fixed line to log.
+    Noted(&'static str),
 }
 
 /// A request for the UI thread, with its deadline when it asks for something new.
@@ -84,6 +107,29 @@ pub(crate) enum Next {
     /// The binding ended with its marker's window or its proxy while no bind was out, for its log
     /// line.
     Destroyed,
+    /// Offer the tray's Retry, with the id its answer carries, or withdraw it (`None`).
+    Offer(Option<u64>),
+    /// A fixed line to log off the engine thread.
+    Note(&'static str),
+}
+
+/// What an event owes the root beyond its one answer, in order.
+#[derive(Debug)]
+enum Owed {
+    Act(Act),
+    Next(Next),
+}
+
+/// The tray's Retry while the link has failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Offer {
+    None,
+    /// Asked of the tray, which answers by `ANSWER`.
+    Asked(u64),
+    /// The tray shows it, so the shell waits for the user.
+    Shown(u64),
+    /// Picked: the link tries again, and another pick does nothing.
+    Retrying,
 }
 
 /// How the bind ended, as the reducer decided it, once: its log line's fixed `kind`, and `ms`, the
@@ -101,7 +147,7 @@ pub(crate) struct Shell {
     /// The open connection; every grant and refusal goes through it.
     session: Option<Session>,
     scenes: Refuser,
-    /// Asked to quit: nobody can press Retry on a shell with no window, so this is final.
+    /// Asked to quit: final.
     quit: bool,
     /// The hidden main window, bound as the dock's surface.
     dock: Binding,
@@ -115,6 +161,12 @@ pub(crate) struct Shell {
     decided: Option<Verdict>,
     /// The binding ended with its window while no bind was out, until the pump hands it on.
     ended: bool,
+    /// The brain's settings as the shell last heard them, and the position saves it sent.
+    prefs: Settings,
+    offer: Offer,
+    /// The last offer's id.
+    offers: u64,
+    owed: Vec<Owed>,
 }
 
 impl Shell {
@@ -130,6 +182,10 @@ impl Shell {
             asked: None,
             decided: None,
             ended: false,
+            prefs: Settings::default(),
+            offer: Offer::None,
+            offers: 0,
+            owed: Vec::new(),
         }
     }
 
@@ -161,6 +217,12 @@ impl Shell {
         let next = match event {
             NativeEvent::Receipt(receipt) => {
                 answered = Some(receipt.outcome);
+                if matches!(
+                    receipt.outcome,
+                    Outcome::Failed(Failure::Refused | Failure::Gone)
+                ) {
+                    self.lose_offer();
+                }
                 let bound = self.dock.receipt(receipt, now);
                 bound.or_else(|| self.placing.receipt(receipt, &mut self.dock, now))
             }
@@ -175,12 +237,35 @@ impl Shell {
                     self.placing.stop();
                 }
                 self.ended |= settled && out.is_none();
+                self.lose_offer();
                 None
             }
             NativeEvent::Quitting(told) => {
                 self.quitting = Some(told);
+                self.offer = Offer::None;
                 self.placing.stop();
                 self.dock.retire()
+            }
+            NativeEvent::Picked(pick) => self.picked(pick, now),
+            NativeEvent::Offered { id, shown } => {
+                if self.offer == Offer::Asked(id) {
+                    if shown {
+                        self.offer = Offer::Shown(id);
+                        self.owed.push(Owed::Act(Act::Waiting));
+                    } else {
+                        self.lose_offer();
+                    }
+                }
+                None
+            }
+            NativeEvent::TrayLost(note) => {
+                self.owed.push(Owed::Next(Next::Note(note)));
+                self.lose_offer();
+                None
+            }
+            NativeEvent::Noted(note) => {
+                self.owed.push(Owed::Next(Next::Note(note)));
+                None
             }
         };
         if decides
@@ -201,6 +286,54 @@ impl Shell {
             self.quitting = None;
         }
         next.map(|request| self.post(request))
+    }
+
+    /// A tray pick: a position is saved and wanted, a Retry counts only while the tray shows it,
+    /// once, and nothing counts after the quit.
+    fn picked(&mut self, pick: Pick, now: Instant) -> Option<Request> {
+        if self.quit {
+            return None;
+        }
+        match pick {
+            Pick::Position(position) => {
+                let pair = self.session.as_ref().map(|session| (&self.link, session));
+                self.prefs.apply_save(Save::DockPosition(position), pair);
+                let choice = self.prefs.dock_position_choice()?;
+                self.placing.want(choice.into(), &mut self.dock, now)
+            }
+            Pick::Retry if matches!(self.offer, Offer::Shown(_)) => {
+                self.offer = Offer::Retrying;
+                self.owed.extend([
+                    Owed::Act(Act::Retry(self.link.clone())),
+                    Owed::Act(Act::Reconnecting),
+                    Owed::Next(Next::Offer(None)),
+                ]);
+                None
+            }
+            Pick::Retry => None,
+            Pick::Quit => {
+                let quit = self.ask_quit();
+                self.owed.extend(quit.map(Owed::Act));
+                None
+            }
+        }
+    }
+
+    /// The tray can't take the Retry offered or shown any more, so the shell quits.
+    fn lose_offer(&mut self) {
+        if matches!(self.offer, Offer::Asked(_) | Offer::Shown(_)) {
+            let quit = self.ask_quit();
+            self.owed.extend(quit.map(Owed::Act));
+        }
+    }
+
+    /// Wants the dock at the saved `position`, if any.
+    fn want_saved(&mut self, position: Option<DockPosition>) {
+        if let Some(post) =
+            position.and_then(|position| self.settings(position.into(), Instant::now()))
+        {
+            self.owed.push(Owed::Next(Next::Post(post)));
+        }
     }
 
     /// The binding's retire, for a pump that ends.
@@ -233,7 +366,17 @@ impl Shell {
             LinkEvent::State(state) => {
                 self.session = None;
                 self.scenes.disconnected();
+                self.prefs.disconnected();
                 match state {
+                    // A placed dock's tray may offer Retry; the shell waits only once it shows.
+                    LinkState::Failed
+                        if matches!(self.placing.shown(), Shown::At(_)) && !self.dock.settled() =>
+                    {
+                        self.offers += 1;
+                        self.offer = Offer::Asked(self.offers);
+                        self.owed.push(Owed::Next(Next::Offer(Some(self.offers))));
+                        None
+                    }
                     LinkState::Failed | LinkState::OutputUnavailable => self.ask_quit(),
                     LinkState::Reconnecting => Some(Act::Reconnecting),
                     LinkState::Connecting | LinkState::Connected => None,
@@ -249,8 +392,38 @@ impl Shell {
                 frame,
                 bytes,
             } => self.frame(generation, scene_naming(&frame), bytes),
-            // Control lists owe no credit, settings (whose dock position the pump reads) and account
-            // state come unasked on connect, and the rest answer flows this shell never starts.
+            LinkEvent::Settings {
+                generation,
+                view,
+                answer,
+            } => {
+                let update = if answer {
+                    Update::Answer
+                } else {
+                    Update::Unsolicited
+                };
+                let pair = self.session.as_ref().map(|session| (&self.link, session));
+                if self
+                    .prefs
+                    .receive_and_replay_dock(pair, generation, view, update)
+                {
+                    self.want_saved(self.prefs.dock_position_choice());
+                }
+                None
+            }
+            // A refused save on this connection puts the dock back where the brain holds it.
+            LinkEvent::Error { generation, error }
+                if self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.generation() == generation) =>
+            {
+                let (_, restore) = self.prefs.link_error(&error, Source::Account);
+                self.want_saved(restore);
+                None
+            }
+            // Control lists owe no credit, account state comes unasked on connect, and the rest
+            // answer flows this shell never starts.
             _ => None,
         }
     }
@@ -261,6 +434,7 @@ impl Shell {
     }
 
     fn ask_quit(&mut self) -> Option<Act> {
+        self.offer = Offer::None;
         (!std::mem::replace(&mut self.quit, true)).then_some(Act::Quit)
     }
 
@@ -339,15 +513,10 @@ pub(crate) async fn serve(
             Heard::Link(Ok(first)) => {
                 let mut ready = batch(first, &links);
                 for event in ready.drain(..) {
-                    if let LinkEvent::Settings { view, .. } = &event
-                        && let Some(next) =
-                            shell.settings(view.dock_position.into(), Instant::now())
-                    {
-                        post(Next::Post(next));
-                    }
                     if let Some(next) = shell.apply(event) {
                         act(next);
                     }
+                    settle(&mut shell, &mut act, &mut post);
                 }
                 ready.attribute(ready.capacity() * size_of::<LinkEvent>());
                 turn = Route::Native;
@@ -363,6 +532,7 @@ pub(crate) async fn serve(
                 if std::mem::take(&mut shell.ended) {
                     post(Next::Destroyed);
                 }
+                settle(&mut shell, &mut act, &mut post);
                 turn = Route::Link;
             }
             Heard::Native(Err(RecvError)) => natives = None,
@@ -373,6 +543,16 @@ pub(crate) async fn serve(
     }
     if let Some(next) = shell.closed() {
         act(next);
+    }
+}
+
+/// Hands the root what the last event owed, in order.
+fn settle(shell: &mut Shell, act: &mut impl FnMut(Act), post: &mut impl FnMut(Next)) {
+    for owed in shell.owed.drain(..) {
+        match owed {
+            Owed::Act(next) => act(next),
+            Owed::Next(next) => post(next),
+        }
     }
 }
 

@@ -11,11 +11,11 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HWND_TOPMOST,
-    IDC_ARROW, LoadCursorW, MA_NOACTIVATE, RegisterClassExW, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, UnregisterClassW,
-    WM_MOUSEACTIVATE, WM_NCDESTROY, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClassInfoExW,
+    GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, LoadCursorW, MA_NOACTIVATE, RegisterClassExW,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos,
+    UnregisterClassW, WM_MOUSEACTIVATE, WM_NCDESTROY, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -98,7 +98,18 @@ impl Proxy {
         // SAFETY: `class` and the name it points to outlive the call.
         native.atom = unsafe { RegisterClassExW(&raw const class) };
         if native.atom == 0 {
-            return Err(windows::core::Error::from_thread().into());
+            let refused = windows::core::Error::from_thread();
+            if !stale(instance, &class_name) {
+                return Err(refused.into());
+            }
+            // SAFETY: the class is this module's own proxy class; it goes only once no window of
+            // it is left, so a live proxy keeps it.
+            unsafe { UnregisterClassW(&class_name, Some(instance)) }?;
+            // SAFETY: as the first registration.
+            native.atom = unsafe { RegisterClassExW(&raw const class) };
+            if native.atom == 0 {
+                return Err(windows::core::Error::from_thread().into());
+            }
         }
 
         let style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
@@ -248,6 +259,24 @@ impl Drop for Proxy {
         }
     }
 }
+
+/// Whether `name` is still registered with the proxy's procedure: a proxy dropped inside its own
+/// `WM_NCDESTROY` can't unregister it, since its window still exists then.
+fn stale(instance: HINSTANCE, name: &HSTRING) -> bool {
+    let mut class = WNDCLASSEXW {
+        cbSize: struct_size::<WNDCLASSEXW>(),
+        ..Default::default()
+    };
+    let ours: Procedure = proxy_proc;
+    // SAFETY: `class` is writable and the name outlives the call.
+    unsafe { GetClassInfoExW(Some(instance), name, &raw mut class) }.is_ok()
+        && class
+            .lpfnWndProc
+            .is_some_and(|procedure| std::ptr::fn_addr_eq(procedure, ours))
+}
+
+/// The type of a window procedure.
+type Procedure = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
 
 /// The proxy's window procedure: refuses activation, witnesses destruction and hands every
 /// other message to its owner's [`Messages`].

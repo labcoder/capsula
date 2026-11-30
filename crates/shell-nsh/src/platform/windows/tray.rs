@@ -1,0 +1,200 @@
+//! The dock's tray icon on the UI thread: core's icon and menu on the dock's proxy, and what the
+//! menu shows. A pick, a failed menu and a lost icon go to the pump, which decides; nothing here
+//! logs. Only this state is read in the proxy's callback, never the dock, so a tray message that
+//! the framework's `WM_SIZE` wait lets through inside a dock turn still reaches the pump.
+
+use std::cell::{Cell, OnceCell};
+
+use kumochi_protocol::message::DockPosition;
+use kumochi_shell_core::platform::presence::{
+    TrayIcon, TrayMenu, TrayMessage, TrayPick, WindowError,
+};
+use kumochi_shell_core::strings::{Strings, Text};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+
+use super::binding;
+use crate::platform::shell::{NativeEvent, Pick};
+
+/// One dock's tray, shared by the dock and its proxy's callback.
+pub(super) struct TrayState {
+    tray: OnceCell<TrayIcon>,
+    labels: Labels,
+    /// The placed position's index; `usize::MAX`, which checks nothing, before the first.
+    pub(super) position: Cell<usize>,
+    retry: Cell<bool>,
+    /// The icon was refused, or Explorer's re-add was.
+    lost: Cell<bool>,
+}
+
+struct Labels {
+    position_menu: String,
+    positions: [String; 9],
+    retry: String,
+    quit: String,
+}
+
+impl TrayState {
+    /// The tray's labels, and no icon until `install`.
+    pub(super) fn new() -> Self {
+        let strings = Strings::english();
+        Self {
+            tray: OnceCell::new(),
+            labels: Labels {
+                position_menu: strings.get(Text::DockPosition),
+                positions: Text::POSITIONS.map(|text| strings.get(text)),
+                retry: strings.get(Text::Retry),
+                quit: strings.get(Text::Quit),
+            },
+            position: Cell::new(usize::MAX),
+            retry: Cell::new(false),
+            lost: Cell::new(false),
+        }
+    }
+
+    /// Adds the icon to `proxy`; a refusal leaves the dock working without a tray.
+    pub(super) fn install(&self, proxy: HWND) {
+        match add(proxy) {
+            Ok(tray) => drop(self.tray.set(tray)),
+            Err(_) => self.lose("the tray refused the icon"),
+        }
+    }
+
+    /// Enables Retry for the offer `id`, or greys it out for `None`, and says whether a menu can
+    /// offer it: the icon is added and not lost.
+    pub(super) fn offer(&self, id: Option<u64>) -> bool {
+        self.retry.set(id.is_some());
+        self.tray.get().is_some() && !self.lost.get()
+    }
+
+    /// Removes the icon, while the proxy's window still lives.
+    pub(super) fn forget(&self) {
+        if let Some(tray) = self.tray.get() {
+            tray.forget();
+        }
+    }
+
+    /// Answers the proxy's `message` when it's the tray's: `Some` once the menu ran, `None` for
+    /// default processing or the proxy's own.
+    pub(super) fn on_message(
+        &self,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        destroyed: &Cell<bool>,
+    ) -> Option<LRESULT> {
+        let tray = self.tray.get()?;
+        match tray.on_message(message, wparam, lparam, destroyed, || self.menu()) {
+            TrayMessage::NotTray | TrayMessage::Seen | TrayMessage::ReAdded(Ok(())) => None,
+            TrayMessage::ReAdded(Err(_)) => {
+                self.lose("the tray icon couldn't be added back");
+                None
+            }
+            TrayMessage::Answered(answer) => {
+                match answer {
+                    Ok(pick) => {
+                        if let Some(pick) = pick.and_then(picked) {
+                            binding::tell(NativeEvent::Picked(pick));
+                        }
+                    }
+                    Err(_) => binding::tell(NativeEvent::Noted("the tray menu failed")),
+                }
+                Some(LRESULT(0))
+            }
+        }
+    }
+
+    fn menu(&self) -> TrayMenu<'_> {
+        TrayMenu {
+            position_menu: &self.labels.position_menu,
+            positions: &self.labels.positions,
+            retry: &self.labels.retry,
+            quit: &self.labels.quit,
+            position: self.position.get(),
+            retry_enabled: self.retry.get(),
+        }
+    }
+
+    fn lose(&self, note: &'static str) {
+        self.lost.set(true);
+        binding::tell(NativeEvent::TrayLost(note));
+    }
+}
+
+/// A menu pick as the shell's.
+fn picked(pick: TrayPick) -> Option<Pick> {
+    match pick {
+        TrayPick::Position(index) => DockPosition::ALL.get(index).copied().map(Pick::Position),
+        TrayPick::Retry => Some(Pick::Retry),
+        TrayPick::Quit => Some(Pick::Quit),
+    }
+}
+
+#[cfg(not(test))]
+fn add(proxy: HWND) -> Result<TrayIcon, WindowError> {
+    use windows::Win32::UI::WindowsAndMessaging::{IDI_APPLICATION, LoadIconW};
+
+    // SAFETY: loads a shared system icon, which is never destroyed.
+    let icon = unsafe { LoadIconW(None, IDI_APPLICATION) }?;
+    TrayIcon::add(proxy, icon, kumochi_protocol::constants::DISPLAY_NAME)
+}
+
+/// The tests' icon, which only their notification area sees.
+#[cfg(test)]
+fn add(proxy: HWND) -> Result<TrayIcon, WindowError> {
+    TrayIcon::add_for_test(proxy, tests::NOTIFY.get())
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use windows::Win32::UI::Shell::{NOTIFY_ICON_MESSAGE, NOTIFYICONDATAW};
+
+    use super::*;
+
+    /// What a notification area answers.
+    pub(in crate::platform::windows) type Notify =
+        fn(NOTIFY_ICON_MESSAGE, &NOTIFYICONDATAW) -> bool;
+
+    fn takes_everything(_: NOTIFY_ICON_MESSAGE, _: &NOTIFYICONDATAW) -> bool {
+        true
+    }
+
+    thread_local! {
+        /// The tests' notification area, in place of the shell's.
+        pub(in crate::platform::windows) static NOTIFY: Cell<Notify> = const { Cell::new(takes_everything) };
+    }
+
+    #[test]
+    fn tray_picks_map_to_the_shells_picks() {
+        let positions = [
+            DockPosition::TopLeft,
+            DockPosition::TopCenter,
+            DockPosition::TopRight,
+            DockPosition::MiddleLeft,
+            DockPosition::Center,
+            DockPosition::MiddleRight,
+            DockPosition::BottomLeft,
+            DockPosition::BottomCenter,
+            DockPosition::BottomRight,
+        ];
+        for (index, position) in positions.into_iter().enumerate() {
+            assert_eq!(
+                picked(TrayPick::Position(index)),
+                Some(Pick::Position(position))
+            );
+        }
+        assert_eq!(picked(TrayPick::Position(9)), None, "no tenth position");
+        assert_eq!(picked(TrayPick::Retry), Some(Pick::Retry));
+        assert_eq!(picked(TrayPick::Quit), Some(Pick::Quit));
+    }
+
+    #[test]
+    fn a_new_trays_menu_checks_nothing_and_an_offer_enables_retry() {
+        let state = TrayState::new();
+        let menu = state.menu();
+        assert_eq!((menu.position, menu.retry_enabled), (usize::MAX, false));
+        assert!(!state.offer(Some(1)), "no icon, so nothing to offer it in");
+        assert!(state.menu().retry_enabled);
+        assert!(!state.offer(None));
+        assert!(!state.menu().retry_enabled, "withdrawn");
+    }
+}

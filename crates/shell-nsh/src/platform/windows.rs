@@ -18,8 +18,12 @@ mod binding;
 mod dock;
 #[path = "../dock.rs"]
 mod dock_line;
+#[cfg_attr(
+    not(test),
+    expect(unsafe_code, reason = "loads the tray's system icon")
+)]
+mod tray;
 
-use std::pin::pin;
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -108,6 +112,8 @@ impl Component for EmptyApp {
                 link.end(&session);
                 tracing::warn!("the scene refusal was refused; ending the connection");
             })),
+            Act::Waiting => backstop.tell(Order::Offered(Instant::now())),
+            Act::Retry(link) => drop(blocking(move || link.retry())),
         };
         spawn(shell::serve(
             link,
@@ -117,6 +123,8 @@ impl Component for EmptyApp {
             acts,
             move |next| match next {
                 Next::Post(next) => post(&next, &poster, root),
+                Next::Offer(id) => offer(id, &poster, root),
+                Next::Note(note) => drop(blocking(move || tracing::warn!("{note}"))),
                 // From the blocking pool, since this crate writes no log on the engine thread.
                 Next::Bound(Verdict { kind, ms }) => drop(blocking(move || {
                     tracing::info!(kind, ms, "the hidden window's bind answered");
@@ -145,30 +153,71 @@ impl Component for EmptyApp {
     }
 }
 
-/// Runs `next` on the UI thread, after the batches before it, and hands its answer to the pump
-/// from a task `root` owns, as `Lost` if it never comes back. A request with a deadline sends
-/// `Due` instead if the deadline comes first, and the task ends there: the closure still runs, and
-/// the retire the pump then asks is queued behind it.
-fn post(next: &Post, natives: &Sender<NativeEvent>, root: Owner) {
-    let (request, due) = (next.request, next.due);
-    let reply = run_on_main_thread(move || binding::apply(request));
-    let natives = natives.clone();
+/// Runs `task` on the UI thread after the batches before it, and again behind a dock turn it finds
+/// open, then hands `then` its answer from a task `root` owns: `Some(None)` if it never comes
+/// back, and `None` if `due` comes first, which ends the task there; the closure still runs, and
+/// whatever the pump asks next is queued behind it.
+fn ask<T: Send + 'static>(
+    task: impl FnOnce() -> Option<T> + Clone + Send + 'static,
+    due: Option<Instant>,
+    root: Owner,
+    then: impl FnOnce(Option<Option<T>>) + 'static,
+) {
+    let mut reply = Box::pin(run_on_main_thread(task.clone()));
     root.run(|| {
         spawn(async move {
-            let mut reply = pin!(reply);
-            let answered = match due {
-                Some(due) => before(reply.as_mut(), timer_until(due)).await,
-                None => Some(reply.await),
+            let answered = loop {
+                let answered = match due {
+                    Some(due) => before(reply.as_mut(), timer_until(due)).await,
+                    None => Some(reply.as_mut().await),
+                };
+                match answered {
+                    Some(Ok(None)) => reply = Box::pin(run_on_main_thread(task.clone())),
+                    answered => break answered.map(|answer| answer.ok().flatten()),
+                }
             };
+            then(answered);
+        })
+    });
+}
+
+/// Runs `next` on the UI thread and hands its answer to the pump, as `Lost` if it never comes back,
+/// or `Due` if its deadline comes first.
+fn post(next: &Post, natives: &Sender<NativeEvent>, root: Owner) {
+    let request = next.request;
+    let natives = natives.clone();
+    ask(
+        move || binding::run(request),
+        next.due,
+        root,
+        move |answered| {
             let event = answered.map_or(NativeEvent::Due, |answered| {
                 NativeEvent::Receipt(
-                    answered.unwrap_or_else(|_| request.answer(Outcome::Failed(Failure::Lost))),
+                    answered.unwrap_or_else(|| request.answer(Outcome::Failed(Failure::Lost))),
                 )
             });
             // A pump that has ended needs no answer.
             natives.try_send(event).ok();
-        })
-    });
+        },
+    );
+}
+
+/// Offers the tray's Retry under `id`, or withdraws it. An offer's answer goes to the pump as
+/// `Offered`, not shown if none comes by `ANSWER`; a withdrawal's is nobody's.
+fn offer(id: Option<u64>, natives: &Sender<NativeEvent>, root: Owner) {
+    let natives = natives.clone();
+    let due = id.map(|_| Instant::now() + ANSWER);
+    ask(
+        move || dock::offer(id),
+        due,
+        root,
+        move |shown| {
+            if let Some(id) = id {
+                let shown = shown == Some(Some(true));
+                natives.try_send(NativeEvent::Offered { id, shown }).ok();
+            }
+        },
+    );
 }
 
 /// Asks the one quit. The first ask waits for the link's quit on the blocking pool, since it can

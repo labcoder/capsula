@@ -27,6 +27,8 @@ fn act_name(act: &Act) -> &'static str {
         Act::Reconnecting => "reconnecting",
         Act::Quit => "quit",
         Act::End(..) => "end",
+        Act::Waiting => "waiting",
+        Act::Retry(_) => "retry",
     }
 }
 
@@ -40,6 +42,8 @@ fn next_name(next: &Next) -> &'static str {
         },
         Next::Bound(verdict) => verdict.kind,
         Next::Destroyed => "destroyed",
+        Next::Offer(_) => "offer",
+        Next::Note(_) => "note",
     }
 }
 

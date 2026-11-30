@@ -307,3 +307,34 @@ fn a_callback_that_drops_its_owner_keeps_its_state_until_it_returns() {
         "the drop and the nested call, nothing after"
     );
 }
+#[test]
+fn a_proxy_dropped_in_its_own_destroy_leaves_the_next_one_free() {
+    let _turn = turn();
+    let owner: Rc<RefCell<Option<Proxy>>> = Rc::new(RefCell::new(None));
+    let messages: Messages = {
+        let owner = Rc::downgrade(&owner);
+        Box::new(move |_: HWND, message: u32, _: WPARAM, _: LPARAM| {
+            if message == WM_NCDESTROY {
+                let taken = owner.upgrade().and_then(|owner| owner.borrow_mut().take());
+                drop(taken);
+            }
+            None
+        })
+    };
+    let proxy =
+        Proxy::new([8, 8], Rc::new(Cell::new(false)), messages).expect("the proxy is created");
+    let hwnd = proxy.hwnd();
+    *owner.borrow_mut() = Some(proxy);
+    // SAFETY: destroys the proxy's window from outside its owner, on the thread that created it.
+    unsafe { DestroyWindow(hwnd) }.expect("Windows destroys the proxy's window");
+    assert!(owner.borrow().is_none(), "the callback dropped the owner");
+    assert!(registered(), "the class outlived its proxy");
+    let next = Proxy::new(
+        [8, 8],
+        Rc::new(Cell::new(false)),
+        counting(Rc::new(Cell::new(0))),
+    )
+    .expect("the next proxy takes the stale class over");
+    drop(next);
+    assert!(!registered(), "and its drop frees it");
+}

@@ -1,6 +1,7 @@
 //! `kumochi-nsh`, Kumochi's `NativeShell` shell. It has no console window. It starts like the GPUI
 //! shell, holds the same single-instance lock and log, links to its brain and follows the link's
-//! state in an empty, hidden app until the link ends, a quit or its `--quit-after-ms` deadline.
+//! state, showing the dock and its tray menu, until the link ends, a quit or its `--quit-after-ms`
+//! deadline.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod launch;

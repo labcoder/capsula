@@ -44,6 +44,8 @@ pub(crate) enum Order {
     Reconnecting(Instant),
     /// A quit was asked.
     Quitting(Instant),
+    /// The tray shows Retry for a failed link.
+    Offered(Instant),
 }
 
 /// The backstop's rules as plain state: when it fires, given the orders so far.
@@ -57,6 +59,8 @@ pub(crate) enum Watch {
     Connected,
     /// A quit's grace, or the flag's sooner deadline; nothing disarms it.
     Quitting(Instant),
+    /// No flag, and the tray shows Retry: the user decides, and a Retry arms the limit again.
+    Waiting,
 }
 
 impl Watch {
@@ -71,7 +75,7 @@ impl Watch {
     pub(crate) fn at(self) -> Option<Instant> {
         match self {
             Self::Deadline(at) | Self::Attempt(at) | Self::Quitting(at) => Some(at),
-            Self::Connected => None,
+            Self::Connected | Self::Waiting => None,
         }
     }
 
@@ -79,15 +83,21 @@ impl Watch {
     /// was armed fires however late the thread reads it.
     #[must_use]
     pub(crate) fn heard(self, order: Order, grace: Duration, attempt: Duration) -> Self {
-        let (Order::Connected(sent) | Order::Reconnecting(sent) | Order::Quitting(sent)) = order;
+        let (Order::Connected(sent)
+        | Order::Reconnecting(sent)
+        | Order::Quitting(sent)
+        | Order::Offered(sent)) = order;
         if self.at().is_some_and(|at| sent >= at) {
             return self;
         }
         match (self, order) {
             (Self::Attempt(_), Order::Connected(_)) => Self::Connected,
-            (Self::Connected, Order::Reconnecting(sent)) => Self::Attempt(sent + attempt),
+            (Self::Connected | Self::Waiting, Order::Reconnecting(sent)) => {
+                Self::Attempt(sent + attempt)
+            }
+            (Self::Attempt(_), Order::Offered(_)) => Self::Waiting,
             (Self::Deadline(at), Order::Quitting(asked)) => Self::Quitting(at.min(asked + grace)),
-            (Self::Attempt(_) | Self::Connected, Order::Quitting(asked)) => {
+            (Self::Attempt(_) | Self::Connected | Self::Waiting, Order::Quitting(asked)) => {
                 Self::Quitting(asked + grace)
             }
             (watch, _) => watch,
@@ -309,6 +319,42 @@ mod tests {
                 ]
             ),
             quitting
+        );
+    }
+
+    #[test]
+    fn only_an_offer_before_the_limit_suspends_the_attempt_watch() {
+        let t0 = Instant::now();
+        let limit = t0 + ATTEMPT_T;
+        let waiting = heard(start(t0), &[Order::Offered(before(limit))]);
+        assert_eq!(waiting, Watch::Waiting);
+        assert_eq!(waiting.at(), None, "nothing fires while the user decides");
+        assert_eq!(
+            heard(start(t0), &[Order::Offered(limit)]),
+            Watch::Attempt(limit),
+            "an offer at the limit is too late"
+        );
+        let retried = t0 + Duration::from_secs(100);
+        assert_eq!(
+            heard(waiting, &[Order::Reconnecting(retried)]),
+            Watch::Attempt(retried + ATTEMPT_T),
+            "a Retry arms the limit again"
+        );
+    }
+
+    #[test]
+    fn an_offer_never_moves_the_flags_deadline_or_a_quits_grace() {
+        let t0 = Instant::now();
+        let deadline = t0 + Duration::from_secs(60);
+        let flag = Watch::new(Limit::Deadline(deadline), ATTEMPT_T);
+        assert_eq!(heard(flag, &[Order::Offered(t0)]), flag);
+        let quitting = Watch::Quitting(t0 + GRACE_T);
+        assert_eq!(heard(quitting, &[Order::Offered(t0 + TICK)]), quitting);
+        let asked = t0 + Duration::from_secs(5);
+        assert_eq!(
+            heard(Watch::Waiting, &[Order::Quitting(asked)]),
+            Watch::Quitting(asked + GRACE_T),
+            "a quit while waiting gets its grace"
         );
     }
 
