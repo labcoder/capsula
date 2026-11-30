@@ -55,6 +55,9 @@ impl TextMeasure for Measure {
             Weight::Regular
         };
         self.text16.clear();
+        // Grown while empty, never mid-copy, so no unzeroed label is freed: a byte of UTF-8 is at
+        // most one UTF-16 unit.
+        self.text16.reserve(text.len());
         // DirectWrite breaks a line at these where the brain and GPUI break only at `\n`, and
         // takes a tab to its next stop, past the brain's charge: each is measured as a space.
         self.text16
