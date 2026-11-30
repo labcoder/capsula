@@ -1,20 +1,39 @@
-//! The owner's end of one renderer: it lists the presenter's frames for the stage thread, keeps
-//! the host, the barrier and the deadlines, and hands each answer back to the presenter only
-//! while it still stands (docs/development/render.md).
+//! The owner's end of one renderer: it lists the presenter's frames for the stage thread, copies
+//! the geometry the host lacks into the batch, keeps the host, the barrier and the deadlines, and
+//! hands each answer back to the presenter only while it still stands
+//! (docs/development/render.md).
 
 use std::time::Instant;
 
 use kumochi_protocol::message::SceneId;
-use kumochi_shell_core::presenter::{Drawn, Frames, PaintTicket, Replacement};
+use kumochi_scene::Frame;
+use kumochi_shell_core::presenter::{Drawn, Frames, PaintTicket, Replacement, SceneCache};
 
 use crate::{
-    Answer, Event, EventSink, Failure, FrameLease, HostId, Outcome, Refusal, Refused, Renderer,
-    Report, RequestId, Shutdown, SubmissionId, Swap,
+    Answer, BatchLease, Cursor, Event, EventSink, Failure, FrameLease, GeometryId, HostId, Outcome,
+    Refusal, Refused, RenderCache, Renderer, Report, RequestId, Shutdown, SubmissionId, Swap,
     limits::{
         BARRIER_DEADLINE, FRAME_BUFFERS, OPEN_DEADLINE, PICTURES, PRESENT_DEADLINE, RETIRE_DEADLINE,
     },
     record,
 };
+
+/// What the host holds of one geometry, as far as the owner knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// Built whole: a part of it sent again would be skipped.
+    Whole,
+    /// Built up to this cursor, and the mesh holds it unfinished.
+    Until(Cursor),
+}
+
+/// A geometry the host holds, or a part of one a batch carries and what it holds once built.
+#[derive(Debug, Clone, Copy)]
+struct Mark {
+    scene: SceneId,
+    geometry: GeometryId,
+    held: Held,
+}
 
 /// What the owner keeps of a submission until its answer comes, and reads the answer by.
 #[derive(Debug, Clone, Copy)]
@@ -25,7 +44,8 @@ struct Flight {
     seq: u64,
     at: Instant,
     placed: u64,
-    tickets: [Option<PaintTicket>; PICTURES],
+    tickets: [Option<(PaintTicket, GeometryId)>; PICTURES],
+    parts: [Option<Mark>; PICTURES],
 }
 
 /// What one [`Painter::paint`] did.
@@ -70,6 +90,7 @@ pub struct Painter {
     fence: u64,
     owed: bool,
     flights: [Option<Flight>; FRAME_BUFFERS],
+    marks: [Option<Mark>; PICTURES],
     listed: [Option<SceneId>; PICTURES],
 }
 
@@ -100,6 +121,7 @@ impl Painter {
             fence: 0,
             owed: false,
             flights: [None; FRAME_BUFFERS],
+            marks: [None; PICTURES],
             listed: [None; PICTURES],
         }
     }
@@ -149,10 +171,11 @@ impl Painter {
         self.owed = false;
     }
 
-    /// Whether a frame is owed: call [`Painter::paint`] at the next turn.
+    /// Whether a frame is owed: call [`Painter::paint`] at the next turn. Never while nothing can
+    /// be submitted: no host shown, an uncertain one or a closed painter.
     #[must_use]
     pub fn owed(&self) -> bool {
-        self.owed
+        self.owed && !self.uncertain && !self.closed()
     }
 
     /// Asks for one tick at the next refresh.
@@ -177,14 +200,18 @@ impl Painter {
     pub fn cut(&mut self, frames: &Frames, now: Instant) {
         let keep = frames.on_screen();
         self.fence = self.seq;
+        self.marks = self.marks.map(|mark| {
+            mark.filter(|mark| mark.held == Held::Whole && keep.contains(&Some(mark.scene)))
+        });
         self.listed = keep;
         if let Some(request) = self.renderer.barrier(keep, frames.swap().map(swap_of)) {
             self.barrier = Some((request, now + BARRIER_DEADLINE, self.host));
         }
     }
 
-    /// Records the frames and submits them, with the waiting swap. With no buffer free it owes a
-    /// frame, and cuts if a picture left with no swap to carry it.
+    /// Records the frames, copies what the host lacks into the batch and submits them, with the
+    /// waiting swap. The successor's geometry goes first, else an unfinished one's continuation.
+    /// With no buffer free it owes a frame, and cuts if a picture left with no swap to carry it.
     pub fn paint(&mut self, frames: &Frames, now: Instant) -> Pass {
         let Some(host) = self
             .host
@@ -205,18 +232,39 @@ impl Painter {
             }
             return Pass::default();
         };
-        buf.set_swap(frames.swap().map(swap_of));
-        let mut tickets = [None; PICTURES];
-        let failed = frames.paint_with(|ticket, frame, cache| {
+        let swap = frames.swap();
+        buf.set_swap(swap.map(swap_of));
+        let mut batch = self.renderer.input();
+        let (mut tickets, mut parts) = ([None; PICTURES], [None; PICTURES]);
+        let mut failed = false;
+        let first = swap.map(|swap| swap.successor).or_else(|| self.partial());
+        if let (Some(batch), Some(first)) = (batch.as_mut(), first) {
+            failed |= frames.paint_with(|ticket, frame, cache| {
+                if ticket.scene == first {
+                    self.copy(batch, ticket.scene, frame, cache, &mut parts)?;
+                }
+                Ok::<_, Failure>(Drawn::Later)
+            });
+        }
+        failed |= frames.paint_with(|ticket, frame, cache| {
+            if let Some(batch) = batch.as_mut() {
+                self.copy(batch, ticket.scene, frame, cache, &mut parts)?;
+            }
             if !record(&mut buf, ticket.scene, ticket.hold_until, frame, cache)? {
                 return Ok(Drawn::Now);
             }
-            if let Some(place) = tickets.iter_mut().find(|place| place.is_none()) {
-                *place = Some(ticket);
+            let place = tickets.iter_mut().find(|place| place.is_none());
+            if let (Some(place), Some(picture)) = (place, buf.pictures().last()) {
+                *place = Some((ticket, picture.geometry));
             }
             Ok::<_, Failure>(Drawn::Later)
         });
-        match self.renderer.submit(host, buf, None) {
+        if parts[0].is_none()
+            && let Some(unused) = batch.take()
+        {
+            self.restore(None, Some(unused));
+        }
+        match self.renderer.submit(host, buf, batch) {
             Ok(id) => {
                 let free = self.flights.iter_mut().find(|slot| slot.is_none());
                 self.lost |= free.is_none();
@@ -230,19 +278,24 @@ impl Painter {
                         at: now,
                         placed: frames.placements(),
                         tickets,
+                        parts,
                     });
                 }
                 self.seq += 1;
                 self.owed = false;
-                self.listed = tickets.map(|ticket| ticket.map(|ticket| ticket.scene));
+                self.listed = tickets.map(|ticket| ticket.map(|(ticket, _)| ticket.scene));
+                let listed = |geometry| tickets.iter().flatten().any(|(_, g)| *g == geometry);
+                self.marks = self
+                    .marks
+                    .map(|mark| mark.filter(|mark| listed(mark.geometry)));
                 Pass {
                     submitted: true,
                     failed,
                 }
             }
-            Err(Refused { why, buf, .. }) => {
+            Err(Refused { why, buf, input }) => {
                 self.owed = why != Refusal::Closed;
-                self.restore(buf);
+                self.restore(Some(buf), input);
                 Pass {
                     submitted: false,
                     failed,
@@ -265,8 +318,9 @@ impl Painter {
             Report::Frame {
                 submission,
                 outcomes,
+                taken: built,
                 ..
-            } => self.answer(frames, submission, outcomes, &mut taken),
+            } => self.answer(frames, submission, outcomes, built, &mut taken),
             Report::Barrier { request, cleared } => {
                 if let Some((_, _, stamped)) = self.barrier.filter(|&(out, ..)| out == request) {
                     self.barrier = sent.map(|next| (next, now + BARRIER_DEADLINE, self.host));
@@ -302,7 +356,7 @@ impl Painter {
 
     /// The host the owner must retire, refusing what it showed: a receipt of it is past its
     /// deadline, or a barrier sent while it was current left its cut uncleared. Asked again, it
-    /// answers again.
+    /// answers again, except for a late retire, which it names once.
     pub fn overdue(&mut self, now: Instant) -> Option<HostId> {
         let late = |due: Instant| now >= due;
         let barrier = self
@@ -315,10 +369,10 @@ impl Painter {
             .flatten()
             .find(|flight| Some(flight.host) == self.host && late(flight.at + PRESENT_DEADLINE))
             .map(|flight| flight.host);
-        let host = [self.opening, self.retiring]
-            .into_iter()
-            .flatten()
-            .find(|&(_, due)| late(due))
+        let host = self
+            .opening
+            .filter(|&(_, due)| late(due))
+            .or_else(|| self.retiring.take_if(|&mut (_, due)| late(due)))
             .map(|(host, _)| host)
             .or(barrier)
             .or(flight)
@@ -329,13 +383,16 @@ impl Painter {
         Some(host)
     }
 
-    /// Hands a frame's outcomes to the presenter: failures first, then what was presented. A
-    /// pose failure from before the latest re-placement is dropped, and owes a frame.
+    /// Moves the marks by the parts the stage took, then hands the outcomes to the presenter:
+    /// failures first, then what was presented. A failure restarts its geometry, a `Dropped`
+    /// clears a whole one, and a pose failure from before the latest re-placement is dropped and
+    /// owes a frame.
     fn answer(
         &mut self,
         frames: &Frames,
         submission: SubmissionId,
         outcomes: [Option<Outcome>; PICTURES],
+        built: Option<u32>,
         taken: &mut Taken,
     ) {
         let flight = self
@@ -351,23 +408,98 @@ impl Painter {
         }) else {
             return;
         };
+        let built = built.map_or(0, |built| usize::try_from(built).unwrap_or(usize::MAX));
+        for (index, part) in flight.parts.into_iter().flatten().enumerate() {
+            self.forget(part.geometry);
+            if index < built
+                && let Some(room) = self.marks.iter_mut().find(|slot| slot.is_none())
+            {
+                *room = Some(part);
+            }
+        }
         let stale = flight.placed < frames.placements();
         let answered = || flight.tickets.iter().zip(outcomes);
         for (ticket, outcome) in answered() {
-            match (ticket, outcome) {
-                (Some(_), Some(Outcome::Failed(Failure::Budget))) if stale => self.owed = true,
-                (Some(ticket), Some(Outcome::Failed(_))) => {
+            let (Some((ticket, geometry)), Some(outcome)) = (ticket, outcome) else {
+                continue;
+            };
+            match outcome {
+                Outcome::Failed(Failure::Budget) if stale => {
+                    self.forget(*geometry);
+                    self.owed = true;
+                }
+                Outcome::Failed(_) => {
+                    self.forget(*geometry);
                     taken.failed |= frames.mark_failed(*ticket);
                 }
-                (Some(_), Some(Outcome::Dropped)) => self.owed = true,
-                _ => {}
+                Outcome::Dropped => {
+                    if self.held(*geometry) == Some(Held::Whole) {
+                        self.forget(*geometry);
+                    }
+                    self.owed = true;
+                }
+                Outcome::Presented => {}
             }
         }
         for (ticket, outcome) in answered() {
-            if let (Some(ticket), Some(Outcome::Presented)) = (ticket, outcome) {
+            if let (Some((ticket, _)), Some(Outcome::Presented)) = (ticket, outcome) {
                 taken.counted |= frames.presented(*ticket);
             }
         }
+    }
+
+    /// Copies the next part of a picture's geometry into the batch if the host lacks it. Nothing
+    /// is added for a geometry the batch holds, after an unfinished part, or by a copy that
+    /// stored nothing.
+    fn copy(
+        &self,
+        batch: &mut BatchLease,
+        scene: SceneId,
+        frame: &Frame,
+        cache: &dyn SceneCache,
+        parts: &mut [Option<Mark>; PICTURES],
+    ) -> Result<(), Failure> {
+        let Some(generation) = frame.generation().filter(|_| !frame.items().is_empty()) else {
+            return Ok(());
+        };
+        let render = RenderCache::bound(cache, generation)?;
+        let geometry = render.id();
+        let from = match self.held(geometry) {
+            Some(Held::Whole) => return Ok(()),
+            Some(Held::Until(cursor)) => cursor,
+            None => Cursor::START,
+        };
+        if batch.holds(geometry) || parts.iter().flatten().any(|part| part.held != Held::Whole) {
+            return Ok(());
+        }
+        let to = batch.add(render, from)?;
+        let place = parts.iter_mut().find(|place| place.is_none());
+        if let Some(place) = place.filter(|_| to != Some(from)) {
+            let held = to.map_or(Held::Whole, Held::Until);
+            *place = Some(Mark {
+                scene,
+                geometry,
+                held,
+            });
+        }
+        Ok(())
+    }
+
+    fn held(&self, geometry: GeometryId) -> Option<Held> {
+        let mark = self.marks.iter().flatten().find(|m| m.geometry == geometry);
+        mark.map(|mark| mark.held)
+    }
+
+    /// The scene whose geometry the host holds unfinished.
+    fn partial(&self) -> Option<SceneId> {
+        let mark = self.marks.iter().flatten().find(|m| m.held != Held::Whole);
+        mark.map(|mark| mark.scene)
+    }
+
+    fn forget(&mut self, geometry: GeometryId) {
+        self.marks = self
+            .marks
+            .map(|mark| mark.filter(|mark| mark.geometry != geometry));
     }
 
     /// Whether a picture the stage lists left the frames with no swap to carry it.
@@ -379,14 +511,15 @@ impl Painter {
         })
     }
 
-    /// Takes back a refused buffer. A lease of this renderer always has its place at home, so a
-    /// refusal here means one was lost, and nothing more is drawn.
-    fn restore(&mut self, buf: FrameLease) {
-        let restored = self.renderer.restore_buffer(buf).is_ok();
-        self.lost |= !restored;
+    /// Takes back leases the stage won't get. A lease of this renderer always has its place at
+    /// home, so a refusal here means one was lost, and nothing more is drawn.
+    fn restore(&mut self, buf: Option<FrameLease>, input: Option<BatchLease>) {
+        let buf = buf.is_none_or(|buf| self.renderer.restore_buffer(buf).is_ok());
+        let input = input.is_none_or(|input| self.renderer.restore_input(input).is_ok());
+        self.lost |= !(buf && input);
         debug_assert!(
-            restored,
-            "a refused buffer is this renderer's and has its place"
+            buf && input,
+            "a lease kept back is this renderer's and has its place"
         );
     }
 
@@ -396,6 +529,7 @@ impl Painter {
         self.shown = false;
         self.owed = false;
         self.opening = None;
+        self.marks = [None; PICTURES];
         self.listed = [None; PICTURES];
     }
 }
