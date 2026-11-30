@@ -1,9 +1,12 @@
 //! The DirectWrite measure: the GPUI measure's bounds and refusals, its line and wrap rule on
 //! the system's Segoe UI, and no label left in it or printed from it.
 
-use kumochi_scene::display::{MeasureError, TextMeasure, TextStyle};
+use kumochi_scene::display::MeasureError;
 #[cfg(windows)]
-use kumochi_scene::limits::MAX_COORD;
+use kumochi_scene::{
+    display::{TextMeasure, TextStyle},
+    limits::MAX_COORD,
+};
 
 #[cfg(windows)]
 use super::contains;
