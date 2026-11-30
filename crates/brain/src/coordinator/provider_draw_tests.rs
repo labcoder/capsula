@@ -781,6 +781,60 @@ fn recorded_desk_draws_without_a_version_draw_their_steps() {
 }
 
 #[test]
+fn recorded_string_records_with_one_stray_brace_draw_their_steps() {
+    let args = include_str!("../../fixtures/anthropic/draw-string-records.json");
+    let scratch = Scratch::new("string-records");
+    let mut store = store(&scratch);
+    let mut core = offered(vec![T]);
+    start(&mut core, "quoted");
+    let chars: Vec<char> = args.chars().collect();
+    let mut streamed = Vec::new();
+    for chunk in chars.chunks(48) {
+        streamed.extend(delta(
+            &mut core,
+            "quoted",
+            &chunk.iter().collect::<String>(),
+        ));
+    }
+    streamed.extend(ready(&mut core, "quoted", args));
+    let mut effects = drain(&mut core, &mut store, streamed);
+    effects.extend(send(&mut core, TurnEvent::Finished(Finish::Completed)));
+    assert_eq!(
+        result(&effects).output,
+        ToolOutput::Text("drawn: [main, returns]".into())
+    );
+    assert_eq!(ends(&effects), [true]);
+    assert_prefix(&store, &["main", "returns"]);
+}
+
+#[test]
+fn string_records_in_any_other_shape_stay_malformed_and_draw_nothing() {
+    let whole = format!("{PREFIX}{END}");
+    let array = &whole[r#"{"records":"#.len()..whole.len() - 1];
+    for records in [
+        format!("{array}}}]"),
+        array.to_owned(),
+        format!("{array}}}}}"),
+    ] {
+        let args = serde_json::json!({ "records": records }).to_string();
+        let scratch = Scratch::new("string-records-refused");
+        let mut store = store(&scratch);
+        let mut core = offered(vec![T]);
+        start(&mut core, "quoted");
+        let mut effects = delta(&mut core, "quoted", &args);
+        effects.extend(ready(&mut core, "quoted", &args));
+        let effects = drain(&mut core, &mut store, effects);
+        assert_eq!(
+            result(&effects).output,
+            ToolOutput::Text(format!(
+                "drawn: []; stopped: malformed drawing at byte 11{RETRY}"
+            ))
+        );
+        assert!(store.drawing_scenes().expect("no scene").scenes.is_empty());
+    }
+}
+
+#[test]
 fn the_recorded_water_cycle_draws_without_a_diagram_container() {
     struct Measure;
     impl kumochi_scene::display::TextMeasure for Measure {

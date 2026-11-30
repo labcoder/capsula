@@ -193,6 +193,11 @@ the closed array, such as an `end` object or a second `records` key placed after
 tokenizer's `AfterRecords`: the text is never read, applied or echoed, and the result is
 `drawn: [...]; text after the records array was ignored`, with no stop, phrase or repair round.
 A malformed record inside the array, or an array that never closes, still stops the call.
+One malformed shape is read anyway, because Haiku sends it often: `records` as a JSON string
+holding the array followed by exactly one stray `}`. The complete path reads that string as the
+array it holds; the streamed path stops tokenizing at the opening quote and reads the whole
+arguments once they are ready, so such a call draws only after its arguments close. Any other
+string, a second stray character or another member stays `malformed drawing at byte N`.
 An empty array with text after it still fails as `scene.BeforeBegin`. A call
 interrupted before its records ran ends as interrupted, never as complete.
 

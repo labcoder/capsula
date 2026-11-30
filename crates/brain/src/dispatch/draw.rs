@@ -186,23 +186,30 @@ pub(crate) fn validate(args: &[u8]) -> Result<DrawArgs, CallError> {
     checked(args, parse_screen_draw_record)
 }
 
+/// Haiku sometimes sends `records` as a string holding the array and one stray closing brace.
+/// Exactly that shape reads as the envelope it meant; anything else stays malformed.
+pub(crate) fn string_records(args: &[u8]) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Quoted {
+        records: String,
+    }
+    let quoted = serde_json::from_slice::<Quoted>(args).ok()?.records;
+    let array = quoted.strip_suffix('}')?;
+    serde_json::from_str::<Vec<serde::de::IgnoredAny>>(array).ok()?;
+    Some(format!(r#"{{"records":{array}}}"#))
+}
+
 fn checked(
     args: &[u8],
     mut parse: impl FnMut(&[u8]) -> Result<Record, StepError>,
 ) -> Result<DrawArgs, CallError> {
-    let mut tokenizer = Tokenizer::new();
-    let mut rest = args;
-    let mut records = Vec::new();
-    let after_records = loop {
-        match tokenizer.next(&mut rest) {
-            Ok(Some(record)) => records.push(parsed(record.bytes, &mut parse)?),
-            Ok(None) => {
-                tokenizer.finish().map_err(CallError::Token)?;
-                break false;
-            }
-            Err(TokenError::AfterRecords) => break true,
-            Err(error) => return Err(CallError::Token(error)),
+    let (records, after_records) = match envelope(args, &mut parse) {
+        Err(error @ CallError::Token(TokenError::Malformed { .. })) => {
+            let repaired = string_records(args).ok_or(error)?;
+            envelope(repaired.as_bytes(), &mut parse)?
         }
+        read => read?,
     };
     let canonical = serde_json::to_vec(&records)
         .map_err(|_| CallError::Step(StepError::new(kumochi_scene::ErrorCode::Malformed)))?;
@@ -216,6 +223,26 @@ fn checked(
             after_records,
         },
     })
+}
+
+fn envelope(
+    args: &[u8],
+    mut parse: impl FnMut(&[u8]) -> Result<Record, StepError>,
+) -> Result<(Vec<Record>, bool), CallError> {
+    let mut tokenizer = Tokenizer::new();
+    let mut rest = args;
+    let mut records = Vec::new();
+    loop {
+        match tokenizer.next(&mut rest) {
+            Ok(Some(record)) => records.push(parsed(record.bytes, &mut parse)?),
+            Ok(None) => {
+                tokenizer.finish().map_err(CallError::Token)?;
+                return Ok((records, false));
+            }
+            Err(TokenError::AfterRecords) => return Ok((records, true)),
+            Err(error) => return Err(CallError::Token(error)),
+        }
+    }
 }
 
 pub(crate) fn record(bytes: &[u8]) -> Result<Record, CallError> {
@@ -492,5 +519,41 @@ mod tests {
             panic!("expected a typed record error");
         };
         assert_eq!(error.code, kumochi_scene::ErrorCode::DuplicateKey);
+    }
+
+    #[test]
+    fn the_recorded_string_records_with_one_stray_brace_read_as_the_array_and_nothing_looser() {
+        let recorded = include_bytes!("../../fixtures/anthropic/draw-string-records.json");
+        let draw = validate(recorded).expect("the recorded call reads as its array");
+        let records = &draw.records.records;
+        assert!(matches!(
+            records.as_slice(),
+            [Record::Begin(_), .., Record::End(_)]
+        ));
+        let steps: Vec<_> = records
+            .iter()
+            .filter_map(|record| match record {
+                Record::Step(step) => Some(step.id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(steps, ["main", "returns"]);
+
+        let array = r#"[{"begin":{"scene":"s","alt":"a"}},{"end":{}}]"#;
+        for args in [
+            json!({"records": format!("{array}}}]")}),
+            json!({"records": array}),
+            json!({"records": format!("{array}}}}}")}),
+            json!({"records": format!("{array}}}"), "v": 1}),
+        ] {
+            let bytes = serde_json::to_vec(&args).expect("fixture");
+            assert!(
+                matches!(
+                    validate(&bytes),
+                    Err(CallError::Token(TokenError::Malformed { at: 11 }))
+                ),
+                "{args}"
+            );
+        }
     }
 }
