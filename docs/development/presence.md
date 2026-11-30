@@ -171,6 +171,11 @@ double tap, activated only explicitly, and hidden rather than closed. While it's
 events and dock clicks leave it alone and the status panel stays hidden. Shell Core's
 `presence::typing` decides visibility, typed-submit admission and notice precedence.
 The shell's `presence/text.rs` owns the window, retained draft and GPUI activation subscription.
+The Win32 foreground calls are Shell Core's, for every shell: `platform::windows::presence::focus`
+has `activate` (the tagged focus input, then `SetForegroundWindow`, returning the window it
+replaced with that window's process), `restore` (only while the surface still holds the front and
+the saved handle still names the same process's window) and `foreground`. GPUI's
+`activate_presence_window` and `restore_foreground` wrap them with the window's handle.
 A previously active, visible typing surface hides on deactivation, preserving its `InputState` and dropping
 the saved foreground without restoring it. Reopening an already visible surface preserves its
 activation latch; only a hidden-to-visible transition resets it. Initial inactive notifications
