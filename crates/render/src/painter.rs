@@ -175,7 +175,7 @@ impl Painter {
     /// be submitted: no host shown, an uncertain one or a closed painter.
     #[must_use]
     pub fn owed(&self) -> bool {
-        self.owed && self.shown && !self.uncertain && !self.closed()
+        self.owed && !self.uncertain && !self.closed()
     }
 
     /// Asks for one tick at the next refresh.

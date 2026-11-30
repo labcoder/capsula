@@ -803,11 +803,16 @@ fn a_receipt_for_a_cut_made_before_a_hide_owes_nothing() {
 
 const A: SceneId = SceneId(41);
 const B: SceneId = SceneId(42);
+const RECT: SceneId = SceneId(43);
 
-/// Two scenes of 400 longest labels each: a batch takes the first whole and stops the second's
-/// copy where its text runs out.
+/// Two scenes of 400 longest labels each and a rect: a batch takes the first whole and stops the
+/// second's copy where its text runs out, so nothing of the rect follows.
 fn two_long() -> (Presenter, Rc<RefCell<Frames>>, Instant) {
-    presenter_of(vec![(A, labels(400)), (B, labels(400))])
+    presenter_of(vec![
+        (A, labels(400)),
+        (B, labels(400)),
+        (RECT, vec![rect("small")]),
+    ])
 }
 
 /// Paints, which must submit, and takes the frame off the queue.
@@ -853,7 +858,7 @@ fn a_part_the_stage_didnt_take_starts_again_from_its_first_primitive() {
     let next = painted(&mut painter, &inbox, &frames, now);
     assert_eq!(
         parts(&next),
-        [(B, Cursor::START, None)],
+        [(B, Cursor::START, None), (RECT, Cursor::START, None)],
         "A is built, B starts again"
     );
 }
@@ -873,7 +878,11 @@ fn an_unfinished_geometry_continues_first_and_a_whole_one_dropped_is_copied_agai
     painter.take(event, &frames.borrow(), now);
     assert!(painter.owed());
     let next = painted(&mut painter, &inbox, &frames, now);
-    assert_eq!(parts(&next), [(B, cut, None), (A, Cursor::START, None)]);
+    let start = Cursor::START;
+    assert_eq!(
+        parts(&next),
+        [(B, cut, None), (A, start, None), (RECT, start, None)]
+    );
 }
 
 #[test]
@@ -952,7 +961,8 @@ fn a_cut_keeps_whole_geometries_on_screen_and_restarts_an_unfinished_one() {
     let (request, ..) = barrier(&inbox);
     painter.take(receipt(&inbox, request, true), &frames.borrow(), now);
     let next = painted(&mut painter, &inbox, &frames, now);
-    assert_eq!(parts(&next), [(B, Cursor::START, None)]);
+    let again = [(B, Cursor::START, None), (RECT, Cursor::START, None)];
+    assert_eq!(parts(&next), again);
 }
 
 #[test]
@@ -983,14 +993,36 @@ fn a_pose_failure_restarts_its_geometry_and_a_failed_build_is_not_copied_again()
     painter.take(event, &frames.borrow(), now);
     assert!(painter.owed());
     let frame = painted(&mut painter, &inbox, &frames, now);
-    assert_eq!(parts(&frame), [(B, Cursor::START, None)]);
+    let again = [(B, Cursor::START, None), (RECT, Cursor::START, None)];
+    assert_eq!(parts(&frame), again);
     let build = Outcome::Failed(Failure::Build);
-    let event = reply(&inbox, frame, &[Outcome::Presented, build], Some(1));
+    let event = reply(&inbox, frame, &[Outcome::Presented, build], Some(2));
     assert!(painter.take(event, &frames.borrow(), now).failed);
     let frame = painted(&mut painter, &inbox, &frames, now);
     let listed: Vec<_> = frame.buf.pictures().iter().map(|p| p.scene).collect();
-    assert_eq!(listed, [A]);
+    assert_eq!(listed, [A, RECT]);
     assert!(frame.input.is_none(), "B's failed build isn't copied again");
+}
+
+#[test]
+fn a_new_host_is_sent_every_geometry_again() {
+    let (_presenter, frames, now) = presenter(&[LIVE]);
+    let (mut painter, inbox) = painter();
+    let host = shown_host(&mut painter, &inbox, &frames, now);
+    let whole = [(LIVE, Cursor::START, None)];
+    let frame = painted(&mut painter, &inbox, &frames, now);
+    assert_eq!(parts(&frame), whole);
+    let event = reply(&inbox, frame, &[Outcome::Presented], Some(1));
+    painter.take(event, &frames.borrow(), now);
+    let ended = Report::Ended {
+        host,
+        why: HostEnd::Window,
+    };
+    painter.take(Event::report(&inbox, ended), &frames.borrow(), now);
+    retired(&mut painter, &inbox, host, &frames, now);
+    shown_host(&mut painter, &inbox, &frames, now);
+    let frame = painted(&mut painter, &inbox, &frames, now);
+    assert_eq!(parts(&frame), whole, "the new host holds nothing");
 }
 
 #[test]

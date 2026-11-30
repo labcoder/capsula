@@ -435,9 +435,10 @@ nothing settles.
   "not built": it clears only a mark that says whole, since the stage gives back a built
   geometry whose picture it didn't draw, and an unfinished geometry keeps its cursor, so one
   that spans batches still finishes. A `Dropped` from an earlier host clears nothing on the
-  new one. A part of a geometry already built is skipped. `Failed(Budget)` restarts from the
-  first primitive, on a later frame. `Failed(Build)` is final for that geometry: sending it
-  again fails again, so the producer doesn't retry it.
+  new one. A part of a geometry already built is skipped. A `Failed(Budget)` from before the
+  latest re-placement restarts from the first primitive, on a later frame; any other failure
+  fails the picture. `Failed(Build)` is final for that geometry: sending it again fails again,
+  so the producer doesn't retry it.
 - **Leases.** It lends the three frame buffers and the batch (`buffer`, `input`) and takes them
   back cleared or wiped, from an event or through `restore_buffer` and `restore_input`. A lease
   from another renderer is refused and handed back, and never pooled.
