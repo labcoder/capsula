@@ -1,8 +1,11 @@
 //! The voice parts at run time: the installer, the work it asks for, and what the shell and the
 //! coordinator hear about them.
 
+use std::future::{Future, poll_fn};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use kumochi_protocol::message::{
     ControlToShell, ErrorKey, HoldFailure, HoldStatus, SttUnload, VoiceView,
@@ -31,12 +34,12 @@ pub(crate) struct Voice {
     models: PathBuf,
     stt: Option<SttHandle>,
     /// Each part's reports, in `VoicePart::ALL` order.
-    reports: [UnboundedReceiver<LoadReport>; 2],
+    reports: [UnboundedReceiver<LoadReport>; VoicePart::COUNT],
     fetcher: Arc<dyn Fetch>,
     /// The one fetch running, cancelled or not.
     fetch: Option<Fetching>,
     /// Each part's delete in flight, in `VoicePart::ALL` order.
-    deletes: [Option<Deleting>; 2],
+    deletes: [Option<Deleting>; VoicePart::COUNT],
     /// What the coordinator was last told about spoken replies.
     spoken: bool,
     pub(super) deferred_talk_back: bool,
@@ -119,14 +122,10 @@ impl Voice {
 
     /// A report that came while nothing read them.
     fn try_next(&mut self) -> Option<(VoicePart, LoadReport)> {
-        let [stt, tts] = &mut self.reports;
-        stt.try_recv()
-            .map(|report| (VoicePart::SpeechInput, report))
-            .or_else(|_| {
-                tts.try_recv()
-                    .map(|report| (VoicePart::SpokenReplies, report))
-            })
-            .ok()
+        VoicePart::ALL
+            .into_iter()
+            .zip(&mut self.reports)
+            .find_map(|(part, reports)| reports.try_recv().ok().map(|report| (part, report)))
     }
 }
 
@@ -135,19 +134,17 @@ pub(super) async fn next(voice: &mut Option<Voice>) -> Event {
     let Some(voice) = voice else {
         return std::future::pending().await;
     };
-    let [stt, tts] = &mut voice.reports;
-    let [first, second] = &mut voice.deletes;
+    let reports = &mut voice.reports;
+    let deletes = &mut voice.deletes;
     let (progress, task) = match &mut voice.fetch {
         Some(fetch) => (Some(&mut fetch.progress), Some(&mut fetch.task)),
         None => (None, None),
     };
     tokio::select! {
-        Some(report) = stt.recv() => Event::Report(VoicePart::SpeechInput, report),
-        Some(report) = tts.recv() => Event::Report(VoicePart::SpokenReplies, report),
+        Some((part, report)) = poll_fn(|cx| reported(reports, cx)) => Event::Report(part, report),
         Some(()) = changed(progress) => Event::Progress,
         Some(done) = joined(task) => Event::Fetched(done),
-        Some(done) = deleted(first) => Event::Deleted(VoicePart::SpeechInput, done),
-        Some(done) = deleted(second) => Event::Deleted(VoicePart::SpokenReplies, done),
+        Some((part, done)) = poll_fn(|cx| deleted(deletes, cx)) => Event::Deleted(part, done),
         else => std::future::pending().await,
     }
 }
@@ -168,12 +165,50 @@ async fn joined(
     }))
 }
 
-async fn deleted(delete: &mut Option<Deleting>) -> Option<Folder> {
-    let done = (&mut delete.as_mut()?.task).await;
-    Some(done.unwrap_or_else(|error| {
-        tracing::error!(panicked = error.is_panic(), "a voice delete didn't finish");
-        Folder::Present
-    }))
+/// A report from any part, or `None` once every part's handle is gone.
+fn reported(
+    reports: &mut [UnboundedReceiver<LoadReport>; VoicePart::COUNT],
+    cx: &mut Context<'_>,
+) -> Poll<Option<(VoicePart, LoadReport)>> {
+    let mut open = false;
+    for (part, reports) in VoicePart::ALL.into_iter().zip(reports) {
+        match reports.poll_recv(cx) {
+            Poll::Ready(Some(report)) => return Poll::Ready(Some((part, report))),
+            Poll::Ready(None) => {}
+            Poll::Pending => open = true,
+        }
+    }
+    if open {
+        Poll::Pending
+    } else {
+        Poll::Ready(None)
+    }
+}
+
+/// A part's delete that ended, or `None` while no delete runs.
+fn deleted(
+    deletes: &mut [Option<Deleting>; VoicePart::COUNT],
+    cx: &mut Context<'_>,
+) -> Poll<Option<(VoicePart, Folder)>> {
+    let mut running = false;
+    for (part, delete) in VoicePart::ALL.into_iter().zip(deletes) {
+        let Some(delete) = delete else { continue };
+        if let Poll::Ready(done) = Pin::new(&mut delete.task).poll(cx) {
+            return Poll::Ready(Some((
+                part,
+                done.unwrap_or_else(|error| {
+                    tracing::error!(panicked = error.is_panic(), "a voice delete didn't finish");
+                    Folder::Present
+                }),
+            )));
+        }
+        running = true;
+    }
+    if running {
+        Poll::Pending
+    } else {
+        Poll::Ready(None)
+    }
 }
 
 /// Deletes `part`'s folder under `models`, and says whether it's still there. Every folder from the
@@ -249,7 +284,7 @@ impl Brain {
         models: PathBuf,
         stuck: &[(VoicePart, Folder)],
         (stt, tts): (Option<SttHandle>, Option<TtsHandle>),
-        reports: [UnboundedReceiver<LoadReport>; 2],
+        reports: [UnboundedReceiver<LoadReport>; VoicePart::COUNT],
         fetcher: Arc<dyn Fetch>,
     ) {
         let removing = self.config.removing();
@@ -279,7 +314,7 @@ impl Brain {
             reports,
             fetcher,
             fetch: None,
-            deletes: [None, None],
+            deletes: std::array::from_fn(|_| None),
             spoken: false,
             deferred_talk_back: false,
         });
