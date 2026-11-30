@@ -429,10 +429,15 @@ nothing settles.
   guard's release, about 2 s on a slow GPU and without end on a hung one, so it is never called
   from the UI thread or from the sink, which runs on the stage thread. A `Shutdown` dropped
   unwaited detaches the thread, as a dropped `Renderer` does.
-- **What a producer does with an outcome.** `Dropped` means not built, so the producer sends
-  that geometry again from its first primitive; a part of one already built is skipped.
-  `Failed(Budget)` restarts from the first primitive too, on a later frame. `Failed(Build)` is
-  final for that geometry: sending it again fails again, so the producer doesn't retry it.
+- **What a producer does with an outcome.** `taken` counts the batch's parts built, in order:
+  each one moves its geometry's mark, to whole or to its cursor, and a part not taken, with
+  every one after it, starts again from its first primitive. `Dropped` means not drawn, not
+  "not built": it clears only a mark that says whole, since the stage gives back a built
+  geometry whose picture it didn't draw, and an unfinished geometry keeps its cursor, so one
+  that spans batches still finishes. A `Dropped` from an earlier host clears nothing on the
+  new one. A part of a geometry already built is skipped. `Failed(Budget)` restarts from the
+  first primitive, on a later frame. `Failed(Build)` is final for that geometry: sending it
+  again fails again, so the producer doesn't retry it.
 - **Leases.** It lends the three frame buffers and the batch (`buffer`, `input`) and takes them
   back cleared or wiped, from an event or through `restore_buffer` and `restore_input`. A lease
   from another renderer is refused and handed back, and never pooled.
@@ -464,8 +469,7 @@ nothing settles.
 the stage thread and hands each answer back to the presenter only while it still stands. It holds
 ids, instants, tickets and counts, and no drawing. `Painter::new(sink)` takes its own sink, and
 the host shell delivers an event only to the painter whose sink posted it: an event settled on
-another renderer answers `Taken::report == None` and its leases are lost to their own. It doesn't
-copy geometry yet, so a picture whose geometry the host lacks answers `Dropped`.
+another renderer answers `Taken::report == None` and its leases are lost to their own.
 
 - **The host.** `open` and `retire` call the handle and stamp a deadline. From the presence
   owner's receipts, `shown(host)` confirms the show, and only then is anything submitted; a
@@ -478,10 +482,21 @@ copy geometry yet, so a picture whose geometry the host lacks answers `Dropped`.
   the connection, the host, a sequence number, the time, the placement count and the tickets.
   `Pass::failed` means call `paint_failed` once the borrow ends. It submits nothing before a
   confirmed show, on an uncertain host, while a barrier is out or once closed.
+- **Geometry.** The painter marks what the host holds of each geometry: whole, or unfinished up
+  to a cursor. `paint` copies what the host lacks into the batch when the batch is home, by
+  `BuildInput::add` from the mark's cursor or the first primitive: the successor's geometry
+  first while a swap waits, else an unfinished geometry's continuation, then the rest in scene
+  order, and nothing after a part that stops unfinished. A copy that stored nothing adds no
+  part, and a batch with no part stays home. Marks move only by the producer rule above, never
+  on a `Presented` alone. A cut keeps only whole marks of scenes on screen, a submit keeps only
+  the geometries its frame lists, and the host's end clears them all.
 - **What is owed.** `owed()` says call `paint` at the next turn, changed sample or not: after a
   confirmed show, a sample skipped for want of a buffer, a barrier's receipt, a `Dropped`, a pose
   failure dropped as out of date, and a submit refused for anything but closed queues. A submit
-  clears it, and so do `reconnect`, a hide and the host's end.
+  clears it, and so do `reconnect`, a hide and the host's end. It reads false while nothing can
+  be submitted: no host shown, an uncertain one or a closed painter. `Painter::shown` and the
+  presenter's `Frames::shown` are separate, and the owner sets both from the same receipt: a
+  frame painted while `Frames::shown` is false is still copied and drawn, but counts nothing.
 - **An answer.** `take(event, frames, now)` settles the event first, so its leases are home, and
   never submits. A frame's outcomes reach the presenter only for the current connection and host,
   confirmed shown and not uncertain, from a submission at or after the fence: `mark_failed` for
@@ -495,14 +510,18 @@ copy geometry yet, so a picture whose geometry the host lacks answers `Dropped`.
   retire, a barrier or a current host's frame past its deadline, or a barrier answered
   `cleared: false`. A barrier counts only for the host that was current when it was sent: the
   stage answers one taken with no host `cleared: false`, and that says nothing of a host opened
-  since. The host named is uncertain from then until it is retired. Asked again, it answers again.
+  since. The host named is uncertain from then until it is retired. Asked again, it answers again,
+  except for a late retire, which it names once: the renderer refuses a second retire, so the
+  owner acts on it once, failing what that window drew.
 - **Leases.** Each path returns every lease it took, and a flight leaves its slot in the same
   `take` that brings its buffer home. A refused buffer that can't be restored, a buffer home with
   no free flight, or no buffer home with none in flight means a lease was lost: a debug build
   asserts, and a release build fails closed. `closed()` turns true and nothing more is drawn.
-- **No allocation.** `paint` and `take` allocate nothing once warm; the owner thread's counter
-  shows it over 64 rounds. No lock is held across Kumochi's work: by reading, since nothing counts
-  locks.
+- **No allocation.** `paint` and `take` allocate nothing once warm, with a batch riding in some
+  rounds; the owner thread's counter shows it over 64 rounds. No lock is held across Kumochi's
+  work: by reading, since nothing counts locks. `cargo xtask bench painter` measures the owner's
+  time per frame against recording alone, with a fake stage answering on the owner thread so the
+  time is the painter's and not the GPU's, and fails if a warm frame allocates.
 
 The owner's deadlines are proposals in `limits.rs`, none of them measured. They replace RB-0's
 250 ms barrier deadline, which the stage thread's unreported image wait of up to 1 s made

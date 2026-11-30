@@ -10,28 +10,31 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kumochi_protocol::message::{DataToShell, SceneId};
+use kumochi_protocol::message::{DataToShell, SceneDescriptorV1, SceneId, SceneSnapshotChunk};
 use kumochi_scene::{
+    SceneEvent, Step,
     geom::{Rect, Vec2},
     layout::SurfaceGeometry,
+    limits::MAX_TEXT_CHARS,
+    text::Bounded,
     theme::Theme,
 };
 use kumochi_shell_core::presenter::{
     Drawn, Frames, PaintTicket, Presenter,
     fixture::{
-        GENERATION, LIVE, RUN, Shaper, begin, commit_as, data, described, only_job, recovery, rect,
-        snapshot,
+        GENERATION, LIVE, RUN, Shaper, begin, commit_as, data, header, only_job, recovery, rect,
+        step,
     },
 };
 
 use super::allocation;
 use crate::{
-    Event, Failure, FrameLease, HostEnd, HostId, OpenFailure, Opened, Outcome, Painter, Pass,
-    Renderer, Report, RequestId, Stager, Swap, Taken,
+    Cursor, Event, Failure, FrameLease, HostEnd, HostId, OpenFailure, Opened, Outcome, Painter,
+    Pass, Renderer, Report, RequestId, Stager, Swap, Taken,
     limits::{
         BARRIER_DEADLINE, FRAME_BUFFERS, OPEN_DEADLINE, PICTURES, PRESENT_DEADLINE, RETIRE_DEADLINE,
     },
-    stage::{Control, Inbox},
+    stage::{Control, Inbox, Submission},
 };
 
 const OTHER: SceneId = SceneId(10);
@@ -45,6 +48,14 @@ const OPENED: Result<Opened, OpenFailure> = Ok(Opened {
 /// A presenter showing `ids`, each recovered with one rect and staged by this crate's stager,
 /// on a shown overlay.
 fn presenter(ids: &[SceneId]) -> (Presenter, Rc<RefCell<Frames>>, Instant) {
+    presenter_of(ids.iter().map(|id| (*id, vec![rect("old")])).collect())
+}
+
+/// A presenter showing each scene recovered with its steps, staged by this crate's stager, on a
+/// shown overlay.
+pub(super) fn presenter_of(
+    scenes: Vec<(SceneId, Vec<Step>)>,
+) -> (Presenter, Rc<RefCell<Frames>>, Instant) {
     kumochi_scene::deferred::start().expect("the dropper starts");
     let surface = SurfaceGeometry::Overlay {
         default_canvas: [1920.0, 1080.0],
@@ -53,10 +64,34 @@ fn presenter(ids: &[SceneId]) -> (Presenter, Rc<RefCell<Frames>>, Instant) {
         Presenter::new(surface, Arc::new(Theme::default()), Box::new(Stager::new()));
     presenter.connected(GENERATION);
     let now = Instant::now();
-    assert!(described(&mut presenter, ids, now).is_empty());
+    let steps = |steps: &[Step]| u16::try_from(steps.len()).expect("a scene's log");
+    let descriptors = scenes.iter().map(|(scene, log)| {
+        let count = steps(log).into();
+        SceneDescriptorV1::new(*scene, count, count, steps(log)).expect("counts")
+    });
+    let descriptors = Bounded::new(descriptors.collect()).expect("four scenes");
+    let described = presenter.described(GENERATION, &descriptors, now);
+    assert!(described.expect("membership").is_empty());
     let mut effects = Vec::new();
-    for id in ids {
-        effects.extend(data(&mut presenter, snapshot(*id, rect("old")), now).expect("a chunk"));
+    for (scene, log) in scenes {
+        let revision = steps(&log).into();
+        let events = log
+            .into_iter()
+            .zip(1..)
+            .map(|(step, revision)| SceneEvent::Step {
+                revision,
+                step: Arc::new(step),
+            });
+        let chunk = SceneSnapshotChunk {
+            scene,
+            revision,
+            ordinal: 0,
+            header: Some(header()),
+            events: Bounded::new(events.collect()).expect("a log"),
+            last: true,
+        };
+        let snapshot = DataToShell::SceneSnapshotV1 { chunk };
+        effects.extend(data(&mut presenter, snapshot, now).expect("a chunk"));
     }
     presenter
         .completed(recovery(effects).run(&mut Shaper), now)
@@ -93,7 +128,7 @@ fn painter() -> (Painter, Inbox) {
 }
 
 /// Opens a host, settles its receipt and confirms its show.
-fn shown_host(
+pub(super) fn shown_host(
     painter: &mut Painter,
     inbox: &Inbox,
     frames: &RefCell<Frames>,
@@ -140,16 +175,64 @@ fn frame_report(host: HostId, submission: crate::SubmissionId, outcome: Option<O
     }
 }
 
-/// The fake stage's answer to the oldest queued frame: each listed picture earns `outcome`.
+/// The fake stage's answer to the oldest queued frame: each listed picture earns `outcome`, and
+/// every part of a batch that rode is built.
 fn answer(inbox: &Inbox, outcome: Outcome) -> Event {
     let frame = inbox.frame().expect("a frame is queued");
+    let taken = frame.input.as_ref().map(|batch| batch.parts().count());
+    reply(inbox, frame, &[outcome; PICTURES], taken)
+}
+
+/// The fake stage's answer to `frame`: each listed picture earns its outcome by place, and the
+/// first `taken` parts of its batch are built.
+fn reply(inbox: &Inbox, frame: Submission, earned: &[Outcome], taken: Option<usize>) -> Event {
     let mut report = frame_report(frame.host, frame.id, None);
-    if let Report::Frame { outcomes, .. } = &mut report {
-        for (place, _) in outcomes.iter_mut().zip(frame.buf.pictures()) {
-            *place = Some(outcome);
+    if let Report::Frame {
+        outcomes,
+        taken: built,
+        ..
+    } = &mut report
+    {
+        for ((place, _), outcome) in outcomes.iter_mut().zip(frame.buf.pictures()).zip(earned) {
+            *place = Some(*outcome);
         }
+        *built = taken.map(|taken| u32::try_from(taken).expect("four parts"));
     }
     Event::frame(inbox, report, frame.buf, frame.input)
+}
+
+/// The parts `frame`'s batch carries, in order: each one's scene, start and stop.
+fn parts(frame: &Submission) -> Vec<(SceneId, Cursor, Option<Cursor>)> {
+    let Some(batch) = &frame.input else {
+        return Vec::new();
+    };
+    let scene = |geometry| {
+        let pictures = frame.buf.pictures().iter();
+        let listed = pictures
+            .into_iter()
+            .find(|picture| picture.geometry == geometry);
+        listed.expect("a part's picture is listed").scene
+    };
+    let parts = batch
+        .parts()
+        .map(|(geometry, part)| (scene(geometry), part.from, part.to));
+    parts.collect()
+}
+
+/// `count` labels of the longest text, 60 to a step.
+fn labels(count: usize) -> Vec<Step> {
+    let text = "x".repeat(MAX_TEXT_CHARS);
+    let label = |n| format!(r#"{{"text":{{"id":"t{n}","at":[0,0],"text":"{text}"}}}}"#);
+    (0..count)
+        .step_by(60)
+        .map(|first| {
+            let put: Vec<_> = (first..count.min(first + 60)).map(label).collect();
+            step(&format!(
+                r#"{{"step":{{"id":"s{first}","put":[{}]}}}}"#,
+                put.join(",")
+            ))
+        })
+        .collect()
 }
 
 /// The oldest queued control, which must be a barrier.
@@ -421,6 +504,7 @@ fn an_uncleared_barrier_makes_the_host_uncertain_until_it_is_retired() {
     painter.cut(&frames.borrow(), now);
     let (request, ..) = barrier(&inbox);
     painter.take(receipt(&inbox, request, false), &frames.borrow(), now);
+    assert!(!painter.owed());
     assert_eq!(painter.overdue(now), Some(host));
     painter.shown(host);
     assert_eq!(painter.paint(&frames.borrow(), now), Pass::default());
@@ -453,6 +537,11 @@ fn each_deadline_fires_at_its_due_and_not_a_nanosecond_before() {
     retiring.retire(host, now).expect("a retire is sent");
     assert_eq!(retiring.overdue(before(now + RETIRE_DEADLINE)), None);
     assert_eq!(retiring.overdue(now + RETIRE_DEADLINE), Some(host));
+    assert_eq!(
+        retiring.overdue(now + RETIRE_DEADLINE),
+        None,
+        "a late retire is named once"
+    );
 
     let (mut cutting, inbox) = painter();
     let host = shown_host(&mut cutting, &inbox, &frames, now);
@@ -535,7 +624,11 @@ fn every_lease_is_home_or_in_flight_and_a_lost_one_closes_the_painter() {
     assert!(painter.paint(&frames.borrow(), now).submitted);
     let first = answer(&inbox, Outcome::Presented);
     painter.take(answer(&inbox, Outcome::Presented), &frames.borrow(), now);
-    assert_eq!(home(&mut painter), (FRAME_BUFFERS - 1, true));
+    assert_eq!(
+        home(&mut painter),
+        (FRAME_BUFFERS - 1, false),
+        "the batch rides the first frame"
+    );
     painter.take(first, &frames.borrow(), now);
     assert_eq!(home(&mut painter), (FRAME_BUFFERS, true));
 
@@ -591,20 +684,28 @@ fn paint_and_take_allocate_nothing_once_warm() {
     let (_presenter, frames, now) = presenter(&[LIVE]);
     let (mut painter, inbox) = painter();
     shown_host(&mut painter, &inbox, &frames, now);
-    let mut counts = [0; 2];
+    let (mut counts, mut batches) = ([0; 2], 0);
     for round in 0..80 {
         let (pass, drawn) = allocation::activity(|| painter.paint(&frames.borrow(), now));
         assert!(pass.submitted);
-        let event = answer(&inbox, Outcome::Presented);
+        let frame = inbox.frame().expect("a frame is queued");
+        let rode = frame.input.as_ref().map(|batch| batch.parts().count());
+        let outcome = [Outcome::Dropped, Outcome::Presented][usize::from(round % 4 != 0)];
+        let event = reply(&inbox, frame, &[outcome], rode);
         let (taken, took) = allocation::activity(|| painter.take(event, &frames.borrow(), now));
-        assert!(taken.counted);
+        assert_eq!(taken.counted, outcome == Outcome::Presented);
         if round >= 16 {
+            batches += usize::from(rode.is_some());
             counts = [
                 counts[0] + drawn[0] + took[0],
                 counts[1] + drawn[1] + took[1],
             ];
         }
     }
+    assert_eq!(
+        batches, 16,
+        "a whole geometry dropped is copied again in the next round"
+    );
     assert_eq!(counts, [0, 0], "64 warm rounds");
 }
 
@@ -698,4 +799,227 @@ fn a_receipt_for_a_cut_made_before_a_hide_owes_nothing() {
     assert!(!painter.owed(), "nothing can be drawn until the next show");
     painter.shown(host);
     assert!(painter.owed());
+}
+
+const A: SceneId = SceneId(41);
+const B: SceneId = SceneId(42);
+
+/// Two scenes of 400 longest labels each: a batch takes the first whole and stops the second's
+/// copy where its text runs out.
+fn two_long() -> (Presenter, Rc<RefCell<Frames>>, Instant) {
+    presenter_of(vec![(A, labels(400)), (B, labels(400))])
+}
+
+/// Paints, which must submit, and takes the frame off the queue.
+fn painted(
+    painter: &mut Painter,
+    inbox: &Inbox,
+    frames: &RefCell<Frames>,
+    now: Instant,
+) -> Submission {
+    assert!(painter.paint(&frames.borrow(), now).submitted);
+    inbox.frame().expect("a frame is queued")
+}
+
+/// `two_long`'s first frame: `A` whole, then `B` up to the cursor it returns.
+fn split(
+    painter: &mut Painter,
+    inbox: &Inbox,
+    frames: &RefCell<Frames>,
+    now: Instant,
+) -> (Submission, Cursor) {
+    let frame = painted(painter, inbox, frames, now);
+    let parts = parts(&frame);
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0], (A, Cursor::START, None));
+    let (scene, from, to) = parts[1];
+    assert_eq!((scene, from), (B, Cursor::START));
+    (frame, to.expect("B needs a second batch"))
+}
+
+#[test]
+fn a_part_the_stage_didnt_take_starts_again_from_its_first_primitive() {
+    let (_presenter, frames, now) = two_long();
+    let (mut painter, inbox) = painter();
+    shown_host(&mut painter, &inbox, &frames, now);
+    let (frame, _) = split(&mut painter, &inbox, &frames, now);
+    let event = reply(
+        &inbox,
+        frame,
+        &[Outcome::Presented, Outcome::Dropped],
+        Some(1),
+    );
+    painter.take(event, &frames.borrow(), now);
+    let next = painted(&mut painter, &inbox, &frames, now);
+    assert_eq!(
+        parts(&next),
+        [(B, Cursor::START, None)],
+        "A is built, B starts again"
+    );
+}
+
+#[test]
+fn an_unfinished_geometry_continues_first_and_a_whole_one_dropped_is_copied_again() {
+    let (_presenter, frames, now) = two_long();
+    let (mut painter, inbox) = painter();
+    shown_host(&mut painter, &inbox, &frames, now);
+    let (frame, cut) = split(&mut painter, &inbox, &frames, now);
+    let event = reply(
+        &inbox,
+        frame,
+        &[Outcome::Dropped, Outcome::Dropped],
+        Some(2),
+    );
+    painter.take(event, &frames.borrow(), now);
+    assert!(painter.owed());
+    let next = painted(&mut painter, &inbox, &frames, now);
+    assert_eq!(parts(&next), [(B, cut, None), (A, Cursor::START, None)]);
+}
+
+#[test]
+fn only_a_part_built_and_not_dropped_is_held_and_a_held_one_is_skipped() {
+    let (_presenter, frames, now) = presenter(&[LIVE]);
+    let (mut painter, inbox) = painter();
+    shown_host(&mut painter, &inbox, &frames, now);
+    let whole = [(LIVE, Cursor::START, None)];
+    let frame = painted(&mut painter, &inbox, &frames, now);
+    assert_eq!(parts(&frame), whole);
+    let event = reply(&inbox, frame, &[Outcome::Presented], Some(0));
+    painter.take(event, &frames.borrow(), now);
+    let frame = painted(&mut painter, &inbox, &frames, now);
+    assert_eq!(
+        parts(&frame),
+        whole,
+        "a presentation holds nothing the stage didn't build"
+    );
+    let event = reply(&inbox, frame, &[Outcome::Dropped], Some(1));
+    painter.take(event, &frames.borrow(), now);
+    let frame = painted(&mut painter, &inbox, &frames, now);
+    assert_eq!(
+        parts(&frame),
+        whole,
+        "built whole, then dropped and given back"
+    );
+    let event = reply(&inbox, frame, &[Outcome::Presented], Some(1));
+    painter.take(event, &frames.borrow(), now);
+    let frame = painted(&mut painter, &inbox, &frames, now);
+    assert!(frame.input.is_none(), "a held geometry is skipped");
+    let event = reply(&inbox, frame, &[Outcome::Presented], None);
+    painter.take(event, &frames.borrow(), now);
+    assert_eq!(home(&mut painter), (FRAME_BUFFERS, true));
+}
+
+#[test]
+fn a_copy_that_stored_nothing_adds_no_part_and_keeps_no_cursor() {
+    let (c, d) = (SceneId(43), SceneId(44));
+    let scenes = vec![
+        (A, labels(328)),
+        (B, labels(327)),
+        (c, labels(1)),
+        (d, vec![rect("small")]),
+    ];
+    let (_presenter, frames, now) = presenter_of(scenes);
+    let (mut painter, inbox) = painter();
+    shown_host(&mut painter, &inbox, &frames, now);
+    let start = Cursor::START;
+    let frame = painted(&mut painter, &inbox, &frames, now);
+    assert_eq!(
+        parts(&frame),
+        [(A, start, None), (B, start, None), (d, start, None)],
+        "C's first label is past the batch's text, and D still fits"
+    );
+    let earned = [Outcome::Presented, Outcome::Presented, Outcome::Dropped];
+    let event = reply(&inbox, frame, &earned, Some(3));
+    painter.take(event, &frames.borrow(), now);
+    let next = painted(&mut painter, &inbox, &frames, now);
+    assert_eq!(parts(&next), [(c, start, None)]);
+}
+
+#[test]
+fn a_cut_keeps_whole_geometries_on_screen_and_restarts_an_unfinished_one() {
+    let (_presenter, frames, now) = two_long();
+    let (mut painter, inbox) = painter();
+    shown_host(&mut painter, &inbox, &frames, now);
+    let (frame, _) = split(&mut painter, &inbox, &frames, now);
+    let event = reply(
+        &inbox,
+        frame,
+        &[Outcome::Presented, Outcome::Dropped],
+        Some(2),
+    );
+    painter.take(event, &frames.borrow(), now);
+    painter.cut(&frames.borrow(), now);
+    let (request, ..) = barrier(&inbox);
+    painter.take(receipt(&inbox, request, true), &frames.borrow(), now);
+    let next = painted(&mut painter, &inbox, &frames, now);
+    assert_eq!(parts(&next), [(B, Cursor::START, None)]);
+}
+
+#[test]
+fn the_successors_geometry_is_the_batchs_first_part() {
+    let (mut presenter, frames, now) = presenter(&[LIVE, OTHER]);
+    let (mut painter, inbox) = painter();
+    shown_host(&mut painter, &inbox, &frames, now);
+    replace(&mut presenter, &[LIVE], now);
+    hand_off(&mut presenter, now);
+    let frame = painted(&mut painter, &inbox, &frames, now);
+    let scenes: Vec<_> = parts(&frame).into_iter().map(|(scene, ..)| scene).collect();
+    assert_eq!(scenes, [NEXT, OTHER]);
+}
+
+#[test]
+fn a_pose_failure_restarts_its_geometry_and_a_failed_build_is_not_copied_again() {
+    let (mut presenter, frames, now) = two_long();
+    let (mut painter, inbox) = painter();
+    shown_host(&mut painter, &inbox, &frames, now);
+    let (frame, _) = split(&mut painter, &inbox, &frames, now);
+    let moved = Rect {
+        origin: Vec2::new(1.0, 0.0),
+        size: Vec2::new(400.0, 300.0),
+    };
+    assert!(presenter.set_stage(moved));
+    let budget = Outcome::Failed(Failure::Budget);
+    let event = reply(&inbox, frame, &[Outcome::Presented, budget], Some(2));
+    painter.take(event, &frames.borrow(), now);
+    assert!(painter.owed());
+    let frame = painted(&mut painter, &inbox, &frames, now);
+    assert_eq!(parts(&frame), [(B, Cursor::START, None)]);
+    let build = Outcome::Failed(Failure::Build);
+    let event = reply(&inbox, frame, &[Outcome::Presented, build], Some(1));
+    assert!(painter.take(event, &frames.borrow(), now).failed);
+    let frame = painted(&mut painter, &inbox, &frames, now);
+    let listed: Vec<_> = frame.buf.pictures().iter().map(|p| p.scene).collect();
+    assert_eq!(listed, [A]);
+    assert!(frame.input.is_none(), "B's failed build isn't copied again");
+}
+
+#[test]
+fn nothing_is_owed_on_an_uncertain_host_and_unshown_frames_settle() {
+    let (_presenter, frames, now) = presenter(&[LIVE]);
+    let (mut painter, inbox) = painter();
+    let host = shown_host(&mut painter, &inbox, &frames, now);
+    assert!(painter.paint(&frames.borrow(), now).submitted);
+    assert!(painter.paint(&frames.borrow(), now).submitted);
+    painter.take(answer(&inbox, Outcome::Dropped), &frames.borrow(), now);
+    assert!(painter.owed());
+    assert_eq!(painter.overdue(now + PRESENT_DEADLINE), Some(host));
+    assert!(
+        !painter.owed(),
+        "nothing can be submitted on an uncertain host"
+    );
+
+    let (_presenter, frames, now) = presenter(&[LIVE]);
+    frames.borrow_mut().shown = false;
+    let (mut painter, inbox) = self::painter();
+    shown_host(&mut painter, &inbox, &frames, now);
+    let frame = painted(&mut painter, &inbox, &frames, now);
+    assert_eq!(parts(&frame), [(LIVE, Cursor::START, None)]);
+    let event = reply(&inbox, frame, &[Outcome::Presented], Some(1));
+    let taken = painter.take(event, &frames.borrow(), now);
+    assert_eq!((taken.counted, painter.owed()), (false, false));
+    let frame = painted(&mut painter, &inbox, &frames, now);
+    assert!(
+        frame.input.is_none(),
+        "the geometry is held, so nothing is copied again"
+    );
 }

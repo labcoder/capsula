@@ -1,6 +1,7 @@
 //! The hand-over's measurement, run in release by `cargo xtask bench render`: part a's direct
 //! present (A), the same frame through a thread-less turn (B) and through the real thread (C),
 //! paced at the refresh on the four-picture, 1,500-object fixture (docs/development/render.md).
+//! The painter's, run by `cargo xtask bench painter`: recording alone against the painter.
 
 use std::{
     sync::{
@@ -14,16 +15,21 @@ use std::{
 
 use kumochi_protocol::message::SceneId;
 use kumochi_scene::{Frame, GlobalBudget};
-use kumochi_shell_core::presenter::{SceneCache, Stage as _};
+use kumochi_shell_core::presenter::{self, SceneCache, Stage as _, fixture::step};
 
-use super::{allocation, fixture, render};
+use super::{
+    allocation, fixture,
+    painter::{presenter_of, shown_host},
+    render,
+};
 use crate::{
     BatchLease, Cursor, Drawn, Event, EventSink, Exit, FrameBuf, FrameLease, Gpu, HostId, Outcome,
-    Renderer, Report, RequestId, Stager, View,
-    limits::GPU_BUDGET,
+    Painter, Renderer, Report, RequestId, Stager, View,
+    limits::{GPU_BUDGET, PICTURES},
     record,
     stage::{
-        Control, Signal, Stage, Submission, Timer, Turn, count, fresh, probe, queues, refresh,
+        Control, Inbox, Signal, Stage, Submission, Timer, Turn, count, fresh, probe, queues,
+        refresh,
     },
 };
 
@@ -300,4 +306,122 @@ fn the_hand_over_against_a_direct_present() {
     assert_eq!(totals[1], totals[0], "B allocates and frees what A does");
     assert_eq!(idle, 0, "the idle stage takes no turn");
     assert_eq!(renderer.shutdown().wait(), Exit::Ended);
+}
+
+/// The fake stage's answer to the oldest queued frame, made on the owner thread: every listed
+/// picture is presented and every part of a batch that rode is built. Whether a batch rode.
+fn presented(inbox: &Inbox) -> (Event, bool) {
+    let frame = inbox.frame().expect("a frame is queued");
+    let rode = frame.input.as_ref().map(|batch| batch.parts().count());
+    let mut outcomes = [None; PICTURES];
+    for (place, _) in outcomes.iter_mut().zip(frame.buf.pictures()) {
+        *place = Some(Outcome::Presented);
+    }
+    let report = Report::Frame {
+        host: frame.host,
+        submission: frame.id,
+        at: Instant::now(),
+        outcomes,
+        taken: rode.map(|parts| u32::try_from(parts).expect("four parts")),
+        tick: None,
+    };
+    (
+        Event::frame(inbox, report, frame.buf, frame.input),
+        rode.is_some(),
+    )
+}
+
+#[test]
+#[ignore = "a measurement of the owner thread, run by cargo xtask bench painter"]
+fn the_painter_against_recording_alone() {
+    let scenes = [500, 500, 250, 250]
+        .into_iter()
+        .zip(1..)
+        .map(|(count, id)| {
+            let steps = fixture::squares(count).into_iter();
+            let steps = steps.map(|body| step(&format!(r#"{{"step":{body}}}"#)));
+            (SceneId(id), steps.collect())
+        });
+    let (_presenter, frames, now) = presenter_of(scenes.collect());
+    let (renderer, inbox) = Renderer::linked(|| {});
+    let mut painter = Painter::with(renderer);
+    shown_host(&mut painter, &inbox, &frames, now);
+    let timer = Instant::now();
+    assert!(painter.paint(&frames.borrow(), now).submitted);
+    let cold = timer.elapsed().as_secs_f64() * 1e6;
+    let (event, rode) = presented(&inbox);
+    assert!(rode, "the cold frame copies the four views");
+    painter.take(event, &frames.borrow(), now);
+    eprintln!("painter cold_copy_us={cold:.1} views=4 objects=1500");
+
+    let mut buf = FrameBuf::new();
+    let mut totals = [[0_usize; 2]; 2];
+    let mut p99s = [[0.0; 2]; ROUNDS + 1];
+    let mut p50s = p99s;
+    let mut two = Vec::with_capacity(2);
+    for round in 0..=ROUNDS {
+        for arm in (0..2).map(|n| (n + round) % 2) {
+            let block = if round == 0 { WARM } else { BLOCK };
+            let (mut walls, mut cycles, mut counts) = (Vec::with_capacity(BLOCK), 0, [0; 2]);
+            let start_ms = epoch_ms();
+            for _ in 0..block {
+                pace();
+                two.clear();
+                let [allocated, freed] = if arm == 0 {
+                    let (failed, counted) = timed(&mut two, &mut cycles, || {
+                        allocation::activity(|| {
+                            buf.clear();
+                            frames.borrow().paint_with(|ticket, frame, cache| {
+                                record(&mut buf, ticket.scene, ticket.hold_until, frame, cache)
+                                    .map(|_| presenter::Drawn::Later)
+                            })
+                        })
+                    });
+                    assert!(!failed, "the four views record");
+                    counted
+                } else {
+                    let (pass, drawn) = timed(&mut two, &mut cycles, || {
+                        allocation::activity(|| painter.paint(&frames.borrow(), now))
+                    });
+                    assert_eq!((pass.submitted, pass.failed), (true, false));
+                    let (event, rode) = presented(&inbox);
+                    assert!(!rode, "a warm frame copies nothing");
+                    let (taken, took) = timed(&mut two, &mut cycles, || {
+                        allocation::activity(|| painter.take(event, &frames.borrow(), now))
+                    });
+                    assert!(!taken.failed);
+                    [drawn[0] + took[0], drawn[1] + took[1]]
+                };
+                walls.push(two.iter().sum());
+                counts = [counts[0] + allocated, counts[1] + freed];
+            }
+            let end_ms = epoch_ms();
+            if round == 0 {
+                continue;
+            }
+            let [p50, p99] = spread(&mut walls);
+            (p50s[round][arm], p99s[round][arm]) = (p50, p99);
+            totals[arm] = [totals[arm][0] + counts[0], totals[arm][1] + counts[1]];
+            eprintln!(
+                "painter arm={} round={round} start_ms={start_ms} end_ms={end_ms} p50_us={p50:.1} \
+                 p99_us={p99:.1} cycles={} allocations={} frees={}",
+                ["A", "B"][arm],
+                cycles / u64::try_from(BLOCK).expect("a block"),
+                counts[0],
+                counts[1],
+            );
+        }
+        if round > 0 {
+            eprintln!(
+                "painter round={round} b_minus_a_p50_us={:.1} b_minus_a_p99_us={:.1}",
+                p50s[round][1] - p50s[round][0],
+                p99s[round][1] - p99s[round][0],
+            );
+        }
+    }
+    assert_eq!(
+        totals[1],
+        [0, 0],
+        "B allocates and frees nothing per frame once warm"
+    );
 }

@@ -175,9 +175,14 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<(u64, Images, Workl
 /// Measures prepared Gate images, or builds the images before sampling.
 pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let mut args = args.peekable();
-    if args.next_if_eq("render").is_some() {
-        ensure!(args.next().is_none(), "use bench render");
-        return render();
+    for (form, test) in [
+        ("render", "the_hand_over_against_a_direct_present"),
+        ("painter", "the_painter_against_recording_alone"),
+    ] {
+        if args.next_if_eq(form).is_some() {
+            ensure!(args.next().is_none(), "use bench {form}");
+            return render(form, test);
+        }
     }
     let (seconds, images, workload, paint_check) = options(args)?;
     let (baseline, prepared) = match images {
@@ -231,9 +236,9 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     run.finish(measured)
 }
 
-/// The renderer's hand-over measurement: its in-crate test, built in release and run on the
+/// One of the renderer's measurements: its in-crate test, built in release and run on the
 /// default adapter. It needs libtest's pass line, since `--exact` matching no test still exits 0.
-fn render() -> Result<()> {
+fn render(form: &str, test: &str) -> Result<()> {
     let output = std::process::Command::new("cargo")
         .args([
             "test",
@@ -245,7 +250,7 @@ fn render() -> Result<()> {
             "--",
         ])
         .args(["--ignored", "--exact", "--nocapture"])
-        .arg("tests::bench::the_hand_over_against_a_direct_present")
+        .arg(format!("tests::bench::{test}"))
         .stderr(std::process::Stdio::inherit())
         .output()
         .context("cargo starts")?;
@@ -253,14 +258,14 @@ fn render() -> Result<()> {
     print!("{stdout}");
     ensure!(
         output.status.success(),
-        "the render measurement failed: {}",
+        "the {form} measurement failed: {}",
         output.status
     );
     ensure!(
         stdout
             .lines()
             .any(|line| line.starts_with("test result: ok. 1 passed")),
-        "the render measurement ran no test, so nothing was measured"
+        "the {form} measurement ran no test, so nothing was measured"
     );
     Ok(())
 }

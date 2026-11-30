@@ -115,6 +115,8 @@ tasks:
                     the current shell must paint no dock frame from the settle to Quit
   bench render      the renderer's hand-over measurement in release on the default adapter:
                     direct present, thread-less turn and stage thread, paced at the refresh
+  bench painter     the painter's owner-thread measurement in release: recording alone
+                    against paint and take with a fake stage, paced at the refresh
   live account      print only the dev brain's non-secret account state; never signs in
                     or sends a model request; refuses while any product process runs
   live signin       sign the dev brain in to its account: the brain opens the browser,
