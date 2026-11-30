@@ -565,8 +565,8 @@ pub(crate) mod probe {
                     PM_REMOVE, PeekMessageW, PostMessageW, PostThreadMessageW, SM_CXSCREEN,
                     SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW,
                     SetWindowDisplayAffinity, SetWindowPos, WINDOW_DISPLAY_AFFINITY,
-                    WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DISPLAYCHANGE, WM_USER, WS_CHILD,
-                    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+                    WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DISPLAYCHANGE, WM_USER, WS_EX_NOACTIVATE,
+                    WS_EX_TOOLWINDOW, WS_POPUP,
                 },
             },
         },
@@ -657,29 +657,6 @@ pub(crate) mod probe {
             )
         };
         made.expect("an anchor window")
-    }
-
-    /// A hidden child of `parent`: its affinity reads, but no affinity can be set on it.
-    pub(crate) fn child(parent: HWND) -> HWND {
-        // SAFETY: a system class, a live parent of this thread, and no pointer but the class's
-        // name, which is static.
-        let made = unsafe {
-            CreateWindowExW(
-                WINDOW_EX_STYLE(0),
-                w!("STATIC"),
-                PCWSTR::null(),
-                WS_CHILD,
-                0,
-                0,
-                1,
-                1,
-                Some(parent),
-                None,
-                None,
-                None,
-            )
-        };
-        made.expect("a child window")
     }
 
     /// The window directly above `hwnd` in the order; none at the top.
