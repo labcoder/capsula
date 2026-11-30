@@ -684,3 +684,18 @@ fn a_barrier_sent_with_no_host_leaves_the_next_host_certain() {
         "its frame's own deadline"
     );
 }
+
+#[test]
+fn a_receipt_for_a_cut_made_before_a_hide_owes_nothing() {
+    let (_presenter, frames, now) = presenter(&[LIVE]);
+    let (mut painter, inbox) = painter();
+    let host = shown_host(&mut painter, &inbox, &frames, now);
+    assert!(painter.paint(&frames.borrow(), now).submitted);
+    painter.cut(&frames.borrow(), now);
+    let (request, ..) = barrier(&inbox);
+    painter.hidden(host);
+    painter.take(receipt(&inbox, request, true), &frames.borrow(), now);
+    assert!(!painter.owed(), "nothing can be drawn until the next show");
+    painter.shown(host);
+    assert!(painter.owed());
+}

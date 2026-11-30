@@ -271,7 +271,7 @@ impl Painter {
                 if let Some((_, _, stamped)) = self.barrier.filter(|&(out, ..)| out == request) {
                     self.barrier = sent.map(|next| (next, now + BARRIER_DEADLINE, self.host));
                     self.uncertain |= !cleared && stamped.is_some() && stamped == self.host;
-                    self.owed = true;
+                    self.owed |= self.shown && !self.uncertain;
                 }
             }
             Report::Opened { host, result, .. } => {
