@@ -1,7 +1,7 @@
 //! What the stage side needs from the system, one set of names on every system: a compositor
 //! visual of the stage thread, the surface wgpu makes on it, whether Direct3D removed a device,
 //! and the stage thread's host: its wake, timer and wait, its messages, the refresh, and the
-//! hidden window. Every unsafe block of the stage side lives here.
+//! host window. Every unsafe block of the stage side lives here.
 
 #[cfg(windows)]
 #[expect(
@@ -83,8 +83,10 @@ mod host {
         time::{Duration, Instant},
     };
 
+    use kumochi_protocol::geometry::WindowRef;
+
     use super::{Seen, Visual, Woke};
-    use crate::stage::{HostFailure, OpenFailure, Opened};
+    use crate::stage::{HostFailure, OpenFailure, Opened, Stack};
 
     /// The stage thread's wake: a raised flag and the condition it is waited on with.
     pub(crate) struct Signal {
@@ -194,6 +196,26 @@ mod host {
 
         /// Never reached: no window exists.
         pub(crate) fn moved(&self) -> bool {
+            match *self {}
+        }
+
+        /// Never reached: no window exists.
+        pub(crate) fn place(&self, _: Option<WindowRef>) -> Stack {
+            match *self {}
+        }
+
+        /// Never reached: no window exists.
+        pub(crate) fn stack(&self, _: Option<WindowRef>) -> Stack {
+            match *self {}
+        }
+
+        /// Never reached: no window exists.
+        pub(crate) fn show(&self) -> bool {
+            match *self {}
+        }
+
+        /// Never reached: no window exists.
+        pub(crate) fn hide(&self) -> bool {
             match *self {}
         }
 

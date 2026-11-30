@@ -10,7 +10,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kumochi_protocol::message::{DataToShell, SceneDescriptorV1, SceneId, SceneSnapshotChunk};
+use kumochi_protocol::{
+    geometry::WindowRef,
+    message::{DataToShell, SceneDescriptorV1, SceneId, SceneSnapshotChunk},
+};
 use kumochi_scene::{
     SceneEvent, Step,
     geom::{Rect, Vec2},
@@ -29,8 +32,8 @@ use kumochi_shell_core::presenter::{
 
 use super::allocation;
 use crate::{
-    Cursor, Event, Failure, FrameLease, HostEnd, HostId, OpenFailure, Opened, Outcome, Painter,
-    Pass, Renderer, Report, RequestId, Stager, Swap, Taken,
+    Cursor, Event, Failure, FrameLease, HostEnd, HostId, Open, OpenFailure, Opened, Outcome,
+    Painter, Pass, Renderer, Report, RequestId, Stack, Stager, Swap, Taken,
     limits::{
         BARRIER_DEADLINE, FRAME_BUFFERS, OPEN_DEADLINE, PICTURES, PRESENT_DEADLINE, RETIRE_DEADLINE,
     },
@@ -312,6 +315,35 @@ fn nothing_is_submitted_before_a_confirmed_show_and_an_unchanged_first_sample_co
     assert!(taken.counted);
     assert!(!presenter.sample_at(now).expect("a sample").0.changed);
     assert!(!painter.owed(), "so nothing is submitted again");
+}
+
+#[test]
+fn a_waiting_restack_a_receipt_lets_go_comes_out_of_take() {
+    let (_presenter, frames, now) = presenter(&[LIVE]);
+    let (mut painter, inbox) = painter();
+    let anchored = Open {
+        behind: Some(WindowRef(7)),
+    };
+    let (host, _) = painter.open_with(now, anchored).expect("an open is sent");
+    assert!(matches!(
+        inbox.control(),
+        Ok(Control::Open { open, .. }) if open.behind == Some(WindowRef(7))
+    ));
+    let out = painter.restack(host, WindowRef(8)).expect("sent");
+    assert_eq!(painter.restack(host, WindowRef(9)), None, "it waits");
+    assert!(matches!(inbox.control(), Ok(Control::Restack { request, .. }) if request == out));
+    let report = Report::Restacked {
+        request: out,
+        host,
+        stack: Stack::Behind,
+    };
+    let taken = painter.take(Event::report(&inbox, report), &frames.borrow(), now);
+    let sent = taken.restacked.expect("the waiting restack goes out");
+    assert!(matches!(
+        inbox.control(),
+        Ok(Control::Restack { request, to, .. })
+            if request == sent && to.behind == Some(WindowRef(9))
+    ));
 }
 
 #[test]

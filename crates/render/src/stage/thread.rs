@@ -12,8 +12,8 @@ use kumochi_protocol::message::SceneId;
 
 use super::{
     BuildInput, Built, Control, Cursor, Event, EventSink, Failure, FrameBuf, GeometryId, Gpu,
-    GpuFailure, HostEnd, HostFailure, HostId, Inbox, Mesh, OpenFailure, Opened, Outcome, Report,
-    RequestId, Show, Submission, Surface, Swap, Tick, View,
+    GpuFailure, HostEnd, HostFailure, HostId, Inbox, Mesh, Open, OpenFailure, Opened, Outcome,
+    Report, RequestId, Show, Stack, Submission, Surface, Swap, Tick, View,
     platform::{Signal, Timer, Window, Woke, dispatch, refresh, wait},
     show::Geometry,
 };
@@ -52,15 +52,24 @@ struct Took {
 pub(crate) enum Step {
     Present,
     Upload,
+    Show,
+    Hide,
     Release,
     Destroy,
 }
+
+/// A test's change to the window, and the step it is made at.
+#[cfg(test)]
+type Hook = (Step, fn(&Window));
 
 #[cfg(test)]
 thread_local! {
     /// The steps this thread's stage took, recorded only once a test sets it.
     pub(crate) static TRACE: std::cell::RefCell<Option<Vec<Step>>> =
         const { std::cell::RefCell::new(None) };
+    /// A test's one change to the window: after its show, or just before its hide.
+    pub(crate) static HOOK: std::cell::Cell<Option<Hook>> =
+        const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -158,7 +167,12 @@ impl Stage {
                     keep,
                     swap,
                 }) => self.barrier(request, &keep, swap, clock),
-                Ok(Control::Open { request, host }) => self.open(request, host),
+                Ok(Control::Open {
+                    request,
+                    host,
+                    open,
+                }) => self.open(request, host, open),
+                Ok(Control::Restack { request, host, to }) => self.restack(request, host, to),
                 Ok(Control::Retire { request, host }) => self.retire(request, host),
                 Ok(Control::Tick) => self.want(clock()),
                 Err(TryRecvError::Empty) => break,
@@ -248,14 +262,14 @@ impl Stage {
         }
     }
 
-    fn open(&mut self, request: RequestId, host: HostId) {
+    fn open(&mut self, request: RequestId, host: HostId, open: Open) {
         // The handle opens only once the last host is proved gone, so this answers what it leaves.
         let result = match self.live {
             Some(_) => Err(OpenFailure {
                 kind: HostFailure::Window,
                 gone: false,
             }),
-            None => self.make(host),
+            None => self.make(host, open),
         };
         self.post(Report::Opened {
             request,
@@ -265,17 +279,34 @@ impl Stage {
     }
 
     /// The window and its visual, the device if there is none, the surface at the display's
-    /// size, then attach and commit. A failure destroys what was made and says whether a window
-    /// is left.
-    fn make(&mut self, id: HostId) -> Result<Opened, OpenFailure> {
+    /// size, then attach and commit, then place, show and read the place back. A failure destroys
+    /// what was made and says whether a window is left; nothing was drawn to it.
+    fn make(&mut self, id: HostId, open: Open) -> Result<Opened, OpenFailure> {
         let window = Window::open()?;
         let opened = window.opened();
         let Ok(surface) = self.surface(&window, opened.size) else {
             return Err(self.refuse(id, window, HostFailure::Device));
         };
-        if !window.visual().attach() {
+        let failed = if !window.visual().attach() {
+            Some(HostFailure::Window)
+        } else if window.place(open.behind) == Stack::Wrong {
+            Some(HostFailure::Stack)
+        } else if !show(&window) {
+            Some(HostFailure::Window)
+        } else {
+            #[cfg(test)]
+            hook(Step::Show, &window);
+            // A show may move a window in the order, so the place is read again after it.
+            (window.stack(open.behind) == Stack::Wrong).then_some(HostFailure::Stack)
+        };
+        if let Some(kind) = failed {
+            #[cfg(test)]
+            step(Step::Destroy);
+            let failure = self.refuse(id, window, kind);
+            #[cfg(test)]
+            step(Step::Release);
             self.release(surface);
-            return Err(self.refuse(id, window, HostFailure::Window));
+            return Err(failure);
         }
         self.live = Some(Live {
             id,
@@ -318,6 +349,19 @@ impl Stage {
         }
     }
 
+    /// Places the held host again; any other host, or an ended one, reads `Wrong` untouched.
+    fn restack(&mut self, request: RequestId, host: HostId, to: Open) {
+        let stack = match &self.live {
+            Some(live) if live.id == host && !live.ended => live.window.place(to.behind),
+            _ => Stack::Wrong,
+        };
+        self.post(Report::Restacked {
+            request,
+            host,
+            stack,
+        });
+    }
+
     /// A retire for a host the stage holds no window for touches nothing and answers gone.
     fn retire(&mut self, request: RequestId, host: HostId) {
         let gone = match self.live.take_if(|live| live.id == host) {
@@ -331,12 +375,12 @@ impl Stage {
         });
     }
 
-    /// Blanks, gives the geometries and the surface back, destroys the window and reads once that
-    /// it is gone. A failed blank destroys the window before the release, the strongest blank
-    /// there is, so nothing stays on screen through the release's wait. A window that isn't gone
-    /// stays held, so no other opens beside it.
+    /// Blanks, hides, gives the geometries and the surface back, destroys the window and reads
+    /// once that it is gone. A failed blank or hide destroys the window before the release, the
+    /// strongest blank there is, so nothing stays on screen through the release's wait. A window
+    /// that isn't gone stays held, so no other opens beside it.
     fn teardown(&mut self, mut live: Live) -> bool {
-        if !live.window.visual().blank() {
+        if !live.window.visual().blank() || !hide(&live.window) {
             #[cfg(test)]
             step(Step::Destroy);
             live.window.destroy();
@@ -357,14 +401,16 @@ impl Stage {
         gone
     }
 
-    /// The host ends unasked, once: blank, give up its geometries and lists, then `Ended`. A failed
-    /// blank destroys the window; the surface waits for the retire.
+    /// The host ends unasked, once: blank, hide, give up its geometries and lists, then `Ended`. A
+    /// failed blank or hide destroys the window; the surface waits for the retire.
     fn end(&mut self, why: HostEnd) {
         let Some(live) = self.live.as_mut().filter(|live| !live.ended) else {
             return;
         };
         live.ended = true;
-        if !live.window.visual().blank() {
+        if !live.window.visual().blank() || !hide(&live.window) {
+            #[cfg(test)]
+            step(Step::Destroy);
             live.window.destroy();
         }
         let host = live.id;
@@ -698,6 +744,33 @@ impl Stage {
             live.surface.as_ref().expect("a surface"),
             &self.slots,
         )
+    }
+}
+
+/// Shows the window, as a test reads the step back.
+fn show(window: &Window) -> bool {
+    #[cfg(test)]
+    step(Step::Show);
+    window.show()
+}
+
+/// Hides the window, as a test reads the step back.
+fn hide(window: &Window) -> bool {
+    #[cfg(test)]
+    step(Step::Hide);
+    #[cfg(test)]
+    hook(Step::Hide, window);
+    window.hide()
+}
+
+/// Makes the test's change if it was set for this step.
+#[cfg(test)]
+fn hook(at: Step, window: &Window) {
+    if let Some((on, change)) = HOOK.get()
+        && on == at
+    {
+        HOOK.set(None);
+        change(window);
     }
 }
 
