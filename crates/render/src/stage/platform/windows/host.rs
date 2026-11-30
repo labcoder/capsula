@@ -1,17 +1,18 @@
 //! The stage thread's side of the system on Windows: its wake, its one timer and its one wait,
-//! the messages it dispatches, the display and refresh it reads, and the hidden host window.
+//! the messages it dispatches, the display and refresh it reads, and the host window.
 
 use std::{
     cell::Cell,
+    ptr,
     time::{Duration, Instant},
 };
 
-use kumochi_protocol::constants::OBJECT_PREFIX;
+use kumochi_protocol::{constants::OBJECT_PREFIX, geometry::WindowRef};
 use windows::{
     Win32::{
         Foundation::{
-            CloseHandle, ERROR_CLASS_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT,
-            POINT, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
+            COLORREF, CloseHandle, ERROR_CLASS_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM,
+            LRESULT, POINT, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
         },
         Graphics::{
             Dwm::{DWM_TIMING_INFO, DwmGetCompositionTimingInfo},
@@ -32,10 +33,13 @@ use windows::{
                 SetThreadDpiAwarenessContext,
             },
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, IsWindow, MSG,
-                MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW,
-                QS_ALLINPUT, RegisterClassExW, WINDOW_EX_STYLE, WM_DESTROY, WM_DISPLAYCHANGE,
-                WM_DPICHANGED, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GW_HWNDPREV,
+                GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, HWND_TOPMOST, IsWindow, IsWindowVisible,
+                LWA_ALPHA, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
+                PeekMessageW, QS_ALLINPUT, RegisterClassExW, SET_WINDOW_POS_FLAGS, SWP_HIDEWINDOW,
+                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+                SetLayeredWindowAttributes, SetWindowPos, WINDOW_EX_STYLE, WM_DESTROY,
+                WM_DISPLAYCHANGE, WM_DPICHANGED, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
                 WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
                 WS_POPUP,
             },
@@ -46,7 +50,7 @@ use windows::{
 
 use super::Visual;
 use crate::stage::{
-    HostFailure, OpenFailure, Opened,
+    HostFailure, OpenFailure, Opened, Stack,
     platform::{Seen, Woke},
 };
 /// The stage thread's wake: an auto-reset event any thread may raise. One wait takes every raise
@@ -185,12 +189,19 @@ thread_local! {
 const DISPLAY: u8 = 1;
 const GONE: u8 = 2;
 
-/// Removes and dispatches every message waiting for this thread, with or without a window, so a
-/// wait never returns again for one it saw, and answers what the window procedure noted.
+/// The most messages one dispatch takes, so a flood can't hold the controls back. The wait
+/// returns at once while any are left, so the next turn takes the rest.
+const DISPATCH_CAP: usize = 256;
+
+/// Removes and dispatches up to [`DISPATCH_CAP`] messages waiting for this thread, with or
+/// without a window, and answers what the window procedure noted.
 pub(crate) fn dispatch() -> Seen {
     let mut message = MSG::default();
-    // SAFETY: `message` is writable; the thread's own messages and its windows' are taken.
-    while unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+    for _ in 0..DISPATCH_CAP {
+        // SAFETY: `message` is writable; the thread's own messages and its windows' are taken.
+        if !unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+            break;
+        }
         // SAFETY: a message `PeekMessageW` just filled in.
         unsafe { DispatchMessageW(&raw const message) };
     }
@@ -282,9 +293,9 @@ const WINDOW: OpenFailure = OpenFailure {
     gone: true,
 };
 
-/// A stage thread's host: a popup over the whole primary monitor, hidden, click-through and never
-/// activated, with the compositor target its visual is bound to. It is made, used and destroyed
-/// on one thread, and the thread's end frees one that is left.
+/// A stage thread's host: a popup over the whole primary monitor, made hidden, click-through and
+/// never activated, with the compositor target its visual is bound to. It is made, used and
+/// destroyed on one thread, and the thread's end frees one that is left.
 pub(crate) struct Window {
     visual: Visual,
     hwnd: Option<HWND>,
@@ -357,7 +368,10 @@ impl Window {
             hwnd: Some(hwnd),
             opened,
         };
-        if window.visual.bind(hwnd) {
+        // A layered window stays invisible, shown or not, until its attributes are set.
+        // SAFETY: a layered window this thread made, made fully opaque.
+        let layered = unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) };
+        if layered.is_ok() && window.visual.bind(hwnd) {
             return Ok(window);
         }
         Err(OpenFailure {
@@ -380,6 +394,67 @@ impl Window {
     /// so the stage asks only after a dispatch noted a display change or a wait slept.
     pub(crate) fn moved(&self) -> bool {
         display() != Some(self.opened)
+    }
+
+    /// Places the window directly behind `behind`, or topmost with none, without activating it,
+    /// then reads the place back. An anchor that names no window changes nothing.
+    pub(crate) fn place(&self, behind: Option<WindowRef>) -> Stack {
+        let (Some(hwnd), Some(after)) = (self.hwnd, behind.map_or(Some(HWND_TOPMOST), anchor))
+        else {
+            return Stack::Wrong;
+        };
+        let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+        // SAFETY: this thread made `hwnd`; the system checks `after` and refuses one that names
+        // no window.
+        if unsafe { SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, flags) }.is_err() {
+            return Stack::Wrong;
+        }
+        self.stack(behind)
+    }
+
+    /// Where the window reads as against `behind`: topmost, and directly behind it when given.
+    pub(crate) fn stack(&self, behind: Option<WindowRef>) -> Stack {
+        let Some(hwnd) = self.hwnd else {
+            return Stack::Wrong;
+        };
+        // SAFETY: reads one value of a window this thread made.
+        let styles = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+        if !u32::try_from(styles).is_ok_and(|styles| styles & WS_EX_TOPMOST.0 != 0) {
+            return Stack::Wrong;
+        }
+        let Some(behind) = behind else {
+            return Stack::Unanchored;
+        };
+        // SAFETY: reads the window above one this thread made; none at the top.
+        let above = unsafe { GetWindow(hwnd, GW_HWNDPREV) }.ok();
+        if above.is_some() && above == anchor(behind) {
+            Stack::Behind
+        } else {
+            Stack::Wrong
+        }
+    }
+
+    /// Shows the window without activating it or changing its place; whether it reads shown.
+    pub(crate) fn show(&self) -> bool {
+        self.visible(SWP_SHOWWINDOW)
+    }
+
+    /// Hides the window without changing its place; whether it reads hidden. A window already
+    /// destroyed reads hidden.
+    pub(crate) fn hide(&self) -> bool {
+        self.visible(SWP_HIDEWINDOW)
+    }
+
+    fn visible(&self, flag: SET_WINDOW_POS_FLAGS) -> bool {
+        let shown = flag == SWP_SHOWWINDOW;
+        let Some(hwnd) = self.hwnd else {
+            return !shown;
+        };
+        let flags = flag | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
+        // SAFETY: this thread made `hwnd`, and no other window is named.
+        let set = unsafe { SetWindowPos(hwnd, None, 0, 0, 0, 0, flags) };
+        // SAFETY: reads one style bit of a window this thread made.
+        set.is_ok() && unsafe { IsWindowVisible(hwnd) }.as_bool() == shown
     }
 
     /// Destroys the window, then reads once whether the handle still names one. Gone is final:
@@ -405,6 +480,12 @@ impl Window {
     }
 }
 
+/// The window an anchor names, as a value; none when it can't be one.
+fn anchor(behind: WindowRef) -> Option<HWND> {
+    let value = usize::try_from(behind.0).ok().filter(|value| *value != 0)?;
+    Some(HWND(ptr::with_exposed_provenance_mut(value)))
+}
+
 /// What a test does to this thread's queue, and what it reads of a window straight from the
 /// system.
 #[cfg(test)]
@@ -415,6 +496,7 @@ pub(crate) mod probe {
     use windows::{
         Win32::{
             Foundation::{HANDLE, HWND, LPARAM, RECT, WPARAM},
+            Graphics::Gdi::{GetUpdateRect, InvalidateRect},
             System::{
                 Threading::{GetCurrentThread, GetCurrentThreadId},
                 WindowsProgramming::QueryThreadCycleTime,
@@ -422,14 +504,16 @@ pub(crate) mod probe {
             UI::{
                 HiDpi::GetDpiForWindow,
                 WindowsAndMessaging::{
-                    DestroyWindow, EnumThreadWindows, GWL_EXSTYLE, GetClassNameW, GetSystemMetrics,
-                    GetWindowLongPtrW, GetWindowRect, IsWindow, IsWindowVisible, MSG, PM_NOREMOVE,
-                    PeekMessageW, PostMessageW, PostThreadMessageW, SM_CXSCREEN, SM_CYSCREEN,
-                    SendMessageW, WM_APP, WM_CLOSE, WM_DISPLAYCHANGE, WM_USER,
+                    CreateWindowExW, DestroyWindow, EnumThreadWindows, GW_HWNDPREV, GWL_EXSTYLE,
+                    GetClassNameW, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect,
+                    IsWindow, IsWindowVisible, MSG, PM_NOREMOVE, PM_REMOVE, PeekMessageW,
+                    PostMessageW, PostThreadMessageW, SM_CXSCREEN, SM_CYSCREEN, SendMessageW,
+                    WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DISPLAYCHANGE, WM_USER, WS_EX_NOACTIVATE,
+                    WS_EX_TOOLWINDOW, WS_POPUP,
                 },
             },
         },
-        core::{BOOL, HSTRING},
+        core::{BOOL, HSTRING, PCWSTR, w},
     };
 
     use super::{Timer, Window};
@@ -483,6 +567,58 @@ pub(crate) mod probe {
         let thread = unsafe { GetCurrentThreadId() };
         // SAFETY: posts a message with no pointers in it to a thread that has a queue.
         unsafe { PostThreadMessageW(thread, WM_APP, WPARAM(0), LPARAM(0)) }.expect("posted");
+    }
+
+    /// Removes every message left for this thread without dispatching it; how many there were.
+    pub(crate) fn taken() -> usize {
+        let mut message = MSG::default();
+        let mut taken = 0;
+        // SAFETY: `message` is writable; nothing taken is dispatched.
+        while unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+            taken += 1;
+        }
+        taken
+    }
+
+    /// A hidden popup of this thread for a host to sit behind, with `styles` added.
+    pub(crate) fn anchor(styles: WINDOW_EX_STYLE) -> HWND {
+        // SAFETY: a system class, and no pointer but its name, which is static.
+        let made = unsafe {
+            CreateWindowExW(
+                styles | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                PCWSTR::null(),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        made.expect("an anchor window")
+    }
+
+    /// The window directly above `hwnd` in the order; none at the top.
+    pub(crate) fn above(hwnd: HWND) -> Option<HWND> {
+        // SAFETY: reads the window above a live one.
+        unsafe { GetWindow(hwnd, GW_HWNDPREV) }.ok()
+    }
+
+    /// Marks the whole window as needing a paint.
+    pub(crate) fn invalidate(hwnd: HWND) {
+        // SAFETY: a live window, and no rectangle.
+        let marked = unsafe { InvalidateRect(Some(hwnd), None, false) };
+        assert!(marked.as_bool(), "the window is marked");
+    }
+
+    /// Whether the window has a paint pending.
+    pub(crate) fn painting(hwnd: HWND) -> bool {
+        // SAFETY: a live window, and no rectangle to fill.
+        unsafe { GetUpdateRect(hwnd, None, false) }.as_bool()
     }
 
     /// Whether `hwnd` names a window.

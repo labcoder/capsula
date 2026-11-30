@@ -14,8 +14,8 @@ mod thread;
 use std::fmt;
 
 pub use event::{
-    BatchLease, Event, EventSink, FrameLease, HostEnd, HostFailure, HostId, OpenFailure, Opened,
-    Report, RequestId, SubmissionId, Tick,
+    BatchLease, Event, EventSink, FrameLease, HostEnd, HostFailure, HostId, Open, OpenFailure,
+    Opened, Report, RequestId, Stack, SubmissionId, Tick,
 };
 pub(crate) use event::{Control, Inbox, Submission, fresh, queues};
 pub use frame::{FrameBuf, Picture, Record, Swap};

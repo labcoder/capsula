@@ -392,7 +392,8 @@ stage thread that reads them is "The stage thread" below.
   which name no request. An id spent on a refused send is never given back, and a later
   submission has a larger id.
 - **Reports.** `Report` is plain data: a frame answered, with each picture's `Outcome`, the
-  parts built when a batch rode and a tick if one was due; a barrier, open or retire receipt; a
+  parts built when a batch rode and a tick if one was due; a barrier, open, restack or retire
+  receipt; a
   host that ended unasked (`Ended`); the thread ending (`Stopped`); and a tick. The stage
   answers each control it takes with exactly one report, one that changes nothing included.
 - **Leases.** A `FrameLease` lends one of the three `FrameBuf`s and a `BatchLease` the one
@@ -400,12 +401,16 @@ stage thread that reads them is "The stage thread" below.
   its renderer; a dropped batch lease wipes what it copied. Their `Debug` prints counts only.
 - **Events.** An `Event` is a `Report` and the leases it brings home. The host shell's
   `EventSink` must carry events in order without blocking or, once warm, allocating, and hold
-  nine at once: three frames, one each of barrier, open, retire and tick, an `Ended` and a
-  `Stopped`.
+  twelve at once: three frames, one each of barrier, open, retire, restack and tick, an `Ended`,
+  a `Stopped`, and two kept for the capture cover's receipts.
 - **The stage's end.** `Inbox` holds the receiving ends of two bounded queues: frames, one slot
   per frame buffer (`limits::FRAME_BUFFERS`), and control requests, one slot each for a
-  barrier, an open, a retire and a tick (`limits::CONTROL_SLOTS`). Both are read without
-  waiting.
+  barrier, an open, a retire, a restack and a tick, and two kept for the capture cover's exclude
+  and restore (`limits::CONTROL_SLOTS`, 7). Both are read without waiting.
+- **Where a host sits.** `Open { behind }` names the window the host sits directly behind, as
+  an opaque value the presence owner chooses; none means topmost. `Stack` is the place read
+  back: `Behind`, `Unanchored` or `Wrong`. `Open`'s `Debug` prints only whether it is
+  anchored, never the window value, and so does a `Control::Restack` that carries it.
 
 ## The owner's handle
 
@@ -454,6 +459,11 @@ nothing settles.
   host not shown gone, `gone: false` from either, is final: `open` and `retire` answer none
   for the rest of the renderer's life. The stage takes controls in the order they were sent,
   never by kind, because a `Retire` can queue behind an `Open` for the same host.
+- **Placement.** `open_with(open)` opens the host where `open` asks, and `open()` is
+  `open_with(Open::default())`, topmost. `restack(host, behind)` needs the open host, so a
+  retire ends it. One is out at a time: another waits, a newer one replaces it, and the receipt
+  for the one out sends the one waiting, named in `Answer::restacked`. The painter passes
+  `open_with` and `restack` through and changes nothing on a `Restacked`.
 - **Receipts.** `settle` takes events in the order the route delivered them. It reports nothing
   of one from another renderer and counts a receipt only for the exact request and host
   outstanding, so a stray, duplicated or late one changes nothing. One tick is outstanding
@@ -554,17 +564,19 @@ and destroys its compositor target and hidden host itself, on its own queue.
   refused set can't leave a due waiting forever. A `None` from `wait` means the wait itself failed
   (`WAIT_FAILED`): nothing it watches can be trusted after that, so the stage thread is to
   end on it.
-- **Messages.** `dispatch` takes every message waiting for the thread whether or not a window
-  is open. A wait returns at once for input already seen and not removed, so a message left in
-  a host-less queue would make the wait spin. What the host window's procedure notes, a display
-  change or the window's end, comes back from the next dispatch as `Seen`. The procedure passes
-  every message, a paint included, to the default, which validates a paint, so a window marked
-  for painting can't keep the drain going. The hidden host gets no paint at all, so this holds
-  for the shown host a later change makes.
+- **Messages.** `dispatch` takes the messages waiting for the thread whether or not a window
+  is open, at most 256 (`DISPATCH_CAP`) a call, so a flood can't hold the controls back. A wait
+  returns at once for input already seen and not removed, so the next turn takes the rest, and
+  a message left in a host-less queue would make the wait spin. What the host window's
+  procedure notes, a display change or the window's end, comes back from the next dispatch as
+  `Seen`. The procedure passes every message, a paint included, to the default, which validates
+  a paint, so a window marked for painting can't keep the drain going: one dispatch leaves a
+  shown host with no paint pending. A show leaves one paint for the next dispatch, so the first
+  wait after an open returns at once.
 - **Off Windows** the signal is a flag and a `Condvar`, and the wait sleeps on it until the
   timer's due, so the stage thread's loop is the same code.
 
-## The hidden host
+## The host window
 
 The window half of `platform/windows/host.rs` is the stage thread's one host, opened from the
 stage thread's turn.
@@ -574,8 +586,16 @@ stage thread's turn.
   only "already exists" as a failure, which a second renderer meets. The window is a popup over
   the primary monitor's whole rectangle, not its work area, with no redirection bitmap, layered,
   transparent to input, never activated, topmost and a tool window. It is created hidden and
-  never shown here. A new visual is bound to it as its compositor target, and `attach` and
-  `blank` put that visual in the tree or take it out and commit.
+  made fully opaque with `SetLayeredWindowAttributes`, since a layered window shows nothing
+  until its attributes are set. A new visual is bound to it as its compositor target, and
+  `attach` and `blank` put that visual in the tree or take it out and commit.
+- **Place and show.** `place` puts the window directly behind the anchor, or topmost with
+  none, without activating it, and `stack` reads the place back: `Behind` needs the topmost
+  style and the anchor directly above, `Unanchored` the topmost style; anything else is
+  `Wrong`, an anchor that names no window included. Behind a window that isn't topmost the
+  host loses topmost, so that reads `Wrong` too. `show` and `hide` change visibility only,
+  without activating or moving it in the order, and read `IsWindowVisible` back. The anchor is
+  a value the window is placed behind: the stage thread changes no window it didn't make.
 - **Destroy.** `destroy` destroys the window, reads once whether the handle still names one,
   and answers gone. Gone is final: the handle is let go, and every later call answers true
   without touching it, so a window closed from outside, or destroyed twice, stays gone rather
@@ -589,7 +609,9 @@ stage thread's turn.
   and `refresh` answers none.
 
 Not checked: whether a hidden window receives `WM_DPICHANGED` (the re-read is the backstop),
-and the `Dpi` answer, which needs a thread whose context won't change.
+and the `Dpi` answer, which needs a thread whose context won't change. That the opaque layered
+attributes make the shown host's frames visible, and that a show with nothing presented draws
+nothing, need a look at the screen, which no test here takes.
 
 ## The stage thread
 
@@ -612,16 +634,20 @@ in.
 - **Controls.** Each control taken gets exactly one report.
   - `Open` makes the window and its visual, opens the `Gpu` if there is none, on
     `limits::GPU_BUDGET` (64 MiB and a surface on a 7680 by 4320 display, since the device
-    outlives its hosts), makes the surface at the display's size, then attaches and commits. A
-    failure destroys what was made and answers whether a window is left; one that isn't gone
+    outlives its hosts), makes the surface at the display's size, then attaches and commits,
+    then places the window, shows it and reads its place again, since a show may move a window
+    in the order. A failure destroys what was made and answers whether a window is left, as
+    `Stack` for a place it can't confirm; nothing was drawn to the window. One that isn't gone
     stays held, ended, like a retired one that isn't. An `Open` while a host is held can't come,
     since the handle opens only once the last is proved gone; it would answer `Window` with
     `gone: false`, for the window that is left.
-  - `Retire` blanks, gives the geometries and the surface back through the device, destroys the
-    window and reads once that it is gone. A failed blank destroys the window before the
-    release, so nothing stays on screen through the release's wait of up to about 2 s. A window
-    that isn't gone stays held, so no second one opens beside it. A retire for a host the stage
-    holds no window for touches nothing and answers `gone: true`.
+  - `Restack` places the held host again and answers `Restacked` with the place read back.
+    Another host, or one that ended, answers `Wrong` and is not touched.
+  - `Retire` blanks, hides, gives the geometries and the surface back through the device,
+    destroys the window and reads once that it is gone. A failed blank or hide destroys the
+    window before the release, so nothing stays on screen through the release's wait of up to
+    about 2 s. A window that isn't gone stays held, so no second one opens beside it. A retire
+    for a host the stage holds no window for touches nothing and answers `gone: true`.
   - A barrier answers every queued frame `Dropped` before its receipt, drops any unfinished
     mesh, cuts the shown list to what its keep-list and swap name (the rule a frame's unlisting
     uses) and presents the cut, an empty one too. `cleared` is true only when that present
@@ -662,9 +688,9 @@ in.
   `taken: Some(0)`, and both leases come home on the frame's own report, the only report that
   carries leases.
 - **The host's end.** A window that went, or a display that no longer reads as it opened, ends
-  the host once: blank, give every geometry back, then `Ended`. A failed blank destroys the
-  window; the surface stays for the retire. The display is read on a change the window noted
-  and once after every wait.
+  the host once: blank, hide, give every geometry back, then `Ended`. A failed blank or hide
+  destroys the window; the surface stays for the retire. The display is read on a change the
+  window noted and once after every wait.
   `HostEnd::Compositor` has no producer yet: the blank is the only commit after open, and a
   failed blank destroys the window instead.
 - **The route.** A refused post is never tried again, and the stage stops acting: the turn takes

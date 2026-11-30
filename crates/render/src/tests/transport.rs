@@ -11,7 +11,7 @@ use std::{
     time::Instant,
 };
 
-use kumochi_protocol::message::SceneId;
+use kumochi_protocol::{geometry::WindowRef, message::SceneId};
 
 use super::{cache, contains, filler, label};
 use crate::{
@@ -22,7 +22,7 @@ use crate::{
 };
 
 /// A handle, its stage's end, and how many times it woke the stage.
-fn linked() -> (Renderer, Inbox, Arc<AtomicUsize>) {
+pub(super) fn linked() -> (Renderer, Inbox, Arc<AtomicUsize>) {
     let wakes = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&wakes);
     let (renderer, inbox) = Renderer::linked(move || {
@@ -77,20 +77,21 @@ fn kind(control: &Control) -> &'static str {
     match control {
         Control::Barrier { .. } => "barrier",
         Control::Open { .. } => "open",
+        Control::Restack { .. } => "restack",
         Control::Retire { .. } => "retire",
         Control::Tick => "tick",
     }
 }
 
 /// The control requests queued, oldest first, taken.
-fn queued(inbox: &Inbox) -> Vec<&'static str> {
+pub(super) fn queued(inbox: &Inbox) -> Vec<&'static str> {
     iter::from_fn(|| inbox.control().ok())
         .map(|control| kind(&control))
         .collect()
 }
 
 /// Opens a host and settles its receipt.
-fn open(renderer: &mut Renderer, inbox: &Inbox) -> HostId {
+pub(super) fn open(renderer: &mut Renderer, inbox: &Inbox) -> HostId {
     let (host, request) = renderer.open().expect("an open is sent");
     assert_eq!(queued(inbox), ["open"]);
     let result = OPENED;
@@ -813,6 +814,7 @@ fn the_queues_hold_three_frames_and_one_of_each_control() {
     let ids: Vec<SubmissionId> = (0..FRAME_BUFFERS)
         .map(|_| submit(&mut renderer, host))
         .collect();
+    renderer.restack(host, WindowRef(1)).expect("sent");
     renderer.retire(host).expect("sent");
     renderer.barrier(keeping(1), None).expect("sent");
     renderer.want_tick();
@@ -821,7 +823,7 @@ fn the_queues_hold_three_frames_and_one_of_each_control() {
         .collect();
     assert_eq!(
         (frames, queued(&inbox), woken(&wakes)),
-        (ids, vec!["open", "retire", "barrier", "tick"], 7)
+        (ids, vec!["open", "restack", "retire", "barrier", "tick"], 8)
     );
 }
 

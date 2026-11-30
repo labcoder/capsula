@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kumochi_protocol::message::SceneId;
+use kumochi_protocol::{geometry::WindowRef, message::SceneId};
 
 use super::{BuildInput, FrameBuf, Outcome, Swap};
 use crate::limits::{CONTROL_SLOTS, FRAME_BUFFERS, PICTURES};
@@ -65,8 +65,9 @@ pub struct Tick {
 }
 
 /// The host shell's route for events. It is called on the stage thread, must not block, must not
-/// allocate once warm and must keep the order it is given, and it must hold nine events at once:
-/// three frames, one each of barrier, open, retire and tick, an `Ended` and a `Stopped`.
+/// allocate once warm and must keep the order it is given, and it must hold twelve events at once:
+/// three frames, one each of barrier, open, retire, restack and tick, an `Ended`, a `Stopped`,
+/// and two kept for the capture cover's receipts.
 pub trait EventSink: Send + 'static {
     /// Delivers one event.
     ///
@@ -84,6 +85,35 @@ pub enum HostFailure {
     Dpi,
     /// The GPU device or the surface could not be made.
     Device,
+    /// The window could not be placed in the order asked, or a read-back disagreed.
+    Stack,
+}
+
+/// Where a host opens. The presence owner fills it in.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub struct Open {
+    /// The window the host sits directly behind; none puts it topmost.
+    pub behind: Option<WindowRef>,
+}
+
+/// Whether an anchor was given, never the window's value.
+impl fmt::Debug for Open {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Open")
+            .field("anchored", &self.behind.is_some())
+            .finish()
+    }
+}
+
+/// The host's place in the order, as read back against what was asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stack {
+    /// Topmost and directly behind the anchor.
+    Behind,
+    /// Topmost, with no anchor asked.
+    Unanchored,
+    /// Not where it was asked to be, or not the held host.
+    Wrong,
 }
 
 /// A failed open, and whether any window is left of it.
@@ -154,6 +184,15 @@ pub enum Report {
         host: HostId,
         /// What it opened as, or why not.
         result: Result<Opened, OpenFailure>,
+    },
+    /// A restack was taken.
+    Restacked {
+        /// The restack's request.
+        request: RequestId,
+        /// The host it was for.
+        host: HostId,
+        /// Where the host reads as now.
+        stack: Stack,
     },
     /// A retire was taken.
     Retired {
@@ -350,9 +389,19 @@ pub(crate) enum Control {
         keep: [Option<SceneId>; PICTURES],
         swap: Option<Swap>,
     },
-    /// Open the one host.
-    Open { request: RequestId, host: HostId },
-    /// Blank, destroy and check the host's window.
+    /// Open the one host, placed as `open` asks, and show it.
+    Open {
+        request: RequestId,
+        host: HostId,
+        open: Open,
+    },
+    /// Place the held host again, as `to` asks.
+    Restack {
+        request: RequestId,
+        host: HostId,
+        to: Open,
+    },
+    /// Blank, hide, destroy and check the host's window.
     Retire { request: RequestId, host: HostId },
     /// Send one tick at the next refresh.
     Tick,

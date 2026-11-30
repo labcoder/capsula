@@ -29,7 +29,7 @@ use windows::Win32::Foundation::HWND;
 
 use super::filler;
 use crate::{
-    BatchLease, Cursor, Event, EventSink, Exit, FrameLease, GeometryId, HostFailure, HostId,
+    BatchLease, Cursor, Event, EventSink, Exit, FrameLease, GeometryId, HostFailure, HostId, Open,
     OpenFailure, Opened, Outcome, Refusal, RenderCache, Renderer, Report, RequestId, Shutdown,
     SubmissionId, Tick,
     handle::REFUSE_SPAWN,
@@ -40,7 +40,7 @@ use crate::{
 use crate::{
     Drawn, Failure, FrameBuf, Gpu, HostEnd, Swap, View,
     limits::{GPU_BUDGET, MAX_IN_FLIGHT, UPLOADED},
-    stage::{Step, TRACE, Woke, probe},
+    stage::{Step, TRACE, Woke, dispatch, probe},
 };
 
 #[cfg(windows)]
@@ -48,7 +48,7 @@ type Lock = std::sync::MutexGuard<'static, crate::Gpu>;
 #[cfg(not(windows))]
 type Lock = ();
 
-/// A route that holds nine events.
+/// A route that holds twelve events.
 struct Route(SyncSender<Event>);
 
 impl EventSink for Route {
@@ -87,13 +87,13 @@ impl EventSink for Refusing {
 
 /// The owner's ends of the queues, the stage and its route. Fields drop in this order, so the
 /// stage's guard runs before the device lock is let go.
-struct Rig {
+pub(super) struct Rig {
     frames: SyncSender<Submission>,
     controls: SyncSender<Control>,
     renderer: u64,
     #[cfg(windows)]
     signal: Arc<Signal>,
-    stage: Stage,
+    pub(super) stage: Stage,
     events: Receiver<Event>,
     _lock: Lock,
 }
@@ -126,13 +126,13 @@ fn rig_with(sink: Box<dyn EventSink>, events: Receiver<Event>) -> Rig {
     }
 }
 
-fn rig() -> Rig {
-    let (route, events) = sync_channel(9);
+pub(super) fn rig() -> Rig {
+    let (route, events) = sync_channel(12);
     rig_with(Box::new(Route(route)), events)
 }
 
 impl Rig {
-    fn send(&self, control: Control) {
+    pub(super) fn send(&self, control: Control) {
         self.controls
             .try_send(control)
             .expect("a free control slot");
@@ -198,11 +198,11 @@ impl Rig {
         self.stage.direct().0.free_tables()
     }
 
-    fn turn(&mut self) -> Turn {
+    pub(super) fn turn(&mut self) -> Turn {
         self.stage.turn(&Instant::now)
     }
 
-    fn reports(&self) -> Vec<Report> {
+    pub(super) fn reports(&self) -> Vec<Report> {
         reports(&self.events)
     }
 }
@@ -275,6 +275,7 @@ fn every_control_taken_gets_one_report_in_the_order_sent() {
         swap: None,
     });
     rig.send(Control::Open {
+        open: Open::default(),
         request: open,
         host,
     });
@@ -335,6 +336,7 @@ fn a_retire_queued_behind_an_open_for_its_host_is_answered_after_it() {
     let host = HostId::next();
     let [open, retire] = [RequestId::next(), RequestId::next()];
     rig.send(Control::Open {
+        open: Open::default(),
         request: open,
         host,
     });
@@ -458,6 +460,7 @@ fn after_a_refused_post_the_stage_acts_on_nothing_more_and_posts_nothing() {
         swap: None,
     });
     rig.send(Control::Open {
+        open: Open::default(),
         request: RequestId::next(),
         host: HostId::next(),
     });
@@ -479,6 +482,7 @@ fn the_guard_stops_through_its_own_inbox_with_its_host_gone() {
     let mut rig = rig();
     let host = HostId::next();
     rig.send(Control::Open {
+        open: Open::default(),
         request: RequestId::next(),
         host,
     });
@@ -517,7 +521,7 @@ fn the_guard_stops_through_its_own_inbox_with_its_host_gone() {
 
 /// A stage holding one open host.
 #[cfg(windows)]
-fn opened() -> (Rig, HostId, HWND) {
+pub(super) fn opened() -> (Rig, HostId, HWND) {
     let mut rig = rig();
     let (host, hwnd) = open(&mut rig);
     (rig, host, hwnd)
@@ -528,6 +532,7 @@ fn opened() -> (Rig, HostId, HWND) {
 fn open(rig: &mut Rig) -> (HostId, HWND) {
     let host = HostId::next();
     rig.send(Control::Open {
+        open: Open::default(),
         request: RequestId::next(),
         host,
     });
@@ -542,6 +547,9 @@ fn open(rig: &mut Rig) -> (HostId, HWND) {
         .window()
         .and_then(|window| window.handle())
         .expect("a live window");
+    // The show leaves a paint for the next dispatch; take it, so a later wait sees only what the
+    // test sends.
+    let _seen = dispatch();
     (host, hwnd)
 }
 
@@ -714,6 +722,7 @@ fn a_refused_surface_leaves_no_window_and_open_retire_open_then_succeeds() {
     let [refused, open, retire, again] = [(); 4].map(|()| RequestId::next());
     let hosts = [HostId::next(), HostId::next(), HostId::next()];
     rig.send(Control::Open {
+        open: Open::default(),
         request: refused,
         host: hosts[0],
     });
@@ -722,6 +731,7 @@ fn a_refused_surface_leaves_no_window_and_open_retire_open_then_succeeds() {
     rig.stage
         .lend(crate::Gpu::software(GPU_BUDGET).expect("Direct3D 12's software adapter"));
     rig.send(Control::Open {
+        open: Open::default(),
         request: open,
         host: hosts[1],
     });
@@ -730,6 +740,7 @@ fn a_refused_surface_leaves_no_window_and_open_retire_open_then_succeeds() {
         host: hosts[1],
     });
     rig.send(Control::Open {
+        open: Open::default(),
         request: again,
         host: hosts[2],
     });
@@ -788,7 +799,10 @@ fn a_window_not_proved_gone_stays_held_refuses_a_second_and_the_guard_names_it()
         let mut window = crate::stage::Window::open().expect("a host on another thread");
         let raw = window.handle().expect("a window").0.addr();
         made.send(raw).expect("the test waits for it");
-        finished.recv().expect("the test says when");
+        // The stage hides this window before it fails to destroy it, so its messages are taken.
+        while let Err(RecvTimeoutError::Timeout) = finished.recv_timeout(Duration::from_millis(5)) {
+            let _seen = dispatch();
+        }
         window.destroy()
     });
     let foreign = HWND(std::ptr::without_provenance_mut(
@@ -803,6 +817,7 @@ fn a_window_not_proved_gone_stays_held_refuses_a_second_and_the_guard_names_it()
         host,
     });
     rig.send(Control::Open {
+        open: Open::default(),
         request: second,
         host: other,
     });
@@ -853,6 +868,7 @@ fn a_closed_control_queue_ends_the_turn_after_every_control_sent_before_it() {
     let host = HostId::next();
     let [open, retire] = [RequestId::next(), RequestId::next()];
     rig.send(Control::Open {
+        open: Open::default(),
         request: open,
         host,
     });
@@ -910,13 +926,13 @@ fn a_display_change_sent_while_the_stage_waits_wakes_it_and_is_seen() {
 
 /// Starts recording this thread's stage steps.
 #[cfg(windows)]
-fn trace() {
+pub(super) fn trace() {
     TRACE.with_borrow_mut(|trace| *trace = Some(Vec::new()));
 }
 
 /// The steps recorded since `trace`, and stops recording.
 #[cfg(windows)]
-fn traced() -> Vec<Step> {
+pub(super) fn traced() -> Vec<Step> {
     TRACE.with_borrow_mut(|trace| trace.take().unwrap_or_default())
 }
 
@@ -932,6 +948,7 @@ fn a_frame_whose_answer_the_route_refuses_ends_the_turn_and_nothing_more_is_take
     let mut rig = rig_with(Box::new(sink), events);
     let host = HostId::next();
     rig.send(Control::Open {
+        open: Open::default(),
         request: RequestId::next(),
         host,
     });
@@ -1284,6 +1301,7 @@ fn a_removed_device_answers_nothing_presented_ends_the_host_once_and_keeps_every
                 host,
             });
             rig.send(Control::Open {
+                open: Open::default(),
                 request: open,
                 host: next,
             });
@@ -1615,7 +1633,11 @@ fn a_cut_whose_present_fails_builds_nothing_and_ends_the_host_after_the_answer()
             let steps = traced();
             let reports = rig.reports();
             assert_eq!(shown, [(earned(&[Outcome::Presented]), Some(1))]);
-            assert_eq!(steps, [Step::Present], "the cut alone, and no upload");
+            assert_eq!(
+                steps,
+                [Step::Present, Step::Hide],
+                "the cut alone and no upload, then the end's hide"
+            );
             assert_eq!(answers(&reports), [(earned(&[Outcome::Dropped]), Some(0))]);
             assert_eq!(
                 reports.last(),
@@ -2039,6 +2061,7 @@ fn a_panic_through_the_clock_destroys_the_window_says_so_and_the_wait_answers_pa
             let thread = thread::spawn(move || {
                 let mut rig = rig_with(sink, sync_channel(1).1);
                 rig.send(Control::Open {
+                    open: Open::default(),
                     request: RequestId::next(),
                     host,
                 });

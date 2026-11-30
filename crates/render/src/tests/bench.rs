@@ -23,8 +23,8 @@ use super::{
     render,
 };
 use crate::{
-    BatchLease, Cursor, Drawn, Event, EventSink, Exit, FrameBuf, FrameLease, Gpu, HostId, Outcome,
-    Painter, Renderer, Report, RequestId, Stager, View,
+    BatchLease, Cursor, Drawn, Event, EventSink, Exit, FrameBuf, FrameLease, Gpu, HostId, Open,
+    Outcome, Painter, Renderer, Report, RequestId, Stager, View,
     limits::{GPU_BUDGET, PICTURES},
     record,
     stage::{
@@ -123,6 +123,7 @@ fn the_hand_over_against_a_direct_present() {
     stage.lend(Gpu::open(GPU_BUDGET).expect("a Direct3D 12 device"));
     let host = HostId::next();
     let open = Control::Open {
+        open: Open::default(),
         request: RequestId::next(),
         host,
     };

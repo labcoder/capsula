@@ -5,13 +5,14 @@
 
 use std::time::Instant;
 
-use kumochi_protocol::message::SceneId;
+use kumochi_protocol::{geometry::WindowRef, message::SceneId};
 use kumochi_scene::Frame;
 use kumochi_shell_core::presenter::{Drawn, Frames, PaintTicket, Replacement, SceneCache};
 
 use crate::{
-    Answer, BatchLease, Cursor, Event, EventSink, Failure, FrameLease, GeometryId, HostId, Outcome,
-    Refusal, Refused, RenderCache, Renderer, Report, RequestId, Shutdown, SubmissionId, Swap,
+    Answer, BatchLease, Cursor, Event, EventSink, Failure, FrameLease, GeometryId, HostId, Open,
+    Outcome, Refusal, Refused, RenderCache, Renderer, Report, RequestId, Shutdown, SubmissionId,
+    Swap,
     limits::{
         BARRIER_DEADLINE, FRAME_BUFFERS, OPEN_DEADLINE, PICTURES, PRESENT_DEADLINE, RETIRE_DEADLINE,
     },
@@ -126,14 +127,24 @@ impl Painter {
         }
     }
 
-    /// Opens the one host; its show is confirmed apart, by [`Painter::shown`].
+    /// Opens the one host topmost; its show is confirmed apart, by [`Painter::shown`].
     pub fn open(&mut self, now: Instant) -> Option<(HostId, RequestId)> {
-        let (host, request) = self.renderer.open()?;
+        self.open_with(now, Open::default())
+    }
+
+    /// Opens the one host where `open` asks; its show is confirmed apart, by [`Painter::shown`].
+    pub fn open_with(&mut self, now: Instant, open: Open) -> Option<(HostId, RequestId)> {
+        let (host, request) = self.renderer.open_with(open)?;
         self.lose();
         self.host = Some(host);
         self.uncertain = false;
         self.opening = Some((host, now + OPEN_DEADLINE));
         Some((host, request))
+    }
+
+    /// Places the open host directly behind `behind`, as [`Renderer::restack`] does.
+    pub fn restack(&mut self, host: HostId, behind: WindowRef) -> Option<RequestId> {
+        self.renderer.restack(host, behind)
     }
 
     /// Retires `host`; no frame is submitted for it from here on.
@@ -307,7 +318,7 @@ impl Painter {
     /// Settles the event, so its buffers are home, then applies what it says if it still stands.
     /// It never submits: the owner calls [`Painter::paint`] when a frame is owed.
     pub fn take(&mut self, event: Event, frames: &Frames, now: Instant) -> Taken {
-        let Some(Answer { report, sent }) = self.renderer.settle(event) else {
+        let Some(Answer { report, sent, .. }) = self.renderer.settle(event) else {
             return Taken::default();
         };
         let mut taken = Taken {
@@ -349,7 +360,7 @@ impl Painter {
                     self.lose();
                 }
             }
-            Report::Stopped { .. } | Report::Tick(_) => {}
+            Report::Stopped { .. } | Report::Restacked { .. } | Report::Tick(_) => {}
         }
         taken
     }
