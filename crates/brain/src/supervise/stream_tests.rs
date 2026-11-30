@@ -318,6 +318,27 @@ fn a_kinds_own_stream_bytes_fit_and_one_more_chunk_is_refused_unfinished() {
 }
 
 #[test]
+fn a_discarded_stream_keeps_its_kinds_bytes_and_one_more_chunk_is_refused() {
+    let mut pending = BTreeMap::from([(1, Pending::<Long>::new(far(), Destination::Discard))]);
+    for len in [MIB_4, MIB_4, MIB_4, MIB_4 - 1] {
+        assert_eq!(push(&mut pending, &sized(len)), Ok(()));
+    }
+    assert_eq!(push(&mut pending, ""), Ok(()), "the last byte of 16 MiB");
+    assert!(pending.is_empty());
+    let mut pending = BTreeMap::from([(1, Pending::<Long>::new(far(), Destination::Discard))]);
+    for _ in 0..4 {
+        assert_eq!(push(&mut pending, &sized(MIB_4)), Ok(()));
+    }
+    let partial = Frame {
+        id: 1,
+        chunk: 0,
+        last: false,
+        body: vec![0],
+    };
+    assert_eq!(accept(&mut pending, partial, SERVED), Err(WorkerLost::Lost));
+}
+
+#[test]
 fn a_kinds_own_stream_queue_holds_its_depth_and_refuses_one_more() {
     let (commands, mut receive) = mpsc::channel(QUEUE);
     let (handle, _intents) = Handle::<Long>::new(commands);

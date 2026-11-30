@@ -684,6 +684,14 @@ struct Pending<K: Kind> {
 
 impl<K: Kind> Pending<K> {
     fn new(until: Instant, answer: Destination<K>) -> Self {
+        const {
+            assert!(K::STREAM_QUEUE > 0, "a stream queues at least one reply");
+            assert!(
+                K::STREAM_QUEUE < K::MAX_MESSAGES,
+                "a stream queues fewer replies than its message cap, so a slow reader is caught"
+            );
+            assert!(K::MAX_STREAM_BYTES > 0, "a stream may carry bytes");
+        }
         let bytes = match answer {
             Destination::Single(_) | Destination::Resource(_) => K::MAX_REPLY,
             Destination::Stream(_) | Destination::Discard => K::MAX_STREAM_BYTES,
