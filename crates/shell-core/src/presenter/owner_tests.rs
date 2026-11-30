@@ -407,17 +407,23 @@ fn a_dispatch_that_fails_and_clears_cuts_once_after_its_controls() {
 fn an_overdue_host_is_retired_then_its_drawings_refused() {
     let (presenter, now) = shown();
     let mut fake = Fake::new(presenter);
-    overdue(&mut fake, now);
-    assert_eq!(fake.log, [], "a host on time changes nothing");
     fake.overdue = true;
     overdue(&mut fake, now);
     assert_eq!(
-        fake.log[..3],
-        [
-            Event::Retired,
-            Event::Sent(ControlToBrain::SceneFailed { scene: LIVE }),
-            Event::Cut,
-        ]
+        fake.log.get(..3),
+        Some(
+            &[
+                Event::Retired,
+                Event::Sent(ControlToBrain::SceneFailed { scene: LIVE }),
+                Event::Cut,
+            ][..]
+        ),
+        "the retire comes first: {:?}",
+        fake.log
     );
     assert_eq!(fake.count(&Event::Cut), 1);
+    let (presenter, now) = shown();
+    let mut on_time = Fake::new(presenter);
+    overdue(&mut on_time, now);
+    assert_eq!(on_time.log, [], "a host on time changes nothing");
 }
