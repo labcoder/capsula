@@ -602,7 +602,7 @@ impl Coordinator {
         };
         let protected = pictured || carried.is_some();
         // shortcut: Claude Code's text writes take no grant, so its digest-only sends stay
-        // ungated; gate them before Claude Code pictures turn on.
+        // ungated; takes_screen_digest keeps every digest off Claude Code until they are gated.
         let gated = carried.filter(|_| {
             run.route
                 .is_some_and(|route| route.kind != ConnectionKind::ClaudeCode)

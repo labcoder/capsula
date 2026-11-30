@@ -302,7 +302,7 @@ impl Coordinator {
         let mut build = Build::new(key, exposed, None, control.clone());
         build.screen_digests = drawings
             .recipients()
-            .filter(|recipient| self.pictured(recipient.route, Some(&recipient.model)))
+            .filter(|recipient| self.takes_screen_digest(recipient))
             .cloned()
             .collect();
         build.private_scenes = build
@@ -331,6 +331,15 @@ impl Coordinator {
             picture_models,
             key_results,
         })));
+    }
+
+    /// Whether a build may carry the protected drawing digest for recipient: its picture could go
+    /// to it now. shortcut: never on Claude Code, whose digest-only sends take no revocable grant
+    /// (lease.rs), so turning Show Screen off couldn't stop one; gate those sends to give it the
+    /// digest the other routes get.
+    pub(super) fn takes_screen_digest(&self, recipient: &PictureRecipient) -> bool {
+        recipient.route.kind != ConnectionKind::ClaudeCode
+            && self.pictured(recipient.route, Some(&recipient.model))
     }
 
     /// A delete was accepted: the current build may have read its thread.

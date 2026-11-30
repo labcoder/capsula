@@ -437,7 +437,9 @@ one at a time. A run whose choice names Claude Code starts one through `Claude::
   that one write may still begin or finish after close returns. Only confirmed teardown proves
   the child and pumps have stopped. A first attempt counts even if the pipe accepted no bytes;
   control writes don't count. Picture chunks are zeroed on drop, including queued chunks the
-  pump discards. No alias fact or switch is enabled here.
+  pump discards. Outside a Gate build no alias fact or switch is enabled here. A Claude Code
+  build never carries a protected drawing digest (takes_screen_digest), because its
+  digest-only sends take no revocable grant.
   Stdin is the only picture sink: never argv, environment, files or chat history. A structured
   picture echo or oversized stdout fails closed without forwarding its contents. The read buffers,
   stdout's chunks and the framer zero their own storage as described under Pipes, but the

@@ -27,6 +27,9 @@ gate identity never read it. The resolver is described in [architecture](archite
 
 - `kumochi-protocol`'s `gate-identity` feature selects `ProductIdentity::GATE` as `ACTIVE` in either
   profile. With it off, every constant is what it was, so nothing a user runs changes.
+- One behaviour differs besides the names: a Gate build turns on Claude Code screen pictures
+  for Haiku on reviewed 2.1.332 (`GATE_IDENTITY`), so the owner's desk check exercises the same
+  path a later switch-on ships (OSC-1007).
 - The feature is enabled on the command line only: never in a manifest, as a default, or by another
   crate. If a manifest enabled it, feature unification would turn it on for every workspace build,
   and a plain `cargo build --release` would ship the gate names, moving users' data, credentials

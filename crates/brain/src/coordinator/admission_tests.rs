@@ -464,3 +464,48 @@ fn a_known_local_build_gathers_nothing_a_local_route_never_sends() {
         );
     }
 }
+
+/// With pictures on for both Claude routes and the model taking them, a protected drawing digest
+/// may go to `ChatGPT` and the key route but never to Claude Code, whose digest-only sends take no
+/// revocable grant.
+#[test]
+fn claude_code_never_takes_a_screen_digest_even_with_pictures_on() {
+    use kumochi_protocol::message::{ConnectionKind, ModelSlug};
+
+    use crate::context::{ConnectionTag, PictureRecipient, Route};
+    use crate::coordinator::{Availability, PictureRoutes, Ready};
+
+    let kinds = [
+        ConnectionKind::ChatGpt,
+        ConnectionKind::AnthropicKey,
+        ConnectionKind::ClaudeCode,
+    ];
+    let mut core = Coordinator::ready_for_tests(MAIN, T, R, Vec::new());
+    core.set_pictures(PictureRoutes::new(true, true));
+    let model = ModelSlug::new("m").expect("slug");
+    for kind in kinds {
+        core.handle(Input::Engines(
+            kind,
+            Availability::Ready(Ready {
+                images: vec![model.clone()],
+                ..Ready::fixture()
+            }),
+        ))
+        .expect("never stale");
+    }
+    let taken = kinds.map(|kind| {
+        let route = Route {
+            kind,
+            tag: ConnectionTag(0),
+        };
+        let recipient = PictureRecipient {
+            route,
+            model: model.clone(),
+        };
+        (
+            core.pictured(route, Some(&model)),
+            core.takes_screen_digest(&recipient),
+        )
+    });
+    assert_eq!(taken, [(true, true), (true, true), (true, false)]);
+}
