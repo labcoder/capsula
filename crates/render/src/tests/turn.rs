@@ -555,7 +555,7 @@ fn open(rig: &mut Rig) -> (HostId, HWND) {
 
 /// Makes the held window remember a display at twice the scale, so every display read differs.
 #[cfg(windows)]
-fn elsewhere(rig: &mut Rig) {
+pub(super) fn elsewhere(rig: &mut Rig) {
     let window = rig.stage.window().expect("a live host");
     let opened = window.opened();
     window.pretend(Opened {

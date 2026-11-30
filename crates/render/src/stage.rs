@@ -34,10 +34,10 @@ pub(crate) use show::Geometry;
 pub use show::Outcome;
 pub(crate) use show::Show;
 pub(crate) use thread::run;
+#[cfg(all(test, windows))]
+pub(crate) use thread::{HOOK, Step, TRACE, count};
 #[cfg(test)]
 pub(crate) use thread::{Stage, Turn};
-#[cfg(all(test, windows))]
-pub(crate) use thread::{Step, TRACE, count};
 
 /// One staged view's geometry, numbered by the stager that staged it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -34,14 +34,14 @@ use windows::{
             },
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GW_HWNDPREV,
-                GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, HWND_TOPMOST, IsWindow, IsWindowVisible,
-                LWA_ALPHA, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
-                PeekMessageW, QS_ALLINPUT, RegisterClassExW, SET_WINDOW_POS_FLAGS, SWP_HIDEWINDOW,
-                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-                SetLayeredWindowAttributes, SetWindowPos, WINDOW_EX_STYLE, WM_DESTROY,
-                WM_DISPLAYCHANGE, WM_DPICHANGED, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-                WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-                WS_POPUP,
+                GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, HWND_TOPMOST, IsWindow,
+                IsWindowVisible, LWA_ALPHA, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
+                PM_REMOVE, PeekMessageW, QS_ALLINPUT, RegisterClassExW, SET_WINDOW_POS_FLAGS,
+                SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+                SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, WINDOW_EX_STYLE,
+                WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WNDCLASSEXW, WS_EX_LAYERED,
+                WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
     },
@@ -404,8 +404,8 @@ impl Window {
             return Stack::Wrong;
         };
         let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
-        // SAFETY: this thread made `hwnd`; the system checks `after` and refuses one that names
-        // no window.
+        // SAFETY: this thread made `hwnd`; `after` is the topmost sentinel or named a window just
+        // now, and one destroyed since is refused.
         if unsafe { SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, flags) }.is_err() {
             return Stack::Wrong;
         }
@@ -426,7 +426,16 @@ impl Window {
             return Stack::Unanchored;
         };
         // SAFETY: reads the window above one this thread made; none at the top.
-        let above = unsafe { GetWindow(hwnd, GW_HWNDPREV) }.ok();
+        let mut above = unsafe { GetWindow(hwnd, GW_HWNDPREV) }.ok();
+        // Windows the host owns, such as its thread's IME window, always sit just above it.
+        while let Some(window) = above {
+            // SAFETY: reads the owner of a window that was just above; none when it has none.
+            if unsafe { GetWindow(window, GW_OWNER) }.ok() != Some(hwnd) {
+                break;
+            }
+            // SAFETY: reads the window above that one.
+            above = unsafe { GetWindow(window, GW_HWNDPREV) }.ok();
+        }
         if above.is_some() && above == anchor(behind) {
             Stack::Behind
         } else {
@@ -480,10 +489,15 @@ impl Window {
     }
 }
 
-/// The window an anchor names, as a value; none when it can't be one.
+/// The window an anchor names; none when the value names no window, such as 0 or one of
+/// `SetWindowPos`'s sentinels (`HWND_BOTTOM` is 1, `HWND_TOPMOST` all ones), which would move
+/// the host rather than fail.
 fn anchor(behind: WindowRef) -> Option<HWND> {
-    let value = usize::try_from(behind.0).ok().filter(|value| *value != 0)?;
-    Some(HWND(ptr::with_exposed_provenance_mut(value)))
+    let hwnd = HWND(ptr::with_exposed_provenance_mut(
+        usize::try_from(behind.0).ok()?,
+    ));
+    // SAFETY: reads only whether the value names a window.
+    unsafe { IsWindow(Some(hwnd)) }.as_bool().then_some(hwnd)
 }
 
 /// What a test does to this thread's queue, and what it reads of a window straight from the
@@ -495,7 +509,7 @@ pub(crate) mod probe {
     use kumochi_protocol::constants::OBJECT_PREFIX;
     use windows::{
         Win32::{
-            Foundation::{HANDLE, HWND, LPARAM, RECT, WPARAM},
+            Foundation::{COLORREF, HANDLE, HWND, LPARAM, RECT, WPARAM},
             Graphics::Gdi::{GetUpdateRect, InvalidateRect},
             System::{
                 Threading::{GetCurrentThread, GetCurrentThreadId},
@@ -505,11 +519,13 @@ pub(crate) mod probe {
                 HiDpi::GetDpiForWindow,
                 WindowsAndMessaging::{
                     CreateWindowExW, DestroyWindow, EnumThreadWindows, GW_HWNDPREV, GWL_EXSTYLE,
-                    GetClassNameW, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect,
-                    IsWindow, IsWindowVisible, MSG, PM_NOREMOVE, PM_REMOVE, PeekMessageW,
-                    PostMessageW, PostThreadMessageW, SM_CXSCREEN, SM_CYSCREEN, SendMessageW,
-                    WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DISPLAYCHANGE, WM_USER, WS_EX_NOACTIVATE,
-                    WS_EX_TOOLWINDOW, WS_POPUP,
+                    GetClassNameW, GetLayeredWindowAttributes, GetSystemMetrics, GetWindow,
+                    GetWindowLongPtrW, GetWindowRect, HWND_NOTOPMOST, IsWindow, IsWindowVisible,
+                    LAYERED_WINDOW_ATTRIBUTES_FLAGS, MSG, PM_NOREMOVE, PM_REMOVE, PeekMessageW,
+                    PostMessageW, PostThreadMessageW, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
+                    SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetWindowPos, WINDOW_EX_STYLE, WM_APP,
+                    WM_CLOSE, WM_DISPLAYCHANGE, WM_USER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+                    WS_POPUP,
                 },
             },
         },
@@ -606,6 +622,29 @@ pub(crate) mod probe {
     pub(crate) fn above(hwnd: HWND) -> Option<HWND> {
         // SAFETY: reads the window above a live one.
         unsafe { GetWindow(hwnd, GW_HWNDPREV) }.ok()
+    }
+
+    /// Moves the window out of the topmost band, as another program could.
+    pub(crate) fn untop(hwnd: HWND) {
+        let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+        // SAFETY: a live window of this thread, and a sentinel for where it goes.
+        let moved = unsafe { SetWindowPos(hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags) };
+        moved.expect("moved out of the topmost band");
+    }
+
+    /// The window's layered attributes, alpha and flags; none when they were never set.
+    pub(crate) fn layered(hwnd: HWND) -> Option<(u8, u32)> {
+        let (mut key, mut alpha, mut flags) = (COLORREF(0), 0, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
+        // SAFETY: a live window and three writable answers.
+        let read = unsafe {
+            GetLayeredWindowAttributes(
+                hwnd,
+                Some(&raw mut key),
+                Some(&raw mut alpha),
+                Some(&raw mut flags),
+            )
+        };
+        read.ok().map(|()| (alpha, flags.0))
     }
 
     /// Marks the whole window as needing a paint.

@@ -10,7 +10,7 @@ use windows::Win32::{
 };
 
 #[cfg(windows)]
-use super::turn::{Rig, opened, rig, trace, traced};
+use super::turn::{Rig, elsewhere, opened, rig, trace, traced};
 use super::{
     contains,
     transport::{linked, open, queued},
@@ -18,8 +18,14 @@ use super::{
 use crate::{Event, HostId, Open, Report, RequestId, Stack, stage::Control};
 #[cfg(windows)]
 use crate::{
-    HostFailure, OpenFailure,
-    stage::{Step, dispatch, probe},
+    HostEnd, HostFailure, OpenFailure,
+    stage::{HOOK, Step, Window, dispatch, probe},
+};
+#[cfg(windows)]
+use std::{
+    sync::mpsc::{RecvTimeoutError, sync_channel},
+    thread,
+    time::Duration,
 };
 
 /// Where to open or restack: directly behind `hwnd`.
@@ -81,7 +87,7 @@ fn an_anchor_that_is_not_a_window_fails_the_open_as_stack_before_any_show() {
                     gone: true
                 })
             }],
-            vec![],
+            vec![Step::Destroy, Step::Release],
             0
         )
     );
@@ -240,6 +246,180 @@ fn a_shown_host_leaves_no_paint_pending_after_one_dispatch() {
     assert!(probe::painting(hwnd), "a paint is pending");
     let _seen = dispatch();
     assert!(!probe::painting(hwnd), "the dispatch painted it");
+}
+
+/// Destroys the stage's window, as another program could.
+#[cfg(windows)]
+fn destroy(window: &Window) {
+    assert!(probe::destroy(window.handle().expect("a window")));
+}
+
+/// Moves the stage's window out of the topmost band.
+#[cfg(windows)]
+fn untop(window: &Window) {
+    probe::untop(window.handle().expect("a window"));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_host_moved_off_topmost_after_its_show_is_destroyed_before_its_surface_is_released() {
+    let mut rig = rig();
+    HOOK.set(Some((Step::Show, untop)));
+    trace();
+    let (host, request, reports) = opening(&mut rig, Open::default());
+    assert_eq!(
+        (reports, traced(), probe::hosts()),
+        (
+            vec![Report::Opened {
+                request,
+                host,
+                result: Err(OpenFailure {
+                    kind: HostFailure::Stack,
+                    gone: true
+                })
+            }],
+            vec![Step::Show, Step::Destroy, Step::Release],
+            0
+        )
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_host_destroyed_after_its_show_fails_the_open_before_its_surface_is_released() {
+    let mut rig = rig();
+    HOOK.set(Some((Step::Show, destroy)));
+    trace();
+    let (host, request, reports) = opening(&mut rig, Open::default());
+    assert_eq!(
+        (reports, traced(), probe::hosts()),
+        (
+            vec![Report::Opened {
+                request,
+                host,
+                result: Err(OpenFailure {
+                    kind: HostFailure::Stack,
+                    gone: true
+                })
+            }],
+            vec![Step::Show, Step::Destroy, Step::Release],
+            0
+        )
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_hide_that_fails_at_a_retire_destroys_the_window_before_the_release() {
+    let (mut rig, host, _) = opened();
+    let request = RequestId::next();
+    rig.send(Control::Retire { request, host });
+    HOOK.set(Some((Step::Hide, destroy)));
+    trace();
+    rig.turn();
+    assert_eq!(
+        (rig.reports(), traced()),
+        (
+            vec![Report::Retired {
+                request,
+                host,
+                gone: true
+            }],
+            vec![Step::Hide, Step::Destroy, Step::Release, Step::Destroy]
+        )
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_hide_that_fails_as_the_host_ends_destroys_the_window() {
+    let (mut rig, host, hwnd) = opened();
+    elsewhere(&mut rig);
+    HOOK.set(Some((Step::Hide, destroy)));
+    trace();
+    probe::display(hwnd);
+    rig.turn();
+    assert_eq!(
+        (rig.reports(), traced()),
+        (
+            vec![Report::Ended {
+                host,
+                why: HostEnd::Display
+            }],
+            vec![Step::Hide, Step::Destroy]
+        )
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_restack_to_a_sentinel_value_moves_nothing() {
+    let anchor = probe::anchor(WS_EX_TOPMOST);
+    let mut rig = rig();
+    let (host, _, _) = opening(&mut rig, behind(anchor));
+    let hwnd = window(&mut rig);
+    for value in [1, u64::MAX, u64::MAX - 1, 0] {
+        let to = Open {
+            behind: Some(WindowRef(value)),
+        };
+        let (request, reports) = restacked(&mut rig, host, to);
+        assert_eq!(
+            (reports, probe::above(hwnd)),
+            (
+                vec![Report::Restacked {
+                    request,
+                    host,
+                    stack: Stack::Wrong
+                }],
+                Some(anchor)
+            ),
+            "{value}"
+        );
+    }
+    drop(rig);
+    assert!(probe::destroy(anchor));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_host_opens_behind_an_anchor_another_thread_pumps() {
+    let (made, raw) = sync_channel(1);
+    let (finish, finished) = sync_channel::<()>(1);
+    let helper = thread::spawn(move || {
+        let anchor = probe::anchor(WS_EX_TOPMOST);
+        made.send(anchor.0.expose_provenance())
+            .expect("the test waits for it");
+        while let Err(RecvTimeoutError::Timeout) = finished.recv_timeout(Duration::from_millis(5)) {
+            let _seen = dispatch();
+        }
+        probe::destroy(anchor)
+    });
+    let anchor = HWND(std::ptr::with_exposed_provenance_mut(
+        raw.recv().expect("an anchor of another thread"),
+    ));
+    let mut rig = rig();
+    let (_, _, reports) = opening(&mut rig, behind(anchor));
+    let placed = rig.stage.window().map(|window| {
+        let shown = window.handle().map(probe::visible);
+        (shown, window.stack(behind(anchor).behind))
+    });
+    drop(rig);
+    finish.send(()).expect("the helper waits");
+    let gone = helper.join().expect("the helper ends");
+    assert!(
+        matches!(reports[..], [Report::Opened { result: Ok(_), .. }]),
+        "{reports:?}"
+    );
+    assert_eq!((placed, gone), (Some((Some(true), Stack::Behind)), true));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_host_window_is_made_fully_opaque() {
+    let mut window = Window::open().expect("a host");
+    let layered = probe::layered(window.handle().expect("a window"));
+    assert!(window.destroy());
+    assert_eq!(layered, Some((255, 2)), "alpha 255 under LWA_ALPHA");
 }
 
 /// The control the fake stage takes next, if it is a restack: its request, host and anchor.

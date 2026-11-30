@@ -556,7 +556,7 @@ The stage thread's side of the system is in `stage/platform`, and on Windows in
 `platform/windows/host.rs`. The stage thread's turn calls it.
 It is Win32, not GPUI, because the stage thread needs a message queue and a wait of its own.
 GPUI's windows and their loop belong to the shell's UI thread, while the stage thread makes, uses
-and destroys its compositor target and hidden host itself, on its own queue.
+and destroys its compositor target and host window itself, on its own queue.
 
 - **The wake and the wait.** `Signal` is an auto-reset event any thread may raise; one wait
   takes every raise made before it. `Timer` is one waitable timer, high-resolution where
@@ -596,8 +596,10 @@ stage thread's turn.
   `attach` and `blank` put that visual in the tree or take it out and commit.
 - **Place and show.** `place` puts the window directly behind the anchor, or topmost with
   none, without activating it, and `stack` reads the place back: `Behind` needs the topmost
-  style and the anchor directly above, `Unanchored` the topmost style; anything else is
-  `Wrong`, an anchor that names no window included. Behind a window that isn't topmost the
+  style and the anchor directly above, past the windows the host owns (its thread's IME
+  window sits between them when the anchor is another thread's), `Unanchored` the topmost
+  style; anything else is `Wrong`, an anchor that names no window, 0 or one of
+  `SetWindowPos`'s sentinels included, so nothing moves. Behind a window that isn't topmost the
   host loses topmost, so that reads `Wrong` too. `show` and `hide` change visibility only,
   without activating or moving it in the order, and read `IsWindowVisible` back. The anchor is
   a value the window is placed behind: the stage thread changes no window it didn't make.

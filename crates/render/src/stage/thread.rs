@@ -63,6 +63,9 @@ thread_local! {
     /// The steps this thread's stage took, recorded only once a test sets it.
     pub(crate) static TRACE: std::cell::RefCell<Option<Vec<Step>>> =
         const { std::cell::RefCell::new(None) };
+    /// A test's one change to the window: after its show, or just before its hide.
+    pub(crate) static HOOK: std::cell::Cell<Option<(Step, fn(&Window))>> =
+        const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -287,12 +290,19 @@ impl Stage {
         } else if !show(&window) {
             Some(HostFailure::Window)
         } else {
+            #[cfg(test)]
+            hook(Step::Show, &window);
             // A show may move a window in the order, so the place is read again after it.
             (window.stack(open.behind) == Stack::Wrong).then_some(HostFailure::Stack)
         };
         if let Some(kind) = failed {
+            #[cfg(test)]
+            step(Step::Destroy);
+            let failure = self.refuse(id, window, kind);
+            #[cfg(test)]
+            step(Step::Release);
             self.release(surface);
-            return Err(self.refuse(id, window, kind));
+            return Err(failure);
         }
         self.live = Some(Live {
             id,
@@ -395,6 +405,8 @@ impl Stage {
         };
         live.ended = true;
         if !live.window.visual().blank() || !hide(&live.window) {
+            #[cfg(test)]
+            step(Step::Destroy);
             live.window.destroy();
         }
         let host = live.id;
@@ -742,7 +754,20 @@ fn show(window: &Window) -> bool {
 fn hide(window: &Window) -> bool {
     #[cfg(test)]
     step(Step::Hide);
+    #[cfg(test)]
+    hook(Step::Hide, window);
     window.hide()
+}
+
+/// Makes the test's change if it was set for this step.
+#[cfg(test)]
+fn hook(at: Step, window: &Window) {
+    if let Some((on, change)) = HOOK.get()
+        && on == at
+    {
+        HOOK.set(None);
+        change(window);
+    }
 }
 
 /// The guard, for every way the thread ends: it retires the host as a retire does, then posts

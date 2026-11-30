@@ -67,6 +67,8 @@ pub struct Taken {
     pub failed: bool,
     /// A picture's paint counted: run `take_shown` and `begin_painted`.
     pub counted: bool,
+    /// The waiting restack this event let go, now sent.
+    pub restacked: Option<RequestId>,
 }
 
 /// The owner's end of one renderer. It submits nothing before a confirmed show, while a barrier
@@ -318,11 +320,17 @@ impl Painter {
     /// Settles the event, so its buffers are home, then applies what it says if it still stands.
     /// It never submits: the owner calls [`Painter::paint`] when a frame is owed.
     pub fn take(&mut self, event: Event, frames: &Frames, now: Instant) -> Taken {
-        let Some(Answer { report, sent, .. }) = self.renderer.settle(event) else {
+        let Some(Answer {
+            report,
+            sent,
+            restacked,
+        }) = self.renderer.settle(event)
+        else {
             return Taken::default();
         };
         let mut taken = Taken {
             report: Some(report),
+            restacked,
             ..Taken::default()
         };
         match report {
