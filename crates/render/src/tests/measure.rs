@@ -113,8 +113,17 @@ fn a_measure_prints_no_label_and_zeroes_its_copy() {
     let mut measure = segoe();
     measure.measure(marker, REGULAR, None).expect("shaped");
     let printed = [format!("{measure:?}"), format!("{measure:#?}")];
+    let units: Vec<u16> = marker.encode_utf16().collect();
     for text in &printed {
         assert!(!text.contains(marker) && !contains(text.as_bytes(), marker.as_bytes()));
+        let numbers: Vec<u16> = text
+            .split(|c: char| !c.is_ascii_digit())
+            .filter_map(|number| number.parse().ok())
+            .collect();
+        assert!(
+            !numbers.windows(units.len()).any(|run| run == units),
+            "the label's UTF-16 units are printed"
+        );
     }
     assert_eq!(printed[0], "Measure { room: 800, .. }");
     assert_eq!(
