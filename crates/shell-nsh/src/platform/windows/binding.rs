@@ -84,11 +84,9 @@ fn life(kind: Kind) -> &'static LocalKey<Cell<Option<Life>>> {
 
 /// Registers both markers with the app's native components.
 pub(super) fn register(components: &Components) {
-    components.register(MARKER, Rc::new(|_| Box::new(Marker::new(Kind::Dock))));
-    components.register(
-        PANEL_MARKER,
-        Rc::new(|_| Box::new(Marker::new(Kind::Panel))),
-    );
+    for (name, kind) in [(MARKER, Kind::Dock), (PANEL_MARKER, Kind::Panel)] {
+        components.register(name, Rc::new(move |_| Box::new(Marker::new(kind))));
+    }
 }
 
 /// The dock's window, while its marker lives under it.
