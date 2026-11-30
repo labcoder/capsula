@@ -630,13 +630,17 @@ frame callbacks and syncs the overlay. `Presence` keeps thin wrappers named `pai
 `frame_at` arms the window's next frame or idles the loop.
 
 Two port hooks serve a shell that paints through the renderer's `Painter`; the GPUI driver keeps
-both empty defaults. `Port::cut` runs once per dispatch that sends a `ClearDrawing`, `StopScenes`
-or `SceneFailed`, and when the connection is forgotten (`forget_scene_connection`, public so a
-shell's own link end can call it). Hooking the dispatch rather than its callers means every clear,
-stop and failed scene cuts, whichever path made it: `stop_run`, Esc's stop, a failed paint or a
-refusal. `overdue` asks `Port::host_overdue`, which retires a host past one of its deadlines, and
-then refuses every drawing as failed. A shell asks it on a tick and at the painter's next deadline,
-never from the frame step.
+both empty defaults. `Port::cut` runs once per dispatch that sends a `ClearDrawing`, `StopScenes`,
+`StepFailed` or `SceneFailed`, and when the connection is forgotten (`forget_scene_connection`,
+public so a shell's own link end can call it). Hooking the dispatch rather than its callers means
+every clear, stop and failed scene cuts, whichever path made it: `stop_run`, Esc's stop, a failed
+step or paint, a refusal or a refused send. A `StepFailed` always carries the scene's stop point,
+so it always cuts. A scene the brain removes sends nothing, so it doesn't cut; the next frame
+drops it. The frame step never cuts. A compound dispatch can cut twice, through a nested
+consumption or a refused send; the renderer holds a barrier sent while one is out and replaces any
+other that waits. `overdue` asks `Port::host_overdue`, which retires a host past one of its
+deadlines, and then refuses every drawing as failed. A shell asks it on a tick and at the painter's
+next deadline, never from the frame step.
 
 ## A screen hold's pointer line
 

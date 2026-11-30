@@ -8,14 +8,14 @@ use kumochi_protocol::message::{ControlToBrain, MaxFrameRate, RunId};
 use kumochi_scene::display::TextMeasure;
 
 use super::{
-    Port, ack_paint, completed, end_scene_connection, forget_scene_connection, frame_at,
-    line_changed, overdue, scene_effects_at, stop_run, watchdog_fired,
+    Port, ack_paint, completed, draw_changed, end_scene_connection, forget_scene_connection,
+    frame_at, line_changed, overdue, scene_effects_at, stop_run, watchdog_fired,
 };
 use crate::escape::stop_drawing;
 use crate::presence::frame_rate::FrameLoop;
 use crate::presenter::fixture::{
     GENERATION, LIVE, RUN, Shaper, begin, commit, commit_as, live, only_job, preparing, presenter,
-    rect,
+    rect, step,
 };
 use crate::presenter::{Completion, Effect, Presenter, Sample};
 
@@ -34,6 +34,10 @@ enum Event {
 }
 
 /// A shell that records what the sequences do to it.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent switches a test flips"
+)]
 struct Fake {
     presenter: Presenter,
     frames: FrameLoop,
@@ -44,6 +48,7 @@ struct Fake {
     repaints: bool,
     runs: Result<(), &'static str>,
     overdue: bool,
+    refuse_stop: bool,
     log: Vec<Event>,
 }
 
@@ -58,6 +63,7 @@ impl Fake {
             repaints: false,
             runs: Ok(()),
             overdue: false,
+            refuse_stop: false,
             log: Vec::new(),
         }
     }
@@ -115,7 +121,7 @@ impl Port for Fake {
 
     fn send_stop(&mut self, message: ControlToBrain) -> bool {
         self.log.push(Event::Sent(message));
-        true
+        !self.refuse_stop
     }
 
     fn tell(&mut self, message: ControlToBrain) {
@@ -328,7 +334,7 @@ type Case = (&'static str, fn(&mut Fake, Instant));
 
 #[test]
 fn every_path_that_clears_stops_or_fails_a_shown_scene_cuts_once() {
-    let cases: [Case; 7] = [
+    let cases: [Case; 9] = [
         ("stop", |fake, _| {
             let stop = ControlToBrain::Stop {
                 run: RUN,
@@ -356,6 +362,19 @@ fn every_path_that_clears_stops_or_fails_a_shown_scene_cuts_once() {
                     .paint(|_, _| Err(std::fmt::Error))
             );
             assert_eq!(ack_paint(fake, true), Ok(()));
+        }),
+        ("failed step", |fake, now| {
+            let failing = step(concat!(
+                r#"{"step":{"id":"f","put":[{"text":"#,
+                r#"{"id":"f","at":[0,0],"text":"unshapeable"}}]}}"#,
+            ));
+            let job = commit_as(&mut fake.presenter, RUN, LIVE, 1, failing, now).expect("a step");
+            assert_eq!(completed(fake, only_job(job).run(&mut Shaper)), Ok(()));
+        }),
+        ("refused clear", |fake, now| {
+            fake.refuse_stop = true;
+            let effects = fake.presenter.clear(now);
+            scene_effects_at(fake, effects, now);
         }),
         ("connection ended", |fake, _| end_scene_connection(fake)),
         ("connection forgotten", |fake, _| {
@@ -426,4 +445,21 @@ fn an_overdue_host_is_retired_then_its_drawings_refused() {
     let mut on_time = Fake::new(presenter);
     overdue(&mut on_time, now);
     assert_eq!(on_time.log, [], "a host on time changes nothing");
+}
+
+#[test]
+fn the_frame_path_never_cuts() {
+    let (presenter, now) = shown();
+    let mut fake = Fake::new(presenter);
+    assert!(fake.frames.want(now));
+    frame_at(&mut fake, now, None).expect("the frame step");
+    draw_changed(&mut fake);
+    let deadline = now + Duration::from_millis(5);
+    fake.armed = Some(deadline);
+    assert_eq!(
+        watchdog_fired(&mut fake, deadline, Some(GENERATION)),
+        Ok(())
+    );
+    assert_eq!(fake.count(&Event::Synced), 3, "each drew: {:?}", fake.log);
+    assert_eq!(fake.count(&Event::Cut), 0);
 }

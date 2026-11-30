@@ -174,7 +174,9 @@ pub fn scene_effects_at<P: Port>(
                 cut |= cleared
                     || matches!(
                         &message,
-                        ControlToBrain::StopScenes { .. } | ControlToBrain::SceneFailed { .. }
+                        ControlToBrain::StopScenes { .. }
+                            | ControlToBrain::StepFailed { .. }
+                            | ControlToBrain::SceneFailed { .. }
                     );
                 let sent = p.send_stop(message);
                 if !sent {
