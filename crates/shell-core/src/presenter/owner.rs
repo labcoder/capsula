@@ -339,3 +339,7 @@ pub fn line_changed<P: Port>(p: &mut P) {
     }
     draw_changed(p);
 }
+
+#[cfg(test)]
+#[path = "owner_tests.rs"]
+mod tests;
