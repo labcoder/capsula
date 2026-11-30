@@ -548,13 +548,6 @@ the answer text, and hands it the steps it lets through.
   and held chunks go.
 - Scene ids, revisions and counts are the only things it reports; its errors never carry labels.
 
-`presence/owner.rs` holds the shell's sequencing of the presenter, with no GPUI import: the order
-a paint is acknowledged in (`ack_paint`: a failure's effects first, then each `StepShown` while
-the paint counts, then the first paint's start) and the scene watchdog's arming (`watchdog`, and
-`watchdog_fired`, which does nothing once the deadline or the session has changed). It drives the
-shell through `owner::Port`. The GPUI shell's port is `overlay::Driver`, the presence and its
-context, and `Presence::paint_observed` and `scene_watchdog` stay as one-line wrappers.
-
 An Esc press that revoked a pending hold's input belongs to that hold, and to the run the
 hold became, once the hold is torn down. It never goes on to the ordinary Esc action, so it
 leaves the drawing up. The teardown can be applied before the press is:
@@ -615,6 +608,16 @@ unnamed Esc still follows the ordinary route. A consumed current-session receipt
 held-word recovery only for its own gesture, leaving a newer hold's copy recoverable.
 
 [ipc](ipc.md#scenes-and-recovery) has the recovery states and the install rules.
+
+### The drawing owner's sequencing
+
+`presence/owner.rs` holds the shell's sequencing of the presenter, with no GPUI import: the order
+a paint is acknowledged in (`ack_paint`: a failure's effects first, then each `StepShown` while
+the paint counts, then the first paint's start) and the scene watchdog's arming (`watchdog`, and
+`watchdog_fired`, which does nothing once the deadline or the session has changed). It drives the
+shell through `owner::Port`. The GPUI shell's port is `overlay::driver::Driver`, the presence
+and its context. `Presence::paint_observed` and `scene_watchdog` stay as thin wrappers, and
+`paint_observed` keeps the App-phase paint guard and the recovery tests' hooks around the call.
 
 ## A screen hold's pointer line
 
