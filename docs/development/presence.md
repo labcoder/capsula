@@ -347,8 +347,11 @@ flowchart LR
   Windows passes through to whatever lies beneath, in any process. It never gets
   `WS_EX_TRANSPARENT` or a region. Its bitmap is allocated once, sized to the dock's slot, and
   the proxy sits exactly on the band. Raw Input, the tray, the Esc hotkey and capture exclusion
-  stay on this same window. An owner never drops its `Proxy` inside its own `WM_NCDESTROY`: the
-  window still exists there, so the class stays registered and the next `Proxy::new` fails.
+  stay on this same window. A `Proxy` dropped inside its own `WM_NCDESTROY` can't unregister its
+  class, since the window still exists there; the next `Proxy::new` finds the class still
+  registered with the proxy's procedure, unregisters it and registers it again. That succeeds
+  only once no proxy window is left, so a live proxy still refuses a second, and a class of the
+  same name with another procedure is refused and left alone.
 - **Acceptance.** `Line`, in `crates/shell-core/src/presence/line/machine.rs` with no GPUI,
   keeps the accepted placement, the requested one, and what Windows holds: the proxy's mask,
   the overlay's position and whether the proxy is shown. A request becomes current only when all

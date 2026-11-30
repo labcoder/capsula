@@ -3,7 +3,9 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    DataToShell, Incarnation, RunId, SceneDescriptor, SceneDescriptorV1, SceneId,
+    AssistantName, DEFAULT_HOLD_TO_TALK, DEFAULT_SCREEN_HOLDS, DEFAULT_SHOW_SCREEN, DataToShell,
+    ErrorKey, Incarnation, MaxFrameRate, OnboardingStep, RunId, SceneDescriptor, SceneDescriptorV1,
+    SceneId, SettingsOp, SettingsView, ShortcutView, SttUnload, ThreadId,
 };
 use kumochi_scene::deferred::Deferred;
 use kumochi_scene::text::Bounded;
@@ -82,6 +84,8 @@ fn name(act: Option<&Act>) -> &'static str {
         Some(Act::Reconnecting) => "reconnecting",
         Some(Act::Quit) => "quit",
         Some(Act::End(..)) => "end",
+        Some(Act::Waiting) => "waiting",
+        Some(Act::Retry(_)) => "retry",
     }
 }
 
@@ -499,4 +503,272 @@ fn the_bound_windows_end_ends_the_placement_out() {
         shell.settings(Position::TopLeft, now).is_none(),
         "nothing more is asked"
     );
+}
+fn failed() -> LinkEvent {
+    LinkEvent::State(LinkState::Failed)
+}
+
+fn settings_at(generation: u64, position: DockPosition) -> LinkEvent {
+    LinkEvent::Settings {
+        generation,
+        view: SettingsView {
+            assistant_name: AssistantName::new("Kumo").expect("valid"),
+            user_name: None,
+            onboarded: true,
+            onboarding_from: OnboardingStep::Welcome,
+            main_thread: ThreadId(1),
+            max_frame_rate: MaxFrameRate::AUTOMATIC,
+            default_model: None,
+            dock_position: position,
+            show_in_taskbar: false,
+            talk_back: false,
+            stt_unload: SttUnload::Kept,
+            hold_to_talk: DEFAULT_HOLD_TO_TALK,
+            screen_holds: DEFAULT_SCREEN_HOLDS,
+            show_screen: DEFAULT_SHOW_SCREEN,
+            shortcut: ShortcutView::Default,
+        },
+        answer: false,
+    }
+}
+
+/// A shell with its dock bound and placed at the center, so a failed link asks the tray to offer
+/// Retry, and the dock's surface.
+fn placed(link: LinkHandle, now: Instant) -> (Shell, SurfaceId) {
+    let mut shell = Shell::new(link);
+    let bind = shell.start(WIRED, now).expect("wired");
+    assert!(shell.native(answered(&bind), now).is_none(), "bound");
+    let place = shell.settings(Position::Center, now).expect("asked");
+    assert!(shell.native(answered(&place), now).is_none(), "placed");
+    (shell, bind.request.surface)
+}
+
+/// What the events so far owed the root beyond their answers, in order.
+fn owed(shell: &mut Shell) -> Vec<String> {
+    shell
+        .owed
+        .drain(..)
+        .map(|owed| match owed {
+            Owed::Act(act) => name(Some(&act)).to_owned(),
+            Owed::Next(Next::Offer(Some(id))) => format!("offer {id}"),
+            Owed::Next(Next::Offer(None)) => "withdraw".to_owned(),
+            Owed::Next(Next::Note(_)) => "note".to_owned(),
+            Owed::Next(Next::Post(post)) => format!("{:?}", post.request.op),
+            Owed::Next(Next::Bound(_) | Next::Destroyed) => "log".to_owned(),
+        })
+        .collect()
+}
+
+fn pick(shell: &mut Shell, pick: Pick, now: Instant) -> Option<Post> {
+    shell.native(NativeEvent::Picked(pick), now)
+}
+
+fn shown(shell: &mut Shell, id: u64, now: Instant) {
+    let answer = NativeEvent::Offered { id, shown: true };
+    assert!(shell.native(answer, now).is_none());
+}
+
+/// A placed shell whose failed link's Retry the tray shows.
+fn waiting(now: Instant) -> (Shell, SurfaceId) {
+    let (mut shell, surface) = placed(LinkHandle::detached(), now);
+    assert!(shell.apply(failed()).is_none());
+    shown(&mut shell, 1, now);
+    assert_eq!(owed(&mut shell), ["offer 1", "waiting"]);
+    (shell, surface)
+}
+
+#[test]
+fn a_terminal_failure_without_a_usable_tray_still_quits() {
+    let now = Instant::now();
+    let mut unplaced = Shell::new(LinkHandle::detached());
+    let bind = unplaced.start(WIRED, now).expect("wired");
+    assert!(
+        unplaced.native(answered(&bind), now).is_none(),
+        "bound, never placed"
+    );
+    assert_eq!(
+        name(unplaced.apply(failed()).as_ref()),
+        "quit",
+        "no tray to offer it"
+    );
+    assert!(owed(&mut unplaced).is_empty());
+
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    assert!(shell.apply(failed()).is_none(), "no quit yet");
+    assert_eq!(owed(&mut shell), ["offer 1"]);
+    let refused = NativeEvent::Offered {
+        id: 1,
+        shown: false,
+    };
+    assert!(shell.native(refused, now).is_none());
+    assert_eq!(owed(&mut shell), ["quit"], "the tray couldn't show it");
+
+    let (mut shell, surface) = placed(LinkHandle::detached(), now);
+    assert!(shell.apply(failed()).is_none());
+    assert!(shell.native(NativeEvent::Destroyed(surface), now).is_none());
+    assert_eq!(
+        owed(&mut shell),
+        ["offer 1", "quit"],
+        "the dock went while asking"
+    );
+
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    assert!(shell.apply(failed()).is_none());
+    assert!(shell.native(NativeEvent::TrayLost("lost"), now).is_none());
+    assert_eq!(
+        owed(&mut shell),
+        ["offer 1", "note", "quit"],
+        "the tray went while asking"
+    );
+}
+
+#[test]
+fn a_confirmed_retry_waits_and_suspends_only_the_attempt_watch() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    assert!(shell.apply(failed()).is_none());
+    assert_eq!(
+        owed(&mut shell),
+        ["offer 1"],
+        "no wait before the tray answers"
+    );
+    shown(&mut shell, 2, now);
+    assert!(
+        owed(&mut shell).is_empty(),
+        "another offer's answer does nothing"
+    );
+    shown(&mut shell, 1, now);
+    assert_eq!(owed(&mut shell), ["waiting"]);
+    shown(&mut shell, 1, now);
+    assert!(owed(&mut shell).is_empty(), "once");
+}
+
+#[test]
+fn a_duplicate_retry_pick_starts_one_attempt() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    assert!(pick(&mut shell, Pick::Retry, now).is_none());
+    assert!(owed(&mut shell).is_empty(), "nothing is offered");
+    assert!(shell.apply(failed()).is_none());
+    assert!(pick(&mut shell, Pick::Retry, now).is_none());
+    assert_eq!(owed(&mut shell), ["offer 1"], "asked, not shown");
+    shown(&mut shell, 1, now);
+    assert_eq!(owed(&mut shell), ["waiting"]);
+    assert!(pick(&mut shell, Pick::Retry, now).is_none());
+    assert_eq!(owed(&mut shell), ["retry", "reconnecting", "withdraw"]);
+    assert!(pick(&mut shell, Pick::Retry, now).is_none());
+    assert!(owed(&mut shell).is_empty(), "one attempt");
+}
+
+#[test]
+fn retry_failure_eof_and_quit_settle() {
+    let now = Instant::now();
+    let (mut shell, _) = waiting(now);
+    assert!(pick(&mut shell, Pick::Retry, now).is_none());
+    assert_eq!(owed(&mut shell), ["retry", "reconnecting", "withdraw"]);
+    assert!(shell.apply(failed()).is_none());
+    assert_eq!(
+        owed(&mut shell),
+        ["offer 2"],
+        "the next failure asks again, anew"
+    );
+    shown(&mut shell, 1, now);
+    assert!(
+        owed(&mut shell).is_empty(),
+        "the old offer's late answer does nothing"
+    );
+    shown(&mut shell, 2, now);
+    assert_eq!(owed(&mut shell), ["waiting"]);
+    assert!(pick(&mut shell, Pick::Quit, now).is_none());
+    assert_eq!(owed(&mut shell), ["quit"]);
+    assert!(pick(&mut shell, Pick::Retry, now).is_none());
+    assert!(pick(&mut shell, Pick::Quit, now).is_none());
+    assert!(pick(&mut shell, Pick::Position(DockPosition::TopLeft), now).is_none());
+    shown(&mut shell, 2, now);
+    assert!(owed(&mut shell).is_empty(), "nothing after the quit");
+    assert!(shell.closed().is_none(), "one quit");
+
+    let (mut shell, _) = waiting(now);
+    let retire = shell.retire().expect("the link's end retires the binding");
+    assert_eq!(retire.request.op, Op::Retire);
+    assert_eq!(name(shell.closed().as_ref()), "quit");
+}
+
+#[test]
+fn losing_the_tray_while_waiting_quits() {
+    let now = Instant::now();
+    let (mut shell, _) = waiting(now);
+    assert!(shell.native(NativeEvent::TrayLost("lost"), now).is_none());
+    assert_eq!(owed(&mut shell), ["note", "quit"]);
+
+    let (mut shell, surface) = waiting(now);
+    assert!(shell.native(NativeEvent::Destroyed(surface), now).is_none());
+    assert_eq!(owed(&mut shell), ["quit"]);
+
+    let (mut shell, _) = waiting(now);
+    let place = pick(&mut shell, Pick::Position(DockPosition::TopLeft), now).expect("moved");
+    let refused = place.request.answer(Outcome::Failed(Failure::Refused));
+    assert!(shell.native(NativeEvent::Receipt(refused), now).is_none());
+    assert_eq!(
+        owed(&mut shell),
+        ["quit"],
+        "a refused dock can't hold the tray's proxy"
+    );
+}
+
+#[test]
+fn a_position_pick_saves_and_moves_and_a_refusal_puts_it_back() {
+    let now = Instant::now();
+    let (link, heard) = recording();
+    let (mut shell, _) = placed(link, now);
+    assert_eq!(
+        name(shell.apply(LinkEvent::Connected(session(1))).as_ref()),
+        "opened"
+    );
+    assert!(shell.apply(settings_at(1, DockPosition::Center)).is_none());
+    assert!(owed(&mut shell).is_empty(), "already there");
+    let place = pick(&mut shell, Pick::Position(DockPosition::TopLeft), now).expect("moved");
+    assert_eq!(place.request.op, Op::Place(Position::TopLeft));
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetDockPosition(
+            DockPosition::TopLeft
+        ))]
+    );
+    assert!(shell.native(answered(&place), now).is_none());
+    assert!(shell.apply(settings_at(1, DockPosition::Center)).is_none());
+    assert!(
+        owed(&mut shell).is_empty(),
+        "a snapshot before the save keeps the dock"
+    );
+    let refused = LinkEvent::Error {
+        generation: 1,
+        error: ErrorKey::SettingsRefused.into(),
+    };
+    assert!(shell.apply(refused).is_none());
+    assert_eq!(
+        owed(&mut shell),
+        ["Place(Center)"],
+        "the refused save goes back"
+    );
+
+    let (link, heard) = recording();
+    let (mut shell, _) = placed(link, now);
+    let place = pick(&mut shell, Pick::Position(DockPosition::BottomRight), now).expect("moved");
+    assert_eq!(place.request.op, Op::Place(Position::BottomRight));
+    assert!(controls(&heard).is_empty(), "offline, nothing is sent");
+    assert_eq!(
+        name(shell.apply(LinkEvent::Connected(session(2))).as_ref()),
+        "opened"
+    );
+    assert!(shell.apply(settings_at(2, DockPosition::Center)).is_none());
+    assert_eq!(
+        controls(&heard),
+        [ControlToBrain::Settings(SettingsOp::SetDockPosition(
+            DockPosition::BottomRight
+        ))],
+        "replayed once connected"
+    );
+    assert!(shell.apply(settings_at(2, DockPosition::Center)).is_none());
+    assert!(controls(&heard).is_empty(), "once");
 }

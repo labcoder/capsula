@@ -95,6 +95,19 @@ impl TrayIcon {
         Self::add_with(hwnd, icon, tooltip, shell_notify)
     }
 
+    /// The icon on `hwnd` with `notify` answering for the notification area, for the shells'
+    /// tests: no icon shows.
+    ///
+    /// # Errors
+    /// Fails when `notify` refuses the icon or its version.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn add_for_test(
+        hwnd: HWND,
+        notify: fn(NOTIFY_ICON_MESSAGE, &NOTIFYICONDATAW) -> bool,
+    ) -> Result<Self, WindowError> {
+        Self::add_with(hwnd, HICON::default(), "", notify)
+    }
+
     fn add_with(
         hwnd: HWND,
         icon: HICON,

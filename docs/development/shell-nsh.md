@@ -97,7 +97,14 @@ window's marker or proxy was destroyed before its binding retired` (both below).
 thread logs, except `Line`'s failure lines and, as a retire or the marker's end drops the dock,
 the core's proxy and hit mask drops when Windows refuses their cleanup: `can't destroy the dock
 proxy` and `can't unregister the proxy class` with the Win32 code, and `can't delete the hit
-mask's bitmap` and `can't delete the hit mask's DC`, fixed text alone (OSC-1214).
+mask's bitmap` and `can't delete the hit mask's DC`, fixed text alone (OSC-1214), and the core
+tray's six lines (`crates/shell-core/src/platform/windows/presence/tray.rs`): `the tray icon was
+already gone`, `can't remove the partially initialized tray icon`, `the tray menu didn't get the
+foreground` and `can't restore focus after the tray menu`, fixed text alone, and `can't destroy a
+menu` and `can't nudge the tray menu closed` with the Win32 code. None of them takes the tooltip,
+a label or any other text. The tray's own notes in this crate (`the tray refused the icon`, `the
+tray icon couldn't be added back` and `the tray menu failed`) go to the pump as fixed text and are
+written on the blocking pool, as is `a retry is already pending`, since the Retry runs there.
 
 ## Theme and tokens
 
@@ -258,7 +265,11 @@ holds the dock's line, the smallest stand-in for the dock's view: `LineFrame::in
 window's own origin, drawn at the window's scale as it mounted, so it covers exactly the device
 pixels the band is cut from at any whole origin.
 
-The connection's settings carry the saved `DockPosition`; the pump hands it to
+The connection's settings carry the saved `DockPosition`. The pump keeps the core's `Settings`,
+as the GPUI shell does: a settings event goes through `receive_and_replay_dock`, which also sends a
+position picked while offline, and an error on the current connection through `link_error`, which
+puts back a refused save. Either way the pump wants `dock_position_choice`, so a snapshot older
+than a save still out doesn't move the dock back. The pump hands it to
 `presence::dock::Dock` ([presence.md](presence.md#roles-and-surface-bindings)), which asks
 `Place` once the bind is confirmed. Nothing shows before both. One request is out at a time, a
 placement due by `ANSWER`; a newer position waits for its answer. On the UI thread, `Place` checks that the
@@ -289,19 +300,43 @@ Windows lets it, and answers `Done`.
 A placement's `SetWindowPos` resizes the window, and the pin's `WM_SIZE` can then run a later
 closure inside it, a `Retire` or a newer `Place` or `Hide` among them. So each `Place` and `Hide`
 takes the dock out of its thread-local cell for its turn and holds no borrow across a Windows call.
-A `Place` or `Hide` that finds a turn open answers `Os` and touches nothing. A `Retire` or the
+A `Place` or `Hide` that finds a turn open touches nothing and is handed back unanswered, and
+the root asks it again behind the turn, still by its own deadline. A `Retire` or the
 marker's end inside the turn marks it, and the dock is dropped as the turn ends, never put back:
 its proxy's window goes, and the dock hides unless its marker went. A turn that answers `Refused`
 drops the dock the same way, so a proxy that could be neither hidden nor emptied doesn't keep its
 band. The proxy ignores a `WM_CLOSE` from anywhere, as the marker does. Stack order beyond "both topmost, the proxy last" and the
 panel's anchor come with the first panel.
 
+### The tray
+
+The dock's first placement adds the core's tray icon to its proxy (`IDI_APPLICATION`, the tooltip
+`DISPLAY_NAME`); a refused icon leaves the dock without a tray and is told to the pump. The menu's
+labels come from the English catalog once per proxy, its check follows the last placement Windows
+read back, and its Retry is greyed out unless the pump offered it. A pick goes to the pump: a
+position is saved through `Settings` and wanted, so it moves the dock and the brain keeps it; Quit
+asks the one quit. The proxy's callback reads only the tray's own state, never the dock, since the
+pin's `WM_SIZE` wait runs posted closures that can let a message sent from another thread through,
+so a tray message inside a turn still reaches the pump. The dock's drop removes the icon before the
+proxy's window goes, and `WM_NCDESTROY` removes it if the window goes first. After Explorer
+restarts, the icon is added again; a refused re-add marks the tray lost.
+
+When the link fails for good and the dock was placed, the pump asks the tray to offer Retry and
+waits up to `ANSWER` for its answer. Only a tray that answers it shows Retry, with its proxy alive
+and its icon not lost, makes the shell wait: the backstop's attempt limit is suspended until the
+user picks. Anything else quits as before: an unplaced dock, no answer in time, a stale answer, a
+lost tray, the dock's end or a refused placement, while asked or waiting. A Retry pick counts once:
+the link tries again on the blocking pool, the attempt limit is armed again and Retry is greyed
+out; the next failure asks a new offer. A refused re-add while waiting quits, so a duplicate
+`TaskbarCreated` can quit a shell whose icon is still there.
+
 ## Quit
 
 There is one quit, owned by the root. Every way out asks it: the main window's close press (the
 window keeps `close_on_press` off and listens with `on_close_press`), the app's quit request
-(`on_quit_request`), the deadline, the link's `Failed` or `OutputUnavailable`, the event
-channel's end, and a link that couldn't start. The first ask goes on and later asks do nothing:
+(`on_quit_request`), the tray's Quit, the deadline, the link's `OutputUnavailable`, its
+`Failed` unless the tray shows Retry for it ([the tray](#the-tray)), the event channel's end, and
+a link that couldn't start. The first ask goes on and later asks do nothing:
 
 1. It switches the backstop to the quit grace.
 2. It calls `LinkHandle::begin_quit`.
@@ -342,12 +377,14 @@ thread can't start, it only logs that and keeps a hidden window with no root, an
 UI-thread failure waits on a message box for a person. Either way a hidden process would keep the
 session's lock, and the GPUI shell of that edition couldn't start. So right after taking the lock,
 before even its first log line (a log write can block), `main` starts a thread of its own that
-waits on a channel with a timeout and then exits 124. It's always armed, in one of three ways:
+waits on a channel with a timeout and then exits 124. It's armed in every case but one, a shell
+whose tray shows Retry, which the user can always quit from:
 
 | Case | Fires at |
 |---|---|
 | With `--quit-after-ms` | The deadline plus the grace. A connection never disarms it and a quit never moves it later |
 | With no flag | `START_LIMIT` after the lock, and again `START_LIMIT` after each `Reconnecting`, unless an open `Connected` is applied before that limit passes, which disarms it |
+| While the tray shows Retry | Nothing, with no flag: the user decides, and a Retry arms `START_LIMIT` again. With the flag, the deadline plus the grace still holds; an offer never moves a quit's grace |
 | Once a quit begins | The grace from the ask. With the flag, the deadline plus the grace if that's sooner; with no flag, the grace replaces the limit, so a quit just before it still gets its whole grace |
 
 Each notice carries the instant it was decided, so one decided at or after the time the backstop

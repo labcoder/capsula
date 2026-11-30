@@ -19,6 +19,8 @@ use windows::Win32::Foundation::{HWND, LRESULT};
 use windows::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_NCDESTROY};
 
 use super::binding;
+use super::tray::TrayState;
+use crate::platform::shell::NativeEvent;
 
 /// The dock's native half for one bound surface, made at its first placement.
 struct DockUi {
@@ -27,6 +29,7 @@ struct DockUi {
     line: Line,
     /// Set once the proxy's window is destroyed.
     destroyed: Rc<Cell<bool>>,
+    tray: Rc<TrayState>,
 }
 
 /// Where this thread's dock turn is.
@@ -48,30 +51,40 @@ thread_local! {
 }
 
 impl DockUi {
-    /// The proxy for `surface`, hidden, with a mask for the line's band at `scale`. It ignores a
-    /// close sent from anywhere; its window's destruction from outside is told to the pump as the
-    /// surface's end.
+    /// The proxy for `surface`, hidden, with a mask for the line's band at `scale`, and the tray
+    /// icon on it. It ignores a close sent from anywhere; its window's destruction from outside is
+    /// told to the pump as the surface's end.
     fn new(surface: SurfaceId, scale: f32) -> Result<Self, WindowError> {
         let destroyed = Rc::new(Cell::new(false));
-        let proxy = Proxy::new(
-            slot(scale),
-            Rc::clone(&destroyed),
-            Box::new(move |_, message, _, _| {
+        let tray = Rc::new(TrayState::new());
+        let messages: presence::Messages = {
+            let (tray, destroyed) = (Rc::clone(&tray), Rc::clone(&destroyed));
+            Box::new(move |_, message, wparam, lparam| {
                 if message == WM_CLOSE {
                     return Some(LRESULT(0));
                 }
                 if message == WM_NCDESTROY {
-                    binding::tell_destroyed(surface);
+                    binding::tell(NativeEvent::Destroyed(surface));
                 }
-                None
-            }),
-        )?;
+                tray.on_message(message, wparam, lparam, &destroyed)
+            })
+        };
+        let proxy = Proxy::new(slot(scale), Rc::clone(&destroyed), messages)?;
+        tray.install(proxy.hwnd());
         Ok(Self {
             surface,
             proxy,
             line: Line::default(),
             destroyed,
+            tray,
         })
+    }
+}
+
+impl Drop for DockUi {
+    /// The icon goes first, while the proxy's window it names still lives.
+    fn drop(&mut self) {
+        self.tray.forget();
     }
 }
 
@@ -157,21 +170,22 @@ fn attempt(ui: &mut DockUi, window: HWND) -> Outcome {
         proxy: &mut ui.proxy,
         window,
     };
-    loop {
+    let placed = loop {
         // shortcut: `Line` logs its failures on the UI thread through a synchronous writer, and so
         // do `Proxy`'s and `HitMask`'s drops (fixed text and a code) as `retire` and `forget` drop
         // the dock; upgrade when OSC-1214 returns them through `Attempt` and the drops report.
         match ui.line.attempt(&mut desktop) {
-            Attempt::Placed(_) => break,
+            Attempt::Placed(placement) => break placement.index,
             Attempt::Failed { retry: true, .. } => {}
             Attempt::Failed { .. } | Attempt::Idle => return Outcome::Failed(Failure::Os),
             Attempt::Stranded(_) => return Outcome::Failed(Failure::Refused),
         }
-    }
+    };
     if presence::shown_topmost(window)
         && !ui.destroyed.get()
         && presence::shown_topmost(desktop.proxy.hwnd())
     {
+        ui.tray.position.set(placed);
         return Outcome::Done;
     }
     match ui.line.close(&mut desktop) {
@@ -230,6 +244,26 @@ fn with_dock(
     outcome
 }
 
+/// A turn holds the dock, so a request now would answer without touching it.
+pub(super) fn busy() -> bool {
+    TURN.get() != Turn::Idle
+}
+
+/// Enables Retry in the dock's tray for the engine's offer `id`, or greys it out for `None`, and
+/// says whether its menu can offer it: the dock has its proxy and an icon that isn't lost. `None`
+/// while a turn holds the dock, to ask again.
+pub(super) fn offer(id: Option<u64>) -> Option<bool> {
+    if busy() {
+        return None;
+    }
+    let held = DOCK.take();
+    let shown = held
+        .as_ref()
+        .is_some_and(|ui| ui.tray.offer(id) && !ui.destroyed.get());
+    DOCK.set(held);
+    Some(shown)
+}
+
 /// The marker's window went, and the dock with it: its proxy goes too, now or as the open turn
 /// ends, so nothing takes clicks over a line nobody draws. The proxy's owner detaches it before
 /// destroying its window, so that sends no notice of its own.
@@ -263,14 +297,15 @@ pub(super) mod tests {
 
     use async_channel::TryRecvError;
     use kumochi_shell_core::presence::exclusion::machine::Slot;
+    use windows::Win32::UI::Shell::{NIM_ADD, NIM_DELETE, NOTIFY_ICON_MESSAGE, NOTIFYICONDATAW};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, IsWindow, IsWindowVisible, SendMessageW, WINDOW_EX_STYLE,
-        WS_DISABLED, WS_POPUP,
+        CreateWindowExW, DestroyWindow, IsWindow, IsWindowVisible, RegisterWindowMessageW,
+        SendMessageW, WINDOW_EX_STYLE, WS_DISABLED, WS_POPUP,
     };
     use windows::core::{PCWSTR, w};
 
+    use super::super::tray::tests::NOTIFY;
     use super::*;
-    use crate::platform::shell::NativeEvent;
 
     const DOCK_SURFACE: SurfaceId = SurfaceId {
         slot: Slot::Dock,
@@ -406,5 +441,88 @@ pub(super) mod tests {
         destroy(window);
         // Before the turn ends: the class goes with the proxy's owner.
         drop(DOCK.take());
+    }
+
+    thread_local! {
+        /// Whether the proxy's window lived when the tests' notification area deleted its icon.
+        static DELETED: Cell<Option<bool>> = const { Cell::new(None) };
+        /// The tests' notification area refuses every add from now on.
+        static REFUSES: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// The tests' notification area: it records its deletes, and takes everything else but adds
+    /// while `REFUSES` is set.
+    fn notify(message: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> bool {
+        if message == NIM_DELETE {
+            DELETED.set(Some(alive(data.hWnd)));
+        }
+        message != NIM_ADD || !REFUSES.get()
+    }
+
+    /// Explorer's restart notice, sent only to the test's own proxy.
+    fn taskbar_created(proxy: HWND) {
+        // SAFETY: a plain call with a literal name.
+        let message = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+        // SAFETY: a message with no pointers to this thread's live window.
+        unsafe { SendMessageW(proxy, message, None, None) };
+    }
+
+    #[test]
+    fn a_docks_drop_forgets_its_tray_while_the_proxy_lives() {
+        let _turn = turn();
+        NOTIFY.set(notify);
+        let proxy = made(DOCK_SURFACE);
+        drop(DOCK.take());
+        assert!(!alive(proxy), "the proxy went");
+        assert_eq!(DELETED.get(), Some(true), "its icon went first");
+    }
+
+    #[test]
+    fn an_offer_is_shown_only_for_a_live_reachable_tray() {
+        let _turn = turn();
+        let (notices, told) = async_channel::unbounded();
+        binding::watch(notices);
+        NOTIFY.set(notify);
+        assert_eq!(offer(Some(1)), Some(false), "no dock");
+        REFUSES.set(true);
+        made(DOCK_SURFACE);
+        assert!(
+            matches!(told.try_recv(), Ok(NativeEvent::TrayLost(_))),
+            "a refused icon is told"
+        );
+        assert_eq!(offer(Some(1)), Some(false), "and offers nothing");
+        drop(DOCK.take());
+        REFUSES.set(false);
+        let proxy = made(DOCK_SURFACE);
+        assert_eq!(offer(Some(1)), Some(true), "a live tray");
+        REFUSES.set(true);
+        taskbar_created(proxy);
+        assert!(
+            matches!(told.try_recv(), Ok(NativeEvent::TrayLost(_))),
+            "a refused re-add is told"
+        );
+        assert_eq!(offer(Some(1)), Some(false), "a lost icon offers nothing");
+        drop(DOCK.take());
+        assert_eq!(offer(Some(1)), Some(false), "nor a dropped dock");
+    }
+
+    #[test]
+    fn a_tray_message_inside_a_turn_still_reaches_the_pump() {
+        let _turn = turn();
+        let (notices, told) = async_channel::unbounded();
+        binding::watch(notices);
+        NOTIFY.set(notify);
+        let proxy = made(DOCK_SURFACE);
+        REFUSES.set(true);
+        let window = hidden();
+        inside(DOCK_SURFACE, window, Outcome::Done, || {
+            taskbar_created(proxy);
+            assert_eq!(offer(Some(1)), None, "the turn holds the dock");
+        });
+        assert!(
+            matches!(told.try_recv(), Ok(NativeEvent::TrayLost(_))),
+            "the tray told the pump inside the turn"
+        );
+        destroy(window);
     }
 }
