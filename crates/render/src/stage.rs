@@ -24,9 +24,9 @@ pub use input::{Align, BuildInput, Object, Part, Shape, Span};
 #[cfg(test)]
 pub(crate) use mesh::earliest;
 pub use mesh::{Mesh, Piece, Vertex};
-pub(crate) use platform::Signal;
 #[cfg(test)]
 pub(crate) use platform::Timer;
+pub(crate) use platform::{Shaper, Signal, Weight};
 #[cfg(all(test, windows))]
 pub(crate) use platform::{Visual, Window, Woke, dispatch, probe, refresh, wait};
 #[cfg(test)]

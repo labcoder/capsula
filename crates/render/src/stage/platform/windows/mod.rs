@@ -3,6 +3,7 @@
 //! removal wgpu doesn't wrap.
 
 mod host;
+mod text;
 
 use std::fmt;
 
@@ -20,6 +21,7 @@ use windows::{
 #[cfg(test)]
 pub(crate) use self::host::probe;
 pub(crate) use self::host::{Signal, Timer, Window, dispatch, refresh, wait};
+pub(crate) use self::text::Shaper;
 
 /// A live compositor visual of this thread, with the compositor device that made it and, once
 /// bound, the window target whose tree it can be put in.

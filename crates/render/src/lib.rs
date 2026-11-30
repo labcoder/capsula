@@ -8,12 +8,14 @@ mod cache;
 mod handle;
 mod input;
 pub mod limits;
+mod measure;
 mod painter;
 mod record;
 mod stage;
 
 pub use cache::{RenderCache, Stager};
 pub use handle::{Answer, Exit, Refusal, Refused, Renderer, Shutdown};
+pub use measure::Measure;
 pub use painter::{Painter, Pass, Taken};
 pub use record::record;
 pub use stage::{
