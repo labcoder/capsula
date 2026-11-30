@@ -569,8 +569,7 @@ fn open_elements(_wake: Wake) -> Result<Box<dyn super::elements::ElementReader>,
     Err(NO_CAPTURER)
 }
 
-/// Only `Retire` ends the worker. A refusal or a fault, a window capture's included, answers
-/// this request alone: no screen for that hold, and the same capturer serves the next one.
+/// Only `Retire` ends the worker. A refusal or a fault answers this request alone: no screen for that hold, and the same capturer serves the next one.
 fn failed(error: Failure) -> Reply {
     match error {
         Failure::Refused(why) => Reply::Refused(why),

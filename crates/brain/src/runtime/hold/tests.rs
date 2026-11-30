@@ -1702,7 +1702,7 @@ fn waiting() -> ScreenPart {
 }
 
 /// Starts the pending hold `key`'s display capture from an armed part, as its release does.
-fn start_capture(brain: &mut Brain, key: HoldKey) -> bool {
+fn start_capture(brain: &mut Brain, key: HoldKey, deadline: CaptureDeadline) -> bool {
     if let Some(hold) = brain.holds.pending.as_mut().filter(|hold| hold.key == key)
         && matches!(hold.screen, ScreenPart::None)
     {
@@ -1715,7 +1715,7 @@ fn start_capture(brain: &mut Brain, key: HoldKey) -> bool {
     };
     brain
         .holds
-        .start(key, aim, LEASE, CaptureDeadline::after(MAX_TTL))
+        .start(key, aim, LEASE, deadline)
 }
 
 const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xD9];
@@ -2152,8 +2152,8 @@ async fn a_part_closed_during_its_capture_retires_the_frame_without_a_walk() {
     let (mut rig, _, _) = sees_on_sol(&mut brain);
     brain.holds.display_capture = true;
     screen_hold(&mut brain, KEY, ScreenPart::None);
-    assert!(start_capture(&mut brain, KEY));
-    assert!(!start_capture(&mut brain, KEY), "one part per hold");
+    assert!(start_capture(&mut brain, KEY, screen_deadline()));
+    assert!(!start_capture(&mut brain, KEY, screen_deadline()), "one part per hold");
     let (id, capture) = rig.next().await;
     brain.holds.lost();
     crate::screen::release_next(&mut rig, KEY).await;
@@ -2311,7 +2311,7 @@ async fn the_threads_choice_rechecks_the_gate_and_a_closed_gate_closes_the_part_
         (Some(sol), false, Some(None)),
     ];
     for (index, (pin, on, ends)) in cases.into_iter().enumerate() {
-        set(&mut brain, SettingsOp::SetScreenHolds(on));
+        set(&mut brain, SettingsOp::SetShowScreen(on));
         for part in [ready(), waiting()] {
             let waits = matches!(part, ScreenPart::Capturing { .. });
             let before = format!("{part:?}");
@@ -2460,7 +2460,7 @@ async fn a_system_that_cant_capture_ends_the_hold_not_ready_and_holds_stay_unsup
     brain.hold_screen_event(unsupported(), &mut link).unwrap();
     assert_eq!(gates(&mut output), []);
     for on in [false, true] {
-        let pending = brain.config.stage(SettingsOp::SetScreenHolds(on)).unwrap();
+        let pending = brain.config.stage(SettingsOp::SetShowScreen(on)).unwrap();
         pending.write().unwrap();
         brain
             .settings_done((0, None, None, Ok((pending, Ok(())))), Some(&mut link))
@@ -2538,7 +2538,7 @@ async fn a_capture_the_system_refuses_comes_back_from_the_task_as_unsupported() 
     let (mut rig, _, _) = sees_on_sol(&mut brain);
     brain.holds.display_capture = true;
     screen_hold(&mut brain, KEY, ScreenPart::None);
-    assert!(start_capture(&mut brain, KEY));
+    assert!(start_capture(&mut brain, KEY, screen_deadline()));
     let (id, _capture) = rig.next().await;
     rig.reply(id, &Reply::Refused(Refusal::Unsupported)).await;
     let Event::Screen(answer) = super::next(&mut brain.holds).await else {
@@ -2560,7 +2560,7 @@ async fn a_hold_asks_for_its_picture_without_a_walk_that_could_be_cut_short() {
     let (mut rig, _, _) = sees_on_sol(&mut brain);
     brain.holds.display_capture = true;
     screen_hold(&mut brain, KEY, ScreenPart::None);
-    assert!(start_capture(&mut brain, KEY));
+    assert!(start_capture(&mut brain, KEY, screen_deadline()));
     let (id, capture) = rig.next().await;
     crate::screen::hold_frame(&rig, id, capture).await;
     let Event::Screen(held) = super::next(&mut brain.holds).await else {
@@ -2611,7 +2611,7 @@ async fn a_queued_picture_is_accepted_only_while_its_stamp_is_live() {
         brain.holds.screen_time_left = |_| LEFT.get();
         screen_hold(&mut brain, KEY, ScreenPart::None);
         let deadline = screen_deadline();
-        assert!(start_capture(&mut brain, KEY));
+        assert!(start_capture(&mut brain, KEY, deadline));
         let (id, capture) = rig.next().await;
         crate::screen::hold_frame(&rig, id, capture).await;
         let held = tokio::time::timeout(Duration::from_secs(5), brain.holds.screen_answers.recv())
@@ -2822,10 +2822,10 @@ async fn the_gate_is_sent_once_per_connection_and_again_only_when_it_changes() {
     );
     brain.screen_holds_changed(&mut link).unwrap();
     assert!(output.is_empty(), "an unchanged gate isn't resent");
-    set(&mut brain, SettingsOp::SetScreenHolds(false));
+    set(&mut brain, SettingsOp::SetShowScreen(false));
     brain.screen_holds_changed(&mut link).unwrap();
     assert_eq!(control(&mut output), off(ScreenOff::TurnedOff));
-    set(&mut brain, SettingsOp::SetScreenHolds(true));
+    set(&mut brain, SettingsOp::SetShowScreen(true));
     set(&mut brain, SettingsOp::SetDefaultModel(luna));
     brain.screen_holds_changed(&mut link).unwrap();
     assert_eq!(control(&mut output), off(ScreenOff::ModelCantSee));
@@ -2947,10 +2947,10 @@ async fn only_a_change_in_what_the_offer_authorizes_counts_its_revision_up() {
         on("Sol renamed", NoticeRevision::FIRST),
         "a new name alone"
     );
-    set(&mut brain, SettingsOp::SetScreenHolds(false));
+    set(&mut brain, SettingsOp::SetShowScreen(false));
     brain.screen_holds_changed(&mut link).unwrap();
     gates(&mut output);
-    set(&mut brain, SettingsOp::SetScreenHolds(true));
+    set(&mut brain, SettingsOp::SetShowScreen(true));
     brain.screen_holds_changed(&mut link).unwrap();
     assert_eq!(
         gates(&mut output),

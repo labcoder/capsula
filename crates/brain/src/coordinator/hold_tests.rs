@@ -1236,7 +1236,6 @@ fn a_run_that_ends_before_its_first_request_stores_no_picture() {
     };
     for how in 0..3 {
         for (screen, cleared) in [
-            (image(), vec![R]),
             (picture(), vec![R]),
             (Screen::PictureNotIncluded(ScreenClass::Changed), vec![]),
         ] {

@@ -429,7 +429,7 @@ impl Text {
         Self::BottomRight,
     ];
 
-    /// The line saying why a screen hold's window wasn't included.
+    /// The line saying why a screen hold's picture wasn't included.
     pub const fn screen_not_included(class: ScreenClass) -> Self {
         match class {
             ScreenClass::NotReady => Self::ScreenNotIncludedNotReady,

@@ -234,7 +234,7 @@ impl HoldClient {
     /// The held frame's one image, as captured. The worker releases the frame whatever it answers.
     ///
     /// # Errors
-    /// `TooLarge`, `WindowChanged`, `Stale` or another refusal, a fault, or `Lost`.
+    /// `TooLarge`, `DisplayChanged`, `Stale` or another refusal, a fault, or `Lost`.
     pub(crate) async fn seal(&self, held: Held, until: Instant) -> Result<ScreenContext, Closed> {
         match self.answer(&held, Request::Seal(held.key), until).await? {
             Reply::Sealed(key, context) if key == held.key => Ok(context),

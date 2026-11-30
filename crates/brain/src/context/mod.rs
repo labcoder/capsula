@@ -589,8 +589,8 @@ impl fmt::Debug for Geometry {
 /// Why a run's `draw` can't mark the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NoCanvas {
-    /// No picture of the screen went with the run: another connection, a typed turn, a window
-    /// hold, or a screen hold whose picture wasn't included.
+    /// No picture of the screen went with the run: another connection, a typed turn, or a screen
+    /// hold whose picture wasn't included.
     NoPicture,
     /// The picture shows a display that doesn't start at the desktop's origin, which the
     /// overlay doesn't cover.

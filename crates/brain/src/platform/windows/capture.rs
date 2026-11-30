@@ -1,4 +1,4 @@
-//! Windows Graphics Capture of one window or one display into the worker's reused buffer, ported
+//! Windows Graphics Capture of one display into the worker's reused buffer, ported
 //! from the owner's S4 spike. One D3D11 device lives as long as the worker; each ticket gets its own
 //! capture session, so nothing streams between tickets. macOS: `ScreenCaptureKit`'s
 //! `SCScreenshotManager` behind the same `Capturer` seam.

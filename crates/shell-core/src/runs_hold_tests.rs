@@ -624,19 +624,6 @@ fn disconnected_holds_cannot_revive_and_outer_debug_has_no_content() {
 }
 
 #[test]
-fn a_voice_hold_has_no_screen_line_for_an_outcome_to_land_on() {
-    use kumochi_protocol::message::{HeldScreen, ScreenClass};
-    let mut runs = ready();
-    recognized(&mut runs, 1);
-    assert_eq!(runs.hold_screen_line(), None);
-    let outcome = HeldScreen::NotIncluded(ScreenClass::Changed);
-    assert!(!runs.hold_screen(GestureId(1), outcome));
-    assert_eq!(runs.hold_screen_line(), None);
-    runs.cancel_hold();
-    assert_eq!(runs.take_hold_cancel(), cancel(1));
-}
-
-#[test]
 fn a_hold_refused_its_lease_says_the_screen_wasnt_ready_until_it_ends() {
     use kumochi_protocol::message::{HeldScreen, ScreenClass};
     let mut runs = ready();

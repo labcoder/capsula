@@ -36,7 +36,6 @@ pub(super) use inhibit::{Gates, HoldBack};
 #[cfg(test)]
 mod recovery_tests;
 
-/// A screen notice or line, naming its model when it has one.
 #[derive(Debug)]
 enum FailureStage {
     Input,

@@ -214,8 +214,8 @@ impl Screen {
             .ok_or_else(|| Refusal::Expired.into())
     }
 
-    /// Commits the frame of the display at `surface`, with the window in front when one is
-    /// known, for a walk of the foreground.
+    /// Commits the frame of the display at `surface`, with the window a foreground walk may use;
+    /// a display capture passes none.
     pub(super) fn acquired(
         &mut self,
         ticket: &TicketWire,

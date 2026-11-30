@@ -84,7 +84,7 @@ pub(super) enum Outcome {
     Sealed(ScreenContext),
     /// The worker's answer, or the loss, that ended the task.
     Closed(Closed),
-    /// The worker's system can't capture a window; the part closes `NotReady` and the brain
+    /// The worker's system can't capture the display; the part closes `NotReady` and the brain
     /// remembers it until it restarts, across shell reconnects.
     Unsupported,
 }
@@ -598,7 +598,7 @@ pub(super) fn class(closed: Closed) -> ScreenClass {
         | Refusal::Protected
         | Refusal::Excluded => ScreenClass::CantShare,
         Refusal::Unmasked | Refusal::Ambiguous => ScreenClass::Unreadable,
-        // A window wider or taller than the frame's side cap is refused as `Invalid`.
+        // A frame wider or taller than its side cap is refused as `Invalid`.
         Refusal::TooLarge | Refusal::Invalid => ScreenClass::TooLarge,
         Refusal::WindowChanged | Refusal::DisplayChanged | Refusal::Stale => ScreenClass::Changed,
     }

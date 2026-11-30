@@ -77,7 +77,7 @@ pub(super) struct Hold {
 }
 
 impl Runs {
-    /// The brain said whether a hold also shows the model a window.
+    /// The brain said whether a hold also shows the model a picture of the screen.
     pub fn set_screen_holds(&mut self, state: ScreenHolds) {
         self.screen_holds = Some(state);
     }
