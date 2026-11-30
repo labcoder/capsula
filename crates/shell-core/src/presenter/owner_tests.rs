@@ -323,27 +323,32 @@ fn a_frame_whose_runs_update_fails_returns_the_error() {
     assert_eq!(fake.count(&Event::Runs), 1);
 }
 
+/// A named path through the owner, run on a fake showing a live scene.
+type Case = (&'static str, fn(&mut Fake, Instant));
+
 #[test]
 fn every_path_that_clears_stops_or_fails_a_shown_scene_cuts_once() {
-    let stop = ControlToBrain::Stop {
-        run: RUN,
-        revealed: Vec::new(),
-    };
-    let cases: [(&str, &dyn Fn(&mut Fake, Instant)); 7] = [
-        ("stop", &|fake, _| stop_run(fake, stop.clone())),
-        ("Esc's stop", &|fake, now| {
+    let cases: [Case; 7] = [
+        ("stop", |fake, _| {
+            let stop = ControlToBrain::Stop {
+                run: RUN,
+                revealed: Vec::new(),
+            };
+            stop_run(fake, stop);
+        }),
+        ("Esc's stop", |fake, now| {
             let effects = stop_drawing(&mut fake.presenter, now).expect("a run to stop");
             scene_effects_at(fake, effects, now);
         }),
-        ("clear", &|fake, now| {
+        ("clear", |fake, now| {
             let effects = fake.presenter.clear(now);
             scene_effects_at(fake, effects, now);
         }),
-        ("refuse all", &|fake, now| {
+        ("refuse all", |fake, now| {
             let effects = fake.presenter.refuse_all(now);
             scene_effects_at(fake, effects, now);
         }),
-        ("paint failed", &|fake, _| {
+        ("paint failed", |fake, _| {
             assert!(
                 fake.presenter
                     .frames
@@ -352,9 +357,9 @@ fn every_path_that_clears_stops_or_fails_a_shown_scene_cuts_once() {
             );
             assert_eq!(ack_paint(fake, true), Ok(()));
         }),
-        ("connection ended", &|fake, _| end_scene_connection(fake)),
-        ("connection forgotten", &|fake, _| {
-            forget_scene_connection(fake)
+        ("connection ended", |fake, _| end_scene_connection(fake)),
+        ("connection forgotten", |fake, _| {
+            forget_scene_connection(fake);
         }),
     ];
     for (case, run) in cases {
