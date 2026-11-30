@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use async_channel::Sender;
-use kumochi_shell_core::platform::screen_watch::ScreenSources;
+use kumochi_shell_core::platform::screen_watch::{ScreenSources, Wake};
 
 use crate::platform::PresenceEvent;
 
@@ -31,7 +31,12 @@ pub(crate) use presence::{
 
 /// The screen watch's sources, whose wake queues a `ScreenWoke` for the UI thread.
 pub(crate) fn screen_sources(events: Sender<PresenceEvent>) -> ScreenSources {
-    ScreenSources::new(Arc::new(move || {
+    ScreenSources::new(screen_wake(events))
+}
+
+/// The wake GPUI's sources call: one `ScreenWoke` on the UI thread's queue.
+fn screen_wake(events: Sender<PresenceEvent>) -> Wake {
+    Arc::new(move || {
         presence::send(&events, PresenceEvent::ScreenWoke);
-    }))
+    })
 }

@@ -767,14 +767,15 @@ where each report is made is in [The shell's reports](scene.md#the-shells-report
 release is reported only when sources are installed. Without them no watch runs, and a
 screen scene that arrives all the same is skipped.
 
-Every source does one thing: it sets the watch's bit and calls the wake, which carries nothing
-and allocates nothing; the GPUI shell's queues a `PresenceEvent::ScreenWoke`. The keys, the
-window in front and the proxy's messages queue at most one wake while a watch listens, because the presenter's read of a set bit ends the watch. The
-mouse thread queues at most one for each arm, however often its bit is read and set again,
-and that one can arrive after the watch has stopped. The event loop answers with
-`Presenter::source_woke`. Which key it was, where the pointer was and which window came
-forward stay inside the module and are never logged. An answer a source can't get counts as
-a change: a record that can't be read, a window that can't be named.
+Every source does one thing: it sets the watch's bit and calls the wake, which carries nothing.
+The call allocates nothing; what the wake queues is the shell's, and the GPUI shell's queues a
+`PresenceEvent::ScreenWoke`, which may allocate. The keys, the window in front and the proxy's
+messages queue at most one wake while a watch listens, because the presenter's read of a set
+bit ends the watch. The mouse thread queues at most one for each arm, however often its bit is
+read and set again, and that one can arrive after the watch has stopped. The event loop
+answers with `Presenter::source_woke`. Which key it was, where the pointer was and which
+window came forward stay inside the module and are never logged. An answer a source can't get
+counts as a change: a record that can't be read, a window that can't be named.
 
 | Source | Heard by | Registered | Counts when |
 |---|---|---|---|
@@ -791,8 +792,8 @@ a change: a record that can't be read, a window that can't be named.
   arm's bit waits in a queue the two threads share, under a lock held for one push or pop,
   until the thread dispatches that arm's message. A record costs one `GetRawInputData` and
   one mask; only a press or a wheel turn goes on to ask which window is under the pointer.
-  An arm's one wake is queued without waiting, which may allocate. No record takes a lock,
-  and none logs.
+  An arm's one wake is called without waiting; what it queues, and any allocation that
+  takes, is the shell's. No record takes a lock, and none logs.
 - **`start`**, on the UI thread, never joins the mouse thread or waits for its
   acknowledgement. It and `stop` share one lock with that thread, held for a push or a pop
   of a short queue; its contention was not measured. `start` first gives back

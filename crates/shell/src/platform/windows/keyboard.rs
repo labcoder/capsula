@@ -863,7 +863,6 @@ fn key_event(make_code: u16, flags: u16) -> Event {
 mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
-    use std::sync::Arc;
 
     use async_channel::Receiver;
     use kumochi_shell_core::platform::screen_watch::{self, Changed};
@@ -877,6 +876,7 @@ mod tests {
     use super::{EscapeHotkey, key_event};
     use crate::escape::EscapeHold;
     use crate::input::{Edge, Event, Key, TalkHeld};
+    use crate::platform::PresenceEvent;
 
     const BREAK: u16 = 1;
     const E0: u16 = 2;
@@ -2184,25 +2184,26 @@ mod tests {
     fn the_proxy_s_keyboard_arm_reaches_the_watch() {
         let keys = super::Keys::default();
         let proxy = |message| keys.on_message(HWND::default(), message, WPARAM(0), LPARAM(0));
-        // A watch armed through the shells' test export: its bit, and a wake per set bit.
+        // A watch armed through the shells' test export, with the wake GPUI's sources get.
         let watch = || {
             let (events, wakes) = async_channel::unbounded();
             let bit = Changed::default();
-            let wake = move || {
-                events.try_send(()).ok();
-            };
-            screen_watch::arm(bit.clone(), Arc::new(wake), TalkHeld::default());
+            let wake = super::super::screen_wake(events);
+            screen_watch::arm(bit.clone(), wake, TalkHeld::default());
             (bit, wakes)
         };
-        let seen = |bit: &Changed, wakes: &Receiver<()>| (wakes.len(), !bit.set());
+        let seen = |bit: &Changed, wakes: &Receiver<PresenceEvent>| {
+            (wakes.try_recv(), wakes.is_empty(), !bit.set())
+        };
+        let woke = (Ok(PresenceEvent::ScreenWoke), true, true);
         // A session change as the proxy receives it: a reset, which counts whatever is in front.
         let (bit, wakes) = watch();
         assert!(!proxy(WM_WTSSESSION_CHANGE));
-        assert_eq!(seen(&bit, &wakes), (1, true));
+        assert_eq!(seen(&bit, &wakes), woke);
         // A keyboard record that can't be read may have been typed anywhere.
         let (bit, wakes) = watch();
         assert!(!proxy(WM_INPUT));
-        assert_eq!(seen(&bit, &wakes), (1, true));
+        assert_eq!(seen(&bit, &wakes), woke);
         screen_watch::disarm();
     }
 }

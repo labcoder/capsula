@@ -11,7 +11,6 @@
 //! cross between the two.
 
 use std::cell::RefCell;
-use std::sync::Arc;
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Threading::GetCurrentProcessId;
@@ -19,15 +18,11 @@ use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 use super::presence::focus::process_of;
 use crate::input::{Edge, Event, PhysicalKey, TalkHeld};
-use crate::platform::screen_watch::Changed;
+use crate::platform::screen_watch::{Changed, Wake};
 
 mod sources;
 
 pub use sources::ScreenSources;
-
-/// What a source calls once it has set the bit, to wake the UI: on an event, never per frame,
-/// and with no allocation.
-pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 thread_local! {
     /// The UI thread's half of the running watch. The proxy's arms and the foreground hook
