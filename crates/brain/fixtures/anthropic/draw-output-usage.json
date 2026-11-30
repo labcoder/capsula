@@ -1,0 +1,32 @@
+{
+  "cut_off": {
+    "model": "claude-haiku-5-5",
+    "stop_reason": "max_tokens",
+    "blocks": [
+      "thinking",
+      "text",
+      "tool_use"
+    ],
+    "usage": {
+      "output_tokens": 2048,
+      "output_tokens_details": {
+        "thinking_tokens": 1966
+      }
+    },
+    "tool_input": {}
+  },
+  "largest_drawing": {
+    "model": "claude-sonnet-5-5",
+    "stop_reason": "tool_use",
+    "blocks": [
+      "text",
+      "tool_use"
+    ],
+    "usage": {
+      "output_tokens": 1128,
+      "output_tokens_details": {
+        "thinking_tokens": 0
+      }
+    }
+  }
+}

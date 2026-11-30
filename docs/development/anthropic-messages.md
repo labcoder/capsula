@@ -6,7 +6,7 @@ request encoding and activation. A3a adds bounded block/tool assembly and litera
 without activating an engine or promising thinking replay; this transport cannot fetch a key.
 
 `MessagesBody` requires a model slug, nonempty user/assistant messages, `stream: true` and
-`max_tokens: 2048`. It retains structured content and tools without interpreting arguments.
+`max_tokens: 8192` (`request::MAX_TOKENS`). It retains structured content and tools without interpreting arguments.
 Only the supported top-level fields are accepted. Optional effort belongs in
 `output_config.effort`. Tools are client tools only: absent or `custom` type; server-tool
 discriminators are refused. Both request and streamed-error JSON are length-counted without
@@ -168,8 +168,9 @@ in A3a. Those integration decisions belong to A3b.
 
 `engines::anthropic::encode::body` turns the store's `ModelRequest` into a `MessagesBody`, whose
 envelope check (`MessagesBody::from_json`) runs on the exact bytes it sends, and the run's
-`Conversation`, the exact request a tool round continues. The body holds: `model`, `max_tokens` 2048 (the envelope's cap, including
-thinking), `stream: true`, `output_config.effort`, the tools as `name`, `description` and
+`Conversation`, the exact request a tool round continues. The body holds: `model`, `max_tokens` 8192 (the envelope's cap, including
+thinking: a drawing at the draw tool's 16 KiB argument ceiling after the thinking a recorded
+Haiku 5.5 reply spent before one; a reply is billed for the tokens it generates, not the cap), `stream: true`, `output_config.effort`, the tools as `name`, `description` and
 `input_schema`, and the instructions as the one system block. That block carries the only
 `cache_control` breakpoint, so the tools and the instructions are the cached prefix and stay
 identical across turns. The body has no `thinking` field. On Claude Sonnet 5.5 that means

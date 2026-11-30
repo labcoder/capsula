@@ -239,6 +239,12 @@ impl<'de> Visitor<'de> for Literally {
     }
 }
 
+/// Every request's output cap, thinking included. It fits a drawing at the draw tool's 16 KiB
+/// argument ceiling, about 5,000 tokens, after the 2,000 tokens of thinking Haiku 5.5 was recorded
+/// spending before one. A reply is billed for what it generates, so one that ends sooner costs
+/// the same.
+pub(crate) const MAX_TOKENS: u64 = 8192;
+
 fn check(request: &Value) -> Result<(), Failure> {
     let object = request.as_object().ok_or(Failure::Request)?;
     if object.keys().any(|key| {
@@ -247,7 +253,7 @@ fn check(request: &Value) -> Result<(), Failure> {
             "model" | "messages" | "max_tokens" | "stream" | "system" | "tools" | "output_config"
         )
     }) || request["stream"] != true
-        || request["max_tokens"].as_u64() != Some(2048)
+        || request["max_tokens"].as_u64() != Some(MAX_TOKENS)
     {
         return Err(Failure::Request);
     }
