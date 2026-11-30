@@ -11,6 +11,7 @@ use kumochi_shell_core::platform::presence::{self, WindowError};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::line::machine::slot;
 use nsh_core::JsonValue;
+use nsh_core::desktop::WindowFrameStyle;
 use nsh_core::desktop::{WindowAttributes, WindowFrame, WindowKind, WindowPosition};
 use nsh_core::element::desktop::{WindowRef, current_window, open_window, window};
 use nsh_core::element::{
@@ -96,10 +97,14 @@ impl Panel {
             (moved.x, moved.y) = (Some(px(x)), Some(px(y)));
             window.set_bounds(moved);
             window.show();
+            if window.state().is_some_and(|state| state.visible) {
+                self.activate(opening);
+            }
             return;
         }
         let mut attributes = WindowAttributes::default();
-        attributes.closable = Some(false);
+        (attributes.frame, attributes.closable) = (Some(WindowFrameStyle::None), Some(false));
+        (attributes.resizable, attributes.movable) = (Some(false), Some(false));
         let panel = Rc::clone(self);
         let opened = open_window(
             window()
@@ -166,6 +171,9 @@ impl Panel {
         let panel = Rc::clone(self);
         let task = move || show(opening, focus::activate, focus::foreground);
         super::ask(task, None, self.root, move |answer| {
+            if panel.opening.get() != Some(opening) {
+                return;
+            }
             let event = answer.flatten().unwrap_or(TypingEvent::Refused(opening));
             panel.tell(TypingEvent::Shown(opening));
             match event {
@@ -210,17 +218,12 @@ fn frame(opening: u64, position: Position) -> Option<Result<[f32; 4], WindowErro
     }));
     let scale = binding::dock().map_or(Err(WindowError::NotWin32), presence::scale);
     let area = presence::primary_work_area().map_err(WindowError::from);
-    Some(
-        scale
-            .and_then(|scale| Ok((scale, area?)))
-            .map(|(scale, area)| {
-                let layout =
-                    position.layout(area, slot(scale), SIZE.map(|side| pixels(side, scale)), 0);
-                layout
-                    .panel
-                    .map(|pixel| f32::from(i16::try_from(pixel).unwrap_or_default()) / scale)
-            }),
-    )
+    let measured = scale.and_then(|scale| Ok((scale, area?)));
+    Some(measured.map(|(scale, area)| {
+        let layout = position.layout(area, slot(scale), SIZE.map(|side| pixels(side, scale)), 0);
+        let points = |pixel: i32| f32::from(i16::try_from(pixel).unwrap_or_default()) / scale;
+        layout.panel.map(points)
+    }))
 }
 
 /// `points` in whole device pixels at `scale`, rounded up.
@@ -244,22 +247,22 @@ fn show(
     if dock::busy() {
         return None;
     }
-    let Some(serving) = SERVING
+    let Some(mut serving) = SERVING
         .get()
         .filter(|s| s.opening == opening && !s.activated)
     else {
         return Some(TypingEvent::Shown(opening));
     };
+    serving.activated = true;
+    SERVING.set(Some(serving));
     let window = binding::panel().filter(|&window| presence::shown(window));
     let activated = window.map(|window| (window, activate(window)));
-    let previous = activated
-        .as_ref()
-        .and_then(|(_, activation)| activation.as_ref().ok().copied().flatten());
-    SERVING.set(Some(Serving {
-        activated: true,
-        previous,
-        ..serving
-    }));
+    if SERVING.get().is_some_and(|s| s.opening == opening) {
+        serving.previous = activated
+            .as_ref()
+            .and_then(|(_, activation)| activation.as_ref().ok().copied().flatten());
+        SERVING.set(Some(serving));
+    }
     Some(match activated {
         Some((window, Ok(_))) if front() == window => TypingEvent::Activated(opening),
         _ => TypingEvent::Refused(opening),
@@ -336,6 +339,23 @@ mod tests {
         assert_eq!(show(1, counted(&tries), || window.0), activated);
         let again = show(1, counted(&tries), || window.0);
         assert_eq!(again, Some(TypingEvent::Shown(1)), "once");
+        assert_eq!(tries.get(), 1);
+    }
+
+    #[test]
+    fn an_activation_that_asks_again_inside_it_is_not_repeated() {
+        let window = shown();
+        let _marker = panel_under(window.0);
+        let tries = Cell::new(0);
+        let inner = Cell::new(None);
+        serve(1);
+        let reentered = |hwnd| {
+            inner.set(show(1, counted(&tries), || window.0));
+            counted(&tries)(hwnd)
+        };
+        let activated = Some(TypingEvent::Activated(1));
+        assert_eq!(show(1, reentered, || window.0), activated);
+        assert_eq!(inner.get(), Some(TypingEvent::Shown(1)), "latched before");
         assert_eq!(tries.get(), 1);
     }
 

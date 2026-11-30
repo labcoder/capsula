@@ -365,11 +365,14 @@ sequenceDiagram
 
 The root makes the window with `open_window` at the first open, never at start, as a `Panel`
 (floating, off the taskbar, `activate: false`), owned by the hidden main window, and with
-`closable: false`, so Escape, losing the focus and the quit are its only closes. It opens at its
-frame with `default_position` and `default_size`, so the pin's first show, which doesn't activate
-it, is already where it belongs. The UI thread computes that frame as the dock's placement does:
-the primary work area at the dock window's scale, the dock's slot at its position, and the panel
-anchored to it by core's `Layout`, in points. Later openings move the same window and show it.
+`closable: false`, so Escape, losing the focus and the quit are its only closes. It has no frame
+(`frame: None`, so no caption or title shows) and can't be resized or moved, so its rect is its
+content's. It opens at its frame with `default_position` and `default_size`, so the pin's first
+show, which doesn't activate it, is already where it belongs. The UI thread computes that frame as
+the dock's placement does: the primary work area at the dock window's scale, the dock's slot at its
+position, and the panel anchored to it by core's `Layout`, in points. Later openings move the same
+window and show it; one that finds it still visible, because its hide was overtaken, activates it
+at once, since the pin reports no new show for a visible window.
 
 Its content mounts the field and a second marker (`shell/panel-marker`). The binding keeps one
 record per marker kind with the dock's rules ([the binding](#the-hidden-windows-binding)): the
@@ -382,7 +385,9 @@ opening it serves, once per opening. It refuses when the panel isn't identified 
 shown, when `SetForegroundWindow` fails (core's `focus::activate`), or when the foreground read
 back after it isn't the panel; a refusal closes the window, and `Typing` closes with no restore.
 Only once the panel is confirmed in front does the root focus the field and the pump record the
-activation. Escape in the field, outside a composition, dismisses it: the pump asks a hide with
+activation. The UI thread marks the opening's one try before it calls `SetForegroundWindow`, and
+the root drops the answer when it no longer serves that opening, so a hide or the quit while
+`Asked` never focuses the field. Escape in the field, outside a composition, dismisses it: the pump asks a hide with
 `restore`, and the UI thread gives the front back with core's `focus::restore`, only while the
 panel still holds it and the saved window is still the same process's. Losing the focus after the
 activation hides it without a restore; a loss before it changes nothing, as core's `Typing` rules.
@@ -494,7 +499,9 @@ machine stretches them.
 - The typing panel is unproved in the app: its first show, activation, focus and the foreground's
   return are native rows. The tests drive the pump's panel state, and the UI thread's once-per-opening
   activation, opening checks and dock-turn waits through a scripted activation on hidden windows of
-  their own; no test takes the foreground.
+  their own; no test takes the foreground. Nothing drives the root's `Panel` (its open, reuse and
+  answer), which needs the NativeShell runtime: a reopen over a visible panel, the answer's
+  recheck and the frameless rect are native rows.
 - A placement that shows the dock is native only: the tests show no window, so they drive the
   dock's machine, the shell's wiring and the failure paths on hidden windows of their own.
 - The line follows no scale change after the root mounts, and the proxy's mask is sized at the
