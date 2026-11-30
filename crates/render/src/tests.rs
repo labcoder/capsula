@@ -20,6 +20,7 @@ mod host;
 mod measure;
 mod painter;
 mod show;
+mod stack;
 mod transport;
 mod turn;
 #[cfg(windows)]

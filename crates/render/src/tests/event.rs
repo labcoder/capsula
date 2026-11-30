@@ -7,11 +7,11 @@ use std::{
     time::Instant,
 };
 
-use kumochi_protocol::message::SceneId;
+use kumochi_protocol::{geometry::WindowRef, message::SceneId};
 
 use super::{cache, contains, filler, label};
 use crate::{
-    BatchLease, Cursor, Event, EventSink, FrameLease, GeometryId, HostId, Outcome, Record,
+    BatchLease, Cursor, Event, EventSink, FrameLease, GeometryId, HostId, Open, Outcome, Record,
     Renderer, Report, RequestId, SubmissionId, Swap, Tick,
     limits::{FRAME_BUFFERS, PICTURES},
     stage::{Control, Inbox, Submission, fresh, queues},
@@ -220,6 +220,10 @@ fn a_fourth_frame_is_handed_back() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "both queues at their bounds, sent and taken in order, side by side"
+)]
 fn an_inbox_hands_back_frames_and_control_in_the_order_sent() {
     let owner = fresh();
     let (frames, control, inbox) = queues(owner);
@@ -237,7 +241,10 @@ fn an_inbox_hands_back_frames_and_control_in_the_order_sent() {
             "frame {at} fits"
         );
     }
-    let [open, retire, barrier] = [RequestId::next(), RequestId::next(), RequestId::next()];
+    let [open, restack, retire, barrier] = [(); 4].map(|()| RequestId::next());
+    let to = Open {
+        behind: Some(WindowRef(7)),
+    };
     let swap = Swap {
         successor: SceneId(2),
         replaced: kept(1),
@@ -245,8 +252,14 @@ fn an_inbox_hands_back_frames_and_control_in_the_order_sent() {
     };
     let sent = [
         Control::Open {
+            open: Open::default(),
             request: open,
             host,
+        },
+        Control::Restack {
+            request: restack,
+            host,
+            to,
         },
         Control::Retire {
             request: retire,
@@ -257,6 +270,8 @@ fn an_inbox_hands_back_frames_and_control_in_the_order_sent() {
             keep: kept(3),
             swap: Some(swap),
         },
+        Control::Tick,
+        Control::Tick,
         Control::Tick,
     ];
     for (at, request) in sent.into_iter().enumerate() {
@@ -270,7 +285,7 @@ fn an_inbox_hands_back_frames_and_control_in_the_order_sent() {
             control.try_send(Control::Tick),
             Err(TrySendError::Full(Control::Tick))
         ),
-        "a fifth control is handed back"
+        "an eighth control is handed back"
     );
     let taken: Vec<_> = std::iter::from_fn(|| inbox.frame().ok())
         .map(|frame| {
@@ -288,7 +303,12 @@ fn an_inbox_hands_back_frames_and_control_in_the_order_sent() {
     );
     assert!(matches!(
         inbox.control(),
-        Ok(Control::Open { request, host: to }) if request == open && to == host
+        Ok(Control::Open { request, host: to, .. }) if request == open && to == host
+    ));
+    assert!(matches!(
+        inbox.control(),
+        Ok(Control::Restack { request, host: at, to: place })
+            if request == restack && at == host && place == to
     ));
     assert!(matches!(
         inbox.control(),
@@ -299,7 +319,9 @@ fn an_inbox_hands_back_frames_and_control_in_the_order_sent() {
         Ok(Control::Barrier { request, keep, swap: cut })
             if request == barrier && keep == kept(3) && cut == Some(swap)
     ));
-    assert!(matches!(inbox.control(), Ok(Control::Tick)));
+    for _ in 0..3 {
+        assert!(matches!(inbox.control(), Ok(Control::Tick)));
+    }
     assert_eq!(
         (inbox.frame().err(), inbox.control().err()),
         (Some(TryRecvError::Empty), Some(TryRecvError::Empty))

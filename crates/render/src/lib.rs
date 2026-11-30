@@ -21,8 +21,8 @@ pub use record::record;
 pub use stage::{
     Align, BatchLease, BuildInput, Built, Color, Cursor, Drawn, Event, EventSink, Failure,
     FrameBuf, FrameLease, GeometryId, Gpu, GpuFailure, HostEnd, HostFailure, HostId, Mesh, Object,
-    OpenFailure, Opened, Outcome, Part, Picture, Piece, Record, Released, Report, RequestId, Shape,
-    Span, SubmissionId, Surface, Swap, Target, Tick, Vertex, View,
+    Open, OpenFailure, Opened, Outcome, Part, Picture, Piece, Record, Released, Report, RequestId,
+    Shape, Span, Stack, SubmissionId, Surface, Swap, Target, Tick, Vertex, View,
 };
 
 #[cfg(test)]
