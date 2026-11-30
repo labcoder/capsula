@@ -474,6 +474,33 @@ nothing settles.
 - **The wake.** Each send that queues something calls the wake once, after the item is in the
   queue; a refused send calls none.
 
+## The text measure
+
+`Measure` (`measure.rs`) is a `TextMeasure` on DirectWrite for the preparation worker. Nothing
+makes one yet: a later part wires it in, made inside the worker's job, as the GPUI measure is,
+so no COM object crosses a thread. Its shaping is `Shaper` in
+`stage/platform/windows/text.rs`; off Windows `Measure::new` is refused.
+
+- **The family.** `new(family)` refuses a family the system's collection doesn't hold, since
+  DirectWrite would otherwise substitute one without saying so.
+- **The rule.** GPUI's: a line is the face's ascent plus descent at the size, with no line gap;
+  the width is the widest line unwrapped, trailing spaces included, and at most the wrap; the
+  height is the wrapped lines. The breaks are DirectWrite's, inside a word only when it can't fit
+  a line, where GPUI's wrapper may break elsewhere. A recorded label that takes more lines here
+  than the brain's charge is a stop, read in the text engine measurement.
+- **Bounds.** As the GPUI measure's: a size or wrap that isn't finite, positive and at most
+  `MAX_COORD` is refused, and so is a result past it.
+- **Breaks.** Only `\n` breaks a line, as in the brain's measure and GPUI. CR, VT, FF, NEL,
+  U+2028 and U+2029, where DirectWrite would break, and the tab, which it would take to a stop
+  past the brain's charge, are measured as spaces.
+- **Label text.** The UTF-16 copy is reserved before it holds a label, so it never moves with
+  text in it, and zeroed after each call; the layouts, which keep the text, are let go before
+  the call answers. `Debug` prints only the copy's room, and the error is the content-free
+  `MeasureError`.
+- **Formats.** One text format per weight is kept, at the last size asked.
+
+Not checked: agreement with GPUI's widths on real labels, which the measurement reads.
+
 ## The painter
 
 `Painter` (`painter.rs`) is the owner's end of one renderer: it lists the presenter's frames for

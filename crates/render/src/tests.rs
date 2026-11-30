@@ -17,6 +17,7 @@ mod bench;
 mod gpu;
 #[cfg(windows)]
 mod host;
+mod measure;
 mod painter;
 mod show;
 mod stack;
