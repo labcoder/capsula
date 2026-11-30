@@ -344,106 +344,18 @@ impl Presence {
     /// Follows a change in the mirrored scenes: samples them, then shows the overlay while a
     /// frame has something to paint and hides it otherwise. At rest it asks for no frames.
     pub(super) fn draw_changed(&mut self, cx: &mut Context<'_, Self>) {
-        if self.draw_changed_at(Instant::now(), cx) {
-            self.want_frames(cx);
-        }
-    }
-
-    pub(super) fn reconcile_narration_at(&mut self, now: Instant, cx: &mut Context<'_, Self>) {
-        if self.session.as_ref().is_some_and(|session| {
-            session.has_narration()
-                && !session.update_narration(&self.link, &mut self.presenter, now)
-        }) {
-            self.end_scene_connection(cx);
-        }
+        owner::draw_changed(&mut Driver { presence: self, cx });
     }
 
     pub(super) fn draw_changed_at(&mut self, now: Instant, cx: &mut Context<'_, Self>) -> bool {
-        let moving = self.draw_current_at(now, cx);
-        if let Some(session) = self.session.as_ref()
-            && session.has_narration()
-            && let Some(retry) = session.retry_narration()
-        {
-            let waiting = session.clone();
-            let ready = cx.background_executor().spawn(async move { retry() });
-            cx.spawn(async move |this, cx| {
-                ready.await;
-                let _updated = this.update(cx, |this, cx| {
-                    if this
-                        .session
-                        .as_ref()
-                        .is_some_and(|s| s.resumes_narration(&waiting))
-                    {
-                        this.scene_effects(Ok(Vec::new()), cx);
-                    }
-                });
-            })
-            .detach();
-        }
-        let (chat, tasks) = (self.text_open(), self.threads_open());
-        let drawn = (chat || tasks).then(|| self.presenter.on_screen());
-        if let Some(drawn) = drawn.filter(|drawn| *drawn != self.on_screen) {
-            self.on_screen = drawn;
-            for (model, open) in [(&self.chat, chat), (&self.threads, tasks)] {
-                if open {
-                    model.update(cx, |state, cx| {
-                        if state.follow_drawn(drawn) {
-                            cx.notify();
-                        }
-                    });
-                }
-            }
-        }
-        moving
-    }
-
-    fn draw_current_at(&mut self, now: Instant, cx: &mut Context<'_, Self>) -> bool {
-        if self.presenter.placement_due(now) {
-            self.place_drawings(cx.weak_entity(), cx);
-        }
-        if let Some(session) = &self.session {
-            let effects = self.presenter.advance(session.generation(), now);
-            match effects {
-                Ok(effects) if effects.is_empty() => {}
-                effects => {
-                    return self.scene_effects_at(effects, now, cx);
-                }
-            }
-        }
-        if self.presenter.take_narration_change() {
-            self.reconcile_narration_at(now, cx);
-        }
-        let (sample, effects) = match self.presenter.sample_at(now) {
-            Ok(sampled) => sampled,
-            Err(broken) => return self.scene_effects_at(Err(broken), now, cx),
-        };
-        if !effects.is_empty() {
-            return self.scene_effects_at(Ok(effects), now, cx);
-        }
-        if let Err(error) = self.sync_overlay(sample, cx) {
-            tracing::error!(%error, "the drawing overlay couldn't update");
-            // A drawing that can't be shown is cleared rather than kept off screen.
-            if sample.visible {
-                let effects = self.presenter.refuse_all(now);
-                return self.scene_effects_at(effects, now, cx);
-            }
-        }
-        let moving = self.presenter.animating(now);
-        self.scene_watchdog(now, moving, cx);
-        moving
+        owner::draw_changed_at(&mut Driver { presence: self, cx }, now)
     }
 
     /// Follows a change in a screen hold's line. A shown overlay repaints; the line's first
     /// points and its end go through the sync, which shows the overlay for a line alone and
     /// hides it once neither a line nor a drawing is left.
     pub(super) fn line_changed(&mut self, cx: &mut Context<'_, Self>) {
-        if let Visibility::Shown(overlay) = &self.overlay {
-            overlay.drawing.update(cx, |_, cx| cx.notify());
-            if ink::drawn(&self.ink) {
-                return;
-            }
-        }
-        self.draw_changed(cx);
+        owner::line_changed(&mut Driver { presence: self, cx });
     }
 
     pub(super) fn sync_overlay(

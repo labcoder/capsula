@@ -618,10 +618,17 @@ the paint counts, then the first paint's start) and the scene watchdog's arming 
 dispatches the presenter's effects in order (`scene_effects_at`: a broken stream or a refused
 control ends the connection, and a consumption that ends the session stops the dispatch),
 applies a worker's completion after the effects already ready (`completed`), routes a stop
-(`stop_run`) and ends or forgets the connection. It drives the shell through `owner::Port`. The
-GPUI shell's port is `overlay::driver::Driver`, the presence and its context; it also runs the
-preparation workers. The `Presence` methods of the same names stay as thin wrappers, and
-`paint_observed` keeps the App-phase paint guard and the recovery tests' hooks around the call.
+(`stop_run`) and ends or forgets the connection. It also runs the frame step (`frame_at`: the
+pacer first, then the scenes and the runs when the activity changed; `draw_current_at`:
+placement, the presenter's advance, narration, the sample, the overlay's sync, where a drawing
+that can't be shown is refused, then the watchdog). It drives the shell through `owner::Port`.
+The GPUI shell's port is `overlay::driver::Driver`, the presence and its context; it also runs
+the preparation workers, arms frame callbacks and syncs the overlay. `Presence` keeps thin
+wrappers named `paint_observed`, `scene_watchdog`, `scene_effects`, `end_scene_connection`,
+`stop_run`, `want_frames`, `frame_at`, `draw_changed`, `draw_changed_at` and `line_changed`, with
+`scene_effects_at` for tests only. `paint_observed` keeps the App-phase paint guard and the
+recovery tests' hooks around the call, and `frame_at` arms the window's next frame or idles the
+loop.
 
 ## A screen hold's pointer line
 

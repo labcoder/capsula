@@ -8,7 +8,7 @@ use kumochi_protocol::message::ControlToBrain;
 use super::line::on_next_frame;
 use super::overlay::Driver;
 use super::owner;
-use super::{EscapePanel, OpenError, Presence};
+use super::{OpenError, Presence};
 use crate::presenter::{Broken, Effect};
 
 impl Presence {
@@ -25,24 +25,11 @@ impl Presence {
     /// peek closes or the typing panel or Settings is open, and Windows paints no hidden window:
     /// frames armed there would wait, leaving a drawing at its first sample.
     pub(super) fn want_frames(&mut self, cx: &mut Context<'_, Self>) {
-        if !self.frames.want(Instant::now()) {
-            return;
-        }
-        // shortcut: a dock that fails closed (presence.md) hides with these frames armed, so
-        // drawings wait for a position choice to show it; stop or clear them, or move their
-        // loop, once drawings must keep moving through that failure.
-        let owner = cx.weak_entity();
-        let armed = self
-            .dock_window
-            .update(cx, |_, window, _| on_next_frame(window, owner, Self::frame));
-        if let Err(error) = armed {
-            self.frames.idle();
-            tracing::warn!(%error, "can't animate the drawing");
-        }
+        owner::want_frames(&mut Driver { presence: self, cx });
     }
 
     /// One frame callback: the pacer first, so a skipped frame does no animation work.
-    fn frame(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(super) fn frame(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if let Err(error) = self.frame_at(Instant::now(), window, cx) {
             tracing::error!(%error, "scene frame update failed");
         }
@@ -54,42 +41,17 @@ impl Presence {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), OpenError> {
-        let mut updated = Ok(());
-        let cap = self
-            .settings
-            .read(cx)
-            .view()
-            .map(|view| view.max_frame_rate)
-            .unwrap_or_default();
-        let wanted = if self
-            .frames
-            .frame(now, cap, window.refresh_interval(cx))
-            .is_none()
-        {
-            true
-        } else {
-            let scenes = self.draw_changed_at(now, cx);
-            let panel = if self.text_open() {
-                EscapePanel::Open
-            } else {
-                EscapePanel::Closed
-            };
-            let activity = Self::activity_at(&self.runs, panel, &self.presenter, now);
-            if self.activity.working != activity.working
-                || self.activity.drawing != activity.drawing
-            {
-                updated = self.runs_changed_at(now, cx);
-            }
-            scenes && updated.is_ok()
-        };
-        if wanted {
+        let refresh = window.refresh_interval(cx);
+        let wanted = owner::frame_at(&mut Driver { presence: self, cx }, now, refresh);
+        if matches!(wanted, Ok(true)) {
             on_next_frame(window, cx.weak_entity(), Self::frame);
         } else {
             self.frames.idle();
         }
-        updated
+        wanted.map(|_| ())
     }
 
+    #[cfg(test)]
     pub(super) fn scene_effects_at(
         &mut self,
         result: Result<Vec<Effect>, Broken>,
