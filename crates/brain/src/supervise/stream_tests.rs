@@ -140,7 +140,7 @@ fn streaming<K: Kind<Reply = String>>() -> Streaming<K> {
     (BTreeMap::from([(1, pending)]), replies)
 }
 
-fn push<K: Kind<Reply = String>>(
+fn push<K: Kind<Reply = String, Assembly = crate::supervise::Assembly>>(
     pending: &mut BTreeMap<u64, Pending<K>>,
     reply: &str,
 ) -> Result<(), WorkerLost> {
