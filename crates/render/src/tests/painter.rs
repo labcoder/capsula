@@ -484,11 +484,15 @@ fn an_ended_host_drops_its_frames_and_the_next_owes_only_on_its_own_show() {
     let (mut painter, inbox) = painter();
     let host = shown_host(&mut painter, &inbox, &frames, now);
     assert!(painter.paint(&frames.borrow(), now).submitted);
+    assert!(painter.paint(&frames.borrow(), now).submitted);
+    painter.take(answer(&inbox, Outcome::Dropped), &frames.borrow(), now);
+    assert!(painter.owed());
     let ended = Report::Ended {
         host,
         why: HostEnd::Window,
     };
     painter.take(Event::report(&inbox, ended), &frames.borrow(), now);
+    assert!(!painter.owed(), "an ended host's debt ends with it");
     let taken = painter.take(answer(&inbox, Outcome::Presented), &frames.borrow(), now);
     assert!(!taken.counted, "its frames drop");
     assert_eq!(painter.paint(&frames.borrow(), now), Pass::default());
@@ -610,11 +614,30 @@ fn an_answer_after_a_hide_counts_nothing_and_the_hide_owes_nothing() {
     let (mut painter, inbox) = painter();
     let host = shown_host(&mut painter, &inbox, &frames, now);
     assert!(painter.paint(&frames.borrow(), now).submitted);
+    assert!(painter.paint(&frames.borrow(), now).submitted);
+    painter.take(answer(&inbox, Outcome::Dropped), &frames.borrow(), now);
+    assert!(painter.owed());
     painter.hidden(host);
-    assert!(!painter.owed());
+    assert!(!painter.owed(), "a hide ends the debt");
     let taken = painter.take(answer(&inbox, Outcome::Presented), &frames.borrow(), now);
     assert!(!taken.counted, "a hidden host's paint counts nothing");
     assert_eq!(painter.paint(&frames.borrow(), now), Pass::default());
+}
+
+#[test]
+fn an_answer_from_before_a_hide_counts_nothing_after_the_host_is_shown_again() {
+    let (_presenter, frames, now) = presenter(&[LIVE]);
+    let (mut painter, inbox) = painter();
+    let host = shown_host(&mut painter, &inbox, &frames, now);
+    assert!(painter.paint(&frames.borrow(), now).submitted);
+    painter.hidden(host);
+    painter.shown(host);
+    assert!(painter.owed(), "the show owes a frame again");
+    let taken = painter.take(answer(&inbox, Outcome::Presented), &frames.borrow(), now);
+    assert!(!taken.counted, "it was presented while the host was hidden");
+    assert!(painter.paint(&frames.borrow(), now).submitted);
+    let taken = painter.take(answer(&inbox, Outcome::Presented), &frames.borrow(), now);
+    assert!(taken.counted, "a frame after the show counts");
 }
 
 #[test]

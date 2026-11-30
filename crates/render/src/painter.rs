@@ -133,11 +133,13 @@ impl Painter {
         }
     }
 
-    /// `host`'s show is revoked: nothing more is submitted for it or counted from it, and nothing
-    /// is owed.
+    /// `host`'s show is revoked: nothing more is submitted for it or counted from it, nothing is
+    /// owed, and the fence moves, so no answer to a frame from before counts after a later show.
     pub fn hidden(&mut self, host: HostId) {
         if self.host == Some(host) {
             self.shown = false;
+            self.owed = false;
+            self.fence = self.seq;
         }
     }
 
@@ -392,6 +394,7 @@ impl Painter {
     fn lose(&mut self) {
         self.host = None;
         self.shown = false;
+        self.owed = false;
         self.opening = None;
         self.listed = [None; PICTURES];
     }

@@ -469,9 +469,10 @@ copy geometry yet, so a picture whose geometry the host lacks answers `Dropped`.
 
 - **The host.** `open` and `retire` call the handle and stamp a deadline. From the presence
   owner's receipts, `shown(host)` confirms the show, and only then is anything submitted; a
-  confirmed show owes a frame. `hidden(host)` revokes it and owes nothing. `Ended`, a `Stopped`
-  naming the host, a failed open and a retire forget the host and its show, so the next host owes
-  only on its own show.
+  confirmed show owes a frame. `hidden(host)` revokes it, owes nothing and moves the fence, so no
+  frame from before it counts after a later show. `Ended`, a `Stopped` naming the host, a failed
+  open and a retire forget the host, its show and the debt, so the next host owes only on its own
+  show.
 - **A frame.** `paint(frames, now)` records every picture `Frames::paint_with` hands it, sets
   the waiting swap (`Frames::swap`) on the buffer and submits, keeping a flight: the submission,
   the connection, the host, a sequence number, the time, the placement count and the tickets.
@@ -480,7 +481,7 @@ copy geometry yet, so a picture whose geometry the host lacks answers `Dropped`.
 - **What is owed.** `owed()` says call `paint` at the next turn, changed sample or not: after a
   confirmed show, a sample skipped for want of a buffer, a barrier's receipt, a `Dropped`, a pose
   failure dropped as out of date, and a submit refused for anything but closed queues. A submit
-  clears it, and so does `reconnect`.
+  clears it, and so do `reconnect`, a hide and the host's end.
 - **An answer.** `take(event, frames, now)` settles the event first, so its leases are home, and
   never submits. A frame's outcomes reach the presenter only for the current connection and host,
   confirmed shown and not uncertain, from a submission at or after the fence: `mark_failed` for
@@ -511,7 +512,7 @@ unsatisfiable, and its 1 s open, retire and present deadlines.
 |---|---|---|
 | `OPEN_DEADLINE` | 3 s | an open can wait behind a release of about 2 s |
 | `RETIRE_DEADLINE` | 3 s | the same release |
-| `PRESENT_DEADLINE` | 1.5 s | the image wait and a draw; RB-4c sets it from the cold at-limit build |
+| `PRESENT_DEADLINE` | 1.5 s | the image wait and a draw; RB-4c sets it from a cold at-limit build |
 | `BARRIER_DEADLINE` | 1.5 s | a barrier presents once, as a frame does |
 
 ## The stage thread's wait
