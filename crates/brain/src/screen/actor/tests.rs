@@ -182,7 +182,7 @@ struct Source(Option<Gate>);
 impl ElementSource for Source {
     type Node = ();
     fn root(&mut self, _: ElementTarget) -> Result<((), PhysicalRect, u32), SourceError> {
-        Ok(((), RECT, 8))
+        Ok(((), DISPLAY, 8))
     }
     fn read(&mut self, (): &()) -> Result<NodeProps, SourceError> {
         if let Some(gate) = self.0.take() {
@@ -192,7 +192,7 @@ impl ElementSource for Source {
             name: "late_tree_content_sentinel".into(),
             password: false,
             control_type: 0,
-            rect: RECT,
+            rect: DISPLAY,
         })
     }
     fn first_child(&mut self, (): &()) -> Result<Option<()>, SourceError> {
@@ -387,7 +387,7 @@ impl Rig {
         };
         assert_eq!(
             (request, actual, meta.capture, meta.display, meta.dpi),
-            (id, key(id), CaptureId(id), RECT, 96)
+            (id, key(id), CaptureId(id), DISPLAY, 120)
         );
         assert_eq!(self.reply(), (id, Reply::Complete(key(id))));
     }
@@ -426,11 +426,7 @@ fn stamp_expiry_without_local_time_passing_refuses_start_and_discards_a_late_fra
         STAMP_ELAPSED_MS.store(FAR, Ordering::SeqCst);
         release.send(()).unwrap();
         assert_eq!(rig.reply(), (1, Reply::Refused(Refusal::Expired)));
-        if during_capture {
-            rig.scrubbed();
-        } else {
-            assert_eq!(rig.scrubbed.try_recv(), Err(mpsc::TryRecvError::Empty));
-        }
+        rig.scrubbed();
         rig.send(2, &Request::Seal(key(1)));
         assert_eq!(rig.reply(), (2, Reply::Refused(Refusal::Stale)));
         rig.finish();
@@ -762,7 +758,7 @@ fn a_failed_new_attempt_revokes_the_old_frame_and_invalid_elements_stay_spent() 
         *point = PhysicalPoint([-1, 1]);
     }
     rig.send(4, &nowhere);
-    assert_eq!(rig.reply(), (4, Reply::Refused(Refusal::NoWindow)));
+    assert_eq!(rig.reply(), (4, Reply::Refused(Refusal::DisplayChanged)));
     rig.scrubbed();
     rig.send(
         5,
@@ -1057,7 +1053,10 @@ fn a_hold_seals_its_frame_as_captured_with_no_walk_and_only_once() {
         let rig = Rig::start(None, None, None);
         let elements = Request::Elements {
             key: key(1),
-            target: ElementTarget::Foreground,
+            target: ElementTarget::Window {
+                window: WindowRef(7),
+                pid: 8,
+            },
         };
         rig.send(1, &context(1));
         rig.acquired(1);
@@ -1089,7 +1088,7 @@ fn a_hold_seals_its_frame_as_captured_with_no_walk_and_only_once() {
                 geometry.display.dpi,
                 geometry.picture
             ),
-            ([0, 0], [4, 3], 96, [4, 3])
+            ([-4, 0], [4, 3], 120, [4, 3])
         );
         rig.scrubbed();
         rig.send(4, &elements);

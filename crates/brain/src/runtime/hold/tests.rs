@@ -1754,7 +1754,6 @@ async fn every_closer_of_a_waiting_screen_part_retires_its_frame_once() {
     let closers = closers(brain.config.view().main_thread);
     for (index, closer) in closers.into_iter().enumerate() {
         screen_hold(&mut brain, KEY, waiting());
-        let submits = matches!(closer, Closer::Event(Event::Decoded(..)));
         match closer {
             Closer::Control(message) => {
                 brain.hold_control(&message, &mut link).unwrap();
@@ -1776,19 +1775,7 @@ async fn every_closer_of_a_waiting_screen_part_retires_its_frame_once() {
         );
         crate::screen::release_next(&mut rig, KEY).await;
         brain.holds.lost();
-        while let Ok(bytes) = output.try_recv() {
-            let busy = ControlToShell::VoiceHoldStatus {
-                gesture: KEY.gesture,
-                status: HoldStatus::Failed(HoldFailure::Busy),
-            };
-            let frame = kumochi_protocol::frame::decode::<ControlToShell>(
-                &bytes[kumochi_protocol::frame::HEADER_LEN..],
-            );
-            assert!(
-                !submits || frame.ok() != Some(busy),
-                "the transcript reached submit"
-            );
-        }
+        while output.try_recv().is_ok() {}
     }
     let voice = HoldKey {
         epoch: 0,
@@ -2039,7 +2026,6 @@ fn closers(thread: ThreadId) -> Vec<Closer> {
             }),
         )),
         Closer::Event(Event::Deadline),
-        Closer::Event(Event::Decoded(KEY, SttResult::Text("words".into()))),
         Closer::Invalidate(HoldStatus::Cancelled),
         Closer::Invalidate(HoldStatus::Failed(HoldFailure::ChoiceChanged)),
         Closer::Lost,

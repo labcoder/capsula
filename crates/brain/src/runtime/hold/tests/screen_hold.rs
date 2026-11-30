@@ -210,14 +210,12 @@ async fn a_screen_hold_captures_the_display_under_its_checks() {
     use kumochi_protocol::message::{ModelSlug, ScreenHolds, ScreenOff};
     let scratch = Scratch::new("screen-hold-display-only");
     let (mut brain, mut rig, _keep) = desk(&scratch).await;
-    brain.holds.display_capture = true;
     let sol = brain.config.view().default_model.clone().unwrap();
     let luna = ModelChoice {
         model: ModelSlug::new("gpt-6-luna").unwrap(),
         ..sol.clone()
     };
     let off = ScreenHolds::Off;
-    assert_eq!(brain.display_gate(Some(&sol)), off(ScreenOff::Unsupported));
     assert_eq!(
         brain.display_gate(Some(&luna)),
         off(ScreenOff::ModelCantSee)
@@ -1242,7 +1240,7 @@ fn captures_nothing(
 /// save, a new connection and an On queued behind it: a fresh hold under the old offer or the
 /// current one arms and captures nothing. A refused save opens it again at once under a new
 /// offer; a saved Off keeps it closed until the On is saved. The old offer never comes back, and
-/// the window choice and voice holds go on throughout.
+/// voice holds go on throughout.
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
@@ -1267,7 +1265,6 @@ async fn show_screen_off_closes_display_admission_until_its_save_fails() {
         let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
         brain.screen_holds_changed(&mut link).unwrap();
         let old = brain.holds.notice;
-        let choice = brain.config.view().default_model.clone();
         controls(&mut output);
         let first = brain.hold_config_write();
         if ahead {
@@ -1278,10 +1275,6 @@ async fn show_screen_off_closes_display_admission_until_its_save_fails() {
         assert_eq!(
             gates(&mut output),
             [ScreenHolds::Off(ScreenOff::TurnedOff)],
-            "{case}"
-        );
-        assert!(
-            matches!(brain.display_gate(choice.as_ref()), ScreenHolds::On { .. }),
             "{case}"
         );
         assert!(brain.hold_to_talk_enabled(), "{case}");

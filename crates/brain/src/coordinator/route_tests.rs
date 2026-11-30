@@ -1503,8 +1503,7 @@ fn turning_the_screen_off_mid_key_write_ends_the_run_and_admits_nothing_after() 
     assert!(!grant.is_open());
     assert!(grant.reserve_write().is_none(), "no later writer poll");
     drop(write);
-    let withheld =
-        TurnEvent::Finished(Finish::Failed(EngineFailure::Anthropic(Failure::Withheld)));
+    let withheld = TurnEvent::Finished(Finish::Failed(EngineFailure::Anthropic(Failure::Withheld)));
     let mut ended = core
         .handle(super::engine(engine, withheld))
         .unwrap_or_default();
