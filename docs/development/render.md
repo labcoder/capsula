@@ -513,7 +513,10 @@ another renderer answers `Taken::report == None` and its leases are lost to thei
   stage answers one taken with no host `cleared: false`, and that says nothing of a host opened
   since. The host named is uncertain from then until it is retired. Asked again, it answers again,
   except for a late retire, which it names once: the renderer refuses a second retire, so the
-  owner acts on it once, failing what that window drew.
+  owner acts on it once, failing what that window drew. `next_due()` names the earliest of
+  those deadlines still out, or none, so an owner at rest arms one timer and asks `overdue` when
+  it fires. It allocates nothing; an uncertain host has no deadline of its own, and `overdue`
+  names it at the next ask.
 - **Leases.** Each path returns every lease it took, and a flight leaves its slot in the same
   `take` that brings its buffer home. A refused buffer that can't be restored, a buffer home with
   no free flight, or no buffer home with none in flight means a lease was lost: a debug build

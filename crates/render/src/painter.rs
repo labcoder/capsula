@@ -383,6 +383,30 @@ impl Painter {
         Some(host)
     }
 
+    /// The earliest deadline [`Painter::overdue`] would act on: an open, a retire, a barrier
+    /// sent while the current host stood or one of its frames; none while nothing is out. An owner
+    /// at rest arms one timer for it.
+    #[must_use]
+    pub fn next_due(&self) -> Option<Instant> {
+        let barrier = self
+            .barrier
+            .filter(|&(.., stamped)| stamped.is_some() && stamped == self.host)
+            .map(|(_, due, _)| due);
+        let flights = self
+            .flights
+            .iter()
+            .flatten()
+            .filter(|flight| Some(flight.host) == self.host)
+            .map(|flight| flight.at + PRESENT_DEADLINE);
+        [self.opening, self.retiring]
+            .into_iter()
+            .flatten()
+            .map(|(_, due)| due)
+            .chain(barrier)
+            .chain(flights)
+            .min()
+    }
+
     /// Moves the marks by the parts the stage took, then hands the outcomes to the presenter:
     /// failures first, then what was presented. A failure restarts its geometry, a `Dropped`
     /// clears a whole one, and a pose failure from before the latest re-placement is dropped and

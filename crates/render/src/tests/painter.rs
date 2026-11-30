@@ -1055,3 +1055,102 @@ fn nothing_is_owed_on_an_uncertain_host_and_unshown_frames_settle() {
         "the geometry is held, so nothing is copied again"
     );
 }
+
+#[test]
+fn next_due_is_none_while_no_deadline_of_the_current_host_is_out() {
+    let (_presenter, frames, now) = presenter(&[LIVE]);
+    let (mut cutting, inbox) = painter();
+    assert_eq!(cutting.next_due(), None, "no host");
+    cutting.cut(&frames.borrow(), now);
+    barrier(&inbox);
+    shown_host(&mut cutting, &inbox, &frames, now);
+    assert_eq!(
+        cutting.next_due(),
+        None,
+        "an answered open, and a barrier sent with no host"
+    );
+
+    let (mut replaced, inbox) = painter();
+    let host = shown_host(&mut replaced, &inbox, &frames, now);
+    assert!(replaced.paint(&frames.borrow(), now).submitted);
+    retired(&mut replaced, &inbox, host, &frames, now);
+    shown_host(&mut replaced, &inbox, &frames, now);
+    assert_eq!(replaced.next_due(), None, "an old host's frame");
+}
+
+#[test]
+fn next_due_names_one_deadline_and_clears_once_it_is_answered() {
+    let (_presenter, frames, now) = presenter(&[LIVE]);
+    let (mut painter, inbox) = painter();
+    let (host, request) = painter.open(now).expect("an open is sent");
+    assert!(matches!(inbox.control(), Ok(Control::Open { .. })));
+    assert_eq!(painter.next_due(), Some(now + OPEN_DEADLINE));
+    let opened = Report::Opened {
+        request,
+        host,
+        result: OPENED,
+    };
+    painter.take(Event::report(&inbox, opened), &frames.borrow(), now);
+    assert_eq!(painter.next_due(), None, "opened");
+    painter.shown(host);
+    assert!(painter.paint(&frames.borrow(), now).submitted);
+    assert_eq!(painter.next_due(), Some(now + PRESENT_DEADLINE));
+    painter.take(answer(&inbox, Outcome::Presented), &frames.borrow(), now);
+    assert_eq!(painter.next_due(), None, "presented");
+    let request = painter.retire(host, now).expect("a retire is sent");
+    assert_eq!(painter.next_due(), Some(now + RETIRE_DEADLINE));
+    let gone = Report::Retired {
+        request,
+        host,
+        gone: true,
+    };
+    painter.take(Event::report(&inbox, gone), &frames.borrow(), now);
+    assert_eq!(painter.next_due(), None, "retired");
+}
+
+#[test]
+fn next_due_names_the_earliest_of_several_without_allocating() {
+    let (_presenter, frames, now) = presenter(&[LIVE]);
+    let (mut painter, inbox) = painter();
+    shown_host(&mut painter, &inbox, &frames, now);
+    let (early, late) = (
+        now + Duration::from_millis(200),
+        now + Duration::from_millis(300),
+    );
+    assert!(painter.paint(&frames.borrow(), late).submitted);
+    assert!(painter.paint(&frames.borrow(), early).submitted);
+    painter.cut(&frames.borrow(), now);
+    let (due, counts) = allocation::activity(|| painter.next_due());
+    assert_eq!(due, Some(now + BARRIER_DEADLINE));
+    assert_eq!(counts, [0, 0]);
+    let (request, ..) = barrier(&inbox);
+    painter.take(receipt(&inbox, request, true), &frames.borrow(), now);
+    assert_eq!(
+        painter.next_due(),
+        Some(early + PRESENT_DEADLINE),
+        "the earlier frame, though it went out second"
+    );
+}
+
+#[test]
+fn a_successors_presented_frame_is_acknowledged_once() {
+    let (mut presenter, frames, now) = presenter(&[LIVE]);
+    let (mut painter, inbox) = painter();
+    shown_host(&mut painter, &inbox, &frames, now);
+    replace(&mut presenter, &[LIVE], now);
+    hand_off(&mut presenter, now);
+    let mut shown = || {
+        let shown = presenter.take_shown(GENERATION).into_iter().flatten();
+        shown
+            .map(|shown| (shown.run, shown.scene, shown.index))
+            .collect::<Vec<_>>()
+    };
+    assert!(painter.paint(&frames.borrow(), now).submitted);
+    let taken = painter.take(answer(&inbox, Outcome::Presented), &frames.borrow(), now);
+    assert!(taken.counted);
+    assert_eq!(shown(), [(RUN, NEXT, 0)]);
+    assert!(painter.paint(&frames.borrow(), now).submitted);
+    let taken = painter.take(answer(&inbox, Outcome::Presented), &frames.borrow(), now);
+    assert!(taken.counted, "a later paint counts too");
+    assert!(shown().is_empty(), "but its step is acknowledged once");
+}
