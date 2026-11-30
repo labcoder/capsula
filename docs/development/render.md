@@ -477,8 +477,9 @@ nothing settles.
   nothing on `Excluded` or `Restored`.
 - **Receipts.** `settle` takes events in the order the route delivered them. It reports nothing
   of one from another renderer and counts a receipt only for the exact request and host
-  outstanding, so a stray, duplicated or late one changes nothing. One tick is outstanding
-  until a report carries it.
+  outstanding, so a stray, duplicated or late one changes nothing. An `Excluded` or `Restored`
+  is matched on its request alone: request ids are unique, so the host it names isn't compared.
+  One tick is outstanding until a report carries it.
 - **Closing.** A `Stopped`, or a send that finds the stage's end gone or its queue full, closes
   the handle for good, and that send's leases come back. A dropped `Renderer` closes its
   queues before its last wake, so the stage finds them closed.
@@ -642,9 +643,10 @@ stage thread's turn.
   without activating or moving it in the order, and read `IsWindowVisible` back. The anchor is
   a value the window is placed behind: the stage thread changes no window it didn't make.
 - **Cover.** `exclude` reads the window's display affinity, sets `WDA_EXCLUDEFROMCAPTURE` and
-  reads it back, answering the affinity it replaced; one that doesn't read back puts that
-  affinity back and answers none. `restore` sets the affinity it is given and reads it back;
-  a destroyed window has nothing left on it.
+  reads it back, answering the affinity it replaced. One that doesn't read back puts that
+  affinity back and fails; when the put-back doesn't read back either, the failure carries the
+  affinity, since the window may still be covered. `restore` sets the affinity it is given and
+  reads it back; a destroyed window has nothing left on it.
 - **Destroy.** `destroy` destroys the window, reads once whether the handle still names one,
   and answers gone. Gone is final: the handle is let go, and every later call answers true
   without touching it, so a window closed from outside, or destroyed twice, stays gone rather
@@ -660,7 +662,9 @@ stage thread's turn.
 Not checked: whether a hidden window receives `WM_DPICHANGED` (the re-read is the backstop),
 and the `Dpi` answer, which needs a thread whose context won't change. That the opaque layered
 attributes make the shown host's frames visible, and that a show with nothing presented draws
-nothing, need a look at the screen, which no test here takes.
+nothing, need a look at the screen, which no test here takes. The cover is checked only by
+reading the affinity back, which shows the system took the flag. No capture has been looked at
+to see the host left out of it; that is S2 of the native session.
 
 ## The stage thread
 
@@ -688,19 +692,24 @@ in.
     place again, since a show may move a window in the order. A failure destroys what was made
     and answers whether a window is left, as `Stack` for a place it can't confirm and
     `Exclusion` for a cover; nothing was drawn to the window, and a window whose cover failed
-    was never shown. One that isn't gone
-    stays held, ended, like a retired one that isn't. An `Open` while a host is held can't come,
-    since the handle opens only once the last is proved gone; it would answer `Window` with
-    `gone: false`, for the window that is left.
+    was never shown. One that isn't gone stays held, ended, like a retired one that isn't. It
+    keeps no cover record, even when its cover was set before a later step failed, so a restore
+    answers yes and touches nothing while that window may still be covered. That takes two
+    faults, a failed open and a failed destroy, and errs toward covered. An `Open` while a host
+    is held can't come, since the handle opens only once the last is proved gone; it would
+    answer `Window` with `gone: false`, for the window that is left.
   - `Restack` places the held host again and answers `Restacked` with the place read back.
     Another host, or one that ended, answers `Wrong` and is not touched.
   - `Exclude` covers the held host under the lease and keeps the affinity the cover replaced.
-    Covered already under that lease is a yes that keeps the first; under another lease, or for
-    a host not held or ended, a no that touches nothing.
+    Covered already under that lease is a yes that keeps the first; that yes trusts the record
+    and reads nothing back. Under another lease, or for a host not held or ended, it is a no
+    that touches nothing. A cover that doesn't read back and whose affinity doesn't go back
+    either is a no that keeps that affinity, so a restore can put it back.
   - `Restore` puts back exactly what the cover under that lease replaced and reads it back.
     With no cover under that lease, nothing of it is on the window, so it answers yes and
     touches nothing: an older lease's late restore never uncovers a newer one. One that doesn't
-    read back keeps the cover, so it can be asked again.
+    read back keeps the cover, so it can be asked again. A window closed from outside answers
+    `ok: false` until the stage takes its end, so a caller must not ask again in a loop.
   - `Retire` blanks, hides, gives the geometries and the surface back through the device,
     destroys the window and reads once that it is gone. A failed blank or hide destroys the
     window before the release, so nothing stays on screen through the release's wait of up to
