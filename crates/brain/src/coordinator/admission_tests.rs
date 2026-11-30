@@ -508,4 +508,17 @@ fn claude_code_never_takes_a_screen_digest_even_with_pictures_on() {
         )
     });
     assert_eq!(taken, [(true, true), (true, true), (true, false)]);
+    let handed: Vec<_> = core
+        .digest_picture_models()
+        .into_iter()
+        .map(|(route, models)| (route.kind, models))
+        .collect();
+    assert_eq!(
+        handed,
+        [
+            (ConnectionKind::ChatGpt, vec![model.clone()]),
+            (ConnectionKind::AnthropicKey, vec![model]),
+        ],
+        "the page reader picks no private drawings line for Claude Code"
+    );
 }
