@@ -415,6 +415,42 @@ fn a_host_opens_behind_an_anchor_another_thread_pumps() {
 
 #[cfg(windows)]
 #[test]
+fn a_window_of_another_thread_between_the_host_and_its_anchor_reads_wrong() {
+    let anchor = probe::anchor(WS_EX_TOPMOST);
+    let mut rig = rig();
+    let (_, _, reports) = opening(&mut rig, behind(anchor));
+    assert!(
+        matches!(reports[..], [Report::Opened { result: Ok(_), .. }]),
+        "{reports:?}"
+    );
+    let raw = anchor.0.expose_provenance();
+    let (placed, between) = sync_channel(1);
+    let (finish, finished) = sync_channel::<()>(1);
+    let helper = thread::spawn(move || {
+        let foreign = probe::anchor(WS_EX_TOPMOST);
+        probe::place(foreign, HWND(std::ptr::with_exposed_provenance_mut(raw)));
+        placed.send(()).expect("the test waits for it");
+        while let Err(RecvTimeoutError::Timeout) = finished.recv_timeout(Duration::from_millis(5)) {
+            let _seen = dispatch();
+        }
+        probe::destroy(foreign)
+    });
+    while let Err(RecvTimeoutError::Timeout) = between.recv_timeout(Duration::from_millis(5)) {
+        let _seen = dispatch();
+    }
+    let stack = rig
+        .stage
+        .window()
+        .map(|window| window.stack(behind(anchor).behind));
+    drop(rig);
+    finish.send(()).expect("the helper waits");
+    let gone = helper.join().expect("the helper ends");
+    assert!(probe::destroy(anchor));
+    assert_eq!((stack, gone), (Some(Stack::Wrong), true));
+}
+
+#[cfg(windows)]
+#[test]
 fn a_host_window_is_made_fully_opaque() {
     let mut window = Window::open().expect("a host");
     let layered = probe::layered(window.handle().expect("a window"));

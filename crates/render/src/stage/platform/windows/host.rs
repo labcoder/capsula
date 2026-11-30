@@ -626,10 +626,15 @@ pub(crate) mod probe {
 
     /// Moves the window out of the topmost band, as another program could.
     pub(crate) fn untop(hwnd: HWND) {
+        place(hwnd, HWND_NOTOPMOST);
+    }
+
+    /// Places a window of this thread directly behind `after`, or where a sentinel says.
+    pub(crate) fn place(hwnd: HWND, after: HWND) {
         let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
-        // SAFETY: a live window of this thread, and a sentinel for where it goes.
-        let moved = unsafe { SetWindowPos(hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags) };
-        moved.expect("moved out of the topmost band");
+        // SAFETY: a live window of this thread, and a live window or a sentinel for where it goes.
+        let moved = unsafe { SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, flags) };
+        moved.expect("placed");
     }
 
     /// The window's layered attributes, alpha and flags; none when they were never set.
