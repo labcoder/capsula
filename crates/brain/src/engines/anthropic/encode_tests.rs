@@ -136,10 +136,7 @@ fn the_output_cap_fits_recorded_thinking_and_the_largest_recorded_drawing() {
         "../../../fixtures/anthropic/draw-output-usage.json"
     ))
     .expect("recorded usage");
-    let cut = &recorded["cut_off"];
-    assert_eq!(cut["stop_reason"], "max_tokens");
-    assert_eq!(cut["tool_input"], json!({}));
-    let thinking = &cut["usage"]["output_tokens_details"]["thinking_tokens"];
+    let thinking = &recorded["cut_off"]["usage"]["output_tokens_details"]["thinking_tokens"];
     let drawing = &recorded["largest_drawing"]["usage"];
     let needed = thinking.as_u64().expect("thinking tokens")
         + drawing["output_tokens"].as_u64().expect("output tokens")

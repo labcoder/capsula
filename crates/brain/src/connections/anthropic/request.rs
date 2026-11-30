@@ -239,10 +239,10 @@ impl<'de> Visitor<'de> for Literally {
     }
 }
 
-/// Every request's output cap, thinking included. It fits a drawing at the draw tool's 16 KiB
-/// argument ceiling, about 5,000 tokens, after the 2,000 tokens of thinking Haiku 5.5 was recorded
-/// spending before one. A reply is billed for what it generates, so one that ends sooner costs
-/// the same.
+/// Every request's output cap, thinking included. Sized from recordings, not bounded: room for the
+/// longest thinking seen before a drawing (1,966 tokens, cut off by the old 2,048 cap) and several
+/// times the largest drawing seen (1,128 tokens). Replies are billed for the tokens they generate,
+/// so only a reply that would have run past 2,048 can now cost more, up to four times as much.
 pub(crate) const MAX_TOKENS: u64 = 8192;
 
 fn check(request: &Value) -> Result<(), Failure> {
