@@ -3,14 +3,17 @@
 use std::time::Instant;
 
 use gpui_kit::Context;
-use kumochi_protocol::message::ControlToBrain;
+use kumochi_protocol::message::{AudioSession, ControlToBrain};
+use kumochi_scene::display::TextMeasure;
 
 #[cfg(test)]
 use super::tests;
 use crate::presence::overlay_visibility::Visibility;
 use crate::presence::owner::{self, Port};
 use crate::presence::{OpenError, Presence};
-use crate::presenter::{Broken, Effect, Presenter};
+#[cfg(test)]
+use crate::presenter::Effect;
+use crate::presenter::{Completion, Measure, PairFont, Presenter};
 
 /// The GPUI shell's port for the drawing owner's sequences: the presence and its context.
 pub(in crate::presence) struct Driver<'a, 'b> {
@@ -53,12 +56,67 @@ impl Port for Driver<'_, '_> {
             .is_some_and(|session| presence.link.send_control(session, control))
     }
 
-    fn scene_effects(&mut self, result: Result<Vec<Effect>, Broken>) {
-        self.presence.scene_effects(result, self.cx);
+    fn send_stop(&mut self, message: ControlToBrain) -> bool {
+        self.presence
+            .session
+            .clone()
+            .is_some_and(|session| self.presence.send_stop(&session, message, self.cx))
     }
 
-    fn end_scene_connection(&mut self) {
-        self.presence.end_scene_connection(self.cx);
+    fn tell(&mut self, message: ControlToBrain) {
+        self.presence.tell(message, self.cx);
+    }
+
+    fn grant(&mut self, bytes: u32) {
+        self.presence.grant(bytes);
+    }
+
+    fn work(&mut self, run: impl FnOnce(&mut dyn TextMeasure) -> Completion + Send + 'static) {
+        let cx = &mut *self.cx;
+        let text = std::sync::Arc::clone(cx.text_system());
+        let (family, backend) = PairFont::selection(cx);
+        let family = family.clone();
+        let backend = backend.map(std::sync::Arc::clone);
+        let task = cx
+            .background_executor()
+            .spawn(async move { run(&mut Measure::with_backend(text, family, backend)) });
+        cx.spawn(async move |this, cx| {
+            let done = task.await;
+            let result = this.update(cx, |presence, cx| {
+                owner::completed(&mut Driver { presence, cx }, done)
+            });
+            if let Ok(Err(error)) = result {
+                tracing::error!(%error, "scene completion update failed");
+            }
+        })
+        .detach();
+    }
+
+    fn place(&mut self) {
+        self.presence.place_drawings(self.cx.weak_entity(), self.cx);
+    }
+
+    fn publish_plain_escape(&mut self) {
+        self.presence.publish_plain_escape(self.cx);
+    }
+
+    fn reconcile_narration_at(&mut self, now: Instant) {
+        self.presence.reconcile_narration_at(now, self.cx);
+    }
+
+    fn end_connection(&mut self) {
+        let presence = &*self.presence;
+        if let Some(session) = &presence.session {
+            if presence.link.audio_session() == AudioSession::QueuedRequired {
+                presence.end_session(session, self.cx).detach();
+            } else {
+                presence.link.end(session);
+            }
+        }
+    }
+
+    fn forget_connection(&mut self) {
+        self.presence.session = None;
     }
 
     fn draw_changed(&mut self) {
