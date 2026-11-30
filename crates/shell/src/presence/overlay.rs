@@ -18,7 +18,7 @@ use gpui_kit::{
     Pixels, Point, Refineable as _, Render, Rgba, Style, StyleRefinement, Styled, TextAlign,
     WeakEntity, Window, WrapBoundary, WrappedLine, point, px, quad, rgb, size, transparent_black,
 };
-use kumochi_protocol::message::{ControlToBrain, MAX_VISIBLE_SCENES, SceneId};
+use kumochi_protocol::message::{MAX_VISIBLE_SCENES, SceneId};
 use kumochi_scene::{
     FrameItem,
     display::{Paint, Prim},
@@ -29,6 +29,7 @@ use kumochi_scene::{
 use super::ink::{self, Held};
 use super::observer;
 use super::overlay_visibility::{Surface, Visibility};
+use super::owner;
 use super::paint_cache::{self, PaintScene, Pending};
 use super::paint_geometry;
 use super::paint_paths::{self, BuildError};
@@ -37,6 +38,10 @@ use super::paint_stroke::Scratch;
 use super::{OpenError, Presence, options, scaled};
 use crate::platform::{self, PresenceEvent};
 use crate::presenter::{Frames, PairFont, Sample};
+
+mod driver;
+
+pub(super) use driver::Driver;
 
 /// One overlay window and its root, opened hidden and closed once hidden again.
 pub(super) struct Overlay {
@@ -328,54 +333,7 @@ impl Presence {
         if failed {
             tests::recovery::apply_enter();
         }
-        let effects = self.presenter.paint_failed();
-        #[cfg(test)]
-        if failed {
-            tests::recovery::intent(&effects);
-        }
-        #[cfg(not(test))]
-        let _ = failed;
-        if !effects.is_empty() {
-            self.scene_effects(Ok(effects), cx);
-        }
-        if matches!(
-            self.overlay,
-            super::overlay_visibility::Visibility::Shown(_)
-        ) && self
-            .overlay
-            .window()
-            .is_some_and(|host| host.painting.get())
-            && let Some(session) = &self.session
-        {
-            let generation = session.generation();
-            for shown in self.presenter.take_shown(generation).into_iter().flatten() {
-                let sent = self.session.as_ref().is_some_and(|session| {
-                    session.generation() == shown.generation
-                        && self.link.send_control(
-                            session,
-                            ControlToBrain::StepShown {
-                                run: shown.run,
-                                scene: shown.scene,
-                                index: shown.index,
-                            },
-                        )
-                });
-                if !sent {
-                    self.end_scene_connection(cx);
-                    self.draw_changed(cx);
-                    break;
-                }
-            }
-            let now = Instant::now();
-            // The drawing's loop may have rested while its first paint was outstanding.
-            if self.session.is_some()
-                && self.presenter.begin_painted(now)
-                && self.draw_changed_at(now, cx)
-            {
-                self.want_frames(cx);
-            }
-        }
-        let result = self.runs_changed(cx);
+        let result = owner::ack_paint(&mut Driver { presence: self, cx }, failed);
         #[cfg(test)]
         if failed && result.is_ok() {
             tests::recovery::apply_return();
