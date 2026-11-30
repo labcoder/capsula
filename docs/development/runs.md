@@ -745,7 +745,7 @@ admission. It reads the standing notice itself, from the two answers `screen_not
 while the notice is `On` it sends `ScreenHoldRecognized`, which carries no lease and no pointer,
 and otherwise the hold is a voice hold. `screen_release` builds that hold's one `ScreenRelease`
 from what the shell took at release, and only while the hold is still the current one and the
-notice, read again, is still `On`. A voice hold, a window hold, another gesture, a second
+notice, read again, is still `On`. A voice hold, another gesture, a second
 release and a hold that was cancelled each build none. So does a notice that changed during the
 hold, and that refusal is final: nothing builds the hold's release later, even if the notice is
 `On` again. `releases_screen` asks the same question, with the same finality, without building

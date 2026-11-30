@@ -35,7 +35,6 @@ pub(in crate::runtime) fn seeing(
     brain: &mut Brain,
 ) -> crate::supervise::fixture::Rig<crate::screen::Holds> {
     let (rig, _sol, _luna) = sees_on_sol(brain);
-    brain.holds.window_capture = true;
     brain.holds.display_capture = true;
     brain.holds.stamp_age = AGE;
     set(brain, SettingsOp::SetShowScreen(true));
@@ -207,11 +206,10 @@ async fn a_screen_hold_arms_at_recognition_and_captures_the_display_at_release()
 }
 
 #[tokio::test]
-async fn display_capture_alone_captures_the_display_under_its_checks_and_never_a_window() {
+async fn a_screen_hold_captures_the_display_under_its_checks() {
     use kumochi_protocol::message::{ModelSlug, ScreenHolds, ScreenOff};
     let scratch = Scratch::new("screen-hold-display-only");
     let (mut brain, mut rig, _keep) = desk(&scratch).await;
-    brain.holds.window_capture = false;
     brain.holds.display_capture = true;
     let sol = brain.config.view().default_model.clone().unwrap();
     let luna = ModelChoice {
@@ -219,7 +217,7 @@ async fn display_capture_alone_captures_the_display_under_its_checks_and_never_a
         ..sol.clone()
     };
     let off = ScreenHolds::Off;
-    assert_eq!(brain.screen_gate(Some(&sol)), off(ScreenOff::Unsupported));
+    assert_eq!(brain.display_gate(Some(&sol)), off(ScreenOff::Unsupported));
     assert_eq!(
         brain.display_gate(Some(&luna)),
         off(ScreenOff::ModelCantSee)
@@ -255,16 +253,6 @@ async fn display_capture_alone_captures_the_display_under_its_checks_and_never_a
     );
     brain.holds.lost();
     crate::screen::release_next(&mut rig, KEY).await;
-    held(&mut brain, Kind::Window, ScreenPart::None);
-    assert!(!brain.holds.start_screen(
-        KEY,
-        PhysicalPoint([5, 5]),
-        LEASE,
-        CaptureDeadline::after(MAX_TTL),
-        (sol.connection, sol.model)
-    ));
-    assert!(matches!(part(&brain), ScreenPart::None));
-    brain.holds.lost();
     brain.close().await;
 }
 
@@ -379,7 +367,6 @@ async fn a_release_that_isnt_an_armed_holds_is_answered_unless_a_capture_may_sti
     assert!(brain.hold_control(&ours, &mut link).unwrap());
     assert_eq!(controls(&mut output), [failed(KEY.gesture)]);
     let far = Instant::now() + Duration::from_secs(60);
-    let window = || waiting();
     for (kind, screen, answered) in [
         (Kind::Voice, ScreenPart::None, true),
         (
@@ -387,7 +374,6 @@ async fn a_release_that_isnt_an_armed_holds_is_answered_unless_a_capture_may_sti
             ScreenPart::Closed(ScreenClass::NotReady),
             true,
         ),
-        (Kind::Window, window(), false),
         (Kind::Screen, capturing(Some(Generation(0)), far), false),
     ] {
         held(&mut brain, kind, screen);
@@ -697,27 +683,19 @@ async fn each_setting_closes_only_its_own_holds_pending_part() {
             .settings_done((0, None, None, Ok((pending, Ok(())))), None)
             .unwrap();
     };
-    for (kind, own, other) in [
-        (
-            Kind::Screen,
-            SettingsOp::SetShowScreen(false),
-            SettingsOp::SetScreenHolds(false),
-        ),
-        (
-            Kind::Window,
-            SettingsOp::SetScreenHolds(false),
-            SettingsOp::SetShowScreen(false),
-        ),
-    ] {
-        switched(&mut brain, SettingsOp::SetShowScreen(true));
-        switched(&mut brain, SettingsOp::SetScreenHolds(true));
-        held(&mut brain, kind, ready());
-        switched(&mut brain, other);
-        assert!(matches!(part(&brain), ScreenPart::Ready(_)), "{kind:?}");
-        switched(&mut brain, own);
-        assert!(matches!(part(&brain), ScreenPart::Discarded), "{kind:?}");
-        brain.holds.lost();
-    }
+    let (kind, own, other) = (
+        Kind::Screen,
+        SettingsOp::SetShowScreen(false),
+        SettingsOp::SetScreenHolds(false),
+    );
+    switched(&mut brain, SettingsOp::SetShowScreen(true));
+    switched(&mut brain, SettingsOp::SetScreenHolds(true));
+    held(&mut brain, kind, ready());
+    switched(&mut brain, other);
+    assert!(matches!(part(&brain), ScreenPart::Ready(_)), "{kind:?}");
+    switched(&mut brain, own);
+    assert!(matches!(part(&brain), ScreenPart::Discarded), "{kind:?}");
+    brain.holds.lost();
     brain.close().await;
 }
 
@@ -1059,9 +1037,9 @@ async fn a_screen_hold_under_its_current_eligibility_captures() {
     brain.close().await;
 }
 
-/// A window hold whose recognition brings no current eligibility captures nothing.
+/// The retired window hold captures nothing, whatever eligibility it brings, and its lease ends.
 #[tokio::test]
-async fn a_window_hold_without_its_current_eligibility_captures_nothing() {
+async fn a_retired_window_hold_captures_nothing_and_ends_its_lease() {
     use kumochi_protocol::message::NoticeRevision;
     for (n, revision) in [None, Some(NoticeRevision::FIRST.next())]
         .into_iter()
@@ -1303,7 +1281,7 @@ async fn show_screen_off_closes_display_admission_until_its_save_fails() {
             "{case}"
         );
         assert!(
-            matches!(brain.screen_gate(choice.as_ref()), ScreenHolds::On { .. }),
+            matches!(brain.display_gate(choice.as_ref()), ScreenHolds::On { .. }),
             "{case}"
         );
         assert!(brain.hold_to_talk_enabled(), "{case}");

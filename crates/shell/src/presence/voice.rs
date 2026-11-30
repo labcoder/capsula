@@ -26,7 +26,7 @@ use crate::input::hold::Intent;
 use crate::input::path::PathRecorder;
 use crate::platform::microphone::{Generation, Mode};
 use crate::runs::{HoldRelease, ScreenNotice};
-use crate::strings::{Strings, Text};
+use crate::strings::Text;
 
 mod inhibit;
 mod source;
@@ -37,13 +37,6 @@ pub(super) use inhibit::{Gates, HoldBack};
 mod recovery_tests;
 
 /// A screen notice or line, naming its model when it has one.
-pub(super) fn screen_text(strings: &Strings, text: Text, model: Option<&ModelName>) -> String {
-    model.map_or_else(
-        || strings.get(text),
-        |model| strings.with_model(text, model.as_str()),
-    )
-}
-
 #[derive(Debug)]
 enum FailureStage {
     Input,
@@ -680,13 +673,8 @@ impl Presence {
         }
         .filter(|(sees, _)| self.chat.read(cx).sees != Some(*sees))
         .map(|(sees, model)| (sees, model.clone()));
-        let shown = self
-            .runs
-            .hold_screen_text(notice)
-            .or_else(|| self.marks_line().map(|text| (text, None)));
-        let old = &self.panel.read(cx).screen_line;
-        let line = (old.as_ref().map(|(text, model)| (*text, model.as_ref())) != shown)
-            .then(|| shown.map(|(text, model)| (text, model.cloned())));
+        let shown = self.runs.hold_screen_text().or_else(|| self.marks_line());
+        let line = (self.panel.read(cx).screen_line != shown).then_some(shown);
         if let Some((sees, model)) = sees {
             let thread = self.runs.thread();
             self.chat.update(cx, |chat, cx| {

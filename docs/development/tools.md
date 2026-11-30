@@ -292,7 +292,7 @@ preflight and prompt offer the overlay and the screen.
   a screen scene is drawn only on a picture that was sent. A `begin` with
   `"surface":"screen"` is refused with a fixed result the model can act on:
   `drawing.NoScreenPicture` when no screen picture went with the run (another connection, a
-  typed turn, a window hold, a picture not included), `drawing.OtherDisplay` when the picture's
+  typed turn, a picture not included), `drawing.OtherDisplay` when the picture's
   display doesn't start at the desktop's origin, which the overlay doesn't cover, and
   `drawing.ScreenOff` once the user turned off sharing the screen. Each ends "explain in words
   or draw a card". While marks are on, every record is parsed with `parse_screen_draw_record`.

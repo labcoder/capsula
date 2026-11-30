@@ -207,7 +207,7 @@ The appended `ScreenHolds` tells the shell whether a hold also sends the model a
 screen ([screen release](#screen-release)): `On { model, connection, slug, revision }` with the model's display
 name, the route and model a hold's picture goes to and the offer's
 [revision](#notice-revision), or `Off` with `ModelCantSee`,
-`NotReady` (the catalog isn't read, or no model is chosen), `Unsupported` (no window capture on
+`NotReady` (the catalog isn't read, or no model is chosen), `Unsupported` (no display capture on
 this platform, or the worker found at the session's first screen hold that this system can't
 capture) or the appended `TurnedOff` (the user's switch, `show_screen`). It's for the standing
 notice and for which hold message the shell sends: `ScreenHoldRecognized` only while it's `On`,
@@ -348,8 +348,8 @@ picks the display, the pointer's path over the hold, and the recognition's `noti
   recording holds only their op and length.
 - The brain admits a `ScreenHoldRecognized` as it would a voice hold and arms its screen part;
   the `ScreenRelease` starts the capture ([screen](screen.md)). A release that starts nothing is
-  answered `CaptureFailed` with `Unavailable`, which ends its lease. One for a window hold, or for
-  a screen hold whose capture is running, is dropped unanswered instead, because that answer
+  answered `CaptureFailed` with `Unavailable`, which ends its lease. One for
+  a screen hold whose capture is running is dropped unanswered instead, because that answer
   would end the running capture's lease.
 
 `HeldScreen::Screen` (tag 3) is appended for a turn that carried the screen's picture. The store

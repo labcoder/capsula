@@ -230,7 +230,6 @@ texts! {
     HoldLostRestored => "hold-lost-restored",
     HoldLostPictured => "hold-lost-pictured",
     HoldLostRestoredPictured => "hold-lost-restored-pictured",
-    ScreenHoldWillSee => "screen-hold-will-see",
     ScreenNotIncludedModel => "screen-not-included-model",
     ScreenNotIncludedNotReady => "screen-not-included-not-ready",
     ScreenNotIncludedNothingThere => "screen-not-included-nothing-there",
@@ -976,15 +975,10 @@ mod tests {
             strings.get(Text::ScreenNoteCant),
             "Hold to talk can't include a screenshot right now."
         );
-        for (text, line) in [
-            (
-                Text::ScreenNoteCan,
-                "At this point, holding to talk could send a screenshot to GPT-5.5.",
-            ),
-            (Text::ScreenHoldWillSee, "GPT-5.5 will see this window"),
-        ] {
-            assert_eq!(strings.with_model(text, "GPT-5.5"), line);
-        }
+        assert_eq!(
+            strings.with_model(Text::ScreenNoteCan, "GPT-5.5"),
+            "At this point, holding to talk could send a screenshot to GPT-5.5."
+        );
         // A hold that sends the screen at release: its own word for a display that changed, and
         // the Privacy tab's row.
         assert_eq!(

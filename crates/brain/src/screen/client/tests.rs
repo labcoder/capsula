@@ -72,16 +72,21 @@ async fn each_capture_gets_a_fresh_key_and_a_higher_ticket_and_names_its_worker(
             let client = Arc::clone(&client);
             async move {
                 client
-                    .context(
+                    .display(
                         owner(gesture),
                         PhysicalPoint([5, 6]),
+                        1,
+                        kumochi_protocol::geometry::PointerPath(Vec::new()),
                         CaptureDeadline::after(Duration::from_secs(5)),
                     )
                     .await
             }
         });
         let (id, request) = rig.next().await;
-        let Request::Context { key, ticket, point } = request else {
+        let Request::Display {
+            key, ticket, point, ..
+        } = request
+        else {
             panic!("not a capture: {request:?}")
         };
         assert_eq!(
@@ -121,16 +126,18 @@ async fn hold_capture_ids_stop_at_exhaustion_without_wrapping_the_ticket() {
         let client = Arc::clone(&client);
         async move {
             client
-                .context(
+                .display(
                     owner(7),
                     POINT,
+                    1,
+                    kumochi_protocol::geometry::PointerPath(Vec::new()),
                     CaptureDeadline::after(Duration::from_secs(5)),
                 )
                 .await
         }
     });
     let (id, request) = rig.next().await;
-    let Request::Context { key, ticket, .. } = request else {
+    let Request::Display { key, ticket, .. } = request else {
         panic!("a hold capture");
     };
     assert_eq!(
@@ -143,9 +150,11 @@ async fn hold_capture_ids_stop_at_exhaustion_without_wrapping_the_ticket() {
     assert_eq!(last.await.unwrap().unwrap().key, key);
     assert_eq!(
         client
-            .context(
+            .display(
                 owner(8),
                 POINT,
+                1,
+                kumochi_protocol::geometry::PointerPath(Vec::new()),
                 CaptureDeadline::after(Duration::from_secs(5))
             )
             .await
@@ -169,9 +178,11 @@ async fn a_retired_hold_never_reaches_the_worker_again_and_a_later_one_does() {
     assert_eq!(retiring.await.expect("joins"), Ok(()));
     for gesture in [6, 7] {
         let refused = client
-            .context(
+            .display(
                 owner(gesture),
                 PhysicalPoint([1, 1]),
+                1,
+                kumochi_protocol::geometry::PointerPath(Vec::new()),
                 CaptureDeadline::after(Duration::from_secs(5)),
             )
             .await;
@@ -184,9 +195,11 @@ async fn a_retired_hold_never_reaches_the_worker_again_and_a_later_one_does() {
         let client = Arc::clone(&client);
         async move {
             client
-                .context(
+                .display(
                     owner(8),
                     PhysicalPoint([1, 1]),
+                    1,
+                    kumochi_protocol::geometry::PointerPath(Vec::new()),
                     CaptureDeadline::after(Duration::from_secs(5)),
                 )
                 .await
@@ -194,7 +207,7 @@ async fn a_retired_hold_never_reaches_the_worker_again_and_a_later_one_does() {
     });
     let (_, request) = rig.next().await;
     assert!(
-        matches!(request, Request::Context { key, .. } if key.owner == owner(8)),
+        matches!(request, Request::Display { key, .. } if key.owner == owner(8)),
         "{request:?}"
     );
 }
@@ -290,12 +303,18 @@ async fn a_ticket_runs_out_at_a_sooner_deadline() {
         let client = Arc::clone(&client);
         async move {
             client
-                .context(owner(7), PhysicalPoint([1, 1]), deadline)
+                .display(
+                    owner(7),
+                    PhysicalPoint([1, 1]),
+                    1,
+                    kumochi_protocol::geometry::PointerPath(Vec::new()),
+                    deadline,
+                )
                 .await
         }
     });
     let (_, request) = rig.next().await;
-    let Request::Context { ticket, .. } = request else {
+    let Request::Display { ticket, .. } = request else {
         panic!("not a capture: {request:?}")
     };
     assert!(
@@ -328,16 +347,18 @@ async fn a_replacement_that_answers_anything_but_the_release_is_left_running() {
         let client = Arc::clone(&client);
         async move {
             client
-                .context(
+                .display(
                     owner(8),
                     PhysicalPoint([5, 6]),
+                    1,
+                    kumochi_protocol::geometry::PointerPath(Vec::new()),
                     CaptureDeadline::after(Duration::from_secs(5)),
                 )
                 .await
         }
     });
     let (id, request) = rig.next().await;
-    let Request::Context { key, .. } = request else {
+    let Request::Display { key, .. } = request else {
         panic!("not a capture: {request:?}")
     };
     assert_eq!(key.owner, owner(8));

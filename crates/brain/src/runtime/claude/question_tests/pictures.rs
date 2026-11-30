@@ -184,8 +184,6 @@ async fn show_screen_off_stops_the_claude_question_that_read_its_picture() {
     })
     .await;
     assert!(folder.is_dir() && !control.is_revoked());
-    brain.offline(Input::ScreenHoldsOff);
-    assert_eq!(brain.coordinator.current_run(), Some(key.run));
 
     let (out, mut controls) = mpsc::channel(64);
     let queue = RefCell::new(DataQueue::new(window()));
@@ -503,7 +501,11 @@ async fn a_bound_find_keeps_the_round_until_its_picture_settles_unsent() {
     brain.claude.fixture_picture = Some(ModelSlug::new("haiku").expect("alias"));
     let (coordinator, effects) = pictured_claude_run(
         brain.claude.availability(),
-        Screen::Image(ScreenContext::fixture(PICTURE_JPEG).into_jpeg()),
+        Screen::Picture(
+            ScreenContext::fixture(PICTURE_JPEG).into_jpeg(),
+            None,
+            Geometry::FIXTURE,
+        ),
     );
     *brain.coordinator = coordinator;
     let Some(Effect::StartEngine { request }) = effects.last() else {
@@ -678,7 +680,11 @@ async fn a_generation_move_before_the_grant_refuses_the_picture_and_rebuilds_tex
     brain.claude.fixture_picture = Some(ModelSlug::new("haiku").expect("alias"));
     let (coordinator, effects) = pictured_claude_run(
         brain.claude.availability(),
-        Screen::Image(ScreenContext::fixture(PICTURE_JPEG).into_jpeg()),
+        Screen::Picture(
+            ScreenContext::fixture(PICTURE_JPEG).into_jpeg(),
+            None,
+            Geometry::FIXTURE,
+        ),
     );
     *brain.coordinator = coordinator;
     let Some(Effect::StartEngine { request }) = effects.last() else {

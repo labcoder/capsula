@@ -457,7 +457,7 @@ fn sources_that_can_t_start_show_no_marks_and_the_dock_says_so(cx: &mut TestAppC
             assert_eq!(line(&watching.ready, cx), None);
         } else {
             assert_eq!(told(&watching), [skipped(MARKS)]);
-            assert_eq!(line(&watching.ready, cx), Some((Text::MarksSkipped, None)));
+            assert_eq!(line(&watching.ready, cx), Some(Text::MarksSkipped));
         }
     }
 }
@@ -533,7 +533,7 @@ fn the_dock_says_marks_were_skipped_only_beside_their_own_answer(cx: &mut TestAp
         "the answer on screen is the one before"
     );
     text(&watching, RUN, cx);
-    assert_eq!(line(&watching.ready, cx), Some((Text::MarksSkipped, None)));
+    assert_eq!(line(&watching.ready, cx), Some(Text::MarksSkipped));
 }
 
 #[cfg(windows)]

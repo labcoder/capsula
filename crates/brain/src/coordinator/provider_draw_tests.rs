@@ -2767,8 +2767,16 @@ fn seed_private_overlay_only(
     );
     let snapshot = hold.defaults.clone();
     core.set_pictures(PictureRoutes::new(true, false));
-    core.submit_hold(hold, "seed overlay".into(), Some(Screen::Image(jpeg())))
-        .unwrap();
+    core.submit_hold(
+        hold,
+        "seed overlay".into(),
+        Some(Screen::Picture(
+            jpeg(),
+            None,
+            crate::context::Geometry::FIXTURE,
+        )),
+    )
+    .unwrap();
     core.handle(Input::TurnStored { run: R }).unwrap();
     let Input::ContextBuilt(mut built) = built_for(key(), &model) else {
         unreachable!()
@@ -3504,8 +3512,16 @@ fn a_mixed_picture_and_digest_send_keeps_its_valid_picture_when_only_a_drawing_c
     };
     let mut hold = read.snapshot;
     hold.generation = Some(crate::store::Generation(0));
-    core.submit_hold(hold, "mixed turn".into(), Some(Screen::Image(jpeg())))
-        .unwrap();
+    core.submit_hold(
+        hold,
+        "mixed turn".into(),
+        Some(Screen::Picture(
+            jpeg(),
+            None,
+            crate::context::Geometry::FIXTURE,
+        )),
+    )
+    .unwrap();
     let next = RunId(R.0 + 1);
     let stored = core.handle(Input::TurnStored { run: next }).unwrap();
     let key = stored
@@ -3848,8 +3864,16 @@ fn show_screen_off_carries_through_pending_overlay_write_and_late_protected_draw
         );
         let snapshot = hold.defaults.clone();
         core.set_pictures(PictureRoutes::new(true, false));
-        core.submit_hold(hold, "protected run".into(), Some(Screen::Image(jpeg())))
-            .unwrap();
+        core.submit_hold(
+            hold,
+            "protected run".into(),
+            Some(Screen::Picture(
+                jpeg(),
+                None,
+                crate::context::Geometry::FIXTURE,
+            )),
+        )
+        .unwrap();
         core.handle(Input::TurnStored { run: R }).unwrap();
         let Input::ContextBuilt(mut context) = built_for(key(), &model) else {
             unreachable!()

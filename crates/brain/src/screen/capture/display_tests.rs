@@ -9,7 +9,7 @@ fn held(size: [u32; 2], ink: Vec<PhysicalPoint>) -> Rig {
     let mut rig = Rig::new(size, 200);
     rig.take(1, size, 0).expect("a frame");
     rig.screen.pin(
-        Shown::Display {
+        Shown {
             bounds: rect(size),
             dpi: 144,
         },
@@ -118,7 +118,7 @@ fn neither_the_context_nor_its_bounds_print_where_the_user_pointed() {
     let shown_debug = |origin, size| {
         format!(
             "{:?}",
-            Shown::Display {
+            Shown {
                 bounds: PhysicalRect { origin, size },
                 dpi: 144
             }

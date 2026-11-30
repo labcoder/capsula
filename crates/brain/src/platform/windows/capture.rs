@@ -3,12 +3,9 @@
 //! capture session, so nothing streams between tickets. macOS: `ScreenCaptureKit`'s
 //! `SCScreenshotManager` behind the same `Capturer` seam.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
-use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
@@ -42,7 +39,7 @@ use windows::Win32::UI::HiDpi::{
 use windows::core::{Interface, factory};
 
 use super::clock::{qpc_hns, qpc_hns_up, qpc_now, qpc_ticks};
-use crate::screen::{Acquired, Capturer, Deadline, Failure, RawFrame, Refusal, Target};
+use crate::screen::{Acquired, Capturer, Deadline, Failure, RawFrame, Refusal};
 
 const POLL: Duration = Duration::from_millis(1);
 /// The redraw a display frame waits out when the compositor's timing can't be read.
@@ -56,20 +53,13 @@ struct Shot {
     not_before: Option<u64>,
 }
 
-impl Shot {
-    const WINDOW: Self = Self {
-        cursor: false,
-        not_before: None,
-    };
-}
-
-/// Whether this platform captures one window alone: Windows Graphics Capture does.
-pub(crate) const WINDOW_CAPTURE: bool = true;
+/// Whether this platform captures a display for a hold: Windows Graphics Capture does.
+pub(crate) const DISPLAY_CAPTURE: bool = true;
 
 /// Opens the worker's capturer on its serve thread.
 ///
 /// # Errors
-/// `Unsupported` when the system says it can't capture a window, else the platform's HRESULT
+/// `Unsupported` when the system says it can't capture, else the platform's HRESULT
 /// as a fault.
 pub(crate) fn screen_capturer() -> Result<Box<dyn Capturer>, Failure> {
     supported(GraphicsCaptureSession::IsSupported())?;
@@ -108,17 +98,6 @@ fn fault(error: &windows::core::Error) -> Failure {
     } else {
         Failure::Fault(code.0)
     }
-}
-
-fn finish_window_capture(
-    grabbed: Result<Instant, Failure>,
-    unsubscribe: impl FnOnce() -> Result<(), i32>,
-) -> Result<Instant, Failure> {
-    let removed = unsubscribe().map_err(Failure::Retire);
-    if matches!(grabbed, Err(Failure::Retire(_))) {
-        return grabbed;
-    }
-    removed.and(grabbed)
 }
 
 impl Wgc {
@@ -518,32 +497,6 @@ impl Drop for Mapping<'_> {
 }
 
 impl Capturer for Wgc {
-    fn pointer_window(
-        &mut self,
-        point: PhysicalPoint,
-        shell: u32,
-        _: Deadline,
-    ) -> Result<Target, Refusal> {
-        super::window::pointer_window(point, shell)
-    }
-
-    /// B8's order: the walk's Kumochi check, then the item, then the same identity again; a
-    /// close or any change before the frame is read refuses. Every failure leaves `frame` empty.
-    fn capture_window(
-        &mut self,
-        target: &Target,
-        deadline: Deadline,
-        frame: &mut RawFrame,
-    ) -> Result<Acquired, Failure> {
-        frame.fill(|frame| {
-            let until = deadline
-                .tighten(Instant::now())
-                .ok_or(Refusal::Expired)?
-                .until;
-            self.window_frame(target, until, frame)
-        })
-    }
-
     fn capture_display(
         &mut self,
         point: PhysicalPoint,
@@ -563,53 +516,6 @@ impl Capturer for Wgc {
 }
 
 impl Wgc {
-    fn window_frame(
-        &self,
-        target: &Target,
-        until: Instant,
-        frame: &mut RawFrame,
-    ) -> Result<Acquired, Failure> {
-        let window = super::window::handle(target)?;
-        let interop: IGraphicsCaptureItemInterop =
-            factory::<GraphicsCaptureItem, _>().map_err(|e| fault(&e))?;
-        // SAFETY: Windows validates the handle the walk resolved.
-        let item: GraphicsCaptureItem =
-            unsafe { interop.CreateForWindow(window) }.map_err(|e| {
-                if super::window::unchanged(target) {
-                    fault(&e)
-                } else {
-                    Refusal::WindowChanged.into()
-                }
-            })?;
-        if !super::window::unchanged(target) {
-            return Err(Refusal::WindowChanged.into());
-        }
-        let size = item.Size().map_err(|e| fault(&e))?;
-        let extent = target.top.rect.size;
-        if [size.Width, size.Height] != extent.map(|side| i32::try_from(side).unwrap_or(-1)) {
-            return Err(Refusal::WindowChanged.into());
-        }
-        let closed = Arc::new(AtomicBool::new(false));
-        let seen = Arc::clone(&closed);
-        let token = item
-            .Closed(&TypedEventHandler::new(move |_, _| {
-                seen.store(true, Ordering::Release);
-                Ok(())
-            }))
-            .map_err(|e| fault(&e))?;
-        let arrived = finish_window_capture(
-            self.grab(&item, size, extent, Shot::WINDOW, until, frame),
-            || item.RemoveClosed(token).map_err(|error| error.code().0),
-        )?;
-        if closed.load(Ordering::Acquire) || !super::window::unchanged(target) {
-            return Err(Refusal::WindowChanged.into());
-        }
-        Ok(Acquired {
-            arrived,
-            dpi: target.dpi,
-        })
-    }
-
     fn display_frame(
         &self,
         point: PhysicalPoint,
@@ -648,10 +554,7 @@ mod tests {
     use kumochi_protocol::geometry::PhysicalRect;
     use windows::Win32::Graphics::Direct3D11::D3D11_MAPPED_SUBRESOURCE;
 
-    use super::{
-        copy_rows, drawn_after, fault, finish_window_capture, not_before, poll, start_after,
-        supported,
-    };
+    use super::{copy_rows, drawn_after, fault, not_before, poll, start_after, supported};
     use crate::platform::windows::clock::qpc_hns_up;
     use crate::screen::{CaptureId, Failure, FrameMeta, RawFrame, Refusal};
 
@@ -893,31 +796,6 @@ mod tests {
         assert_eq!(
             not_before(1_000, 10),
             Ok(qpc_hns_up(1_020).expect("counter"))
-        );
-    }
-
-    #[test]
-    fn failed_unsubscription_preserves_terminal_grab_or_retires() {
-        let mut attempted = false;
-        let result = finish_window_capture(Err(Failure::Retire(-7)), || {
-            attempted = true;
-            Err(-9)
-        });
-        assert!(attempted, "even a terminal grab must try to unsubscribe");
-        assert_eq!(result, Err(Failure::Retire(-7)));
-        assert_eq!(
-            finish_window_capture(Err(Refusal::Expired.into()), || Err(-9)),
-            Err(Failure::Retire(-9))
-        );
-    }
-
-    #[test]
-    fn successful_unsubscription_preserves_the_capture_outcome() {
-        let arrived = Instant::now();
-        assert_eq!(finish_window_capture(Ok(arrived), || Ok(())), Ok(arrived));
-        assert_eq!(
-            finish_window_capture(Err(Failure::Fault(-5)), || Ok(())),
-            Err(Failure::Fault(-5))
         );
     }
 

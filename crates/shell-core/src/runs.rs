@@ -15,7 +15,7 @@ mod choice;
 pub use choice::{Choice, MODEL_READ_RETRY, MODEL_WRITE_TIME};
 mod hold;
 use hold::Hold;
-pub use hold::{HoldRelease, ScreenHold, ScreenLine, ScreenNotice};
+pub use hold::{HoldRelease, ScreenLine, ScreenNotice};
 
 use kumochi_protocol::frame::Pipe;
 use kumochi_protocol::message::{

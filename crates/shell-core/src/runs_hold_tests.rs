@@ -251,7 +251,7 @@ fn recognized(runs: &mut Runs, gesture: u32) {
     let thread = runs.thread();
     let selection = runs.revision();
     assert_eq!(
-        runs.begin_hold(GestureId(gesture), None),
+        runs.begin_screen_hold(GestureId(gesture), 0, false, None, None),
         Ok(ControlToBrain::VoiceHoldRecognized {
             gesture: GestureId(gesture),
             thread,
@@ -531,21 +531,39 @@ fn busy_new_typed_target_and_gesture_high_water_are_preserved() {
     let mut runs = ready();
     assert!(runs.select_thread(None));
     assert_eq!(runs.submit("pending", |_| true), Ok(()));
-    assert_eq!(runs.begin_hold(GestureId(1), None), Err(Refused::Busy));
+    assert_eq!(
+        runs.begin_screen_hold(GestureId(1), 0, false, None, None),
+        Err(Refused::Busy)
+    );
     runs.refused(1, None);
-    assert_eq!(runs.begin_hold(GestureId(1), None), Err(Refused::Busy));
+    assert_eq!(
+        runs.begin_screen_hold(GestureId(1), 0, false, None, None),
+        Err(Refused::Busy)
+    );
     recognized(&mut runs, 2);
-    assert_eq!(runs.begin_hold(GestureId(3), None), Err(Refused::Busy));
+    assert_eq!(
+        runs.begin_screen_hold(GestureId(3), 0, false, None, None),
+        Err(Refused::Busy)
+    );
     runs.cancel_hold();
-    assert_eq!(runs.begin_hold(GestureId(3), None), Err(Refused::Busy));
+    assert_eq!(
+        runs.begin_screen_hold(GestureId(3), 0, false, None, None),
+        Err(Refused::Busy)
+    );
     assert_eq!(runs.take_hold_cancel(), cancel(2));
-    assert_eq!(runs.begin_hold(GestureId(1), None), Err(Refused::Busy));
+    assert_eq!(
+        runs.begin_screen_hold(GestureId(1), 0, false, None, None),
+        Err(Refused::Busy)
+    );
     recognized(&mut runs, u32::MAX);
     runs.cancel_hold();
     assert_eq!(runs.take_hold_cancel(), cancel(u32::MAX));
-    assert_eq!(runs.begin_hold(GestureId(0), None), Err(Refused::Busy));
     assert_eq!(
-        runs.begin_hold(GestureId(u32::MAX), None),
+        runs.begin_screen_hold(GestureId(0), 0, false, None, None),
+        Err(Refused::Busy)
+    );
+    assert_eq!(
+        runs.begin_screen_hold(GestureId(u32::MAX), 0, false, None, None),
         Err(Refused::Busy)
     );
 }
@@ -585,25 +603,28 @@ fn disconnected_holds_cannot_revive_and_outer_debug_has_no_content() {
     assert!(!debug.contains("PRIVATE_HOLD_SENTINEL"));
     assert!(!debug.contains(&format!("{:?}", b"PRIVATE_HOLD_SENTINEL")));
     runs.disconnected();
-    assert_eq!(runs.begin_hold(GestureId(2), None), Err(Refused::Offline));
+    assert_eq!(
+        runs.begin_screen_hold(GestureId(2), 0, false, None, None),
+        Err(Refused::Offline)
+    );
     runs.connected(2);
     runs.settings(ThreadId(1));
-    assert_eq!(runs.begin_hold(GestureId(1), None), Err(Refused::Busy));
+    assert_eq!(
+        runs.begin_screen_hold(GestureId(1), 0, false, None, None),
+        Err(Refused::Busy)
+    );
     assert_eq!(state(&mut runs, 1, 1, 1, Phase::Thinking).stop, stop(1));
-    assert_eq!(runs.begin_hold(GestureId(2), None), Err(Refused::Busy));
+    assert_eq!(
+        runs.begin_screen_hold(GestureId(2), 0, false, None, None),
+        Err(Refused::Busy)
+    );
     recognized(&mut runs, 3);
     assert_eq!(runs.turns_sent, 0);
     assert_eq!(runs.take_hold_cancel(), None);
 }
 
-const SCREEN: ScreenHold = ScreenHold {
-    pointer: kumochi_protocol::geometry::PhysicalPoint([-1_234_567, 7_654_321]),
-    lease: kumochi_protocol::message::LeaseGeneration(424_242),
-    t_qpc: 515_151_515,
-};
-
 #[test]
-fn a_hold_is_a_screen_hold_only_when_it_is_given_a_screen() {
+fn a_voice_hold_has_no_screen_line_for_an_outcome_to_land_on() {
     use kumochi_protocol::message::{HeldScreen, ScreenClass};
     let mut runs = ready();
     recognized(&mut runs, 1);
@@ -613,23 +634,6 @@ fn a_hold_is_a_screen_hold_only_when_it_is_given_a_screen() {
     assert_eq!(runs.hold_screen_line(), None);
     runs.cancel_hold();
     assert_eq!(runs.take_hold_cancel(), cancel(1));
-    assert_eq!(
-        runs.begin_hold(GestureId(2), Some(SCREEN)),
-        Ok(ControlToBrain::HoldRecognized {
-            gesture: GestureId(2),
-            thread: Some(ThreadId(1)),
-            selection: 1,
-            pointer: kumochi_protocol::geometry::PhysicalPoint([-1_234_567, 7_654_321]),
-            lease: kumochi_protocol::message::LeaseGeneration(424_242),
-            t_qpc: 515_151_515,
-            notice: None,
-        })
-    );
-    assert_eq!(runs.hold_screen_line(), Some(ScreenLine::WillSee));
-    let debug = format!("{runs:?}");
-    for part in ["1234567", "7654321", "424242", "515151515"] {
-        assert!(!debug.contains(part), "{part}");
-    }
 }
 
 #[test]
@@ -649,73 +653,6 @@ fn a_hold_refused_its_lease_says_the_screen_wasnt_ready_until_it_ends() {
     assert_eq!(runs.hold_screen_line(), line);
     runs.cancel_hold();
     assert_eq!(runs.hold_screen_line(), None);
-}
-
-#[test]
-fn a_screen_outcome_replaces_the_prediction_only_for_the_current_hold() {
-    use kumochi_protocol::message::{HeldScreen, ScreenClass};
-    let changed = HeldScreen::NotIncluded(ScreenClass::Changed);
-    let mut runs = ready();
-    runs.begin_hold(GestureId(1), Some(SCREEN)).expect("held");
-    assert!(!runs.hold_screen(GestureId(2), changed));
-    assert_eq!(runs.hold_screen_line(), Some(ScreenLine::WillSee));
-    state(&mut runs, 1, 1, 1, Phase::Thinking);
-    assert_eq!(runs.hold_screen_line(), Some(ScreenLine::WillSee));
-    assert!(runs.hold_screen(
-        GestureId(1),
-        HeldScreen::NotIncluded(ScreenClass::NothingThere)
-    ));
-    let line = Some(ScreenLine::NotIncluded(ScreenClass::NothingThere));
-    assert_eq!(runs.hold_screen_line(), line);
-    assert!(!runs.hold_screen(GestureId(1), changed));
-    assert_eq!(runs.hold_screen_line(), line);
-    state(&mut runs, 1, 1, 1, Phase::Answering);
-    assert_eq!(runs.hold_screen_line(), None);
-    assert!(!runs.hold_screen(GestureId(1), changed));
-    assert_eq!(runs.hold_screen_line(), None);
-
-    for (gesture, outcome) in [(2, HeldScreen::Attached), (3, HeldScreen::Withdrawn)] {
-        runs.begin_hold(GestureId(gesture), Some(SCREEN))
-            .expect("held");
-        assert!(runs.hold_screen(GestureId(gesture), outcome));
-        assert_eq!(runs.hold_screen_line(), None);
-        assert!(!runs.hold_screen(GestureId(gesture), changed));
-        runs.cancel_hold();
-        assert_eq!(runs.take_hold_cancel(), cancel(gesture));
-    }
-    runs.begin_hold(GestureId(4), Some(SCREEN)).expect("held");
-    runs.cancel_hold();
-    assert_eq!(runs.hold_screen_line(), None);
-}
-
-/// A send that wrote nothing tells no screen outcome: the window's prediction stays while the
-/// request connects, and goes at the run's terminal state, whichever ending comes first.
-#[test]
-fn a_screen_hold_told_nothing_keeps_its_prediction_until_its_run_ends() {
-    for state_first in [true, false] {
-        let mut runs = ready();
-        runs.begin_hold(GestureId(1), Some(SCREEN)).expect("held");
-        state(&mut runs, 1, 1, 1, Phase::Thinking);
-        assert_eq!(runs.hold_screen_line(), Some(ScreenLine::WillSee));
-        let end = DataToShell::RunEnd { run: RunId(1) };
-        if state_first {
-            state(&mut runs, 1, 1, 1, Phase::Failed);
-            assert_eq!(runs.hold_screen_line(), None);
-            assert_eq!(runs.take_ended(), None, "one ending is in");
-            runs.apply_data(end, 0);
-        } else {
-            runs.apply_data(end, 0);
-            assert_eq!(runs.take_ended(), None, "one ending is in");
-            state(&mut runs, 1, 1, 1, Phase::Failed);
-        }
-        assert_eq!(runs.hold_screen_line(), None, "state first: {state_first}");
-        assert_eq!(
-            runs.take_ended(),
-            Some(RunId(1)),
-            "state first: {state_first}"
-        );
-        assert_eq!(runs.take_ended(), None);
-    }
 }
 
 #[test]
@@ -829,38 +766,6 @@ fn the_standing_notice_gives_way_in_order_and_names_only_the_newest_default() {
     }
 }
 
-#[test]
-fn a_holds_prediction_names_the_notices_model_and_goes_quiet_when_the_notice_changes() {
-    use kumochi_protocol::message::{HeldScreen, ModelName, ScreenClass};
-    let luna = ModelName::new("GPT-6 Luna").expect("valid");
-    let mut runs = ready();
-    assert_eq!(runs.hold_screen_text(ScreenNotice::On(&luna)), None);
-    runs.begin_hold(GestureId(1), Some(SCREEN)).expect("held");
-    assert_eq!(
-        runs.hold_screen_text(ScreenNotice::On(&luna)),
-        Some((Text::ScreenHoldWillSee, Some(&luna)))
-    );
-    for stale in [
-        ScreenNotice::NotReady,
-        ScreenNotice::OwnModel,
-        ScreenNotice::TurnedOff,
-        ScreenNotice::ModelCantSee(&luna),
-    ] {
-        assert_eq!(runs.hold_screen_text(stale), None);
-    }
-    assert!(runs.hold_screen(
-        GestureId(1),
-        HeldScreen::NotIncluded(ScreenClass::NothingThere)
-    ));
-    // The reason names no model, so it stands whatever the notice says now.
-    for notice in [ScreenNotice::On(&luna), ScreenNotice::NotReady] {
-        assert_eq!(
-            runs.hold_screen_text(notice),
-            Some((Text::ScreenNotIncludedNothingThere, None))
-        );
-    }
-}
-
 /// A hold carries only the offer its caller says its first input was seen under: none is voice
 /// only whatever is stored, and the one it began with goes to its release though a newer one is
 /// stored by then.
@@ -872,18 +777,11 @@ fn a_hold_carries_only_the_offer_its_first_input_was_seen_under() {
     let on = Some(&luna);
     let notice = |message: Option<ControlToBrain>| match message {
         Some(
-            ControlToBrain::HoldRecognized { notice, .. }
-            | ControlToBrain::ScreenHoldRecognized { notice, .. }
+            ControlToBrain::ScreenHoldRecognized { notice, .. }
             | ControlToBrain::ScreenRelease { notice, .. },
         ) => notice,
         other => panic!("not a screen hold's control: {other:?}"),
     };
-    assert_eq!(
-        notice(runs.begin_hold(GestureId(1), Some(SCREEN)).ok()),
-        None
-    );
-    runs.cancel_hold();
-    assert_eq!(runs.take_hold_cancel(), cancel(1));
     assert!(matches!(
         runs.begin_screen_hold(GestureId(2), 1, false, on, None),
         Ok(ControlToBrain::VoiceHoldRecognized { .. })
@@ -949,10 +847,7 @@ fn a_hold_that_shows_the_screen_at_release_is_admitted_as_any_hold_is() {
     );
     // It predicts nothing, so it has no line unless something refuses its screen.
     assert_eq!(runs.hold_screen_line(), None);
-    assert_eq!(
-        runs.hold_screen_text(runs.screen_notice(false, Some(&luna))),
-        None
-    );
+    assert_eq!(runs.hold_screen_text(), None);
     assert!(!format!("{runs:?}").contains("515151515"));
     // One hold at a time, a cancel delivered before the next, and each gesture used once.
     assert_eq!(begin(&mut runs, 2, 1), Err(Refused::Busy));
@@ -1046,7 +941,7 @@ fn only_the_current_hold_of_that_kind_builds_one_screen_release_while_the_notice
     let mut runs = ready();
     let luna = shown_to_luna(&mut runs);
     let on = Some(&luna);
-    // No hold, a voice hold and a window hold build none.
+    // No hold and a voice hold build none.
     assert!(!runs.releases_screen(GestureId(1), false, on));
     assert_eq!(
         runs.screen_release(GestureId(1), false, on, release()),
@@ -1060,14 +955,6 @@ fn only_the_current_hold_of_that_kind_builds_one_screen_release_while_the_notice
     );
     runs.cancel_hold();
     assert_eq!(runs.take_hold_cancel(), cancel(1));
-    runs.begin_hold(GestureId(2), Some(SCREEN)).expect("held");
-    assert!(!runs.releases_screen(GestureId(2), false, on));
-    assert_eq!(
-        runs.screen_release(GestureId(2), false, on, release()),
-        None
-    );
-    runs.cancel_hold();
-    assert_eq!(runs.take_hold_cancel(), cancel(2));
 
     runs.begin_screen_hold(GestureId(3), 1, false, on, seen(&runs))
         .expect("held");
@@ -1116,12 +1003,6 @@ fn only_the_current_hold_of_that_kind_builds_one_screen_release_while_the_notice
 #[test]
 fn a_refusal_lands_once_on_a_hold_that_shows_the_screen_at_release_in_that_flow_s_words() {
     use kumochi_protocol::message::{HeldScreen, ScreenClass, ScreenHolds, ScreenOff};
-    fn line<'a>(
-        runs: &'a Runs,
-        luna: &'a kumochi_protocol::message::ModelName,
-    ) -> Option<(Text, Option<&'a kumochi_protocol::message::ModelName>)> {
-        runs.hold_screen_text(runs.screen_notice(false, Some(luna)))
-    }
     for (class, text) in [
         (ScreenClass::Changed, Text::ShowScreenChanged),
         (
@@ -1137,15 +1018,15 @@ fn a_refusal_lands_once_on_a_hold_that_shows_the_screen_at_release_in_that_flow_
             .expect("held");
         // Another gesture's outcome isn't this hold's.
         assert!(!runs.hold_screen(GestureId(2), HeldScreen::NotIncluded(class)));
-        assert_eq!(line(&runs, &luna), None);
+        assert_eq!(runs.hold_screen_text(), None);
         assert!(runs.hold_screen(GestureId(1), HeldScreen::NotIncluded(class)));
-        assert_eq!(line(&runs, &luna), Some((text, None)), "{class:?}");
+        assert_eq!(runs.hold_screen_text(), Some(text), "{class:?}");
         // The first refusal stands.
         assert!(!runs.hold_screen(
             GestureId(1),
             HeldScreen::NotIncluded(ScreenClass::NothingThere)
         ));
-        assert_eq!(line(&runs, &luna), Some((text, None)), "{class:?}");
+        assert_eq!(runs.hold_screen_text(), Some(text), "{class:?}");
     }
 
     // A picture that was taken leaves no line: history's icon speaks for it.
@@ -1163,8 +1044,8 @@ fn a_refusal_lands_once_on_a_hold_that_shows_the_screen_at_release_in_that_flow_
     runs.set_screen_holds(ScreenHolds::Off(ScreenOff::TurnedOff));
     assert!(!runs.releases_screen(GestureId(1), false, Some(&luna)));
     assert_eq!(
-        line(&runs, &luna),
-        Some((Text::ScreenNotIncludedTurnedOff, None))
+        runs.hold_screen_text(),
+        Some(Text::ScreenNotIncludedTurnedOff)
     );
 
     // A hold that began as voice only has no line for an outcome to land on.
@@ -1179,18 +1060,6 @@ fn a_refusal_lands_once_on_a_hold_that_shows_the_screen_at_release_in_that_flow_
     );
     assert!(!runs.hold_screen(GestureId(1), HeldScreen::NotIncluded(ScreenClass::Changed)));
     assert_eq!(runs.hold_screen_line(), None);
-
-    // The window flow keeps its own words for the two classes that differ.
-    for (class, text) in [
-        (ScreenClass::Changed, Text::ScreenNotIncludedChanged),
-        (ScreenClass::TooLarge, Text::ScreenNotIncludedTooLarge),
-    ] {
-        let mut runs = ready();
-        let luna = shown_to_luna(&mut runs);
-        runs.begin_hold(GestureId(1), Some(SCREEN)).expect("held");
-        assert!(runs.hold_screen(GestureId(1), HeldScreen::NotIncluded(class)));
-        assert_eq!(line(&runs, &luna), Some((text, None)), "{class:?}");
-    }
 }
 
 #[test]

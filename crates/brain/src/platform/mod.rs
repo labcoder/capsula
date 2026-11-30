@@ -441,6 +441,10 @@ pub(crate) use windows::ocr::open as open_ocr;
 pub(crate) use windows::qpc_now;
 #[cfg(all(windows, debug_assertions))]
 pub use windows::raise_access_violation;
+#[cfg(windows)]
+pub(crate) use windows::{
+    DISPLAY_CAPTURE, display_at, qpc_age, qpc_left, screen_capturer, screen_elements,
+};
 #[cfg(all(test, windows))]
 pub(crate) use windows::{
     DaclEntry, dacl_entries, dacl_sddl, pause_after_check, paused, set_dacl, this_user,
@@ -456,21 +460,16 @@ pub use windows::{
 pub(crate) use windows::{SpawnEdge, observe_next_spawn};
 #[cfg(windows)]
 pub(crate) use windows::{
-    WINDOW_CAPTURE, display_at, qpc_age, qpc_left, screen_capturer, screen_elements,
-    window_unchanged,
-};
-#[cfg(windows)]
-pub(crate) use windows::{
     check_model_final, create_model_dir, create_model_write, discard_model, hold_chain,
     hold_model_chain, hold_model_creation, keep_model_final, mark, marker, model_file, model_final,
     open_model_write, owner_only_dir, private_tree, profile_dir, publish_model, remove_model_tree,
     remove_tree, resume_model_write, unmark, validate_model_path,
 };
 
-/// Whether this platform captures one window alone. No platform but Windows does yet.
+/// Whether this platform captures a display for a hold. No platform but Windows does yet.
 // shortcut: macOS will capture with ScreenCaptureKit; true once that adapter lands.
 #[cfg(not(windows))]
-pub(crate) const WINDOW_CAPTURE: bool = false;
+pub(crate) const DISPLAY_CAPTURE: bool = false;
 
 /// How long ago a shell's input stamp was taken. Only Windows stamps input with a clock the brain
 /// reads, so elsewhere no age is known.
@@ -497,14 +496,6 @@ pub(crate) fn qpc_at(_budget: std::time::Duration) -> Option<u64> {
 #[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) fn qpc_left(_stamp: u64) -> Option<std::time::Duration> {
     None
-}
-
-/// Whether a captured window is still the one its capture resolved. No platform but Windows
-/// captures windows yet, so none is ever unchanged.
-// shortcut: macOS will check the window here.
-#[cfg(not(windows))]
-pub(crate) fn window_unchanged(_target: &crate::screen::Target) -> bool {
-    false
 }
 
 /// The monitor that covers a captured display's bounds now. Only Windows and macOS capture a

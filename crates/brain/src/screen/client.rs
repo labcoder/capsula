@@ -150,33 +150,13 @@ impl HoldClient {
         self.inner.lost()
     }
 
-    /// Captures the window under `point` for `owner`, under a ticket that runs out at `deadline`
-    /// or [`MAX_TTL`] after the worker receives it, whichever is sooner.
+    /// Captures the display nearest `point` for `owner`, drawn after `excluded`, the shell's
+    /// exclusion stamp, with `ink` to paint when it's sealed, under a ticket that runs out at
+    /// `deadline` or [`MAX_TTL`] after the worker receives it, whichever is sooner.
     ///
     /// # Errors
     /// `Refused(Stale)` for a retired hold, without asking the worker; otherwise the worker's
     /// answer, or `Lost` when no answer that belongs to this capture came by the deadline.
-    pub(crate) async fn context(
-        &self,
-        owner: Owner,
-        point: PhysicalPoint,
-        deadline: CaptureDeadline,
-    ) -> Result<Held, Closed> {
-        self.capture(owner, deadline, |key, ticket| Request::Context {
-            key,
-            ticket,
-            point,
-        })
-        .await
-    }
-
-    /// Captures the display nearest `point` for `owner`, drawn after `excluded`, the shell's
-    /// exclusion stamp, with `ink` to paint when it's sealed, under a ticket as for [`context`].
-    ///
-    /// # Errors
-    /// As for [`context`].
-    ///
-    /// [`context`]: Self::context
     pub(crate) async fn display(
         &self,
         owner: Owner,
@@ -340,7 +320,7 @@ pub(crate) async fn hold_frame(
     id: u64,
     request: Request,
 ) {
-    let (Request::Context { key, .. } | Request::Display { key, .. }) = request else {
+    let Request::Display { key, .. } = request else {
         panic!("not a capture: {request:?}")
     };
     let meta = super::wire::FrameMeta {

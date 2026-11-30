@@ -433,7 +433,7 @@ pub(crate) enum ImageRefused {
     /// The screen's developer line isn't in the bundled messages.
     #[error("the screen's line isn't bundled")]
     Unbundled,
-    /// The user turned screen holds off while the run held its image.
+    /// The user turned showing the screen off while the run held its picture.
     #[error("the screen was withdrawn")]
     Withdrawn,
 }
@@ -468,7 +468,7 @@ impl ModelRequest {
 
     /// Adds a hold's screen after the newest user message: the image and the line saying what it
     /// is, then for a screen hold's path the line saying where it was painted, or the line saying
-    /// why it isn't there. Each flow has its own lines. An image goes only when `pictured`
+    /// why it isn't there. An image goes only when `pictured`
     /// ([`Self::insert_image`]).
     #[expect(
         clippy::fn_params_excessive_bools,
@@ -480,25 +480,17 @@ impl ModelRequest {
         pictured: bool,
     ) -> Result<(), ImageRefused> {
         let id = match screen {
-            Screen::Image(_) => "screen-snapshot",
             Screen::Picture(..) => "screen-picture",
             Screen::PictureNotIncluded(ScreenClass::TooLarge) => "screen-picture-too-large",
             Screen::PictureNotIncluded(ScreenClass::Changed) => "screen-display-changed",
             // A screen hold never closes with the last three, which describe one window.
-            Screen::NotIncluded(ScreenClass::NotReady)
-            | Screen::PictureNotIncluded(
+            Screen::PictureNotIncluded(
                 ScreenClass::NotReady
                 | ScreenClass::NothingThere
                 | ScreenClass::CantShare
                 | ScreenClass::Unreadable,
             ) => "screen-not-ready",
-            Screen::NotIncluded(ScreenClass::NothingThere) => "screen-nothing-there",
-            Screen::NotIncluded(ScreenClass::CantShare) => "screen-cant-share",
-            Screen::NotIncluded(ScreenClass::Unreadable) => "screen-unreadable",
-            Screen::NotIncluded(ScreenClass::TooLarge) => "screen-too-large",
-            Screen::NotIncluded(ScreenClass::Changed) => "screen-changed",
-            Screen::NotIncluded(ScreenClass::ModelCantSee)
-            | Screen::PictureNotIncluded(ScreenClass::ModelCantSee) => "screen-model-cant-see",
+            Screen::PictureNotIncluded(ScreenClass::ModelCantSee) => "screen-model-cant-see",
             Screen::Withdrawn => return Err(ImageRefused::Withdrawn),
         };
         let size = match screen {
@@ -526,7 +518,7 @@ impl ModelRequest {
             lines.push(screen_line("screen-pointed", Some(&args)).ok_or(ImageRefused::Unbundled)?);
         }
         let after = match screen {
-            Screen::Image(image) | Screen::Picture(image, ..) => {
+            Screen::Picture(image, ..) => {
                 self.insert_image(image.clone(), pictured)?;
                 2
             }
@@ -613,14 +605,13 @@ pub(crate) enum NoCanvas {
 /// What a hold's screen part hands its run, which every request of the run carries.
 #[derive(Clone)]
 pub(crate) enum Screen {
-    Image(Jpeg),
     /// A screen hold's picture, where its pointer's path was painted on it, and where it was
     /// taken.
     Picture(Jpeg, Option<crate::screen::InkBounds>, Geometry),
-    NotIncluded(ScreenClass),
     /// Why a screen hold's picture isn't there.
     PictureNotIncluded(ScreenClass),
-    /// The image the user withdrew by turning screen holds off; no request may carry the run on.
+    /// The picture the user withdrew by turning showing the screen off; no request may carry the
+    /// run on.
     Withdrawn,
 }
 
@@ -628,9 +619,8 @@ impl Screen {
     /// What the run's turn carries, for its stored row and the shell.
     pub(crate) fn held(&self) -> kumochi_protocol::message::HeldScreen {
         match self {
-            Self::Image(_) => kumochi_protocol::message::HeldScreen::Attached,
             Self::Picture(..) => kumochi_protocol::message::HeldScreen::Screen,
-            Self::NotIncluded(class) | Self::PictureNotIncluded(class) => {
+            Self::PictureNotIncluded(class) => {
                 kumochi_protocol::message::HeldScreen::NotIncluded(*class)
             }
             Self::Withdrawn => kumochi_protocol::message::HeldScreen::Withdrawn,
@@ -665,14 +655,12 @@ impl Screen {
 impl fmt::Debug for Screen {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Image(image) => f.debug_tuple("Image").field(image).finish(),
             Self::Picture(image, ink, geometry) => f
                 .debug_tuple("Picture")
                 .field(image)
                 .field(ink)
                 .field(geometry)
                 .finish(),
-            Self::NotIncluded(class) => f.debug_tuple("NotIncluded").field(class).finish(),
             Self::PictureNotIncluded(class) => {
                 f.debug_tuple("PictureNotIncluded").field(class).finish()
             }

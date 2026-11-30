@@ -5,8 +5,6 @@ use std::time::Duration;
 
 use super::*;
 use crate::screen::actor::{Key, Owner};
-use crate::screen::capture::Target;
-use crate::screen::elements::TopWindow;
 use crate::screen::wire::{CaptureId, Refusal};
 use kumochi_protocol::geometry::{PhysicalPoint, PhysicalRect};
 
@@ -24,26 +22,14 @@ struct Local {
 }
 
 impl Capturer for Local {
-    fn pointer_window(&mut self, _: PhysicalPoint, _: u32, _: Deadline) -> Result<Target, Refusal> {
-        Ok(Target {
-            top: TopWindow {
-                window: kumochi_protocol::geometry::WindowRef(7),
-                pid: 8,
-                rect: PhysicalRect {
-                    origin: [0, 0],
-                    size: [2, 2],
-                },
-            },
-            instance: 9,
-            dpi: 96,
-        })
-    }
-    fn capture_window(
+    fn capture_display(
         &mut self,
-        target: &Target,
+        _: PhysicalPoint,
+        _: u32,
+        _: u64,
         deadline: Deadline,
         frame: &mut RawFrame,
-    ) -> Result<Acquired, Failure> {
+    ) -> Result<(Acquired, PhysicalRect), Failure> {
         if self.owner != std::thread::current().id() {
             return Err(Failure::Fault(-99));
         }
@@ -51,12 +37,17 @@ impl Capturer for Local {
         deadline.tighten(now).ok_or(Refusal::Expired)?;
         (self.wait)();
         deadline.tighten(now).ok_or(Refusal::Expired)?;
-        let [width, height] = target.top.rect.size;
+        let bounds = PhysicalRect {
+            origin: [0, 0],
+            size: [2, 2],
+        };
+        let [width, height] = bounds.size;
         frame.begin(width, height)?.fill(91);
-        Ok(Acquired {
+        let acquired = Acquired {
             arrived: Instant::now(),
             dpi: 96,
-        })
+        };
+        Ok((acquired, bounds))
     }
 }
 
@@ -79,7 +70,8 @@ fn job() -> Job {
         },
         frame: RawFrame::default(),
         point: PhysicalPoint([1, 1]),
-        aim: Aim::Window { shell: 0 },
+        shell: 0,
+        excluded: 1,
         deadline: Deadline::new(Instant::now() + PATIENCE, 1, |_| Some(PATIENCE)),
     }
 }

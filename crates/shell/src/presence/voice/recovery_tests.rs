@@ -7,6 +7,7 @@ use super::tests::{after, native};
 use super::*;
 use crate::input::{Event, hold::Intent};
 use crate::link::{Batch, LinkEvent, LinkState, Session};
+use crate::strings::Strings;
 
 const SENTINEL: &str = "zqxsentinellabel held words";
 

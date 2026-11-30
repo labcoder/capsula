@@ -499,11 +499,7 @@ impl Coordinator {
         {
             return self.fail(key.run, Failure::Engine, effects);
         }
-        let image = pictured
-            && matches!(
-                current.screen,
-                Some(crate::context::Screen::Image(_) | crate::context::Screen::Picture(..))
-            );
+        let image = pictured && matches!(current.screen, Some(crate::context::Screen::Picture(..)));
         let build = current.build.as_mut().expect("the build was just matched");
         build.offers_draw = offers_draw;
         build.pictured = image;
