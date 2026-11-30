@@ -31,7 +31,7 @@ fn response(media: &str, body: &str) -> Vec<u8> {
 fn body() -> MessagesBody {
     MessagesBody::new(&json!({
         "model":"claude-sonnet-5-5",
-        "max_tokens":2048,
+        "max_tokens":8192,
         "stream":true,
         "messages":[{"role":"user","content":"synthetic"}],
         "system":[{"type":"text","text":"synthetic","cache_control":{"type":"ephemeral"}}]
