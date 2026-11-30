@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use kumochi_protocol::constants::CLAUDE_ONE_TURN_ENV;
+use kumochi_protocol::constants::{CLAUDE_ONE_TURN_ENV, GATE_IDENTITY};
 use kumochi_protocol::message::{ClaudeVersion, Effort, PolicyFailed, Unsupported};
 
 use super::audit::AuditSchema;
@@ -23,8 +23,9 @@ pub(crate) struct Reviewed {
     /// The aliases a run may name on this version, with the names the picker shows, in the
     /// order it lists them. Only these reach `--model`.
     pub(crate) models: &'static [ReviewedModel],
-    /// The aliases in `models` this version's own probe showed taking a picture on its input.
-    /// One alias's evidence says nothing about another, so an unprobed alias isn't here.
+    /// The aliases in `models` this version's own probe showed taking a picture on its input, or,
+    /// in a Gate-identity build only, the alias the owner's desk check is probing. One alias's
+    /// evidence says nothing about another, so an unprobed alias isn't here.
     pub(crate) images: &'static [&'static str],
     /// The alias a profile with only Claude Code starts on, at `Low`; one of `models`, named here
     /// so their order decides nothing.
@@ -46,57 +47,90 @@ const EFFORTS_2_1_306: &[Effort] = &[
     Effort::Max,
 ];
 
+/// The owner's list (OSC-742), unchanged since 2.1.306. P0's `default` alias is left out: it
+/// names no fixed model.
+const MODELS: &[ReviewedModel] = &[
+    ReviewedModel {
+        alias: "sonnet",
+        name: "Sonnet",
+        efforts: EFFORTS_2_1_306,
+    },
+    ReviewedModel {
+        alias: "opus",
+        name: "Opus",
+        efforts: EFFORTS_2_1_306,
+    },
+    ReviewedModel {
+        alias: "haiku",
+        name: "Haiku",
+        efforts: EFFORTS_2_1_306,
+    },
+    ReviewedModel {
+        alias: "fable",
+        name: "Fable",
+        efforts: EFFORTS_2_1_306,
+    },
+];
+
+const AGENTS: &[&str] = &[
+    "claude",
+    "Explore",
+    "general-purpose",
+    "Plan",
+    "statusline-setup",
+];
+
 /// Adding a version is a reviewed PR that adds a row here, from that version's probe.
-pub(crate) static REVIEWED_CLAUDE_CODE: &[Reviewed] = &[Reviewed {
-    // P0, 2026-11-04: handoffs/CAPS-158/claude-code-2.1.306.md.
-    version: ClaudeVersion {
-        major: 2,
-        minor: 1,
-        patch: 306,
+pub(crate) static REVIEWED_CLAUDE_CODE: &[Reviewed] = &[
+    Reviewed {
+        // P0, 2026-11-04: handoffs/CAPS-158/claude-code-2.1.306.md.
+        version: ClaudeVersion {
+            major: 2,
+            minor: 1,
+            patch: 306,
+        },
+        policy: LaunchPolicy {
+            turn_cap: TurnCap::Verified,
+            server_managed: ServerManaged::Disclosed,
+        },
+        audit: AuditSchema {
+            agents: AGENTS,
+            plugins: &["cc-plugin-agents-md", "cc-plugin-plugin-authoring"],
+            api_key_sources: &["none"],
+        },
+        models: MODELS,
+        // No alias is probed for pictures on this version.
+        images: &[],
+        // The owner's default (OSC-742).
+        default_model: "haiku",
     },
-    policy: LaunchPolicy {
-        turn_cap: TurnCap::Verified,
-        server_managed: ServerManaged::Disclosed,
+    Reviewed {
+        // P0, 2026-11-30: handoffs/CAPS-183/claude-code-2.1.332.md. It adds the builtin privacy
+        // plugin; the switches, agents, models, efforts and the eight-turn cap are unchanged.
+        version: ClaudeVersion {
+            major: 2,
+            minor: 1,
+            patch: 332,
+        },
+        policy: LaunchPolicy {
+            turn_cap: TurnCap::Verified,
+            server_managed: ServerManaged::Disclosed,
+        },
+        audit: AuditSchema {
+            agents: AGENTS,
+            plugins: &[
+                "cc-plugin-agents-md",
+                "cc-plugin-privacy",
+                "cc-plugin-plugin-authoring",
+            ],
+            api_key_sources: &["none"],
+        },
+        models: MODELS,
+        // Haiku only in a Gate-identity build until the owner's desk check passes (OSC-1007).
+        images: if GATE_IDENTITY { &["haiku"] } else { &[] },
+        default_model: "haiku",
     },
-    audit: AuditSchema {
-        agents: &[
-            "claude",
-            "Explore",
-            "general-purpose",
-            "Plan",
-            "statusline-setup",
-        ],
-        plugins: &["cc-plugin-agents-md", "cc-plugin-plugin-authoring"],
-        api_key_sources: &["none"],
-    },
-    // The owner's list (OSC-742). P0's `default` alias is left out: it names no fixed model.
-    models: &[
-        ReviewedModel {
-            alias: "sonnet",
-            name: "Sonnet",
-            efforts: EFFORTS_2_1_306,
-        },
-        ReviewedModel {
-            alias: "opus",
-            name: "Opus",
-            efforts: EFFORTS_2_1_306,
-        },
-        ReviewedModel {
-            alias: "haiku",
-            name: "Haiku",
-            efforts: EFFORTS_2_1_306,
-        },
-        ReviewedModel {
-            alias: "fable",
-            name: "Fable",
-            efforts: EFFORTS_2_1_306,
-        },
-    ],
-    // No alias is probed for pictures yet.
-    images: &[],
-    // The owner's default (OSC-742).
-    default_model: "haiku",
-}];
+];
 
 /// The reviewed entry for `version`. Every other version is refused, with no override: D2a's
 /// synthetic maintenance probe has its own path to an unknown version's facts.

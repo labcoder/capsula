@@ -70,6 +70,26 @@ fn missing_native_policy_probe_never_admits_a_reviewed_version() {
 }
 
 #[test]
+fn version_2_1_332_is_reviewed_with_its_privacy_plugin_and_no_stock_pictures() {
+    let row = reviewed(ClaudeVersion {
+        patch: 332,
+        ..V2_1_306
+    })
+    .expect("2.1.332 is reviewed");
+    assert_eq!(row.policy.turn_cap, TurnCap::Verified);
+    assert_eq!(
+        row.audit.plugins,
+        [
+            "cc-plugin-agents-md",
+            "cc-plugin-privacy",
+            "cc-plugin-plugin-authoring"
+        ]
+    );
+    assert!(row.images.is_empty(), "no stock picture alias");
+    assert!(reviewed(V2_1_306).expect("2.1.306").images.is_empty());
+}
+
+#[test]
 fn only_a_reviewed_version_has_a_policy() {
     let row = reviewed(V2_1_306).expect("2.1.306 is reviewed");
     assert_eq!(row.version, V2_1_306);
