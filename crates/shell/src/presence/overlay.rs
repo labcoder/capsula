@@ -29,6 +29,7 @@ use kumochi_scene::{
 use super::ink::{self, Held};
 use super::observer;
 use super::overlay_visibility::{Surface, Visibility};
+use super::owner::{self, Port};
 use super::paint_cache::{self, PaintScene, Pending};
 use super::paint_geometry;
 use super::paint_paths::{self, BuildError};
@@ -36,7 +37,7 @@ use super::paint_phase::{self, Phase};
 use super::paint_stroke::Scratch;
 use super::{OpenError, Presence, options, scaled};
 use crate::platform::{self, PresenceEvent};
-use crate::presenter::{Frames, PairFont, Sample};
+use crate::presenter::{Broken, Effect, Frames, PairFont, Presenter, Sample};
 
 /// One overlay window and its root, opened hidden and closed once hidden again.
 pub(super) struct Overlay {
@@ -313,6 +314,97 @@ impl Element for DrawingElement {
     }
 }
 
+/// The GPUI shell's port for the drawing owner's sequences: the presence and its context.
+pub(super) struct Driver<'a, 'b> {
+    pub(super) presence: &'a mut Presence,
+    pub(super) cx: &'a mut Context<'b, Presence>,
+}
+
+impl Port for Driver<'_, '_> {
+    type Error = OpenError;
+
+    fn presenter(&mut self) -> &mut Presenter {
+        &mut self.presence.presenter
+    }
+
+    fn generation(&self) -> Option<u64> {
+        self.presence
+            .session
+            .as_ref()
+            .map(crate::link::Session::generation)
+    }
+
+    fn counted(&self) -> bool {
+        matches!(self.presence.overlay, Visibility::Shown(_))
+            && self
+                .presence
+                .overlay
+                .window()
+                .is_some_and(|host| host.painting.get())
+    }
+
+    fn armed(&self) -> Option<Instant> {
+        self.presence.scene_deadline
+    }
+
+    fn send_control(&mut self, control: ControlToBrain) -> bool {
+        let presence = &*self.presence;
+        presence
+            .session
+            .as_ref()
+            .is_some_and(|session| presence.link.send_control(session, control))
+    }
+
+    fn scene_effects(&mut self, result: Result<Vec<Effect>, Broken>) {
+        self.presence.scene_effects(result, self.cx);
+    }
+
+    fn end_scene_connection(&mut self) {
+        self.presence.end_scene_connection(self.cx);
+    }
+
+    fn draw_changed(&mut self) {
+        self.presence.draw_changed(self.cx);
+    }
+
+    fn draw_changed_at(&mut self, now: Instant) -> bool {
+        self.presence.draw_changed_at(now, self.cx)
+    }
+
+    fn want_frames(&mut self) {
+        self.presence.want_frames(self.cx);
+    }
+
+    fn runs_changed(&mut self) -> Result<(), OpenError> {
+        self.presence.runs_changed(self.cx)
+    }
+
+    fn arm(&mut self, deadline: Option<Instant>) {
+        self.presence.scene_timer = None;
+        self.presence.scene_deadline = deadline;
+        let Some(deadline) = deadline else {
+            return;
+        };
+        let generation = self.generation();
+        self.presence.scene_timer = Some(self.cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(deadline.saturating_duration_since(Instant::now()))
+                .await;
+            let result = this.update(cx, |presence, cx| {
+                owner::watchdog_fired(&mut Driver { presence, cx }, deadline, generation)
+            });
+            if let Ok(Err(error)) = result {
+                tracing::error!(%error, "scene watchdog update failed");
+            }
+        }));
+    }
+
+    #[cfg(test)]
+    fn applying(&mut self, effects: &[Effect]) {
+        tests::recovery::intent(effects);
+    }
+}
+
 impl Presence {
     #[expect(
         clippy::fn_params_excessive_bools,
@@ -328,54 +420,7 @@ impl Presence {
         if failed {
             tests::recovery::apply_enter();
         }
-        let effects = self.presenter.paint_failed();
-        #[cfg(test)]
-        if failed {
-            tests::recovery::intent(&effects);
-        }
-        #[cfg(not(test))]
-        let _ = failed;
-        if !effects.is_empty() {
-            self.scene_effects(Ok(effects), cx);
-        }
-        if matches!(
-            self.overlay,
-            super::overlay_visibility::Visibility::Shown(_)
-        ) && self
-            .overlay
-            .window()
-            .is_some_and(|host| host.painting.get())
-            && let Some(session) = &self.session
-        {
-            let generation = session.generation();
-            for shown in self.presenter.take_shown(generation).into_iter().flatten() {
-                let sent = self.session.as_ref().is_some_and(|session| {
-                    session.generation() == shown.generation
-                        && self.link.send_control(
-                            session,
-                            ControlToBrain::StepShown {
-                                run: shown.run,
-                                scene: shown.scene,
-                                index: shown.index,
-                            },
-                        )
-                });
-                if !sent {
-                    self.end_scene_connection(cx);
-                    self.draw_changed(cx);
-                    break;
-                }
-            }
-            let now = Instant::now();
-            // The drawing's loop may have rested while its first paint was outstanding.
-            if self.session.is_some()
-                && self.presenter.begin_painted(now)
-                && self.draw_changed_at(now, cx)
-            {
-                self.want_frames(cx);
-            }
-        }
-        let result = self.runs_changed(cx);
+        let result = owner::ack_paint(&mut Driver { presence: self, cx }, failed);
         #[cfg(test)]
         if failed && result.is_ok() {
             tests::recovery::apply_return();

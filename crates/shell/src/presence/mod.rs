@@ -34,6 +34,7 @@ mod overlay;
 mod overlay_fixture;
 mod overlay_input;
 mod overlay_visibility;
+mod owner;
 #[cfg_attr(not(any(test, feature = "gate-recorder")), path = "paint_off.rs")]
 mod paint;
 mod paint_cache;

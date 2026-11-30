@@ -548,6 +548,13 @@ the answer text, and hands it the steps it lets through.
   and held chunks go.
 - Scene ids, revisions and counts are the only things it reports; its errors never carry labels.
 
+`presence/owner.rs` holds the shell's sequencing of the presenter, with no GPUI import: the order
+a paint is acknowledged in (`ack_paint`: a failure's effects first, then each `StepShown` while
+the paint counts, then the first paint's start) and the scene watchdog's arming (`watchdog`, and
+`watchdog_fired`, which does nothing once the deadline or the session has changed). It drives the
+shell through `owner::Port`. The GPUI shell's port is `overlay::Driver`, the presence and its
+context, and `Presence::paint_observed` and `scene_watchdog` stay as one-line wrappers.
+
 An Esc press that revoked a pending hold's input belongs to that hold, and to the run the
 hold became, once the hold is torn down. It never goes on to the ordinary Esc action, so it
 leaves the drawing up. The teardown can be applied before the press is:
