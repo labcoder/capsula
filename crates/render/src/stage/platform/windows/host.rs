@@ -34,14 +34,16 @@ use windows::{
             },
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GW_HWNDPREV,
-                GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, HWND_TOPMOST, IsWindow,
-                IsWindowVisible, LWA_ALPHA, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
-                PM_REMOVE, PeekMessageW, QS_ALLINPUT, RegisterClassExW, SET_WINDOW_POS_FLAGS,
-                SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-                SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, WINDOW_EX_STYLE,
-                WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WNDCLASSEXW, WS_EX_LAYERED,
-                WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-                WS_EX_TRANSPARENT, WS_POPUP,
+                GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowDisplayAffinity, GetWindowLongPtrW,
+                HWND_TOPMOST, IsWindow, IsWindowVisible, LWA_ALPHA, MSG, MWMO_INPUTAVAILABLE,
+                MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
+                RegisterClassExW, SET_WINDOW_POS_FLAGS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
+                SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
+                SetWindowDisplayAffinity, SetWindowPos, WDA_EXCLUDEFROMCAPTURE,
+                WINDOW_DISPLAY_AFFINITY, WINDOW_EX_STYLE, WM_DESTROY, WM_DISPLAYCHANGE,
+                WM_DPICHANGED, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+                WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+                WS_POPUP,
             },
         },
     },
@@ -247,7 +249,11 @@ fn display() -> Option<Opened> {
         u32::try_from(area.bottom - area.top).ok()?,
     ];
     let scale = f32::from(u16::try_from(dpi).ok()?) / 96.0;
-    (dpi != 0 && size[0] != 0 && size[1] != 0).then_some(Opened { scale, size })
+    (dpi != 0 && size[0] != 0 && size[1] != 0).then_some(Opened {
+        scale,
+        size,
+        excluded: None,
+    })
 }
 
 /// The compositor's next refresh after `now` and the refresh period, counted from its last
@@ -454,6 +460,40 @@ impl Window {
         self.visible(SWP_HIDEWINDOW)
     }
 
+    /// Keeps the window out of every capture and reads it back: the affinity it had before, or
+    /// none when the cover isn't confirmed, with that affinity put back where it can be.
+    pub(crate) fn exclude(&self) -> Option<u32> {
+        let prior = self.affinity()?;
+        if self.set(WDA_EXCLUDEFROMCAPTURE.0) {
+            return Some(prior);
+        }
+        self.set(prior);
+        None
+    }
+
+    /// Puts `prior` back and reads it back; a window already destroyed has nothing left on it.
+    pub(crate) fn restore(&self, prior: u32) -> bool {
+        self.hwnd.is_none() || self.set(prior)
+    }
+
+    fn affinity(&self) -> Option<u32> {
+        let hwnd = self.hwnd?;
+        let mut affinity = 0;
+        // SAFETY: a window this thread made, and a writable answer.
+        unsafe { GetWindowDisplayAffinity(hwnd, &raw mut affinity) }.ok()?;
+        Some(affinity)
+    }
+
+    /// Sets the affinity, then whether it reads back as set.
+    fn set(&self, affinity: u32) -> bool {
+        let Some(hwnd) = self.hwnd else {
+            return false;
+        };
+        // SAFETY: a window this thread made, and a value.
+        let set = unsafe { SetWindowDisplayAffinity(hwnd, WINDOW_DISPLAY_AFFINITY(affinity)) };
+        set.is_ok() && self.affinity() == Some(affinity)
+    }
+
     fn visible(&self, flag: SET_WINDOW_POS_FLAGS) -> bool {
         let shown = flag == SWP_SHOWWINDOW;
         let Some(hwnd) = self.hwnd else {
@@ -520,12 +560,13 @@ pub(crate) mod probe {
                 WindowsAndMessaging::{
                     CreateWindowExW, DestroyWindow, EnumThreadWindows, GW_HWNDPREV, GWL_EXSTYLE,
                     GetClassNameW, GetLayeredWindowAttributes, GetSystemMetrics, GetWindow,
-                    GetWindowLongPtrW, GetWindowRect, HWND_NOTOPMOST, IsWindow, IsWindowVisible,
-                    LAYERED_WINDOW_ATTRIBUTES_FLAGS, MSG, PM_NOREMOVE, PM_REMOVE, PeekMessageW,
-                    PostMessageW, PostThreadMessageW, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
-                    SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetWindowPos, WINDOW_EX_STYLE, WM_APP,
-                    WM_CLOSE, WM_DISPLAYCHANGE, WM_USER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-                    WS_POPUP,
+                    GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, HWND_NOTOPMOST,
+                    IsWindow, IsWindowVisible, LAYERED_WINDOW_ATTRIBUTES_FLAGS, MSG, PM_NOREMOVE,
+                    PM_REMOVE, PeekMessageW, PostMessageW, PostThreadMessageW, SM_CXSCREEN,
+                    SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW,
+                    SetWindowDisplayAffinity, SetWindowPos, WINDOW_DISPLAY_AFFINITY,
+                    WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DISPLAYCHANGE, WM_USER, WS_EX_NOACTIVATE,
+                    WS_EX_TOOLWINDOW, WS_POPUP,
                 },
             },
         },
@@ -622,6 +663,22 @@ pub(crate) mod probe {
     pub(crate) fn above(hwnd: HWND) -> Option<HWND> {
         // SAFETY: reads the window above a live one.
         unsafe { GetWindow(hwnd, GW_HWNDPREV) }.ok()
+    }
+
+    /// The window's display affinity.
+    pub(crate) fn affinity(hwnd: HWND) -> u32 {
+        let mut affinity = 0;
+        // SAFETY: a live window of this process, and a writable answer.
+        let read = unsafe { GetWindowDisplayAffinity(hwnd, &raw mut affinity) };
+        read.expect("an affinity");
+        affinity
+    }
+
+    /// Sets the display affinity of a window of this thread, as a test's fixture.
+    pub(crate) fn exclude(hwnd: HWND, affinity: u32) {
+        // SAFETY: a live window of this thread, and a value.
+        let set = unsafe { SetWindowDisplayAffinity(hwnd, WINDOW_DISPLAY_AFFINITY(affinity)) };
+        set.expect("an affinity set");
     }
 
     /// Moves the window out of the topmost band, as another program could.

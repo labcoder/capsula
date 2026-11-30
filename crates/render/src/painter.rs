@@ -5,7 +5,10 @@
 
 use std::time::Instant;
 
-use kumochi_protocol::{geometry::WindowRef, message::SceneId};
+use kumochi_protocol::{
+    geometry::WindowRef,
+    message::{LeaseGeneration, SceneId},
+};
 use kumochi_scene::Frame;
 use kumochi_shell_core::presenter::{Drawn, Frames, PaintTicket, Replacement, SceneCache};
 
@@ -149,6 +152,21 @@ impl Painter {
         self.renderer.restack(host, behind)
     }
 
+    /// Keeps `host` out of capture under `lease`, as [`Renderer::exclude`] does.
+    pub fn exclude(&mut self, host: HostId, lease: LeaseGeneration) -> Option<RequestId> {
+        self.renderer.exclude(host, lease)
+    }
+
+    /// Puts back what `host`'s cover under `lease` replaced, as [`Renderer::restore`] does.
+    pub fn restore(&mut self, host: HostId, lease: LeaseGeneration) -> Option<RequestId> {
+        self.renderer.restore(host, lease)
+    }
+
+    /// The host not yet proved gone, as [`Renderer::unproved`] answers.
+    pub fn unproved(&self) -> Option<HostId> {
+        self.renderer.unproved()
+    }
+
     /// Retires `host`; no frame is submitted for it from here on.
     pub fn retire(&mut self, host: HostId, now: Instant) -> Option<RequestId> {
         let request = self.renderer.retire(host)?;
@@ -275,7 +293,7 @@ impl Painter {
         if parts[0].is_none()
             && let Some(unused) = batch.take()
         {
-            self.restore(None, Some(unused));
+            self.home(None, Some(unused));
         }
         match self.renderer.submit(host, buf, batch) {
             Ok(id) => {
@@ -308,7 +326,7 @@ impl Painter {
             }
             Err(Refused { why, buf, input }) => {
                 self.owed = why != Refusal::Closed;
-                self.restore(Some(buf), input);
+                self.home(Some(buf), input);
                 Pass {
                     submitted: false,
                     failed,
@@ -368,7 +386,11 @@ impl Painter {
                     self.lose();
                 }
             }
-            Report::Stopped { .. } | Report::Restacked { .. } | Report::Tick(_) => {}
+            Report::Stopped { .. }
+            | Report::Restacked { .. }
+            | Report::Excluded { .. }
+            | Report::Restored { .. }
+            | Report::Tick(_) => {}
         }
         taken
     }
@@ -558,7 +580,7 @@ impl Painter {
 
     /// Takes back leases the stage won't get. A lease of this renderer always has its place at
     /// home, so a refusal here means one was lost, and nothing more is drawn.
-    fn restore(&mut self, buf: Option<FrameLease>, input: Option<BatchLease>) {
+    fn home(&mut self, buf: Option<FrameLease>, input: Option<BatchLease>) {
         let buf = buf.is_none_or(|buf| self.renderer.restore_buffer(buf).is_ok());
         let input = input.is_none_or(|input| self.renderer.restore_input(input).is_ok());
         self.lost |= !(buf && input);

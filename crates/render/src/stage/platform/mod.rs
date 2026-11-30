@@ -252,6 +252,16 @@ mod host {
         }
 
         /// Never reached: no window exists.
+        pub(crate) fn exclude(&self) -> Option<u32> {
+            match *self {}
+        }
+
+        /// Never reached: no window exists.
+        pub(crate) fn restore(&self, _: u32) -> bool {
+            match *self {}
+        }
+
+        /// Never reached: no window exists.
         pub(crate) fn destroy(&mut self) -> bool {
             match *self {}
         }

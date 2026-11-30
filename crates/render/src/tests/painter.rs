@@ -46,6 +46,7 @@ const NEXT: SceneId = SceneId(30);
 const OPENED: Result<Opened, OpenFailure> = Ok(Opened {
     scale: 1.0,
     size: [8, 8],
+    excluded: None,
 });
 
 /// A presenter showing `ids`, each recovered with one rect and staged by this crate's stager,
@@ -323,6 +324,7 @@ fn a_waiting_restack_a_receipt_lets_go_comes_out_of_take() {
     let (mut painter, inbox) = painter();
     let anchored = Open {
         behind: Some(WindowRef(7)),
+        lease: None,
     };
     let (host, _) = painter.open_with(now, anchored).expect("an open is sent");
     assert!(matches!(

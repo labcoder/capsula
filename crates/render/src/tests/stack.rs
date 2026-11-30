@@ -34,12 +34,13 @@ fn behind(hwnd: HWND) -> Open {
     let value = u64::try_from(hwnd.0.expose_provenance()).expect("a handle fits 64 bits");
     Open {
         behind: Some(WindowRef(value)),
+        lease: None,
     }
 }
 
 /// Opens a host where `open` asks, in one turn: the host, the request and the reports.
 #[cfg(windows)]
-fn opening(rig: &mut Rig, open: Open) -> (HostId, RequestId, Vec<Report>) {
+pub(super) fn opening(rig: &mut Rig, open: Open) -> (HostId, RequestId, Vec<Report>) {
     let (host, request) = (HostId::next(), RequestId::next());
     rig.send(Control::Open {
         request,
@@ -52,7 +53,7 @@ fn opening(rig: &mut Rig, open: Open) -> (HostId, RequestId, Vec<Report>) {
 
 /// The held host's window.
 #[cfg(windows)]
-fn window(rig: &mut Rig) -> HWND {
+pub(super) fn window(rig: &mut Rig) -> HWND {
     rig.stage
         .window()
         .and_then(|window| window.handle())
@@ -250,7 +251,7 @@ fn a_shown_host_leaves_no_paint_pending_after_one_dispatch() {
 
 /// Destroys the stage's window, as another program could.
 #[cfg(windows)]
-fn destroy(window: &Window) {
+pub(super) fn destroy(window: &Window) {
     assert!(probe::destroy(window.handle().expect("a window")));
 }
 
@@ -361,6 +362,7 @@ fn a_restack_to_a_sentinel_value_moves_nothing() {
     for value in [1, u64::MAX, u64::MAX - 1, 0] {
         let to = Open {
             behind: Some(WindowRef(value)),
+            lease: None,
         };
         let (request, reports) = restacked(&mut rig, host, to);
         assert_eq!(
@@ -528,6 +530,7 @@ fn an_open_and_a_restack_print_no_window_value() {
     let value = 0x5EED_0000_C0DE_u64;
     let open = Open {
         behind: Some(WindowRef(value)),
+        lease: None,
     };
     let restack = Control::Restack {
         request: RequestId::next(),
@@ -552,5 +555,5 @@ fn an_open_and_a_restack_print_no_window_value() {
             );
         }
     }
-    assert_eq!(printed[0], "Open { anchored: true }");
+    assert_eq!(printed[0], "Open { anchored: true, lease: None }");
 }

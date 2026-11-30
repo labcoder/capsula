@@ -392,8 +392,8 @@ stage thread that reads them is "The stage thread" below.
   which name no request. An id spent on a refused send is never given back, and a later
   submission has a larger id.
 - **Reports.** `Report` is plain data: a frame answered, with each picture's `Outcome`, the
-  parts built when a batch rode and a tick if one was due; a barrier, open, restack or retire
-  receipt; a
+  parts built when a batch rode and a tick if one was due; a barrier, open, restack, exclude,
+  restore or retire receipt; a
   host that ended unasked (`Ended`); the thread ending (`Stopped`); and a tick. The stage
   answers each control it takes with exactly one report, one that changes nothing included.
 - **Leases.** A `FrameLease` lends one of the three `FrameBuf`s and a `BatchLease` the one
@@ -411,6 +411,11 @@ stage thread that reads them is "The stage thread" below.
   an opaque value the presence owner chooses; none means topmost. `Stack` is the place read
   back: `Behind`, `Unanchored` or `Wrong`. `Open`'s `Debug` prints only whether it is
   anchored, never the window value, and so does a `Control::Restack` that carries it.
+- **The capture cover.** `Open { lease }` keeps the host out of every capture under that lease
+  before it shows, and `Opened::excluded` names the lease it was covered under. `Exclude` and
+  `Restore` cover the held host under a lease, or put back what that lease's cover replaced,
+  and `Excluded` and `Restored` answer `ok`. Receipts name the request, the host and the
+  lease; no affinity value crosses, since the stage keeps the one a cover replaced.
 
 ## The owner's handle
 
@@ -464,6 +469,12 @@ nothing settles.
   retire ends it. One is out at a time: another waits, a newer one replaces it, and the receipt
   for the one out sends the one waiting, named in `Answer::restacked`. The painter passes
   `open_with` and `restack` through and changes nothing on a `Restacked`.
+- **The cover.** `exclude(host, lease)` and `restore(host, lease)` need the host not yet proved
+  gone, so a restore still reaches a host whose retire left a window; one of each is out at a
+  time, and a second is refused, not held. `unproved()` names that host from the moment its
+  open is sent until a report proves it gone, so a snapshot of the drawing surface never reads
+  it as absent while an open is in flight. The painter passes all three through and changes
+  nothing on `Excluded` or `Restored`.
 - **Receipts.** `settle` takes events in the order the route delivered them. It reports nothing
   of one from another renderer and counts a receipt only for the exact request and host
   outstanding, so a stray, duplicated or late one changes nothing. One tick is outstanding
@@ -630,6 +641,10 @@ stage thread's turn.
   host loses topmost, so that reads `Wrong` too. `show` and `hide` change visibility only,
   without activating or moving it in the order, and read `IsWindowVisible` back. The anchor is
   a value the window is placed behind: the stage thread changes no window it didn't make.
+- **Cover.** `exclude` reads the window's display affinity, sets `WDA_EXCLUDEFROMCAPTURE` and
+  reads it back, answering the affinity it replaced; one that doesn't read back puts that
+  affinity back and answers none. `restore` sets the affinity it is given and reads it back;
+  a destroyed window has nothing left on it.
 - **Destroy.** `destroy` destroys the window, reads once whether the handle still names one,
   and answers gone. Gone is final: the handle is let go, and every later call answers true
   without touching it, so a window closed from outside, or destroyed twice, stays gone rather
@@ -669,14 +684,23 @@ in.
   - `Open` makes the window and its visual, opens the `Gpu` if there is none, on
     `limits::GPU_BUDGET` (64 MiB and a surface on a 7680 by 4320 display, since the device
     outlives its hosts), makes the surface at the display's size, then attaches and commits,
-    then places the window, shows it and reads its place again, since a show may move a window
-    in the order. A failure destroys what was made and answers whether a window is left, as
-    `Stack` for a place it can't confirm; nothing was drawn to the window. One that isn't gone
+    then places the window, covers it under the lease if one is given, shows it and reads its
+    place again, since a show may move a window in the order. A failure destroys what was made
+    and answers whether a window is left, as `Stack` for a place it can't confirm and
+    `Exclusion` for a cover; nothing was drawn to the window, and a window whose cover failed
+    was never shown. One that isn't gone
     stays held, ended, like a retired one that isn't. An `Open` while a host is held can't come,
     since the handle opens only once the last is proved gone; it would answer `Window` with
     `gone: false`, for the window that is left.
   - `Restack` places the held host again and answers `Restacked` with the place read back.
     Another host, or one that ended, answers `Wrong` and is not touched.
+  - `Exclude` covers the held host under the lease and keeps the affinity the cover replaced.
+    Covered already under that lease is a yes that keeps the first; under another lease, or for
+    a host not held or ended, a no that touches nothing.
+  - `Restore` puts back exactly what the cover under that lease replaced and reads it back.
+    With no cover under that lease, nothing of it is on the window, so it answers yes and
+    touches nothing: an older lease's late restore never uncovers a newer one. One that doesn't
+    read back keeps the cover, so it can be asked again.
   - `Retire` blanks, hides, gives the geometries and the surface back through the device,
     destroys the window and reads once that it is gone. A failed blank or hide destroys the
     window before the release, so nothing stays on screen through the release's wait of up to

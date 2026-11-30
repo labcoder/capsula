@@ -244,6 +244,7 @@ fn an_inbox_hands_back_frames_and_control_in_the_order_sent() {
     let [open, restack, retire, barrier] = [(); 4].map(|()| RequestId::next());
     let to = Open {
         behind: Some(WindowRef(7)),
+        lease: None,
     };
     let swap = Swap {
         successor: SceneId(2),

@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kumochi_protocol::message::SceneId;
+use kumochi_protocol::message::{LeaseGeneration, SceneId};
 
 use super::{
     BuildInput, Built, Control, Cursor, Event, EventSink, Failure, FrameBuf, GeometryId, Gpu,
@@ -35,7 +35,16 @@ struct Live {
     id: HostId,
     window: Window,
     surface: Option<Surface>,
+    cover: Option<Cover>,
     ended: bool,
+}
+
+/// The lease a window is kept out of capture under, and the affinity the cover replaced. It has
+/// no `Debug`: the affinity is the window's.
+#[derive(Clone, Copy)]
+struct Cover {
+    lease: LeaseGeneration,
+    prior: u32,
 }
 
 /// What a batch's build left: the parts taken, the geometry whose part failed, and whether the
@@ -52,6 +61,7 @@ struct Took {
 pub(crate) enum Step {
     Present,
     Upload,
+    Cover,
     Show,
     Hide,
     Release,
@@ -67,7 +77,7 @@ thread_local! {
     /// The steps this thread's stage took, recorded only once a test sets it.
     pub(crate) static TRACE: std::cell::RefCell<Option<Vec<Step>>> =
         const { std::cell::RefCell::new(None) };
-    /// A test's one change to the window: after its show, or just before its hide.
+    /// A test's one change to the window: after its show, or just before its cover or hide.
     pub(crate) static HOOK: std::cell::Cell<Option<Hook>> =
         const { std::cell::Cell::new(None) };
 }
@@ -173,6 +183,16 @@ impl Stage {
                     open,
                 }) => self.open(request, host, open),
                 Ok(Control::Restack { request, host, to }) => self.restack(request, host, to),
+                Ok(Control::Exclude {
+                    request,
+                    host,
+                    lease,
+                }) => self.exclude(request, host, lease),
+                Ok(Control::Restore {
+                    request,
+                    host,
+                    lease,
+                }) => self.restore(request, host, lease),
                 Ok(Control::Retire { request, host }) => self.retire(request, host),
                 Ok(Control::Tick) => self.want(clock()),
                 Err(TryRecvError::Empty) => break,
@@ -279,39 +299,32 @@ impl Stage {
     }
 
     /// The window and its visual, the device if there is none, the surface at the display's
-    /// size, then attach and commit, then place, show and read the place back. A failure destroys
-    /// what was made and says whether a window is left; nothing was drawn to it.
+    /// size, then `ready`. A failure destroys what was made and says whether a window is left;
+    /// nothing was drawn to it.
     fn make(&mut self, id: HostId, open: Open) -> Result<Opened, OpenFailure> {
         let window = Window::open()?;
-        let opened = window.opened();
+        let mut opened = window.opened();
         let Ok(surface) = self.surface(&window, opened.size) else {
             return Err(self.refuse(id, window, HostFailure::Device));
         };
-        let failed = if !window.visual().attach() {
-            Some(HostFailure::Window)
-        } else if window.place(open.behind) == Stack::Wrong {
-            Some(HostFailure::Stack)
-        } else if !show(&window) {
-            Some(HostFailure::Window)
-        } else {
-            #[cfg(test)]
-            hook(Step::Show, &window);
-            // A show may move a window in the order, so the place is read again after it.
-            (window.stack(open.behind) == Stack::Wrong).then_some(HostFailure::Stack)
+        let cover = match ready(&window, open) {
+            Ok(cover) => cover,
+            Err(kind) => {
+                #[cfg(test)]
+                step(Step::Destroy);
+                let failure = self.refuse(id, window, kind);
+                #[cfg(test)]
+                step(Step::Release);
+                self.release(surface);
+                return Err(failure);
+            }
         };
-        if let Some(kind) = failed {
-            #[cfg(test)]
-            step(Step::Destroy);
-            let failure = self.refuse(id, window, kind);
-            #[cfg(test)]
-            step(Step::Release);
-            self.release(surface);
-            return Err(failure);
-        }
+        opened.excluded = cover.map(|cover| cover.lease);
         self.live = Some(Live {
             id,
             window,
             surface: Some(surface),
+            cover,
             ended: false,
         });
         Ok(opened)
@@ -326,6 +339,7 @@ impl Stage {
                 id,
                 window,
                 surface: None,
+                cover: None,
                 ended: true,
             });
         }
@@ -359,6 +373,54 @@ impl Stage {
             request,
             host,
             stack,
+        });
+    }
+
+    /// Keeps the held host out of capture under `lease`, keeping the affinity it replaced. Covered
+    /// already under that lease is a yes that keeps the first prior; under another lease, or for
+    /// a host that isn't held or has ended, a no that touches nothing.
+    fn exclude(&mut self, request: RequestId, host: HostId, lease: LeaseGeneration) {
+        let ok = match &mut self.live {
+            Some(live) if live.id == host && !live.ended => match live.cover {
+                Some(cover) => cover.lease == lease,
+                None => {
+                    live.cover = exclude(&live.window).map(|prior| Cover { lease, prior });
+                    live.cover.is_some()
+                }
+            },
+            _ => false,
+        };
+        self.post(Report::Excluded {
+            request,
+            host,
+            lease,
+            ok,
+        });
+    }
+
+    /// Puts back the affinity the held host's cover under `lease` replaced. With no cover under
+    /// that lease, nothing of it is on the window, so it answers yes and touches nothing: an older
+    /// lease's late restore never uncovers a newer one. A restore that doesn't read back keeps the
+    /// cover, so it can be asked again.
+    fn restore(&mut self, request: RequestId, host: HostId, lease: LeaseGeneration) {
+        let ok = match &mut self.live {
+            Some(live) if live.id == host => match live.cover {
+                Some(cover) if cover.lease == lease => {
+                    let restored = live.window.restore(cover.prior);
+                    if restored {
+                        live.cover = None;
+                    }
+                    restored
+                }
+                _ => true,
+            },
+            _ => true,
+        };
+        self.post(Report::Restored {
+            request,
+            host,
+            lease,
+            ok,
         });
     }
 
@@ -752,6 +814,44 @@ fn show(window: &Window) -> bool {
     #[cfg(test)]
     step(Step::Show);
     window.show()
+}
+
+/// Covers the window, as a test reads the step back.
+fn exclude(window: &Window) -> Option<u32> {
+    #[cfg(test)]
+    step(Step::Cover);
+    #[cfg(test)]
+    hook(Step::Cover, window);
+    window.exclude()
+}
+
+/// Attaches and commits, places, covers under the lease when one is given, shows and reads the
+/// place back, in that order: the first step that can't be confirmed fails the open, so a host is
+/// never shown before it is covered.
+fn ready(window: &Window, open: Open) -> Result<Option<Cover>, HostFailure> {
+    if !window.visual().attach() {
+        return Err(HostFailure::Window);
+    }
+    if window.place(open.behind) == Stack::Wrong {
+        return Err(HostFailure::Stack);
+    }
+    let cover = match open.lease {
+        Some(lease) => Some(Cover {
+            lease,
+            prior: exclude(window).ok_or(HostFailure::Exclusion)?,
+        }),
+        None => None,
+    };
+    if !show(window) {
+        return Err(HostFailure::Window);
+    }
+    #[cfg(test)]
+    hook(Step::Show, window);
+    // A show may move a window in the order, so the place is read again after it.
+    if window.stack(open.behind) == Stack::Wrong {
+        return Err(HostFailure::Stack);
+    }
+    Ok(cover)
 }
 
 /// Hides the window, as a test reads the step back.
