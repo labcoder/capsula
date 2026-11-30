@@ -101,6 +101,23 @@ absolute startup deadline ends the same pair even while control traffic continue
 connected launcher selects queued Conducted, with no Legacy fallback. A Legacy session starts
 quiet and never opens a playback device; unexpected speech PCM is wiped, credited and dropped.
 
+## Measured on Windows
+
+On 30 Nov 2026, a probe measured main `65b786e0` once, unattended, on the Windows test machine's default output, under the measuring lock. The probe was a scratch test outside the tree, run in a dev test build. The output was a USB wireless headset dongle with an 8-channel float mix at 48 kHz and a 480-frame period, so it ran 99.998 callbacks a second. The probe opened the device through `BackendStream`, as the backend thread does, and played a −60 dBFS tone. It ran 100 Stops, 40 wakes from pause, 40 refills and 40 replies stopped on the production speaker-owner worker. The values are nearest-rank, in milliseconds:
+
+| What | From → to | p50 | p95 | max |
+|---|---|---:|---:|---:|
+| Stop to silent callback | `Control::stop` → the callback after it latches the tail | 9.95 | 10.04 | 10.82 |
+| Predicted tail | `Control::stop` → `TailAck::At`, the end of the last non-silent frame, ramp included | 46.55 | 46.62 | 46.64 |
+| Stop to quiet receipt | `Input::stop` on a worker mid-segment → its `SpeechStopped` | 47.03 | 52.44 | 54.28 |
+| Refill | the first packet after 300–400 ms of starvation → its first sound | 37.13 | 41.86 | 42.87 |
+| Wake from pause | `play` on a paused stream → its first sound | 47.13 | 47.37 | 47.61 |
+| Cold open | the open request → its first sound | 19.98 | 56.25 | 62.13 |
+
+The predicted tail's p95 is under its 100 ms bar. Stop to quiet receipt adds the worker's wake at that predicted deadline. Idle behaved as designed. A playing stream with no PCM took 1,000 callbacks in 10 s. A paused one, which is what a worker in `Phase::Idle` asks for, took none in 10 s. Through the idle phase, the process used 0.042% of the machine's CPU, read from the measuring Job's sampled CPU time. The run saw no xrun, reroute or loss, and no unknown tail. Outside load had a median of 16% and a peak of 55%.
+
+"First sound" and the tail come from the stream's playback timestamps, mapped onto the worker's clock. They're predictions: they include the latency the endpoint reports, but not the wireless link or the room. Nothing here is a loopback or a recording, and whether speech is heard whole, or echoes into the next hold, is the owner's listening check. Only one device on Windows has been measured.
+
 ## Segment gate
 
 A hold blocks native staging and virtual pacing at one segment, not its predecessor.
