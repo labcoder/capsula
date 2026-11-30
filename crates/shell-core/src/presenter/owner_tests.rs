@@ -1,0 +1,293 @@
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
+
+use kumochi_protocol::message::{ControlToBrain, MaxFrameRate, RunId};
+use kumochi_scene::display::TextMeasure;
+
+use super::{
+    Port, ack_paint, completed, frame_at, line_changed, scene_effects_at, stop_run, watchdog_fired,
+};
+use crate::presence::frame_rate::FrameLoop;
+use crate::presenter::fixture::{
+    GENERATION, LIVE, RUN, Shaper, begin, commit, commit_as, live, only_job, preparing, presenter,
+    rect,
+};
+use crate::presenter::{Completion, Effect, Presenter, Sample};
+
+#[derive(Debug, PartialEq)]
+enum Event {
+    Sent(ControlToBrain),
+    Told(ControlToBrain),
+    Work,
+    Place,
+    Ended,
+    Synced,
+    Arm(Option<Instant>),
+    Runs,
+}
+
+/// A shell that records what the sequences do to it.
+struct Fake {
+    presenter: Presenter,
+    frames: FrameLoop,
+    /// The session's generation as each read sees it; the last one stays.
+    generations: RefCell<VecDeque<Option<u64>>>,
+    armed: Option<Instant>,
+    refuse_narration: bool,
+    repaints: bool,
+    runs: Result<(), &'static str>,
+    log: Vec<Event>,
+}
+
+impl Fake {
+    fn new(presenter: Presenter) -> Self {
+        Self {
+            presenter,
+            frames: FrameLoop::default(),
+            generations: RefCell::new(VecDeque::from([Some(GENERATION)])),
+            armed: None,
+            refuse_narration: false,
+            repaints: false,
+            runs: Ok(()),
+            log: Vec::new(),
+        }
+    }
+
+    fn connected(&self) -> bool {
+        self.generations
+            .borrow()
+            .front()
+            .copied()
+            .flatten()
+            .is_some()
+    }
+
+    fn count(&self, event: &Event) -> usize {
+        self.log.iter().filter(|logged| *logged == event).count()
+    }
+}
+
+impl Port for Fake {
+    type Error = &'static str;
+
+    fn presenter(&mut self) -> &mut Presenter {
+        &mut self.presenter
+    }
+
+    fn frames(&mut self) -> &mut FrameLoop {
+        &mut self.frames
+    }
+
+    fn max_frame_rate(&mut self) -> MaxFrameRate {
+        MaxFrameRate::AUTOMATIC
+    }
+
+    fn generation(&self) -> Option<u64> {
+        let mut generations = self.generations.borrow_mut();
+        if generations.len() > 1 {
+            generations.pop_front().flatten()
+        } else {
+            generations.front().copied().flatten()
+        }
+    }
+
+    fn counted(&self) -> bool {
+        true
+    }
+
+    fn armed(&self) -> Option<Instant> {
+        self.armed
+    }
+
+    fn send_control(&mut self, control: ControlToBrain) -> bool {
+        self.log.push(Event::Sent(control));
+        true
+    }
+
+    fn send_stop(&mut self, message: ControlToBrain) -> bool {
+        self.log.push(Event::Sent(message));
+        true
+    }
+
+    fn tell(&mut self, message: ControlToBrain) {
+        self.log.push(Event::Told(message));
+    }
+
+    fn grant(&mut self, _: u32) {}
+
+    fn work(&mut self, _: impl FnOnce(&mut dyn TextMeasure) -> Completion + Send + 'static) {
+        self.log.push(Event::Work);
+    }
+
+    fn place(&mut self) {
+        self.log.push(Event::Place);
+    }
+
+    fn publish_plain_escape(&mut self) {}
+
+    fn narration_refused(&mut self, _: Instant) -> bool {
+        self.refuse_narration && self.connected()
+    }
+
+    fn retry_narration(&mut self) {}
+
+    fn follow_drawn(&mut self) {}
+
+    fn sync(&mut self, _: Sample) -> Result<(), &'static str> {
+        self.log.push(Event::Synced);
+        Ok(())
+    }
+
+    fn repaint_line(&mut self) -> bool {
+        self.repaints
+    }
+
+    fn arm_frame(&mut self) -> bool {
+        true
+    }
+
+    fn activity_changed(&mut self, _: Instant) -> bool {
+        true
+    }
+
+    fn end_connection(&mut self) {
+        self.log.push(Event::Ended);
+    }
+
+    fn forget_connection(&mut self) {
+        *self.generations.borrow_mut() = VecDeque::from([None]);
+    }
+
+    fn runs_changed(&mut self) -> Result<(), &'static str> {
+        self.log.push(Event::Runs);
+        self.runs
+    }
+
+    fn runs_changed_at(&mut self, _: Instant) -> Result<(), &'static str> {
+        self.log.push(Event::Runs);
+        self.runs
+    }
+
+    fn arm(&mut self, deadline: Option<Instant>) {
+        self.log.push(Event::Arm(deadline));
+        self.armed = deadline;
+    }
+}
+
+#[test]
+fn a_watchdog_timer_rearmed_since_or_from_another_session_does_nothing() {
+    let now = Instant::now();
+    let later = now + Duration::from_millis(10);
+    let mut fake = Fake::new(presenter());
+    fake.armed = Some(later);
+    assert_eq!(watchdog_fired(&mut fake, now, Some(GENERATION)), Ok(()));
+    assert_eq!(
+        watchdog_fired(&mut fake, later, Some(GENERATION + 1)),
+        Ok(())
+    );
+    assert_eq!(fake.log, []);
+    assert_eq!(watchdog_fired(&mut fake, later, Some(GENERATION)), Ok(()));
+    assert_eq!(fake.log.first(), Some(&Event::Arm(None)));
+    assert_eq!(fake.log.last(), Some(&Event::Runs));
+}
+
+#[test]
+fn a_step_shown_under_a_session_that_changed_mid_acknowledgement_ends_the_connection() {
+    let (mut shown, now) = live();
+    begin(&mut shown, LIVE, now);
+    let job = only_job(commit_as(&mut shown, RUN, LIVE, 0, rect("a"), now).expect("commit"));
+    shown
+        .completed(job.run(&mut Shaper), now)
+        .expect("prepared");
+    shown.advance(GENERATION, now).expect("activate");
+    shown.sample_at(now).expect("a sample");
+    shown.frames.borrow_mut().shown = true;
+    assert!(!shown.frames.borrow().paint(|_, _| Ok::<_, ()>(())));
+    let mut fake = Fake::new(shown);
+    fake.generations = RefCell::new(VecDeque::from([Some(GENERATION), Some(GENERATION + 1)]));
+    assert_eq!(ack_paint(&mut fake, false), Ok(()));
+    assert!(
+        !fake
+            .log
+            .iter()
+            .any(|event| matches!(event, Event::Sent(ControlToBrain::StepShown { .. }))),
+        "no step is shown to the new session: {:?}",
+        fake.log
+    );
+    assert_eq!(fake.count(&Event::Ended), 1);
+    assert_eq!(fake.generation(), None);
+}
+
+#[test]
+fn a_consumption_that_ends_the_session_stops_the_dispatch() {
+    let mut fake = Fake::new(presenter());
+    fake.refuse_narration = true;
+    let effects = vec![Effect::ConsumptionReady {
+        scene: LIVE,
+        index: 0,
+    }];
+    assert!(!scene_effects_at(&mut fake, Ok(effects), Instant::now()));
+    assert_eq!(fake.count(&Event::Ended), 1);
+    assert_eq!(
+        fake.count(&Event::Synced),
+        1,
+        "only the nested dispatch drew"
+    );
+}
+
+#[test]
+fn a_completion_applies_the_steps_already_ready_before_its_own_effects() {
+    let (presenter, now, first) = preparing();
+    let mut fake = Fake::new(presenter);
+    commit(&mut fake.presenter, LIVE, 1, rect("b"), now).expect("a matching step");
+    assert_eq!(completed(&mut fake, first.run(&mut Shaper)), Ok(()));
+    let ready = Event::Sent(ControlToBrain::StepReady {
+        run: RUN,
+        scene: LIVE,
+        index: 0,
+    });
+    let ready_at = fake.log.iter().position(|event| *event == ready);
+    let work_at = fake.log.iter().position(|event| *event == Event::Work);
+    assert_eq!(fake.log.first(), Some(&Event::Place));
+    assert!(
+        matches!((ready_at, work_at), (Some(ready), Some(work)) if ready < work),
+        "the step ready goes out before the next step's work: {:?}",
+        fake.log
+    );
+}
+
+#[test]
+fn a_stop_without_a_drawing_to_stop_is_told_to_the_brain() {
+    let (presenter, _) = live();
+    let mut fake = Fake::new(presenter);
+    let stop = ControlToBrain::Stop {
+        run: RunId(9),
+        revealed: vec![1],
+    };
+    stop_run(&mut fake, stop.clone());
+    assert_eq!(fake.log, [Event::Told(stop)]);
+}
+
+#[test]
+fn a_line_that_only_repaints_draws_nothing() {
+    let mut fake = Fake::new(presenter());
+    fake.repaints = true;
+    line_changed(&mut fake);
+    assert_eq!(fake.log, []);
+    fake.repaints = false;
+    line_changed(&mut fake);
+    assert_eq!(fake.count(&Event::Synced), 1);
+}
+
+#[test]
+fn a_frame_whose_runs_update_fails_returns_the_error() {
+    let now = Instant::now();
+    let mut fake = Fake::new(presenter());
+    fake.runs = Err("refused");
+    assert!(fake.frames.want(now));
+    assert_eq!(frame_at(&mut fake, now, None), Err("refused"));
+    assert_eq!(fake.count(&Event::Runs), 1);
+}
