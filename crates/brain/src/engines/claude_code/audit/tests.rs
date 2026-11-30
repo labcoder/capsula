@@ -560,6 +560,35 @@ fn init(edit: impl FnOnce(&mut Value)) -> InitFacts {
     }
 }
 
+/// 2.1.332's P0 system:init: 2.1.306's with its own version and the builtin privacy plugin.
+fn init_2_1_332(line: &mut Value) {
+    line["claude_code_version"] = json!("2.1.332");
+    line["plugins"].as_array_mut().expect("array").insert(
+        1,
+        json!({"name": "cc-plugin-privacy", "path": "builtin", "source": "cc-plugin-privacy@builtin"}),
+    );
+}
+
+#[test]
+fn each_version_admits_exactly_its_own_plugins() {
+    let v2_1_332 = &REVIEWED_CLAUDE_CODE[1];
+    assert_eq!(v2_1_332.version.patch, 332);
+    let audit = |row| PostSeedAudit::new(row, tools());
+    assert_eq!(
+        audit(v2_1_332).init(init(init_2_1_332)),
+        Ok(InitRecord {
+            analytics_disabled: Some(true)
+        })
+    );
+    let without = init(|line| line["claude_code_version"] = json!("2.1.332"));
+    assert_eq!(audit(v2_1_332).init(without), Err(AuditFailed::Plugins));
+    let extra = init(|line| {
+        init_2_1_332(line);
+        line["claude_code_version"] = json!("2.1.306");
+    });
+    assert_eq!(post().init(extra), Err(AuditFailed::Plugins));
+}
+
 fn post() -> PostSeedAudit {
     PostSeedAudit::new(&REVIEWED_CLAUDE_CODE[0], tools())
 }

@@ -417,8 +417,11 @@ one at a time. A run whose choice names Claude Code starts one through `Claude::
   256 KiB of payload waits in the queue (the seed itself, the pump's buffer and the OS pipe come
   on top). A wait for room ends with `Deadline`, or `Revoked` once the revoked launch's pump
   lets go.
-- **Dormant picture path.** The seed encoder budgets one validated capture's JPEG and dimensions
-  together (2 MiB and 1280×720), the encoded text-only line including LF (512 KiB), and the pictured line
+- **Picture path, Gate builds only.** A Gate-identity build turns the Claude Code route's picture
+  fact on and lists Haiku as taking pictures on 2.1.332, for the owner's desk check (OSC-1007);
+  every other build and version keeps it off. The seed encoder budgets one validated capture's
+  JPEG and dimensions together (2 MiB and 1280×720), the encoded text-only line including LF
+  (512 KiB), and the pictured line
   (4 MiB). A borrowed size precheck rejects oversized input before constructing text blocks.
   The image goes after the newest user text, directly into exact-sized zeroing storage; the
   ordinary prompt and tool text copies made while formatting are not zeroed. Only a foreground
@@ -566,9 +569,11 @@ Never `Access(None)`, which reads as a `ChatGPT` sign-in. Nothing warms yet, so 
 still has no production caller.
 
 The models and their supported efforts reach the shell as `Models` for `ClaudeCode`, from the same
-reviewed row that admits a launch, in its order (Sonnet, Opus, Haiku, Fable). The 2.1.306
-`initialize` probe listed all five efforts for each of those aliases; it isn't rerun to decide
-each question. The shell receives an empty list once a launch wouldn't be admitted.
+reviewed row that admits a launch, in its order (Sonnet, Opus, Haiku, Fable). The 2.1.306 and
+2.1.332 `initialize` probes listed all five efforts for each of those aliases; it isn't rerun to
+decide each question. 2.1.332's row differs from 2.1.306's only by the builtin
+`cc-plugin-privacy` plugin its `system:init` reports; its switches, agents and eight-turn cap
+were rechecked offline. The shell receives an empty list once a launch wouldn't be admitted.
 `Brain::claude_reported` records the
 list after every op and wake, and the shell hears it only when it changes. A shell that connects
 hears the current list if it isn't empty, and nothing before Claude Code's first report.
