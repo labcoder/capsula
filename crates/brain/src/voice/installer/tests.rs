@@ -141,6 +141,13 @@ fn stale_load_does_not_start_install_or_retry() {
 }
 
 #[test]
+fn each_part_is_indexed_by_its_place_in_all() {
+    for (place, part) in VoicePart::ALL.into_iter().enumerate() {
+        assert_eq!(super::index(part), place, "{part:?}");
+    }
+}
+
+#[test]
 fn an_unsupported_platform_never_restarts_downloads() {
     for part in VoicePart::ALL {
         let mut installer = fresh();
