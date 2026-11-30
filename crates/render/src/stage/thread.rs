@@ -381,13 +381,14 @@ impl Stage {
     /// a host that isn't held or has ended, a no that touches nothing.
     fn exclude(&mut self, request: RequestId, host: HostId, lease: LeaseGeneration) {
         let ok = match &mut self.live {
-            Some(live) if live.id == host && !live.ended => match live.cover {
-                Some(cover) => cover.lease == lease,
-                None => {
+            Some(live) if live.id == host && !live.ended => {
+                if let Some(cover) = live.cover {
+                    cover.lease == lease
+                } else {
                     live.cover = exclude(&live.window).map(|prior| Cover { lease, prior });
                     live.cover.is_some()
                 }
-            },
+            }
             _ => false,
         };
         self.post(Report::Excluded {
