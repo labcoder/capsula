@@ -58,13 +58,17 @@ pub(crate) enum Step {
     Destroy,
 }
 
+/// A test's change to the window, and the step it is made at.
+#[cfg(test)]
+type Hook = (Step, fn(&Window));
+
 #[cfg(test)]
 thread_local! {
     /// The steps this thread's stage took, recorded only once a test sets it.
     pub(crate) static TRACE: std::cell::RefCell<Option<Vec<Step>>> =
         const { std::cell::RefCell::new(None) };
     /// A test's one change to the window: after its show, or just before its hide.
-    pub(crate) static HOOK: std::cell::Cell<Option<(Step, fn(&Window))>> =
+    pub(crate) static HOOK: std::cell::Cell<Option<Hook>> =
         const { std::cell::Cell::new(None) };
 }
 
