@@ -504,6 +504,11 @@ pub(super) mod tests {
         assert_eq!(offer(Some(1)), Some(false), "a lost icon offers nothing");
         drop(DOCK.take());
         assert_eq!(offer(Some(1)), Some(false), "nor a dropped dock");
+        REFUSES.set(false);
+        let proxy = made(DOCK_SURFACE);
+        destroy(proxy);
+        assert_eq!(offer(Some(1)), Some(false), "nor a dock whose proxy went");
+        drop(DOCK.take());
     }
 
     #[test]

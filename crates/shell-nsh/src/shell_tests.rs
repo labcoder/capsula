@@ -620,6 +620,15 @@ fn a_terminal_failure_without_a_usable_tray_still_quits() {
         ["offer 1", "note", "quit"],
         "the tray went while asking"
     );
+
+    let (mut shell, surface) = placed(LinkHandle::detached(), now);
+    assert!(shell.native(NativeEvent::Destroyed(surface), now).is_none());
+    assert_eq!(
+        name(shell.apply(failed()).as_ref()),
+        "quit",
+        "the dock went before the failure"
+    );
+    assert!(owed(&mut shell).is_empty(), "nothing is offered");
 }
 
 #[test]

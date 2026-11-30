@@ -369,7 +369,9 @@ impl Shell {
                 self.prefs.disconnected();
                 match state {
                     // A placed dock's tray may offer Retry; the shell waits only once it shows.
-                    LinkState::Failed if matches!(self.placing.shown(), Shown::At(_)) => {
+                    LinkState::Failed
+                        if matches!(self.placing.shown(), Shown::At(_)) && !self.dock.settled() =>
+                    {
                         self.offers += 1;
                         self.offer = Offer::Asked(self.offers);
                         self.owed.push(Owed::Next(Next::Offer(Some(self.offers))));

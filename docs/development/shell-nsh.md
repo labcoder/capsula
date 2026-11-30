@@ -319,7 +319,9 @@ asks the one quit. The proxy's callback reads only the tray's own state, never t
 pin's `WM_SIZE` wait runs posted closures that can let a message sent from another thread through,
 so a tray message inside a turn still reaches the pump. The dock's drop removes the icon before the
 proxy's window goes, and `WM_NCDESTROY` removes it if the window goes first. After Explorer
-restarts, the icon is added again; a refused re-add marks the tray lost.
+restarts, the icon is added again; a refused re-add marks the tray lost. An icon refused at its
+first add isn't recovered by `TaskbarCreated`, so that session has no tray menu, and the link's
+`Failed` still quits.
 
 When the link fails for good and the dock was placed, the pump asks the tray to offer Retry and
 waits up to `ANSWER` for its answer. Only a tray that answers it shows Retry, with its proxy alive
