@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     Event, HostFailure, HostId, Open, OpenFailure, Opened, Report, RequestId,
-    stage::{Control, HOOK, Step, probe},
+    stage::{Control, HOOK, Step, Window, probe},
 };
 
 const L1: LeaseGeneration = LeaseGeneration(1);
@@ -100,6 +100,27 @@ fn an_open_under_a_lease_is_covered_before_it_is_shown() {
             probe::visible(hwnd)
         ),
         (Some(Some(L1)), vec![Step::Cover, Step::Show], COVERED, true)
+    );
+}
+
+/// Gives a window a prior that isn't the default, just before its open-time cover reads it.
+fn monitored(window: &Window) {
+    probe::exclude(window.handle().expect("a window"), MONITOR);
+}
+
+#[test]
+fn an_open_time_cover_keeps_its_prior_through_a_repeat_exclude_and_a_restore_puts_it_back() {
+    let mut rig = rig();
+    HOOK.set(Some((Step::Cover, monitored)));
+    let (host, _, reports) = opening(&mut rig, leased(L1));
+    let hwnd = window(&mut rig);
+    let opened = taken(&reports).map(|opened| opened.excluded);
+    assert_eq!(exclude(&mut rig, host, L1), Some(true));
+    let covered = probe::affinity(hwnd);
+    assert_eq!(restore(&mut rig, host, L1), Some(true));
+    assert_eq!(
+        (opened, covered, probe::affinity(hwnd)),
+        (Some(Some(L1)), COVERED, MONITOR)
     );
 }
 
