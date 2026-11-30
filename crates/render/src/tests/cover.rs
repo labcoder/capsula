@@ -228,11 +228,12 @@ fn a_late_restore_of_an_older_lease_leaves_the_newer_cover_and_its_prior() {
     probe::exclude(hwnd, MONITOR);
     assert_eq!(exclude(&mut rig, host, L1), Some(true));
     assert_eq!(restore(&mut rig, host, L1), Some(true));
+    probe::exclude(hwnd, 0);
     assert_eq!(exclude(&mut rig, host, L2), Some(true));
     assert_eq!(restore(&mut rig, host, L1), Some(true));
     let late = probe::affinity(hwnd);
     assert_eq!(restore(&mut rig, host, L2), Some(true));
-    assert_eq!((late, probe::affinity(hwnd)), (COVERED, MONITOR));
+    assert_eq!((late, probe::affinity(hwnd)), (COVERED, 0));
 }
 
 #[test]
