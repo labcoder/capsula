@@ -25,6 +25,20 @@ pub(super) struct Retirement {
     pub(super) expires: Instant,
     pub(super) epoch: Option<u64>,
     pub(super) pictures: [Option<FrozenPicture>; MAX_VISIBLE_SCENES],
+    /// The scenes whose pictures were frozen; it outlives the handoff that drops the pictures.
+    kept: [Option<SceneId>; MAX_VISIBLE_SCENES],
+}
+
+/// A replacement waiting for its successor's first paint: the pictures it replaced stay on
+/// screen until then, and leave at `until` whether or not it came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Replacement {
+    /// The scene that takes their place.
+    pub successor: SceneId,
+    /// The scenes whose pictures were frozen, less any that failed since.
+    pub replaced: [Option<SceneId>; MAX_VISIBLE_SCENES],
+    /// The retirement's own expiry.
+    pub until: Instant,
 }
 
 impl std::fmt::Debug for FrozenPicture {
@@ -57,6 +71,23 @@ impl Retirement {
 impl Frames {
     pub(super) fn successor(&self) -> Option<SceneId> {
         self.retirement.as_ref().map(|r| r.successor)
+    }
+
+    /// The replacement waiting for its successor's first paint, from the replacement until the
+    /// retirement ends: the successor's first paint, its expiry or a discard. None when it froze
+    /// no picture, or every one it froze has failed.
+    #[must_use]
+    pub fn swap(&self) -> Option<Replacement> {
+        let retirement = self.retirement.as_ref()?;
+        retirement
+            .kept
+            .iter()
+            .any(Option::is_some)
+            .then_some(Replacement {
+                successor: retirement.successor,
+                replaced: retirement.kept,
+                until: retirement.expires,
+            })
     }
 
     pub(super) fn discard_retirement(&mut self) {
@@ -137,6 +168,9 @@ impl Frames {
             for picture in &mut retirement.pictures {
                 if picture.as_ref().is_some_and(|p| p.slot.failed.get()) {
                     let picture = picture.take().expect("the failed picture was just read");
+                    for kept in &mut retirement.kept {
+                        kept.take_if(|kept| *kept == picture.id);
+                    }
                     let bytes = picture.bytes;
                     drop(Deferred::new(picture, bytes));
                     self.invalidated = true;
@@ -173,6 +207,7 @@ impl Presenter {
             expires: now + Duration::from_millis(250),
             epoch: None,
             pictures: std::array::from_fn(|_| None),
+            kept: [None; MAX_VISIBLE_SCENES],
         };
         // The shown screen scene's run keeps its watch for a successor that is its screen scene.
         if self.watch.replaced(scenes, successor) {
@@ -211,6 +246,10 @@ impl Presenter {
                 drop(Deferred::new((rest, view, slot), bytes));
             }
         }
+        retirement.kept = retirement
+            .pictures
+            .each_ref()
+            .map(|picture| picture.as_ref().map(|picture| picture.id));
         self.frames.borrow_mut().retirement = Some(retirement);
         self.make_room(self.residency(), self.paint_work());
         out.credit(effect.credit);

@@ -17,6 +17,7 @@ mod bench;
 mod gpu;
 #[cfg(windows)]
 mod host;
+mod painter;
 mod show;
 mod transport;
 mod turn;

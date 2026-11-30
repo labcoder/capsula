@@ -458,6 +458,60 @@ nothing settles.
 - **The wake.** Each send that queues something calls the wake once, after the item is in the
   queue; a refused send calls none.
 
+## The painter
+
+`Painter` (`painter.rs`) is the owner's end of one renderer: it lists the presenter's frames for
+the stage thread and hands each answer back to the presenter only while it still stands. It holds
+ids, instants, tickets and counts, and no drawing. `Painter::new(sink)` takes its own sink, and
+the host shell delivers an event only to the painter whose sink posted it: an event settled on
+another renderer answers `Taken::report == None` and its leases are lost to their own. It doesn't
+copy geometry yet, so a picture whose geometry the host lacks answers `Dropped`.
+
+- **The host.** `open` and `retire` call the handle and stamp a deadline; `shown(host, true)`
+  confirms the show from the presence owner's receipts, and only then is anything submitted. A
+  confirmed show owes a frame. `Ended`, a `Stopped` naming the host, a failed open and a retire
+  forget the host and its show, so the next host owes only on its own show.
+- **A frame.** `paint(frames, now)` records every picture `Frames::paint_with` hands it, sets
+  the waiting swap (`Frames::swap`) on the buffer and submits, keeping a flight: the submission,
+  the connection, the host, a sequence number, the time, the placement count and the tickets.
+  `Pass::failed` means call `paint_failed` once the borrow ends. It submits nothing before a
+  confirmed show, on an uncertain host, while a barrier is out or once closed.
+- **What is owed.** `owed()` says call `paint` at the next turn, changed sample or not: after a
+  confirmed show, a sample skipped for want of a buffer, a barrier's receipt, a `Dropped`, a pose
+  failure dropped as out of date, and a submit refused for anything but closed queues. A submit
+  clears it, and so does `reconnect`.
+- **An answer.** `take(event, frames, now)` settles the event first, so its leases are home, and
+  never submits. A frame's outcomes reach the presenter only for the current connection and host,
+  confirmed shown and not uncertain, from a submission at or after the fence: `mark_failed` for
+  each failure, then `presented` for each presentation. A `Failed(Budget)` from a submission made
+  before the presenter's latest re-placement (`Frames::placements`) is dropped and owes a frame;
+  a `Build` failure and a presentation from before one still apply.
+- **The cut.** `cut(frames, now)` moves the fence to the next submission at once and sends a
+  barrier that keeps `Frames::on_screen` and the waiting swap. With no buffer free, `paint` cuts
+  by itself when a picture it last listed is no longer on screen and the swap doesn't name it.
+- **Deadlines.** `overdue(now)` names the host to retire, refusing what it showed: an open, a
+  retire, a barrier or a current host's frame past its deadline, or a barrier answered
+  `cleared: false`. That host is uncertain from then until it is retired. Asked again, it answers
+  again.
+- **Leases.** Each path returns every lease it took, and a flight leaves its slot in the same
+  `take` that brings its buffer home. A refused buffer that can't be restored, a buffer home with
+  no free flight, or no buffer home with none in flight means a lease was lost: a debug build
+  asserts, and a release build fails closed. `closed()` turns true and nothing more is drawn.
+- **No allocation.** `paint` and `take` allocate nothing once warm; the owner thread's counter
+  shows it over 64 rounds. No lock is held across Kumochi's work: by reading, since nothing counts
+  locks.
+
+The owner's deadlines are proposals in `limits.rs`, none of them measured. They replace RB-0's
+250 ms barrier deadline, which the stage thread's unreported image wait of up to 1 s made
+unsatisfiable, and its 1 s open, retire and present deadlines.
+
+| Deadline | Value | Why |
+|---|---|---|
+| `OPEN_DEADLINE` | 3 s | an open can wait behind a release of about 2 s |
+| `RETIRE_DEADLINE` | 3 s | the same release |
+| `PRESENT_DEADLINE` | 1.5 s | the image wait and a draw; RB-4c sets it from the cold at-limit build |
+| `BARRIER_DEADLINE` | 1.5 s | a barrier presents once, as a frame does |
+
 ## The stage thread's wait
 
 The stage thread's side of the system is in `stage/platform`, and on Windows in

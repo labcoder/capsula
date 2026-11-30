@@ -99,6 +99,8 @@ pub struct Frames {
     pub(super) invalidated: bool,
     /// Whether the overlay is shown, so only a paint that can reach the screen counts.
     pub shown: bool,
+    /// Re-placements of a sampled pose in place, by any path.
+    placements: u64,
 }
 
 impl Frames {
@@ -223,7 +225,16 @@ impl Frames {
             view.frame(at, &mut slot.frame)
                 .expect("placement preserves the view generation");
         }
+        self.placements += 1;
         self.invalidated = true;
+    }
+
+    /// How many times a pose was placed again in place under the same epoch: a kept peer's, in a
+    /// consumption or a cut, a stage change or a screen display change. A failure that depends on
+    /// the pose, answered for a paint made before the count last rose, is out of date.
+    #[must_use]
+    pub fn placements(&self) -> u64 {
+        self.placements
     }
 
     pub(super) fn take(&mut self, scene: SceneId) -> Option<Slot> {
@@ -469,8 +480,10 @@ impl Frames {
     }
 
     /// The scenes [`Frames::paint`] draws something for on a shown overlay: during a handoff the
-    /// frozen pictures and not the successor, and never an empty or failed frame.
-    fn on_screen(&self) -> [Option<SceneId>; MAX_VISIBLE_SCENES] {
+    /// frozen pictures and not the successor, and never an empty or failed frame. A painter reads
+    /// it from the frames it already borrows.
+    #[must_use]
+    pub fn on_screen(&self) -> [Option<SceneId>; MAX_VISIBLE_SCENES] {
         let mut scenes = [None; MAX_VISIBLE_SCENES];
         if !self.shown {
             return scenes;
