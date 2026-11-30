@@ -1,5 +1,5 @@
-//! The brain's protected operations on a held chain: marker files, private trees, deletion and
-//! model storage, built from kumochi-storage's chain check, which documents the threat model.
+//! The brain's protected operations on a held chain: marker files, deletion and model storage,
+//! built from kumochi-storage's chain check, which documents the threat model.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -33,9 +33,11 @@ use windows_sys::Win32::Storage::FileSystem::{
     FileFullDirectoryRestartInfo, FileIdInfo, GetFileInformationByHandle,
     GetFileInformationByHandleEx, READ_CONTROL, SetFileInformationByHandle, WRITE_DAC, WRITE_OWNER,
 };
-use windows_sys::Win32::UI::Shell::FOLDERID_Profile;
+use windows_sys::Win32::UI::Shell::{
+    FOLDERID_LocalAppData, FOLDERID_Profile, FOLDERID_RoamingAppData,
+};
 
-use crate::platform::Untrusted;
+use crate::platform::{Untrusted, UserFolders};
 
 mod models;
 pub(crate) use models::{
@@ -51,7 +53,7 @@ const READS: u32 = FILE_READ_DATA | FILE_READ_EA;
 /// Product code takes its folders from kumochi-storage's resolver.
 #[cfg(test)]
 pub(crate) fn local_app_data() -> io::Result<PathBuf> {
-    known_folder(windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData)
+    known_folder(FOLDERID_LocalAppData)
 }
 
 /// The user's profile folder as the shell knows it, not as `USERPROFILE` says.
@@ -59,11 +61,35 @@ pub(crate) fn profile_dir() -> io::Result<PathBuf> {
     known_folder(FOLDERID_Profile)
 }
 
+/// The user's own profile, roaming and local application data folders as the shell knows them,
+/// never as the brain's environment says.
+pub(crate) fn user_folders() -> io::Result<UserFolders> {
+    Ok(UserFolders {
+        profile: profile_dir()?,
+        appdata: known_folder(FOLDERID_RoamingAppData)?,
+        local_appdata: known_folder(FOLDERID_LocalAppData)?,
+    })
+}
+
 /// Opens the file at `path` for reading, refusing writers and deleters while it's open, and
 /// checks it like a held folder, and also against anyone untrusted appending. Its parent must be
 /// held.
 pub(crate) fn hold_file(path: &Path) -> Result<File, Untrusted> {
     open_checked(path, Kind::File, &Trusted::new()?)
+}
+
+/// Checks the folder `held` is open on, which [`owner_only_dir`] checked: no one but this user
+/// and SYSTEM may read it, and through an inheritable entry no one untrusted may read or change
+/// the security of what's made in it. What's already in it isn't looked at, so files a browser
+/// shared with its sandbox there don't matter. Nothing is re-secured.
+pub(crate) fn private_dir(held: &File) -> Result<(), Untrusted> {
+    let security = Security::read(held)?;
+    if security.others_may(WRITE_DAC | WRITE_OWNER, &Trusted::new()?, Aces::Inheritable)?
+        || security.others_may(READS, &Trusted::readers()?, Aces::Inheritable)?
+    {
+        return Err(Untrusted::Unsafe);
+    }
+    Ok(())
 }
 
 /// Makes the empty marker file at `path` and flushes it, or takes the one an earlier deletion
@@ -127,58 +153,20 @@ fn check_marker(marker: &File, path: &Path) -> Result<(), Untrusted> {
     Ok(())
 }
 
-/// Checks `path` and everything in it, each entry opened without following it: it must pass the
-/// held-folder or held-file checks, no one but this user and SYSTEM may read it, and no one
-/// untrusted may read a folder's new entries or change their security through an inheritable
-/// entry. Nothing is re-secured. Its parent must be held.
-pub(crate) fn private_tree(path: &Path) -> Result<(), Untrusted> {
-    private_entry(path, &Trusted::readers()?, &Trusted::new()?)
-}
-
-fn private_entry(path: &Path, readers: &Trusted, trusted: &Trusted) -> Result<(), Untrusted> {
-    // Attributes and security only: no read-data bit, and a file held without sharing still opens.
-    let entry = open(path, Kind::Folder, 0)?;
-    #[cfg(test)]
-    opened(path, &entry);
-    let (kind, counted) = if attributes(&entry)? & FILE_ATTRIBUTE_DIRECTORY != 0 {
-        (Kind::Folder, Aces::Inheritable)
-    } else {
-        (Kind::File, Aces::Effective)
-    };
-    check(&entry, path, kind, trusted)?;
-    let security = Security::read(&entry)?;
-    if security.others_may(WRITE_DAC | WRITE_OWNER, trusted, counted)?
-        || security.others_may(READS, readers, counted)?
-    {
-        return Err(Untrusted::Unsafe);
-    }
-    if kind == Kind::Folder {
-        let listing = listing(&entry, path, FILE_SHARE_READ | FILE_SHARE_WRITE)?;
-        #[cfg(test)]
-        opened(path, &listing);
-        for name in names(&listing)? {
-            match private_entry(&path.join(name), readers, trusted) {
-                Ok(()) | Err(Untrusted::Missing) => {}
-                Err(error) => return Err(error),
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Deletes `path` and everything in it, a missing one included. Each entry is opened without
-/// following a reparse point, must pass the held-folder or held-file checks through that handle,
-/// and is deleted through it. A folder stays open, so no one can rename it, while what's in it is
-/// listed through a second handle shown to be the same folder, and deleted. A reparse point or a folder others could change stops the deletion. Its
-/// parent must be held.
+/// following a reparse point, must be no reparse point and the object its path names, and is
+/// deleted through that handle; who else may change it doesn't matter, as deleting it reaches
+/// nothing outside the tree. A folder stays open, so no one can rename it, while what's in it is
+/// listed through a second handle shown to be the same folder, and deleted. A reparse point stops
+/// the deletion. Its parent must be held.
 pub(crate) fn remove_tree(path: &Path) -> Result<(), Untrusted> {
-    match remove_entry(path, &Trusted::new()?) {
+    match remove_entry(path) {
         Err(Untrusted::Missing) => Ok(()),
         removed => removed,
     }
 }
 
-fn remove_entry(path: &Path, trusted: &Trusted) -> Result<(), Untrusted> {
+fn remove_entry(path: &Path) -> Result<(), Untrusted> {
     let entry = open(path, Kind::Folder, DELETE)?;
     #[cfg(test)]
     opened(path, &entry);
@@ -186,13 +174,10 @@ fn remove_entry(path: &Path, trusted: &Trusted) -> Result<(), Untrusted> {
     if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(Untrusted::Reparse);
     }
-    let kind = if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
-        Kind::Folder
-    } else {
-        Kind::File
-    };
-    check(&entry, path, kind, trusted)?;
-    if kind == Kind::Folder {
+    if !same_final_path(&entry, path)? {
+        return Err(Untrusted::Reparse);
+    }
+    if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
         #[cfg(test)]
         paused(path);
         // It shares delete with `entry` alone, which shares it with no one.
@@ -204,7 +189,7 @@ fn remove_entry(path: &Path, trusted: &Trusted) -> Result<(), Untrusted> {
         #[cfg(test)]
         opened(path, &listing);
         for name in names(&listing)? {
-            match remove_entry(&path.join(name), trusted) {
+            match remove_entry(&path.join(name)) {
                 Ok(()) | Err(Untrusted::Missing) => {}
                 Err(error) => return Err(error),
             }
@@ -460,6 +445,8 @@ mod tests {
     const LOOK: u32 = READ_CONTROL | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
     /// What listing a folder needs.
     const LIST: u32 = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    /// An `AppContainer` capability's SID, as a browser's sandbox has.
+    const SANDBOX: &str = "S-1-15-3-1024-1-2-3-4-5-6-7-8";
 
     /// An owner-only tree under a trusted root; other accounts may change the temp folder.
     fn scratch(name: &str) -> (Scratch, PathBuf) {
@@ -472,15 +459,6 @@ mod tests {
     }
 
     #[test]
-    fn the_check_reads_no_file_data_and_lists_only_a_folder() {
-        let (_scratch, root) = scratch("check");
-        super::private_tree(&root).expect("a private tree");
-        assert_eq!(granted(&root), [LOOK, LIST]);
-        assert_eq!(granted(&root.join("file")), [LOOK]);
-        assert_eq!(granted(&root.join("folder")), [LOOK, LIST]);
-    }
-
-    #[test]
     fn the_delete_reads_no_file_data_and_lists_only_a_folder() {
         let (_scratch, root) = scratch("delete");
         super::remove_tree(&root).expect("deleted");
@@ -488,6 +466,19 @@ mod tests {
         assert_eq!(granted(&root), [LOOK | DELETE, LIST]);
         assert_eq!(granted(&root.join("file")), [LOOK | DELETE]);
         assert_eq!(granted(&root.join("folder")), [LOOK | DELETE, LIST]);
+    }
+
+    /// A browser's cache file grants its sandbox (an `AppContainer` capability) Modify.
+    #[test]
+    fn a_tree_holding_a_file_a_sandbox_may_change_is_deleted() {
+        let (_scratch, root) = scratch("delete-sandboxed");
+        let cache = root.join("folder").join("cache");
+        fs::write(&cache, b"cache").expect("a file");
+        super::set_dacl(&cache, |user| {
+            format!("D:P(A;;FA;;;{user})(A;;0x1301bf;;;{SANDBOX})")
+        });
+        super::remove_tree(&root).expect("deleted");
+        assert!(!root.exists(), "the tree is gone");
     }
 
     /// Outside model storage, a delete stays unfinished while anyone still holds a file.
@@ -522,18 +513,6 @@ mod tests {
             Some(Untrusted::Io),
             "a file never opens to be listed"
         );
-    }
-
-    #[test]
-    fn a_file_held_without_sharing_is_still_checked() {
-        let (_scratch, root) = scratch("held");
-        let _held = File::options()
-            .read(true)
-            .write(true)
-            .share_mode(0)
-            .open(root.join("file"))
-            .expect("held");
-        super::private_tree(&root).expect("a private tree");
     }
 
     #[test]

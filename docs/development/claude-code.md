@@ -162,7 +162,8 @@ version: its launch policy and the facts its audit expects. Any other version is
   one native turn can retry its request (`system:api_retry`).
 - **Environment, built and never inherited.** `CLAUDE_CONFIG_DIR`, `USERPROFILE`, `HOME`,
   `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP` and `CLAUDE_CODE_TMPDIR` point at Kumochi's own
-  folders. Six documented switches are `1`: `DISABLE_AUTOUPDATER`, `DISABLE_TELEMETRY`,
+  folders, except that `auth login` gets the user's own `USERPROFILE`, `APPDATA` and
+  `LOCALAPPDATA` (see Connect below). Six documented switches are `1`: `DISABLE_AUTOUPDATER`, `DISABLE_TELEMETRY`,
   `DISABLE_ERROR_REPORTING`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`,
   `CLAUDE_CODE_SKIP_PROMPT_HISTORY` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, and
   `ENABLE_CLAUDEAI_MCP_SERVERS` is `false`, so a claude.ai sign-in's connectors are never fetched
@@ -202,7 +203,8 @@ paths and markers all refuse there. macOS has the holding and checking half, in 
 `hold_chain` holds the base from `/`. `owner_only_dir` makes or admits a folder owned by the
 user at mode 0700 with no ACL at all: the folder's filesec must show no entries, and its
 attribute query must leave the ACL out, which rules out an empty ACL too. A folder it made that a
-umask or an inherited ACL left unprivate is refused and stays. `private_tree` walks Kumochi's
+umask or an inherited ACL left unprivate is refused and stays. `private_tree`, which the brain no
+longer calls, walks Kumochi's
 `claude-code` folder without following anything. Every folder in it must be private in that
 way, and every file owned by the user at mode 0600, with one link and no ACL at all, by the same
 two checks. Nothing else may be there, and a dataless entry (one whose contents a file provider
@@ -259,13 +261,15 @@ sequenceDiagram
   vault's, and takes it on its first call only while the account worker reports the vault lock
   held. Before Version every managed-policy source must be absent; before Status the reviewed
   row's `may_launch` runs again. Kumochi's folders under `claude-code` are made owner-only and
-  held from the volume root. Then the whole `claude-code` folder is walked without following
-  anything. Every folder and file in it must pass the held-path checks (a trusted owner, and no
-  one untrusted may change it or its security), no one but the user and SYSTEM may read it, and
-  through an inheritable entry no one untrusted may read or change the security of what's made
-  in its folders. One that fails is refused, never re-secured, so Claude Code's own sign-in file
-  stays readable by the user and SYSTEM only. A refusal starts nothing; a policy or lock refusal
-  also makes no folder, but the walk runs after missing standard folders are made, so they stay. When another brain
+  held from the volume root. Each of those seven folders, and only those, must pass the held-path
+  checks (a trusted owner, and no one untrusted may change it or its security), no one but the
+  user and SYSTEM may read it, and through an inheritable entry no one untrusted may read or
+  change the security of what's made in it. One that fails is refused, never re-secured. What's
+  inside isn't walked: Claude Code's sign-in file is private because its folder makes it so by
+  inheritance, and a browser that sign-in opened may leave files that grant its sandbox (an
+  AppContainer capability) access, which must not stop Claude Code. A refusal starts nothing; a
+  policy or lock refusal also makes no folder, but the check runs after missing standard folders
+  are made, so they stay. When another brain
   holds the lock, or this one doesn't hold the vault's, the view is `InUse`.
 - **Signed in.** `auth status --json` must exit 0 or 1 and name exactly Kumochi's `config` folder
   as `configDirectory`, byte for byte; anything else fails closed. Signed in counts only with
@@ -327,7 +331,12 @@ stateDiagram-v2
 ```
 
 - **Connect** runs `auth login` in a console the user answers, in its own job, for up to 5 minutes,
-  then a Status. The Accounts screen shows the managed-policy notice and manual paste-code guidance
+  then a Status. Only this call gets the user's own `USERPROFILE`, `APPDATA` and `LOCALAPPDATA`,
+  from the profile, roaming and local application data Known Folders, never the brain's
+  environment, so the browser it opens uses the user's real profile instead of making one in
+  Kumochi's folder. `CLAUDE_CONFIG_DIR`, the switches and the temporary folders stay Kumochi's, so
+  the sign-in still lands in Kumochi's `config`. If a Known Folder can't be read, nothing starts
+  and the call fails as a spawn failure. The Accounts screen shows the managed-policy notice and manual paste-code guidance
   before the command is admitted. Discovery publishes `Finding` only after a Version round is
   admitted and never replaces `Ready`; a missing lane stays `NotFound`. The shell disables Connect
   during Finding, and the brain independently refuses it while work is outstanding.
@@ -359,16 +368,16 @@ stateDiagram-v2
   way finishes the deletion before its first discovery. A Find while it's pending retries the
   deletion alone. With the off switch, only that deletion runs.
 - **The deletion** holds the chain from the volume root, then opens each entry in Kumochi's folder
-  without following it, checks it through that handle like a held folder or file, and deletes it
-  through that handle. Each folder stays open while its entries are listed through a second handle
-  shown to be the same folder, so its name can't be rebound mid-walk. A reparse point, or a folder someone else could change, stops the deletion, leaving its
-  target alone and the marker down.
-- **What each open asks for.** Both walks (the check before a start and the deletion) open every
-  entry, file or folder, for read-control and read-attributes only: enough for the reparse, final
-  path and security checks, and never the read-data bit, so no handle to Claude Code's sign-in file
-  could read it. Those two rights don't count against sharing, so a file someone holds without
-  sharing is still checked. The deletion adds DELETE and nothing else. Only once an entry is known
-  to be a folder is it opened a second time, with list-directory alone, by its name with a trailing
+  without following it, checks through that handle that it's no reparse point and is the object
+  its path names, and deletes it through that handle. Who else may change an entry isn't checked:
+  deleting it reaches nothing outside the tree, so a browser's sandboxed files go too. Each folder
+  stays open while its entries are listed through a second handle shown to be the same folder, so
+  its name can't be rebound mid-walk. A reparse point stops the deletion, leaving its target alone
+  and the marker down.
+- **What each open asks for.** The deletion opens every entry, file or folder, for read-control,
+  read-attributes and DELETE only: enough for the reparse and final path checks, and never the
+  read-data bit, so no handle to Claude Code's sign-in file could read it. Only once an entry is
+  known to be a folder is it opened a second time, with list-directory alone, by its name with a trailing
   separator, which opens only a folder. That handle is used only if its volume and file ID match
   the checked handle's, so nothing put at the name between the two opens is listed. The checked
   handle stays open while the folder is listed and, in the deletion, its entries are deleted.

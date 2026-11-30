@@ -350,7 +350,7 @@ pub(crate) use protected::{Untrusted, is_unsupported};
 pub(crate) use protected::{
     check_model_final, create_model_dir, create_model_write, discard_model, hold_chain,
     hold_model_chain, hold_model_creation, keep_model_final, mark, marker, model_file, model_final,
-    open_model_write, owner_only_dir, private_tree, publish_model, remove_model_tree, remove_tree,
+    open_model_write, owner_only_dir, private_dir, publish_model, remove_model_tree, remove_tree,
     resume_model_write, unmark, validate_model_path,
 };
 pub use runtime_admission::{Mode, admits_parent_bound, supports};
@@ -462,8 +462,8 @@ pub(crate) use windows::{SpawnEdge, observe_next_spawn};
 pub(crate) use windows::{
     check_model_final, create_model_dir, create_model_write, discard_model, hold_chain,
     hold_model_chain, hold_model_creation, keep_model_final, mark, marker, model_file, model_final,
-    open_model_write, owner_only_dir, private_tree, profile_dir, publish_model, remove_model_tree,
-    remove_tree, resume_model_write, unmark, validate_model_path,
+    open_model_write, owner_only_dir, private_dir, profile_dir, publish_model, remove_model_tree,
+    remove_tree, resume_model_write, unmark, user_folders, validate_model_path,
 };
 
 /// Whether this platform captures a display for a hold. No platform but Windows does yet.
@@ -537,6 +537,21 @@ impl ManagedPresence {
         let [settings, folder, mcp] = self.files;
         [settings, folder, mcp, self.machine, self.user]
     }
+}
+
+/// The user's own folders, which only Claude Code's sign-in gets, so the browser it opens uses the
+/// user's real profile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UserFolders {
+    pub(crate) profile: std::path::PathBuf,
+    pub(crate) appdata: std::path::PathBuf,
+    pub(crate) local_appdata: std::path::PathBuf,
+}
+
+/// Without a native resolver, no folder is guessed from the environment.
+#[cfg(not(windows))]
+pub(crate) fn user_folders() -> std::io::Result<UserFolders> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 /// Without a native probe, no managed-policy source can be ruled out.

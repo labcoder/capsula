@@ -1311,7 +1311,10 @@ async fn a_swept_folder_that_is_a_junction_is_never_followed() {
         set_junction(&link, &outside).expect("a junction out of the folder");
         let (host, _switches) = host(&base, "out");
         let mut lane = Lane::start(host).expect("lane");
-        assert_eq!(version(&mut lane).await, Err(Failure::Folders), "{name}");
+        assert!(
+            matches!(version(&mut lane).await, Ok(Outcome::Version(_))),
+            "{name}"
+        );
         assert!(lane.close(soon()).await);
         assert_eq!(fs::read(&behind).expect("still there"), b"kept", "{name}");
     }
