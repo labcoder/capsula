@@ -29,8 +29,8 @@ fn leased(lease: LeaseGeneration) -> Open {
     }
 }
 
-/// Excludes `host` under `lease` in one turn; its one answer must say `ok`.
-fn exclude(rig: &mut Rig, host: HostId, lease: LeaseGeneration, ok: bool) {
+/// Excludes `host` under `lease` in one turn: its one answer's `ok`, or none for any other answer.
+fn exclude(rig: &mut Rig, host: HostId, lease: LeaseGeneration) -> Option<bool> {
     let request = RequestId::next();
     rig.send(Control::Exclude {
         request,
@@ -38,17 +38,21 @@ fn exclude(rig: &mut Rig, host: HostId, lease: LeaseGeneration, ok: bool) {
         lease,
     });
     rig.turn();
-    let answer = Report::Excluded {
-        request,
-        host,
-        lease,
-        ok,
-    };
-    assert_eq!(rig.reports(), [answer]);
+    match rig.reports()[..] {
+        [
+            Report::Excluded {
+                request: answered,
+                host: at,
+                lease: under,
+                ok,
+            },
+        ] if (answered, at, under) == (request, host, lease) => Some(ok),
+        _ => None,
+    }
 }
 
-/// Restores `host` under `lease` in one turn; its one answer must say `ok`.
-fn restore(rig: &mut Rig, host: HostId, lease: LeaseGeneration, ok: bool) {
+/// Restores `host` under `lease` in one turn: its one answer's `ok`, or none for any other answer.
+fn restore(rig: &mut Rig, host: HostId, lease: LeaseGeneration) -> Option<bool> {
     let request = RequestId::next();
     rig.send(Control::Restore {
         request,
@@ -56,13 +60,17 @@ fn restore(rig: &mut Rig, host: HostId, lease: LeaseGeneration, ok: bool) {
         lease,
     });
     rig.turn();
-    let answer = Report::Restored {
-        request,
-        host,
-        lease,
-        ok,
-    };
-    assert_eq!(rig.reports(), [answer]);
+    match rig.reports()[..] {
+        [
+            Report::Restored {
+                request: answered,
+                host: at,
+                lease: under,
+                ok,
+            },
+        ] if (answered, at, under) == (request, host, lease) => Some(ok),
+        _ => None,
+    }
 }
 
 /// The open's `Opened`, when it opened.
@@ -133,17 +141,17 @@ fn an_open_whose_cover_fails_is_destroyed_unseen_as_exclusion_and_stays_failed()
             0
         )
     );
-    exclude(&mut rig, host, L1, false);
-    restore(&mut rig, host, L1, true);
+    assert_eq!(exclude(&mut rig, host, L1), Some(false));
+    assert_eq!(restore(&mut rig, host, L1), Some(true));
 }
 
 #[test]
 fn a_restore_puts_back_the_exact_prior_affinity() {
     let (mut rig, host, hwnd) = opened();
     probe::exclude(hwnd, MONITOR);
-    exclude(&mut rig, host, L1, true);
+    assert_eq!(exclude(&mut rig, host, L1), Some(true));
     let covered = probe::affinity(hwnd);
-    restore(&mut rig, host, L1, true);
+    assert_eq!(restore(&mut rig, host, L1), Some(true));
     assert_eq!((covered, probe::affinity(hwnd)), (COVERED, MONITOR));
 }
 
@@ -189,7 +197,7 @@ fn a_restore_queued_behind_its_unanswered_exclude_puts_back_the_prior() {
 fn a_restore_with_no_cover_under_its_lease_touches_nothing_and_says_yes() {
     let (mut rig, host, hwnd) = opened();
     probe::exclude(hwnd, MONITOR);
-    restore(&mut rig, host, L1, true);
+    assert_eq!(restore(&mut rig, host, L1), Some(true));
     assert_eq!(probe::affinity(hwnd), MONITOR);
 }
 
@@ -197,12 +205,12 @@ fn a_restore_with_no_cover_under_its_lease_touches_nothing_and_says_yes() {
 fn a_late_restore_of_an_older_lease_leaves_the_newer_cover_and_its_prior() {
     let (mut rig, host, hwnd) = opened();
     probe::exclude(hwnd, MONITOR);
-    exclude(&mut rig, host, L1, true);
-    restore(&mut rig, host, L1, true);
-    exclude(&mut rig, host, L2, true);
-    restore(&mut rig, host, L1, true);
+    assert_eq!(exclude(&mut rig, host, L1), Some(true));
+    assert_eq!(restore(&mut rig, host, L1), Some(true));
+    assert_eq!(exclude(&mut rig, host, L2), Some(true));
+    assert_eq!(restore(&mut rig, host, L1), Some(true));
     let late = probe::affinity(hwnd);
-    restore(&mut rig, host, L2, true);
+    assert_eq!(restore(&mut rig, host, L2), Some(true));
     assert_eq!((late, probe::affinity(hwnd)), (COVERED, MONITOR));
 }
 
@@ -210,11 +218,11 @@ fn a_late_restore_of_an_older_lease_leaves_the_newer_cover_and_its_prior() {
 fn an_exclude_under_another_lease_changes_nothing_and_says_no() {
     let (mut rig, host, hwnd) = opened();
     probe::exclude(hwnd, MONITOR);
-    exclude(&mut rig, host, L1, true);
-    exclude(&mut rig, host, L2, false);
-    restore(&mut rig, host, L2, true);
+    assert_eq!(exclude(&mut rig, host, L1), Some(true));
+    assert_eq!(exclude(&mut rig, host, L2), Some(false));
+    assert_eq!(restore(&mut rig, host, L2), Some(true));
     let kept = probe::affinity(hwnd);
-    restore(&mut rig, host, L1, true);
+    assert_eq!(restore(&mut rig, host, L1), Some(true));
     assert_eq!((kept, probe::affinity(hwnd)), (COVERED, MONITOR));
 }
 
@@ -223,8 +231,8 @@ fn a_cover_request_for_a_host_not_held_touches_nothing() {
     let (mut rig, _, hwnd) = opened();
     probe::exclude(hwnd, MONITOR);
     let other = HostId::next();
-    exclude(&mut rig, other, L1, false);
-    restore(&mut rig, other, L1, true);
+    assert_eq!(exclude(&mut rig, other, L1), Some(false));
+    assert_eq!(restore(&mut rig, other, L1), Some(true));
     assert_eq!(probe::affinity(hwnd), MONITOR);
 }
 
