@@ -417,8 +417,8 @@ too. A value of the wrong type reads as off, and so does a file that can't be re
 tab's checkbox sends the op (`presence/settings/privacy.rs`); `screen_holds` keeps its key, and
 no interface sets it any more. `ScreenHolds` speaks for `show_screen`
 ([ipc](ipc.md#screen-holds)). The brain checks it when a screen hold is recognized, released and run, and turning it
-off withdraws every run's screen picture, as turning `screen_holds` off withdraws every window
-image ([engines](engines.md)).
+off withdraws every run's screen picture ([engines](engines.md)). `screen_holds` withdraws
+nothing.
 
 `removing` names a removal that hasn't finished. At start-up, before anything is served, the
 brain deletes each listed part's folder under `%LOCALAPPDATA%\<product>\models` and then queues a

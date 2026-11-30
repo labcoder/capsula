@@ -785,8 +785,6 @@ fn scaled(value: f32, scale: f32) -> i32 {
     (value * scale).round() as i32
 }
 
-type ScreenText = (Text, Option<kumochi_protocol::message::ModelName>);
-
 struct Panel {
     kumo: Entity<KumoView>,
     state: LinkState,
@@ -794,7 +792,7 @@ struct Panel {
     /// A settings notice the dock line can't show.
     notice: Option<Text>,
     /// The current screen hold's line, shown in place of the settings notice.
-    screen_line: Option<ScreenText>,
+    screen_line: Option<Text>,
     /// Shown only when Esc is wanted globally but Windows refused it.
     stop: bool,
     events: Sender<PresenceEvent>,
@@ -835,8 +833,7 @@ impl Render for Panel {
         });
         let line = self
             .screen_line
-            .as_ref()
-            .map(|(text, model)| voice::screen_text(strings, *text, model.as_ref()))
+            .map(|text| strings.get(text))
             .or_else(|| self.notice.map(|notice| strings.get(notice)));
         let stamped = observer::active(cx) || diagnostics::active(cx);
         // Kumo, the name and the status read as one identity; size and weight carry the

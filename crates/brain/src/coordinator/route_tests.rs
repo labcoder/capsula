@@ -505,7 +505,7 @@ pub(super) fn line(text: &str) -> crate::context::InputItem {
     }
 }
 
-const SNAPSHOT: &str = "The image is a snapshot from when the user spoke.";
+const PICTURE_LINE: &str = "The image is a picture of the user's screen, 1280 by 720 pixels, taken when they let go of the talk keys, with their mouse pointer where it was then.";
 pub(super) const CANT_SEE: &str = "The screen was not included: this model can't be sent images.";
 
 /// A build of `key` whose request names `choice`, with the first build's snapshot.
@@ -565,7 +565,11 @@ pub(crate) fn pictured_run(
     core.submit_hold(
         hold,
         "words".into(),
-        Some(crate::context::Screen::Image(jpeg())),
+        Some(crate::context::Screen::Picture(
+            jpeg(),
+            None,
+            crate::context::Geometry::FIXTURE,
+        )),
     )
     .expect("admitted");
     core.handle(Input::TurnStored { run: R }).expect("current");
@@ -619,7 +623,7 @@ fn a_claude_routes_picture_goes_only_with_its_own_switch_on() {
             vec![
                 user(),
                 crate::context::InputItem::Image(jpeg()),
-                line(SNAPSHOT),
+                line(PICTURE_LINE),
             ]
         } else {
             vec![user(), line(CANT_SEE)]
@@ -662,7 +666,7 @@ fn a_grant_refuses_a_picture_whose_fact_alone_went_false_and_rebuilds_without_it
         Some(vec![
             user(),
             crate::context::InputItem::Image(jpeg()),
-            line(SNAPSHOT)
+            line(PICTURE_LINE)
         ])
     );
     assert_eq!(
@@ -758,7 +762,11 @@ fn a_chatgpt_picture_grant_is_revocable() {
     core.submit_hold(
         hold,
         "words".into(),
-        Some(crate::context::Screen::Image(jpeg())),
+        Some(crate::context::Screen::Picture(
+            jpeg(),
+            None,
+            crate::context::Geometry::FIXTURE,
+        )),
     )
     .expect("admitted");
     core.handle(Input::TurnStored { run: R }).expect("current");
@@ -827,7 +835,11 @@ fn pictured_hold(kind: ConnectionKind, routes: crate::coordinator::PictureRoutes
     core.submit_hold(
         hold,
         "words".into(),
-        Some(crate::context::Screen::Image(jpeg())),
+        Some(crate::context::Screen::Picture(
+            jpeg(),
+            None,
+            crate::context::Geometry::FIXTURE,
+        )),
     )
     .expect("admitted");
     core
@@ -882,7 +894,7 @@ fn a_pictured_request_whose_picture_went_and_came_back_is_never_granted() {
         Some(vec![
             user(),
             crate::context::InputItem::Image(jpeg()),
-            line(SNAPSHOT)
+            line(PICTURE_LINE)
         ])
     );
     the_fact_goes_and_comes_back(&mut core);
@@ -910,9 +922,9 @@ fn a_pictured_request_whose_picture_went_and_came_back_is_never_granted() {
 fn a_grant_judges_the_request_the_engine_holds_not_the_runs_screen() {
     use crate::coordinator::PictureRoutes;
     let (mut core, _) = pictured_run(KEY, PictureRoutes::new(true, false));
-    core.current.as_mut().expect("current").screen = Some(crate::context::Screen::NotIncluded(
-        crate::context::ScreenClass::ModelCantSee,
-    ));
+    core.current.as_mut().expect("current").screen = Some(
+        crate::context::Screen::PictureNotIncluded(crate::context::ScreenClass::ModelCantSee),
+    );
     let effects = core
         .handle(Input::SendReady {
             key: SendKey::Build(key()),
@@ -948,7 +960,7 @@ fn a_claude_code_generation_change_loses_only_a_claude_code_picture() {
             vec![
                 user(),
                 crate::context::InputItem::Image(jpeg()),
-                line(SNAPSHOT),
+                line(PICTURE_LINE),
             ]
         };
         assert_eq!(started_input(&effects), Some(expected), "{kind:?}");
@@ -1137,7 +1149,11 @@ fn a_chatgpt_written_settlement_refreshes_its_thread() {
     core.submit_hold(
         hold,
         "words".into(),
-        Some(crate::context::Screen::Image(jpeg())),
+        Some(crate::context::Screen::Picture(
+            jpeg(),
+            None,
+            crate::context::Geometry::FIXTURE,
+        )),
     )
     .expect("admitted");
     core.handle(Input::TurnStored { run: R }).expect("current");
@@ -1170,7 +1186,7 @@ fn screen_sharing_turned_off_after_a_write_stops_the_turn_and_keeps_its_history(
             .expect("current"),
     );
     core.handle(Input::SendSettled { lease }).expect("settled");
-    let off = core.handle(Input::ScreenHoldsOff).expect("the setting");
+    let off = core.handle(Input::ShowScreenOff).expect("the setting");
     assert_eq!(
         failure(&off),
         Some(kumochi_protocol::message::ErrorKey::ScreenUnavailable.into())
@@ -1375,7 +1391,11 @@ fn a_key_run_that_may_have_written_its_picture_starts_no_inline_rewrite() {
     core.submit_hold(
         hold,
         "words".into(),
-        Some(crate::context::Screen::Image(jpeg())),
+        Some(crate::context::Screen::Picture(
+            jpeg(),
+            None,
+            crate::context::Geometry::FIXTURE,
+        )),
     )
     .expect("admitted");
     core.handle(Input::TurnStored { run: R }).expect("current");
@@ -1449,62 +1469,57 @@ fn turning_the_screen_off_mid_key_write_ends_the_run_and_admits_nothing_after() 
             )
         })
     };
-    for (screen, off) in [
-        (
-            Screen::Picture(jpeg(), None, Geometry::FIXTURE),
-            Input::ShowScreenOff,
-        ),
-        (Screen::Image(jpeg()), Input::ScreenHoldsOff),
-    ] {
-        let (mut core, hold) = held(
-            vec![
-                ready(CHATGPT, 7, &["m"]),
-                Input::Engines(KEY, pictured(5, &["m"])),
-            ],
-            choice(KEY, "m"),
-            Some(T),
-        );
-        core.set_pictures(PictureRoutes::new(true, false));
-        core.submit_hold(hold, "words".into(), Some(screen))
-            .expect("admitted");
-        core.handle(Input::TurnStored { run: R }).expect("current");
-        core.handle(built_for(key(), &choice(KEY, "m")))
-            .expect("current");
-        let lease = lease_of(
-            &core
-                .handle_with_screen_grant(Input::SendReady {
-                    key: SendKey::Build(key()),
-                    hold: None,
-                })
-                .expect("current"),
-        );
-        let engine = super::engine_key(&core, R);
-        let grant = core.picture_grant(lease).expect("a revocable grant");
-        let write = grant.reserve_write().expect("an admitted writer poll");
-        let stopped = core.handle(off).expect("the setting");
-        assert_eq!(failure(&stopped), Some(ErrorKey::ScreenUnavailable.into()));
-        assert!(!grant.is_open());
-        assert!(grant.reserve_write().is_none(), "no later writer poll");
-        drop(write);
-        let withheld =
-            TurnEvent::Finished(Finish::Failed(EngineFailure::Anthropic(Failure::Withheld)));
-        let mut ended = core
-            .handle(super::engine(engine, withheld))
-            .unwrap_or_default();
-        ended.extend(
-            core.handle(Input::SendSettled { lease })
-                .unwrap_or_default(),
-        );
-        ended.extend(
-            core.handle(Input::Engines(KEY, pictured(5, &["m"])))
-                .unwrap_or_default(),
-        );
-        assert_eq!(failure(&ended), None, "it ended once");
-        assert!(!sends(&ended), "nothing goes again, on any route");
-        assert_eq!(written_settlement(&ended), (1, 1, 1));
-        assert!(
-            grant.reserve_write().is_none(),
-            "the fact back reopens nothing"
-        );
-    }
+    let (screen, off) = (
+        Screen::Picture(jpeg(), None, Geometry::FIXTURE),
+        Input::ShowScreenOff,
+    );
+    let (mut core, hold) = held(
+        vec![
+            ready(CHATGPT, 7, &["m"]),
+            Input::Engines(KEY, pictured(5, &["m"])),
+        ],
+        choice(KEY, "m"),
+        Some(T),
+    );
+    core.set_pictures(PictureRoutes::new(true, false));
+    core.submit_hold(hold, "words".into(), Some(screen))
+        .expect("admitted");
+    core.handle(Input::TurnStored { run: R }).expect("current");
+    core.handle(built_for(key(), &choice(KEY, "m")))
+        .expect("current");
+    let lease = lease_of(
+        &core
+            .handle_with_screen_grant(Input::SendReady {
+                key: SendKey::Build(key()),
+                hold: None,
+            })
+            .expect("current"),
+    );
+    let engine = super::engine_key(&core, R);
+    let grant = core.picture_grant(lease).expect("a revocable grant");
+    let write = grant.reserve_write().expect("an admitted writer poll");
+    let stopped = core.handle(off).expect("the setting");
+    assert_eq!(failure(&stopped), Some(ErrorKey::ScreenUnavailable.into()));
+    assert!(!grant.is_open());
+    assert!(grant.reserve_write().is_none(), "no later writer poll");
+    drop(write);
+    let withheld = TurnEvent::Finished(Finish::Failed(EngineFailure::Anthropic(Failure::Withheld)));
+    let mut ended = core
+        .handle(super::engine(engine, withheld))
+        .unwrap_or_default();
+    ended.extend(
+        core.handle(Input::SendSettled { lease })
+            .unwrap_or_default(),
+    );
+    ended.extend(
+        core.handle(Input::Engines(KEY, pictured(5, &["m"])))
+            .unwrap_or_default(),
+    );
+    assert_eq!(failure(&ended), None, "it ended once");
+    assert!(!sends(&ended), "nothing goes again, on any route");
+    assert_eq!(written_settlement(&ended), (1, 1, 1));
+    assert!(
+        grant.reserve_write().is_none(),
+        "the fact back reopens nothing"
+    );
 }

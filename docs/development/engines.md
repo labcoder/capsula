@@ -428,9 +428,8 @@ catalog").
 **A held run's screen.** A hold's transcript hands its run what the screen part ended with: a
 sealed image, whose buffer and dump registration move into the run's `Jpeg` with no copy, or the
 class saying why there's none. Every build of that run adds it through `ModelRequest::add_screen`,
-after the newest user message: the image followed by the fixed developer line "The image is a
-snapshot from when the user spoke.", or one fixed line naming the class ("The screen was not
-included: it wasn't ready in time."). A screen hold's picture has its own lines: one saying it's
+after the newest user message: the picture with its lines, or one fixed line naming the class ("The screen was not
+included: it wasn't ready in time."). The picture's lines are: one saying it's
 a picture of the user's screen, its width and height in pixels, taken at release, with their pointer where it was then, and, when
 the pointer's path was painted inside the image, one saying the pink line follows the pointer's
 movement, where it lies and where it gathers most, in image pixels, and that the thing there is
@@ -477,13 +476,12 @@ the run's first request starts. An inline compaction's send carries only text, s
 count. The first build starts only after `TurnStored`, and a failed turn write fails the run
 before anything is built. Pending pictures never show a mark. A committed authorization
 without a known outcome shows a conservative mark only after the run ends or at recovery.
-A late unsent settlement clears it and asks the shell to reread the row. Turning screen holds off
-withdraws every run's window image once the change is saved. Turning show-screen off withdraws
+A late unsent settlement clears it and asks the shell to reread the row. Turning show-screen off withdraws
 every run's screen picture as soon as the brain takes the change, before its save, so a slow or
 refused save keeps no send going; a refused save leaves show-screen on, and neither it nor a
 later On brings a withdrawn picture back. Until that save fails, the brain also offers, arms and
 captures no new screen hold, behind another save or with an On queued after it; a failed save
-reopens the offer under a new revision, so a hold must be offered again. Each withdraws only the pictures it allowed: the run's own copy drops at once, and the bytes are zeroed
+reopens the offer under a new revision, so a hold must be offered again. The run's own copy drops at once, and the bytes are zeroed
 when the last copy drops. The run's next build fails with `ScreenUnavailable`, and a request that has
 started keeps its copy until its round ends but is refused at the send, failing the run the same
 way. A `ChatGPT` or Anthropic key upload already writing the picture is cut at its next write poll: it settles as
@@ -494,7 +492,7 @@ before a send carrying its image attempted a write (it fails, is stopped, cancel
 records no screen: a turn not
 yet written is written without it, and a written one is cleared by a store write queued behind
 the turn's. Known limits:
-- **A granted send can't be recalled.** Turning screen holds off refuses a request's send that
+- **A granted send can't be recalled.** Turning show-screen off refuses a request's send that
   hasn't been granted yet; a body already granted may still go with its image. A `ChatGPT` or
   Anthropic key upload stops at its next write poll, though bytes already admitted may continue.
 - **The mark isn't proof of receipt.** It covers a write attempt even if no byte was accepted.

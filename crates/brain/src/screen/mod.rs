@@ -31,9 +31,9 @@ pub use crate::supervise::{Generation, WorkerLost};
 pub use actor::serve;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) use capture::Capturer;
+pub(crate) use capture::Failure;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) use capture::{Acquired, Deadline};
-pub(crate) use capture::{Failure, Target};
 pub use client::HoldClient;
 pub(crate) use client::{CaptureDeadline, Closed, MAX_TTL};
 #[cfg(test)]

@@ -7,16 +7,6 @@ use kumochi_protocol::message::{
 use super::{Applied, Refused, Runs, Target};
 use crate::strings::Text;
 
-/// What makes a hold a screen hold: the pointer sampled at recognition, the exclusion lease
-/// protecting the capture, and when the hold was recognized. It has no `Debug`, so the pointer
-/// is never printed.
-#[derive(Clone, Copy)]
-pub struct ScreenHold {
-    pub pointer: PhysicalPoint,
-    pub lease: LeaseGeneration,
-    pub t_qpc: u64,
-}
-
 /// What the shell took when the keys of a hold that shows the screen at release came up: the
 /// pointer, its path over the hold, the exclusion lease, when the keys were released and when
 /// the lease's last window was excluded. It has no `Debug`, so neither the pointer nor the
@@ -32,9 +22,6 @@ pub struct HoldRelease {
 /// What a screen hold's own line says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScreenLine {
-    /// The window flow's prediction, from recognition until the brain says what the turn
-    /// carried. A hold that shows the screen at release predicts nothing.
-    WillSee,
     NotIncluded(ScreenClass),
     /// The user turned the setting off while the keys were down.
     TurnedOff,
@@ -75,8 +62,8 @@ pub(super) struct Hold {
     pub(super) revision: u64,
     pub(super) thread: Option<ThreadId>,
     pub(super) run: Option<RunId>,
-    /// Set for a window hold, and for a hold whose screen was refused. Never the pointer:
-    /// `Runs` prints this.
+    /// Set for a hold whose screen was refused or not included. Never the pointer: `Runs`
+    /// prints this.
     pub(super) screen: Option<ScreenLine>,
     /// A hold that began as one that shows the screen at release. It keeps that kind for life.
     pub(super) at_release: bool,
@@ -90,7 +77,7 @@ pub(super) struct Hold {
 }
 
 impl Runs {
-    /// The brain said whether a hold also shows the model a window.
+    /// The brain said whether a hold also shows the model a picture of the screen.
     pub fn set_screen_holds(&mut self, state: ScreenHolds) {
         self.screen_holds = Some(state);
     }
@@ -129,29 +116,17 @@ impl Runs {
         }
     }
 
-    /// The current hold's line and the model it names. The prediction names `notice`'s model,
-    /// so it shows nothing once the notice has stopped being `On`. A hold that shows the screen
-    /// at release says "too large" and "changed" in that flow's own words.
-    pub fn hold_screen_text<'a>(
-        &self,
-        notice: ScreenNotice<'a>,
-    ) -> Option<(Text, Option<&'a ModelName>)> {
-        let hold = self.hold?;
-        let text = match (hold.screen?, notice) {
-            (ScreenLine::WillSee, ScreenNotice::On(model)) => {
-                return Some((Text::ScreenHoldWillSee, Some(model)));
-            }
-            (ScreenLine::WillSee, _) => return None,
-            (ScreenLine::TurnedOff, _) => Text::ScreenNotIncludedTurnedOff,
-            (ScreenLine::NotIncluded(ScreenClass::TooLarge), _) if hold.at_release => {
+    /// The current hold's line, with "too large" and "changed" in the words of a hold that shows
+    /// the screen at release.
+    pub fn hold_screen_text(&self) -> Option<Text> {
+        Some(match self.hold?.screen? {
+            ScreenLine::TurnedOff => Text::ScreenNotIncludedTurnedOff,
+            ScreenLine::NotIncluded(ScreenClass::TooLarge) => {
                 Text::ScreenNotIncludedPictureTooLarge
             }
-            (ScreenLine::NotIncluded(ScreenClass::Changed), _) if hold.at_release => {
-                Text::ShowScreenChanged
-            }
-            (ScreenLine::NotIncluded(class), _) => Text::screen_not_included(class),
-        };
-        Some((text, None))
+            ScreenLine::NotIncluded(ScreenClass::Changed) => Text::ShowScreenChanged,
+            ScreenLine::NotIncluded(class) => Text::screen_not_included(class),
+        })
     }
 
     /// The current hold's line about the screen; it goes when the hold does.
@@ -160,16 +135,10 @@ impl Runs {
     }
 
     /// The brain said what `gesture`'s hold carried into its turn. False, and nothing changes,
-    /// unless that is the current hold and its line is still open: the window flow's prediction,
-    /// or no line yet on a hold that shows the screen at release.
+    /// unless that is the current hold, it shows the screen at release and it has no line yet.
     pub fn hold_screen(&mut self, gesture: GestureId, outcome: HeldScreen) -> bool {
         let Some(hold) = self.hold.as_mut().filter(|hold| {
-            hold.gesture == gesture
-                && match hold.screen {
-                    Some(ScreenLine::WillSee) => true,
-                    None => hold.at_release && !hold.told,
-                    Some(ScreenLine::NotIncluded(_) | ScreenLine::TurnedOff) => false,
-                }
+            hold.gesture == gesture && hold.screen.is_none() && hold.at_release && !hold.told
         }) else {
             return false;
         };
@@ -230,37 +199,6 @@ impl Runs {
             told: false,
             offer: None,
         }))
-    }
-
-    /// Starts a hold: a screen hold when `screen` is given, else a voice-only one.
-    pub fn begin_hold(
-        &mut self,
-        gesture: GestureId,
-        screen: Option<ScreenHold>,
-    ) -> Result<ControlToBrain, Refused> {
-        let hold = self.admit_hold(gesture)?;
-        hold.screen = screen.map(|_| ScreenLine::WillSee);
-        let (thread, selection) = (hold.thread, hold.revision);
-        Ok(match screen {
-            Some(ScreenHold {
-                pointer,
-                lease,
-                t_qpc,
-            }) => ControlToBrain::HoldRecognized {
-                gesture,
-                thread,
-                selection,
-                pointer,
-                lease,
-                t_qpc,
-                notice: None,
-            },
-            None => ControlToBrain::VoiceHoldRecognized {
-                gesture,
-                thread,
-                selection,
-            },
-        })
     }
 
     /// Starts a hold that shows the model the screen once it's released, while the standing

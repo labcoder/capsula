@@ -19,19 +19,21 @@ struct Knobs {
     fill: Cell<u8>,
     takes: Cell<Duration>,
     fail: Cell<Option<Failure>>,
-    /// The window the next capture resolves.
+    /// The window in front of the next capture.
     window: Cell<u64>,
 }
 
 struct Fake(Rc<Knobs>);
 
 impl Capturer for Fake {
-    fn capture_window(
+    fn capture_display(
         &mut self,
-        _: &Target,
+        _: PhysicalPoint,
+        _: u32,
+        _: u64,
         deadline: Deadline,
         frame: &mut RawFrame,
-    ) -> Result<Acquired, Failure> {
+    ) -> Result<(Acquired, PhysicalRect), Failure> {
         let knobs = &self.0;
         knobs.calls.set(knobs.calls.get() + 1);
         let arrived = knobs.clock.get();
@@ -44,7 +46,7 @@ impl Capturer for Fake {
         }
         bytes.fill(knobs.fill.get());
         knobs.clock.set(arrived + knobs.takes.get());
-        Ok(Acquired { arrived, dpi: 144 })
+        Ok((Acquired { arrived, dpi: 144 }, rect([width, height])))
     }
 }
 
@@ -85,34 +87,35 @@ impl Rig {
         }
     }
 
-    /// Captures a window of `size` under `generation`, received at `start` and asked at
-    /// `start + at`, through the steps the actor takes.
+    /// Captures a display of `size`, whatever size the platform's frame is, with a window of the
+    /// same bounds in front, under
+    /// `generation`, received at `start` and asked at `start + at`, through the steps the actor
+    /// takes.
     fn take(&mut self, generation: u64, size: [u32; 2], at: u64) -> Result<FrameMeta, Failure> {
         self.knobs.clock.set(self.start + Duration::from_millis(at));
         let knobs = Rc::clone(&self.knobs);
         let now = move || knobs.clock.get();
         let ticket = ticket(generation, self.deadline);
         let expires = self.screen.admit(&ticket, self.start, &now)?;
-        let target = Target {
-            top: TopWindow {
-                window: WindowRef(self.knobs.window.get()),
-                pid: 8,
-                rect: rect(size),
-            },
-            instance: 9,
-            dpi: 144,
+        let front = TopWindow {
+            window: WindowRef(self.knobs.window.get()),
+            pid: 8,
+            rect: rect(size),
         };
-        let acquired = self
-            .fake
-            .capture_window(&target, expires, &mut self.screen.frame)?;
-        let surface = target.top.rect;
+        let (acquired, _) = self.fake.capture_display(
+            PhysicalPoint([0, 0]),
+            8,
+            1,
+            expires,
+            &mut self.screen.frame,
+        )?;
         self.screen.acquired(
             &ticket,
-            surface,
+            rect(size),
             self.start,
             expires,
             now(),
-            (acquired, Some(target.top)),
+            (acquired, Some(front)),
         )
     }
 }
@@ -344,21 +347,3 @@ mod elements;
 
 #[path = "display_tests.rs"]
 mod display;
-
-#[test]
-fn a_window_that_no_longer_exists_is_never_unchanged() {
-    let gone = Target {
-        top: TopWindow {
-            window: WindowRef(0),
-            pid: u32::MAX,
-            rect: PhysicalRect {
-                origin: [0, 0],
-                size: [4, 3],
-            },
-        },
-        instance: u32::MAX,
-        dpi: 96,
-    };
-    assert!(!crate::platform::window_unchanged(&gone));
-    assert!(!(Screen::default().unchanged)(&gone));
-}

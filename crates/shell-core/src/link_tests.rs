@@ -2987,7 +2987,9 @@ fn explicit_cancel_keeps_queued_hold_cancelled_until_stop_is_acknowledged() {
     let gesture = GestureId(41);
     let mut runs = ready_runs(&session);
     link.handle.track_input(gesture);
-    let recognized = runs.begin_hold(gesture, None).unwrap();
+    let recognized = runs
+        .begin_screen_hold(gesture, 0, false, None, None)
+        .unwrap();
     assert!(link.handle.send_control(&session, recognized.clone()));
     assert_eq!(link.next_control(), recognized);
 

@@ -172,8 +172,8 @@ session on Rez.
 
 ## Capture under a ticket
 
-A hold's `Context { key, ticket, point }` takes one frame of the window under `point` into the
-worker's `RawFrame` and answers `Acquired(FrameMeta)`, then `Complete`, or a refusal; **pixels
+A hold's `Display { key, ticket, point, excluded, ink }` takes one frame of the display under
+`point` into the worker's `RawFrame` and answers `Acquired(FrameMeta)`, then `Complete`, or a refusal; **pixels
 never cross the pipe**. Only the hold's seal exports one image (below).
 
 - **Authority.** `TicketWire` can only be built inside the brain; the hold client mints one per
@@ -210,7 +210,7 @@ never cross the pipe**. Only the hold's seal exports one image (below).
   workers, and a lost worker's requests are failed, never replayed.
 - **Frame validity.** No empty side and no side over 8,192 px. The held image is invalidated
   before every attempt and becomes valid only after a complete copy whose size equals the captured
-  window, before expiry. A smaller frame shrinks the logical length, so an old tail is never part
+  display, before expiry. A smaller frame shrinks the logical length, so an old tail is never part
   of the image, while the CPU buffer keeps its allocation for equal or smaller frames after
   warm-up. That says nothing about COM or GPU allocations, which happen per capture. Releasing the
   frame zeroes the buffer's whole capacity with `zeroize` and frees it; the next capture
@@ -218,8 +218,8 @@ never cross the pipe**. Only the hold's seal exports one image (below).
 - **Windows.** One D3D11 device for the worker's life, created on the capture thread's first
   capture, after `GraphicsCaptureSession::IsSupported`. A no there refuses the capture as
   `Unsupported`; an error asking is a fault like any other, and either way the next capture asks
-  again. Per ticket: a WGC item for the window, a one-buffer free-threaded pool and a session
-  with the cursor off. Border suppression is best-effort: Windows can accept it and still draw its
+  again. Per ticket: a WGC item for the monitor, a one-buffer free-threaded pool and a session
+  with the cursor drawn. Border suppression is best-effort: Windows can accept it and still draw its
   yellow border on screen. Frames and the map poll at 1 ms, and a result that is ready at or
   after expiry is released and refused, and nothing late is published. Frame, session and pool
   close once the GPU copy into a staging texture is issued, so the CPU copy runs after capture has
@@ -232,8 +232,7 @@ never cross the pipe**. Only the hold's seal exports one image (below).
   the classes and selectors its captures use. Anything missing refuses `Unsupported`. The brain
   doesn't link ScreenCaptureKit, so it still launches on older systems. Opening reads no grant and
   captures nothing. Display capture is built but not active, because the Mac worker route stays
-  unavailable; window capture isn't built, so it refuses with the trait's defaults. Other
-  platforms refuse every capture as `Unsupported`.
+  unavailable. Other platforms refuse every capture as `Unsupported`.
 - **macOS display capture.** It maps every active display onto physical pixels as Quartz points
   times one integer scale, so DPI is 96 times that scale. Mirroring, a fractional or mixed scale,
   a fractional rectangle, overlapping displays, or a point on no display refuses `Layout`. In
@@ -276,9 +275,9 @@ sequenceDiagram
   participant B as Brain
   participant W as Worker
   participant P as Capture thread
-  B->>W: Context { key, ticket, point }
+  B->>W: Display { key, ticket, point, excluded, ink }
   W->>W: spend generation, start local expiry, capped at the ticket's deadline
-  W->>P: window under the point, then its session (until expiry)
+  W->>P: display under the point, then its session (until expiry)
   P-->>W: frame, copied into RawFrame
   W->>W: expiry and size checks, then hold the frame
   W-->>B: Acquired(FrameMeta), then Complete, or a refusal
@@ -422,13 +421,12 @@ record Rez's scale with that result.
 
 `screen/actor.rs` is the worker's protocol and loop: `kumochid --screen` runs it, and the brain
 starts its one screen worker through the hold client. The loop creates a dedicated capture producer; that thread constructs, uses and drops
-its non-Send capturer, resolving the window under the hold's point and capturing that window
-alone. Only the sole-owned
+its non-Send capturer, capturing the display under the hold's point. Only the sole-owned
 `RawFrame` and content-free result identity move back to the actor. Capture and UIA each reserve
 one completion slot until taken; their nonblocking wakes may coalesce in the bounded inbox.
 The actor checks the slots after every event and nearest-expiry/deadline wake.
 
-The Context stream emits only acquisition metadata and completion. Worker-local Drop,
+The Display stream emits only acquisition metadata and completion. Worker-local Drop,
 Retire and expiry revoke publication before clearing the frame and mask state. A returning image
 is scrubbed/freed rather than published, and a late element tree is taken and discarded. Disposal
 acknowledgement waits for both native jobs to finish; stuck or retiring native work cannot
@@ -443,63 +441,13 @@ observe synthetic bytes immediately after scrubbing and before freeing; a plain-
 remains observationally equivalent in that seam, so optimizer resistance relies on `zeroize`.
 The brain's side is the hold client below. OCR and Supersede remain A6c.
 
-## Window under the pointer
-
-A screen hold captures one window, not the display. `Capturer::pointer_window` resolves the
-window a click at the hold's point would land on, and `Capturer::capture_window` takes one frame
-of that window alone, so whatever is stacked above it stays out of the image. Only a hold's
-`Context` calls them.
-
-On Windows the walk reads the top-level z-order from the point. It skips windows whose
-rectangle or window region leaves out the point, before it opens any process, then Kumochi's own
-windows (the worker, the connected shell and Kumochi images: the same rule the element walk
-uses), hidden and cloaked windows, and click-through windows: layered ones with
-`WS_EX_TRANSPARENT` or zero constant alpha. `WS_EX_TRANSPARENT` alone doesn't let clicks
-through, so such a window is taken like any other. A disabled window is still the target, which
-`WindowFromPoint` wouldn't give. Reaching the desktop (`Progman`, `WorkerW`) means `NoWindow`.
-The target is that window's `GA_ROOT`.
-
-A layered window drawn by `UpdateLayeredWindow`, or colour-keyed, lets clicks through its
-transparent pixels, and no other process can read which those are. For one at the point, the
-walk asks `WindowFromPoint`. If the hit is that window, it's the target; if the hit is a window
-below it in the z-order, the walk skips it. A hit anywhere else (a window above it that the walk
-skipped, such as Kumochi's, or none) says nothing about the drawn window, and `WindowFromPoint`
-skips disabled windows, so in those cases the walk refuses with `Ambiguous` rather than capture
-a blank overlay or the window under it. The probe saw no message sent to the drawn window's
-process, and no wait while that process was hung.
-
-Before any pixels, the target is refused when it's minimised, cloaked, Kumochi's, elevated (a
-process the worker can't open counts as elevated; for a UWP frame the hosted core window's
-process is checked too) or capture-protected by display affinity. The resolved `Target` keeps the
-window, its pid, a second identity word (the creating thread on Windows), its DPI and its extended
-frame bounds, which are the frame's origin and size. Capture creates a `GraphicsCaptureItem` for
-the window, checks the same identity again, and requires the item's size to equal the frame
-bounds. The window closing, being minimised, cloaked or capture-protected, or any change to its
-identity, frame or DPI before the pixels are read, refuses with `WindowChanged`; so does an item
-that can't be created for a window that has since changed. The worker always attempts to remove the
-window's close handler after a capture attempt. Failure to remove it retires the worker and doesn't
-replace an earlier terminal capture failure. Every failed capture zeroes and frees the frame
-before it returns (`RawFrame::fill`).
-
-`platform::windows::window::tests::native_window_probe` is an ignored native check over sentinel
-windows owned by a second test process (the worker's own windows count as Kumochi's). It covers
-the occluder, click-through, disabled, region and drawn-overlay cases, the desktop stop, the
-frame origin against a password edit, and the refusals, including a window that changes after
-the walk. It opens topmost windows on the main display for a few seconds, so run it on an idle Windows
-desktop:
-
-```
-cargo test -p kumochi-brain --lib native_window_probe -- --ignored --exact --nocapture
-```
-
 ## Display under a point
 
 `Capturer::capture_display` takes one frame of the monitor nearest a point, with the pointer
 drawn. It reads the monitor's bounds and effective DPI, makes a capture item for that monitor,
 refuses `DisplayChanged` unless the item's size equals the bounds, and returns the bounds with
-the frame. The worker's `Display { key, ticket, point, excluded, ink }` request runs it, beside
-`Context`, under the same ticket rules: an expired, reused or stale ticket refuses as it does for
-`Context`. The hold client's `display` sends it for a screen hold's release (below).
+the frame. The worker's `Display { key, ticket, point, excluded, ink }` request runs it
+under the ticket rules: an expired, reused or stale ticket refuses. The hold client's `display` sends it for a screen hold's release (below).
 
 Only the shell's exclusion lease keeps Kumochi's windows out of a display frame, and exclusion
 takes effect when Windows next redraws. So the capture takes `excluded`, the performance-counter
@@ -513,9 +461,8 @@ start before the counter passes that time. A frame drawn earlier (its `SystemRel
 100 ns on the counter's clock) is released and the next one taken, until the deadline refuses
 `Expired`. A zero stamp is refused `Expired` too.
 
-The held frame remembers what it shows: a window, as `Context` resolved it, or a display with
-its bounds and DPI. `Seal` checks a window as before. For a display it reads the monitor that
-covers those bounds now (`MonitorFromRect`) and requires the same bounds and DPI; a moved,
+The held frame remembers the display it shows, with its bounds and DPI. `Seal` reads the
+monitor that covers those bounds now (`MonitorFromRect`) and requires the same bounds and DPI; a moved,
 rescaled or vanished monitor refuses `DisplayChanged`. A display has no later identity to lose,
 so that is the whole check.
 
@@ -565,30 +512,25 @@ No images were retained. The separate owner placement and native key-up checks s
 
 ## Sealing a hold's image
 
-A hold's `Context` carries the hold's point. The
-capture thread resolves the window under it and captures that window alone. A refusal or a fault
+A hold's `Display` carries the hold's point. The
+capture thread captures the display under it. A refusal or a fault
 answers that hold only: there is no screen for it, and the same capturer serves the next hold.
 Only `Retire` ends the worker.
 
-A hold's picture is sent as captured. The hold doesn't walk the window's elements, and nothing
+A hold's picture is sent as captured. The hold doesn't walk any window's elements, and nothing
 in its picture is looked for, painted over or refused for what it shows: Kumochi doesn't hide
 passwords or other sensitive content in it.
 
 `Seal` hands out the hold's one image as a `ScreenContext`: the frame encoded as an overview
-JPEG, with its `CaptureTransform`. Before encoding, it checks on the serve thread that the window
-is still the one captured: the same process and creating thread, frame and DPI, and not
-minimised, cloaked or capture-protected. Anything else refuses with `WindowChanged`. A closed
-window fails that check at once. The frame is scrubbed and freed whatever the answer, so a
-second `Seal` is `Stale`.
+JPEG, with its `CaptureTransform`. Before encoding, it checks that the display still has the
+bounds and DPI it was captured with ("Display under a point" above); anything else refuses with
+`DisplayChanged`. The frame is scrubbed and freed whatever the answer, so a second `Seal` is
+`Stale`.
 
-The check's limit: a window destroyed and replaced between the capture and `Seal` by another
-with the same handle value, process, creating thread, frame and DPI would pass. Handle values are
-said to carry a reuse counter, which isn't documented. Off Windows, no window is ever unchanged.
-
-The JPEG is capped at 2 MiB (`JPEG_CAP`), a guess until real windows are measured. The encoder
+The JPEG is capped at 2 MiB (`JPEG_CAP`), a guess until real pictures are measured. The encoder
 writes into one buffer allocated at the cap, so growth never copies it, and an image over the cap
-refuses with `TooLarge`; it is never downscaled further. `TooLarge` and `Ambiguous` are
-ordinary refusals. No seal sends `Unmasked` now.
+refuses with `TooLarge`; it is never downscaled further. `TooLarge` is an ordinary refusal. No
+seal sends `Unmasked` now.
 
 The JPEG's bytes are user content. `ScreenContext` zeroes them on drop and its Debug prints only
 the byte count and size. The encoder's buffers (the resampled RGB and the JPEG) are zeroed on
@@ -645,12 +587,9 @@ worker that can't start doesn't stop the brain: screen holds get no client, so t
 `Unsupported` for the session, and voice holds go on as before. Only a screen hold's task calls
 the client. It speaks to the worker through the
 shared supervisor as its own kind, `Holds`, with the screen worker's argument and caps, the
-actor's messages and the zeroing reply reader. The image gate also takes what the platform
-captures, one flag per kind of hold: a window for a window hold, a display for a screen hold.
-Both default to the platform's `WINDOW_CAPTURE`, so Windows offers both and every other platform
-reads `Unsupported`. A platform given display capture alone offers
-screen holds under the same model and user checks, while the window gate stays `Unsupported` and
-the hold's task refuses a window aim.
+actor's messages and the zeroing reply reader. The image gate also takes whether the platform
+captures a display, its `DISPLAY_CAPTURE`, so Windows offers screen holds and every other
+platform reads `Unsupported`.
 
 The gate itself is `runtime/screen_gate.rs`, one for every route. `ChatGPT` reads its
 account's catalog. The direct Anthropic key route ships with its picture switch on, but the
@@ -663,11 +602,11 @@ words go on. After a picture may have been written, losing support can stop an u
 in progress or block a later resend with `ScreenPictureStopped`. A final round whose upload
 already finished can still complete normally (engines.md, "A held run's screen").
 
-Whether this system can capture a window is the worker's answer, not the brain's. The worker
+Whether this system can capture the display is the worker's answer, not the brain's. The worker
 asks when it opens its capturer, on a hold's first capture, and a no comes back as the
 `Unsupported` refusal. That hold ends `NotReady`, with no image and no line beyond what
-`NotReady` gives. The brain then clears both capture flags until the brain restarts, across
-shell reconnects, and sends the gate once as `Off(Unsupported)`. Nothing turns a flag back on,
+`NotReady` gives. The brain then clears its capture flag until the brain restarts, across
+shell reconnects, and sends the gate once as `Off(Unsupported)`. Nothing turns the flag back on,
 so a settings write, a catalog change or a worker restart leaves it off. Until that first hold
 the gate reads `On` on a system that can't capture. The brain doesn't ask itself because its
 start-up runs on the process's main thread (a current-thread runtime under `block_on`): a WinRT
@@ -686,7 +625,7 @@ hold pays this way.
 - **`seal(held)`** answers only when that same generation replies, for that same key. Anything else is `Lost`: a replacement holds nothing. A `Sealed` for another key is
   dropped, which zeroes it.
 - **Fences across respawn.** The worker's retirement fence ends with its process, so the client
-  keeps its own: `retire(owner)` raises it first, and a `context` for a hold at or below it is
+  keeps its own: `retire(owner)` raises it first, and a `display` for a hold at or below it is
   refused `Stale` without being sent.
 - **Release waits and termination.** `retire(owner, holder, until)` returns once the worker answers
   `Released` for that owner, from the holder or a later generation, or any answer from a later
@@ -696,29 +635,14 @@ hold pays this way.
   the worker's own ticket expiry still clears the frame.
 
 There's no brain-side `Drop`. A hold that closes normally sends `Retire`. One that closes without
-it (a panic, an aborted task, a dropped `context`) leaves its frame to the ticket's expiry, which
-`context` caps at the screen budget (`MAX_TTL`, 1.5 s). So `Unreleased` means only that the release
+it (a panic, an aborted task, a dropped `display`) leaves its frame to the ticket's expiry, which
+`display` caps at the screen budget (`MAX_TTL`, 1.5 s). So `Unreleased` means only that the release
 wasn't shown, and callers never treat it as fatal.
 
 **The hold's screen part** (`runtime/hold/screen.rs`) is `None` for a voice hold. A
 `HoldRecognized` goes through the voice hold's admission, so it's refused, or admitted as a hold,
 exactly as a voice hold would be, and then answered `CaptureFailed`: no shell sends one, and its
-capture would start before the hold's recipient is read, so it takes no picture. What follows
-describes the window part as its worker still runs it. The image gate is checked again, on the default model,
-with the brain's worker client standing in for capture: the shell's `On` may be out of date. If
-it's open, the part starts at `Waiting` and its task starts; otherwise `CaptureFailed` releases
-the shell's exclusion lease and the hold goes on as voice, with no line for the model. An open
-gate still closes the part `NotReady`, with `CaptureFailed`, when the recognition's `t_qpc` is more
-than 1.5 s old (`LATEST_START`): the shell took its 3 s lease no earlier than the recognition,
-and the worker's ticket ends no later than `MAX_TTL` (1.5 s) after this check, the deadline its
-stamp carries however late the worker reads it, so only a younger recognition's ticket ends
-within the lease. A stamp the brain can't age (one later than now, or any stamp off
-Windows) counts as too old. When the
-thread's own choice is read, the gate runs once more on it, and a closed gate closes the part with
-its own reason: `ModelCantSee` for a model that can't be sent images, `NotReady` for no catalog or
-no choice, and no line at all (`Discarded`) when the user switched screen holds off. The frame is
-retired and any image zeroed either way. The gate opens only on the default model, so a thread pinned
-to a model that can see goes voice-only while the default can't: a known limit.
+capture would start before the hold's recipient is read, so it takes no picture.
 
 **A screen hold** (`ScreenHoldRecognized`) is admitted the same way, but its part follows
 `show_screen`, not `screen_holds`, in every gate. An open gate under the hold's own offer
@@ -732,7 +656,7 @@ deadline, `MAX_TTL` from now, is read first, so the ticket can only end sooner t
 allows), and the exclusion stamp, which may be neither earlier than the release stamp nor later
 than now. A refusal closes the armed part as the thread gate would (`ModelCantSee`, no line for
 show-screen switched off, else `NotReady`) and answers `CaptureFailed`, which ends the release's
-lease. A release for a window hold, or for a screen hold already `Capturing`, is dropped
+lease. A release for a screen hold already `Capturing` is dropped
 unanswered, because that answer would end the running capture's lease; one for a stale or unknown
 gesture is answered `CaptureFailed`. The capture asks the worker for the display under the
 release's pointer, with the exclusion stamp and the path. The worker paints the path inside the
@@ -742,21 +666,20 @@ way. Words ready while the part is `Capturing` wait for it until that deadline, 
 without it. A part still `Armed` when the words are ready, because its release never came,
 closes `NotReady`.
 
-The brain records the gate's connection kind and model slug at arm (display) or capture start
-(window). Effort and display name don't affect the recipient. If the store's prepared choice is
+The brain records the gate's connection kind and model slug at arm. Effort and display name don't affect the recipient. If the store's prepared choice is
 already known at display release, a missing or different recipient refuses the capture. At
-submission, either kind of sealed image is dropped unless the prepared choice matches the
+submission, the sealed picture is dropped unless the prepared choice matches the
 recorded recipient exactly. The hold continues with its voice text and the existing `NotReady`
 line when its prepared route can still answer. No lease ownership changes.
 
-The task runs `context` (or `display`) and `seal` by the deadline that check set. It never
+The task runs `display` and `seal` by the deadline that check set. It never
 touches the part. Each answer comes back as a `ScreenEvent` keyed by the hold and the worker
 generation, on a channel the brain's hold loop selects beside audio and decoding:
 - `Held` fills in the part's generation, and sends `CaptureDone`, which releases the lease. A
   capture that ends without a frame sends `CaptureFailed` instead.
-- `Sealed` makes a waiting part with the same generation `Ready`. `Closed` gives it the class
+- `Sealed` makes a capturing part with the same generation `Ready`. `Closed` gives it the class
   of the answer that ended it.
-- Anything for a hold that isn't pending, a part that isn't `Waiting` or another generation is
+- Anything for a hold that isn't pending, a part that isn't `Capturing` or another generation is
   dropped: an image zeroes, and a `Held` is retired on the worker that holds it.
 
 Every closer sets the part's stop flag. The task checks it before `seal`, and
@@ -767,12 +690,15 @@ windows; after `CaptureDone`, or for any other lease, a lapse is ignored.
 
 | Class | Worker answers |
 |---|---|
-| `NotReady` | `Expired`, `Unsupported` (which also turns screen holds off until the brain restarts, below), `NotPermitted` and `Layout` (which don't, since a grant or a display change can come later), `Busy`, a fault, a loss or the deadline, a lapsed lease, a recognition or release too old for its lease, a refused release, or still `Waiting` or `Armed` when the words are; `Reused` too, with a `debug_assert`, because only a brain bug sends it |
-| `NothingThere` | `NoWindow` |
-| `CantShare` | `Minimized`, `Cloaked`, `Elevated`, `Protected`, `Excluded` |
-| `Unreadable` | `Ambiguous`, and `Unmasked`, which no worker sends now |
-| `TooLarge` | `TooLarge`, and `Invalid`, which a window over 8,192 pixels on a side gets |
-| `Changed` | `WindowChanged`, `DisplayChanged`, `Stale` |
+| `NotReady` | `Expired`, `Unsupported` (which also turns display capture off until the brain restarts, below), `NotPermitted` and `Layout` (which don't, since a grant or a display change can come later), `Busy`, a fault, a loss or the deadline, a lapsed lease, a recognition or release too old for its lease, a refused release, or still `Armed` when the words are; `Reused` too, with a `debug_assert`, because only a brain bug sends it |
+| `NothingThere` | `NoWindow`, which no worker sends now |
+| `CantShare` | `Excluded` (macOS), and `Minimized`, `Cloaked`, `Elevated` and `Protected`, which no worker sends now |
+| `Unreadable` | `Ambiguous` and `Unmasked`, which no worker sends now |
+| `TooLarge` | `TooLarge`, and `Invalid`, which a display over 8,192 pixels on a side gets |
+| `Changed` | `DisplayChanged`, `Stale`, and `WindowChanged`, which no worker sends now |
+
+The window hold's refusals keep their classes so a stored turn, and the wire's order, stay
+readable.
 | `ModelCantSee` | none: the thread's own model failed the gate |
 
 When the brain takes a hold it logs `hold taken` at info, once, with `hold = "voice"` or
@@ -784,11 +710,11 @@ or `hold screen release dropped`.
 
 Each part then logs once how it ended. A worker answer the part accepts logs `hold screen part
 sealed`, or `hold screen part closed` with its `Closed` value: the refusal, `Busy`, the numeric
-fault or the loss, never anything from the window. The line names which refusal a class came
+fault or the loss, never anything from the picture. The line names which refusal a class came
 from, such as `Ambiguous` for `Unreadable`. The brain's own closures log the same closed line:
-`recognized too late` for a recognition older than `LATEST_START`; `still waiting` for a part closed while waiting, because its lease lapsed,
-its hold ended or its words were ready first; `hold ended` for a ready image dropped without a
-run; and the thread gate's class (`None` when screen holds were switched off) for a ready image
+`recognized too late` for a recognition older than `LATEST_START`; `still waiting` for a part closed while capturing, because its lease lapsed or
+its hold ended; `hold ended` for a ready image dropped without a
+run; and the thread gate's class (`None` when showing the screen was switched off) for a ready image
 the gate withdrew. A part the worker already closed isn't logged again when the gate re-closes it,
 and an answer that arrives after the part closed is dropped without a line.
 
@@ -797,14 +723,14 @@ Every way a hold ends reaches the part through one of two places:
   default change, a delete, a connection change, hold-to-talk off, a timeout and session loss;
 - taking the hold.
 
-A `Waiting` part may still hold a frame in the worker, so closing it leaves `Closed(NotReady)` and
+A `Capturing` part may still hold a frame in the worker, so closing it leaves `Closed(NotReady)` and
 spawns `retire` with the worker that captured, if one answered. A `Ready` part closed this way
 becomes `Discarded`: its context drops, which zeroes it. Closing is idempotent, so a hold that's
 invalidated and then taken sends one `Retire`. When the transcript is ready, the part is handed to
-the run before the hold is taken: a waiting part closes first, a ready context moves into the run's
+the run before the hold is taken: a capturing part closes first, a ready context moves into the run's
 image with its dump registration and no copy, and a closed part's class goes with the run (engines.md,
 "A held run's screen"). A `debug_assert` in the hold's `Drop` fails tests when a hold ends with its
-part still `Waiting` or `Ready`.
+part still `Capturing` or `Ready`.
 
 ## Portable element data and walk
 
@@ -860,7 +786,7 @@ completion. It never reports window names, element text, rectangles or captured 
 The first walk is timed separately through the bounded reader, including lazy UIA initialization;
 the second walk uses the same initialized source. Initialization remains lazy until measurement
 justifies changing it. A COM guard balances initialization even if later setup fails or unwinds.
-The source's root pid is the native window owner's pid, matching foreground pinning, not the UIA
+The source's root pid is the native window owner's pid, matching an explicit window target, not the UIA
 provider process, which can differ for hosted UWP content. The second ignored check verifies
 that contract for the explicitly supplied Settings root. Live checks belong only to an
 owner-approved session; short unlocked dry runs do not qualify as timing measurements.
@@ -869,12 +795,12 @@ owner-approved session; short unlocked dry runs do not qualify as timing measure
 
 `Elements { key, target }` spends the held frame's walk once, including refused
 or unavailable attempts. Another hold's key is Stale and spends nothing; a second attempt for the
-held capture is Reused. Each new `Context` drops authority and installs a fresh mask sink before
+held capture is Reused. Each new `Display` drops authority and installs a fresh mask sink before
 checking its ticket, so refused captures leave no walkable frame and late writes reach only the
 old sink.
 
-A `Context` pins the window it resolved under the pointer: its top-level window, pid and physical
-rectangle. Foreground walks use that pin; explicit Window targets carry a pid too. Portable walks
+A display capture pins no window, so a Foreground walk answers `NoWindow`; explicit Window
+targets carry a pid. Portable walks
 reject a root whose pid differs from that hint as NoWindow; the source must also recheck native
 root visibility and ownership before reading. A walk must start before both ticket expiry and
 frame arrival + 250 ms [guess]; its deadline is the earliest of those two and start + 120 ms [guess].
@@ -885,8 +811,8 @@ without waiting and `poll` takes its completion. A `begin` while a job is pendin
 whose completion landed and wasn't taken, retires the reader rather than queue a second job or
 drop that completion, so the reply slot never fills. The reader opener takes a wake that the
 thread calls after each completion lands; it never blocks, and a dropped wake leaves the
-completion in its slot for `poll`; the actor's loop is the listener. The window is resolved on
-the capture side, never on this thread, so a stuck walk can't delay the next capture. The actor
+completion in its slot for `poll`; the actor's loop is the listener. A walk's window comes from
+its request, never from this thread, so a stuck walk can't delay the next capture. The actor
 waits for a walk until its cooperative deadline plus 200 ms (100 ms connection + 100 ms
 transaction timeouts), then ends the worker. A dead thread or poisoned sink replies Busy and
 retires. Drop never joins the provider thread.

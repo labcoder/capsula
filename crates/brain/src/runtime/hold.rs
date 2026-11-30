@@ -60,7 +60,7 @@ enum NoScreen {
     ExcludedEarly,
     /// A release whose exclusion stamp is later than now, or can't be read.
     ExcludedLate,
-    /// A hold not under the offer last sent, or under one that no longer holds; a window hold.
+    /// A hold not under the offer last sent, or under one that no longer holds.
     Unoffered,
 }
 
@@ -75,12 +75,10 @@ impl NoScreen {
     }
 }
 
-/// Which hold a recognition admitted: a screen hold's part follows the show-screen setting, a
-/// window hold's the screen-holds setting.
+/// Which hold a recognition admitted: a screen hold's part follows the show-screen setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Voice,
-    Window,
     Screen,
 }
 
@@ -142,8 +140,6 @@ pub(super) struct Holds {
     receive: mpsc::Receiver<Packet>,
     /// The screen worker's client; 2c4 gives the brain one.
     screen: Option<Arc<HoldClient>>,
-    /// Whether this platform captures one window; a client alone doesn't say so.
-    window_capture: bool,
     /// Whether this platform captures a display for a screen hold; a client alone doesn't say so.
     display_capture: bool,
     /// The gate's state last sent on this connection, unstamped, with the sign-in it spoke for.
@@ -233,10 +229,7 @@ impl Default for Holds {
             send,
             receive,
             screen: None,
-            window_capture: crate::platform::WINDOW_CAPTURE,
-            // shortcut: a display is captured only where a window is; give it its own platform
-            // constant when the macOS display adapter activates.
-            display_capture: crate::platform::WINDOW_CAPTURE,
+            display_capture: crate::platform::DISPLAY_CAPTURE,
             screen_sent: None,
             notice: None,
             stamp_age: crate::platform::qpc_age,
@@ -262,11 +255,6 @@ impl Holds {
                 .as_ref()
                 .is_some_and(|hold| !matches!(hold.screen, ScreenPart::None)),
         }
-    }
-
-    /// Whether this platform can capture a window and the screen worker started.
-    pub(super) fn can_capture_window(&self) -> bool {
-        self.window_capture && self.screen.is_some()
     }
 
     /// Whether this platform can capture a display and the screen worker started.
@@ -473,7 +461,8 @@ impl Brain {
     ) -> Result<bool, Full> {
         let epoch = self.epoch;
         let key = |gesture| HoldKey { epoch, gesture };
-        // One admission for both; a screen hold then adds its part, or releases the lease.
+        // The retired window hold, which no shell of this build sends: it goes on as voice, and
+        // its lease ends.
         if let ControlToBrain::HoldRecognized {
             gesture,
             thread,
@@ -481,10 +470,8 @@ impl Brain {
             ..
         } = message
         {
-            // No shell sends a window hold now, and its capture would start before the hold's
-            // recipient is read: it goes on as voice, and its lease ends.
-            if self.admit_hold(key(*gesture), *thread, *selection, Kind::Window, link)? {
-                tracing::info!(hold = "screen", screen = ?NoScreen::Unoffered, "hold taken");
+            if self.admit_hold(key(*gesture), *thread, *selection, Kind::Voice, link)? {
+                tracing::info!(hold = "voice", "hold taken");
             }
             link.control(&ControlToShell::CaptureFailed {
                 capture_for: CaptureFor::Gesture(*gesture),
@@ -722,15 +709,9 @@ impl Brain {
             .snapshot
             .as_ref()
             .and_then(|snapshot| snapshot.defaults.choice.clone());
-        let kind = hold.kind;
         // The gate passed for the default model; the thread may pin another.
         if !matches!(hold.screen, ScreenPart::None) {
-            let gate = if kind == Kind::Screen {
-                self.display_gate(choice.as_ref())
-            } else {
-                self.screen_gate(choice.as_ref())
-            };
-            match gate {
+            match self.display_gate(choice.as_ref()) {
                 ScreenHolds::On { .. } => {}
                 // Switched off by the user, so the hold goes on as voice with no line.
                 ScreenHolds::Off(ScreenOff::TurnedOff) => self.holds.close_screen_as(None),
@@ -1010,29 +991,6 @@ impl Brain {
         }
     }
 
-    /// Whether a hold on `choice` may show the model the window under the pointer now, or why not.
-    fn screen_gate(&self, choice: Option<&ModelChoice>) -> ScreenHolds {
-        self.picture_gate(
-            choice,
-            self.holds.can_capture_window(),
-            self.config.view().screen_holds,
-        )
-    }
-
-    /// The user turned screen holds off: a pending window hold goes on as voice with no line, and
-    /// every run's window image is withdrawn. A screen hold's picture follows its own setting.
-    pub(super) fn screen_holds_off(&mut self) {
-        if self
-            .holds
-            .pending
-            .as_ref()
-            .is_some_and(|hold| hold.kind != Kind::Screen)
-        {
-            self.holds.close_screen_as(None);
-        }
-        self.offline(Input::ScreenHoldsOff);
-    }
-
     /// The user turned showing the screen off: a pending screen hold goes on as voice with no
     /// line, and every run's screen picture is withdrawn.
     pub(super) fn show_screen_off(
@@ -1164,7 +1122,6 @@ impl Brain {
         let unsupported = matches!(event.outcome, Outcome::Unsupported);
         // Only ever cleared, so nothing later in the session offers screen holds again.
         if unsupported {
-            self.holds.window_capture = false;
             self.holds.display_capture = false;
         }
         let mut lease = match event.outcome {

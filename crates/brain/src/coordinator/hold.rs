@@ -120,7 +120,7 @@ impl super::Run {
     /// Whether a send of the run may have written its picture: a grant took the held image and no
     /// settlement has proved that send unsent.
     pub(super) fn exposed(&self) -> bool {
-        self.untold.is_none() && matches!(self.screen, Some(Screen::Image(_) | Screen::Picture(..)))
+        self.untold.is_none() && matches!(self.screen, Some(Screen::Picture(..)))
     }
 
     /// Why the run ends when its picture may no longer go after a send may have written it.
@@ -145,7 +145,6 @@ impl super::Run {
             return;
         }
         let screen = match self.screen {
-            Some(Screen::Image(_)) => Screen::NotIncluded(ScreenClass::ModelCantSee),
             Some(Screen::Picture(..)) => Screen::PictureNotIncluded(ScreenClass::ModelCantSee),
             _ => return,
         };
@@ -173,19 +172,14 @@ impl super::Run {
 }
 
 impl Coordinator {
-    /// Withdraws every run's image that `allowed` says the setting turned off allowed, so each
-    /// image follows its own setting: the run's own copy drops at once, and the bytes are
-    /// zeroed when the last copy drops. The run's next build fails, and a request that has started
+    /// Withdraws every run's screen picture, because the user turned showing the screen off: the
+    /// run's own copy drops at once, and the bytes are zeroed when the last copy drops. The run's next build fails, and a request that has started
     /// keeps its copy until its round ends but is refused at the send. A turn whose image no
     /// granted send has carried yet is recorded as withdrawn; once one has, the turn keeps what it
     /// carried, unless that send wrote none of it.
-    pub(super) fn screen_holds_off(
-        &mut self,
-        allowed: fn(&crate::context::Screen) -> bool,
-        effects: &mut Vec<Effect>,
-    ) {
+    pub(super) fn pictures_off(&mut self, effects: &mut Vec<Effect>) {
         for run in self.ending.iter_mut().chain(self.current.as_mut()) {
-            if !run.screen.as_ref().is_some_and(allowed) {
+            if !matches!(run.screen, Some(crate::context::Screen::Picture(..))) {
                 continue;
             }
             run.screen = Some(crate::context::Screen::Withdrawn);

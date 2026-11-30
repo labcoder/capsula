@@ -414,27 +414,35 @@ fn a_held_runs_screen_goes_with_its_request_or_fails_the_run() {
         role: Role::Developer,
         text: text.to_owned(),
     };
-    let snapshot = "The image is a snapshot from when the user spoke.";
+    let picture = "The image is a picture of the user's screen, 1280 by 720 pixels, taken when they let go of the talk keys, with their mouse pointer where it was then.";
     let not_ready = "The screen was not included: it wasn't ready in time.";
     let cant_see = "The screen was not included: this model can't be sent images.";
     let cases = [
         (
-            Some(Screen::Image(image.clone())),
+            Some(Screen::Picture(
+                image.clone(),
+                None,
+                crate::context::Geometry::FIXTURE,
+            )),
             ConnectionKind::ChatGpt,
             Some(vec![
                 user.clone(),
                 InputItem::Image(image.clone()),
-                line(snapshot),
+                line(picture),
             ]),
         ),
         (
-            Some(Screen::NotIncluded(ScreenClass::NotReady)),
+            Some(Screen::PictureNotIncluded(ScreenClass::NotReady)),
             ConnectionKind::ChatGpt,
             Some(vec![user.clone(), line(not_ready)]),
         ),
         (None, ConnectionKind::ChatGpt, Some(vec![user.clone()])),
         (
-            Some(Screen::Image(image)),
+            Some(Screen::Picture(
+                image,
+                None,
+                crate::context::Geometry::FIXTURE,
+            )),
             ConnectionKind::AnthropicKey,
             Some(vec![user.clone(), line(cant_see)]),
         ),
@@ -512,7 +520,11 @@ fn a_held_runs_image_stays_out_of_inline_compaction_and_follows_its_turn_after()
     core.submit_hold(
         prepared(&core, Some(T)),
         "words".into(),
-        Some(Screen::Image(image.clone())),
+        Some(Screen::Picture(
+            image.clone(),
+            None,
+            crate::context::Geometry::FIXTURE,
+        )),
     )
     .unwrap();
     core.handle(Input::TurnStored { run: R }).unwrap();
@@ -586,7 +598,7 @@ fn a_held_runs_image_stays_out_of_inline_compaction_and_follows_its_turn_after()
             InputItem::Image(image),
             message(
                 Role::Developer,
-                "The image is a snapshot from when the user spoke."
+                "The image is a picture of the user's screen, 1280 by 720 pixels, taken when they let go of the talk keys, with their mouse pointer where it was then."
             ),
         ]]
     );
@@ -646,11 +658,7 @@ fn a_held_turn_stores_its_screen_before_any_build_can_start() {
     let changed = HeldScreen::NotIncluded(ScreenClass::Changed);
     for (screen, held) in [
         (
-            Some(Screen::Image(image.clone())),
-            Some(HeldScreen::Attached),
-        ),
-        (
-            Some(Screen::NotIncluded(ScreenClass::Changed)),
+            Some(Screen::PictureNotIncluded(ScreenClass::Changed)),
             Some(changed),
         ),
         (
@@ -750,7 +758,11 @@ fn a_held_turn_whose_write_fails_sends_nothing_and_fails_the_run() {
     core.submit_hold(
         prepared(&core, Some(T)),
         "words".into(),
-        Some(Screen::Image(image)),
+        Some(Screen::Picture(
+            image,
+            None,
+            crate::context::Geometry::FIXTURE,
+        )),
     )
     .unwrap();
     let effects = core.handle(Input::StoreFailed { run: R }).unwrap();
@@ -772,19 +784,18 @@ fn a_held_turn_whose_write_fails_sends_nothing_and_fails_the_run() {
 fn a_held_runs_screen_is_told_once_and_an_image_once_its_send_may_have_written_it() {
     use kumochi_protocol::message::{Deleted, HeldScreen};
 
-    use crate::context::{Jpeg, Screen, ScreenClass};
+    use crate::context::{Geometry, Jpeg, Screen, ScreenClass};
     const B: ThreadId = ThreadId(2);
     let image = Jpeg::new(vec![0xFF, 0xD8, 0xFF, 0xD9]).unwrap();
-    let changed = HeldScreen::NotIncluded(ScreenClass::Changed);
     for (screen, held, early) in [
         (
-            Some(Screen::Image(image)),
-            Some(HeldScreen::Attached),
+            Some(Screen::Picture(image, None, Geometry::FIXTURE)),
+            Some(HeldScreen::Screen),
             false,
         ),
         (
-            Some(Screen::NotIncluded(ScreenClass::Changed)),
-            Some(changed),
+            Some(Screen::PictureNotIncluded(ScreenClass::Changed)),
+            Some(HeldScreen::NotIncluded(ScreenClass::Changed)),
             true,
         ),
         (None, None, false),
@@ -880,7 +891,11 @@ fn a_held_run_that_never_starts_a_request_tells_nothing() {
         .submit_hold(
             prepared(&core, Some(T)),
             "words".into(),
-            Some(Screen::Image(image)),
+            Some(Screen::Picture(
+                image,
+                None,
+                crate::context::Geometry::FIXTURE,
+            )),
         )
         .unwrap();
     effects.extend(core.handle(Input::TurnStored { run: R }).unwrap());
@@ -900,7 +915,11 @@ fn a_picture_its_route_cant_take_goes_as_model_cant_see_before_any_send() {
     core.submit_hold(
         prepared(&core, Some(T)),
         "words".into(),
-        Some(Screen::Image(image)),
+        Some(Screen::Picture(
+            image,
+            None,
+            crate::context::Geometry::FIXTURE,
+        )),
     )
     .unwrap();
     core.handle(Input::TurnStored { run: R }).unwrap();
@@ -984,8 +1003,16 @@ fn a_held_screen_on_a_local_route_fails_the_run_before_any_send() {
     let mut snapshot = read.snapshot;
     snapshot.generation = Some(Generation(0));
     let image = Jpeg::new(vec![0xFF, 0xD8, 0xFF, 0xD9]).unwrap();
-    core.submit_hold(snapshot, "words".into(), Some(Screen::Image(image)))
-        .unwrap();
+    core.submit_hold(
+        snapshot,
+        "words".into(),
+        Some(Screen::Picture(
+            image,
+            None,
+            crate::context::Geometry::FIXTURE,
+        )),
+    )
+    .unwrap();
     core.handle(Input::TurnStored { run: R }).unwrap();
     let Input::ContextBuilt(mut done) = screened(engine_key(&core, R), &[T]) else {
         unreachable!()
@@ -1107,7 +1134,11 @@ fn started(effects: &[Effect]) -> Vec<Vec<crate::context::InputItem>> {
 }
 
 fn image() -> crate::context::Screen {
-    crate::context::Screen::Image(crate::context::Jpeg::new(vec![0xFF, 0xD8, 0xFF, 0xD9]).unwrap())
+    crate::context::Screen::Picture(
+        crate::context::Jpeg::new(vec![0xFF, 0xD8, 0xFF, 0xD9]).unwrap(),
+        None,
+        crate::context::Geometry::FIXTURE,
+    )
 }
 
 /// The runs whose screen `effects` mark withdrawn.
@@ -1205,9 +1236,8 @@ fn a_run_that_ends_before_its_first_request_stores_no_picture() {
     };
     for how in 0..3 {
         for (screen, cleared) in [
-            (image(), vec![R]),
             (picture(), vec![R]),
-            (Screen::NotIncluded(ScreenClass::Changed), vec![]),
+            (Screen::PictureNotIncluded(ScreenClass::Changed), vec![]),
         ] {
             let mut core = ready_for("captured");
             core.submit_hold(prepared(&core, Some(T)), "words".into(), Some(screen))
@@ -1247,35 +1277,32 @@ fn a_run_whose_first_send_was_granted_keeps_its_picture_however_it_ends() {
 }
 
 #[test]
-fn turning_screen_holds_off_before_the_first_request_records_the_turn_withdrawn() {
+fn turning_showing_the_screen_off_before_the_first_request_records_the_turn_withdrawn() {
     use crate::context::{Screen, ScreenClass};
     let mut core = ready_for("captured");
     core.submit_hold(prepared(&core, Some(T)), "words".into(), Some(image()))
         .unwrap();
     core.handle(Input::TurnStored { run: R }).unwrap();
     assert_eq!(
-        withdrawals(&core.handle(Input::ScreenHoldsOff).unwrap()),
+        withdrawals(&core.handle(Input::ShowScreenOff).unwrap()),
         [R]
     );
     assert!(matches!(core.current_screen(), Some(Screen::Withdrawn)));
     assert_eq!(
-        withdrawals(&core.handle(Input::ScreenHoldsOff).unwrap()),
+        withdrawals(&core.handle(Input::ShowScreenOff).unwrap()),
         [],
         "written once"
     );
 
     let mut core = ready_for("captured");
-    let closed = Screen::NotIncluded(ScreenClass::Changed);
+    let closed = Screen::PictureNotIncluded(ScreenClass::Changed);
     core.submit_hold(prepared(&core, Some(T)), "words".into(), Some(closed))
         .unwrap();
     core.handle(Input::TurnStored { run: R }).unwrap();
-    assert_eq!(
-        withdrawals(&core.handle(Input::ScreenHoldsOff).unwrap()),
-        []
-    );
+    assert_eq!(withdrawals(&core.handle(Input::ShowScreenOff).unwrap()), []);
     assert!(matches!(
         core.current_screen(),
-        Some(Screen::NotIncluded(ScreenClass::Changed))
+        Some(Screen::PictureNotIncluded(ScreenClass::Changed))
     ));
 }
 
@@ -1295,10 +1322,7 @@ fn a_turn_still_queued_behind_an_older_run_is_stored_withdrawn() {
             .any(|effect| matches!(effect, Effect::Store(StoreOp::BeginTurn { .. }))),
         "{queued:?}"
     );
-    assert_eq!(
-        withdrawals(&core.handle(Input::ScreenHoldsOff).unwrap()),
-        []
-    );
+    assert_eq!(withdrawals(&core.handle(Input::ShowScreenOff).unwrap()), []);
     let effects = core.handle(Input::TurnStored { run: R }).unwrap();
     assert!(
         effects.contains(&Effect::Store(StoreOp::BeginTurn {
@@ -1345,7 +1369,7 @@ fn a_turn_still_queued_when_its_run_ends_is_stored_with_no_picture() {
 }
 
 #[test]
-fn turning_screen_holds_off_after_the_first_granted_send_keeps_the_turn_attached() {
+fn turning_showing_the_screen_off_after_the_first_granted_send_keeps_the_turn_attached() {
     use crate::context::Screen;
     let mut core = ready_for("captured");
     core.submit_hold(prepared(&core, Some(T)), "words".into(), Some(image()))
@@ -1358,10 +1382,7 @@ fn turning_screen_holds_off_after_the_first_granted_send_keeps_the_turn_attached
             .iter()
             .any(|effect| matches!(effect, Effect::Grant(_)))
     );
-    assert_eq!(
-        withdrawals(&core.handle(Input::ScreenHoldsOff).unwrap()),
-        []
-    );
+    assert_eq!(withdrawals(&core.handle(Input::ShowScreenOff).unwrap()), []);
     assert!(
         matches!(core.current_screen(), Some(Screen::Withdrawn)),
         "the image still drops"
@@ -1369,14 +1390,14 @@ fn turning_screen_holds_off_after_the_first_granted_send_keeps_the_turn_attached
 }
 
 #[test]
-fn a_started_requests_send_is_refused_once_screen_holds_are_off() {
+fn a_started_requests_send_is_refused_once_showing_the_screen_is_off() {
     let mut core = ready_for("captured");
     core.submit_hold(prepared(&core, Some(T)), "words".into(), Some(image()))
         .unwrap();
     core.handle(Input::TurnStored { run: R }).unwrap();
     let first = engine_key(&core, R);
     assert_eq!(starts(&core.handle(screened(first, &[T])).unwrap()), 1);
-    let mut effects = core.handle(Input::ScreenHoldsOff).unwrap();
+    let mut effects = core.handle(Input::ShowScreenOff).unwrap();
     effects.extend(
         core.handle(Input::SendReady {
             key: SendKey::Build(first),
@@ -1414,7 +1435,7 @@ fn a_run_still_ending_has_its_image_withdrawn_too() {
     core.cancel_hold(KEY);
     assert_eq!(core.current_run(), None);
     assert_eq!(
-        withdrawals(&core.handle(Input::ScreenHoldsOff).unwrap()),
+        withdrawals(&core.handle(Input::ShowScreenOff).unwrap()),
         [R]
     );
 }
@@ -1426,7 +1447,7 @@ fn a_withdrawn_run_fails_with_screen_unavailable_before_any_request() {
         .unwrap();
     core.handle(Input::TurnStored { run: R }).unwrap();
     let key = engine_key(&core, R);
-    let mut effects = core.handle(Input::ScreenHoldsOff).unwrap();
+    let mut effects = core.handle(Input::ShowScreenOff).unwrap();
     effects.extend(core.handle(screened(key, &[T])).unwrap());
     assert_eq!(starts(&effects), 0, "{effects:?}");
     assert_eq!(told(&effects), Vec::<&Effect>::new());
@@ -1439,49 +1460,14 @@ fn a_withdrawn_run_fails_with_screen_unavailable_before_any_request() {
 }
 
 #[test]
-fn each_setting_withdraws_only_the_pictures_it_allowed() {
-    use crate::context::{Jpeg, Screen};
-    let picture = || {
-        Screen::Picture(
-            Jpeg::new(vec![0xFF, 0xD8, 0xFF, 0xD9]).unwrap(),
-            None,
-            crate::context::Geometry::FIXTURE,
-        )
-    };
-    let mut core = ready_for("captured");
-    core.submit_hold(prepared(&core, Some(T)), "words".into(), Some(picture()))
-        .unwrap();
-    core.handle(Input::TurnStored { run: R }).unwrap();
-    assert_eq!(
-        withdrawals(&core.handle(Input::ScreenHoldsOff).unwrap()),
-        []
-    );
-    assert!(matches!(core.current_screen(), Some(Screen::Picture(..))));
-    assert_eq!(
-        withdrawals(&core.handle(Input::ShowScreenOff).unwrap()),
-        [R]
-    );
-    assert!(matches!(core.current_screen(), Some(Screen::Withdrawn)));
-
-    let mut core = ready_for("captured");
-    core.submit_hold(prepared(&core, Some(T)), "words".into(), Some(image()))
-        .unwrap();
-    core.handle(Input::TurnStored { run: R }).unwrap();
-    assert_eq!(withdrawals(&core.handle(Input::ShowScreenOff).unwrap()), []);
-    assert!(matches!(core.current_screen(), Some(Screen::Image(_))));
-    assert_eq!(
-        withdrawals(&core.handle(Input::ScreenHoldsOff).unwrap()),
-        [R]
-    );
-}
-
-#[test]
 fn only_a_screen_hold_s_picture_makes_a_run_store_its_items_without_boxes() {
     use crate::context::{Jpeg, Screen, ScreenClass};
     let image = Jpeg::new(vec![0xFF, 0xD8, 0xFF, 0xD9]).unwrap();
     for (screen, pictured) in [
-        (Some(Screen::Image(image.clone())), false),
-        (Some(Screen::NotIncluded(ScreenClass::Changed)), false),
+        (
+            Some(Screen::PictureNotIncluded(ScreenClass::Changed)),
+            false,
+        ),
         (
             Some(Screen::Picture(
                 image,
@@ -1591,7 +1577,7 @@ fn an_inline_compaction_s_grant_leaves_a_held_image_untold() {
                 assert_eq!(told(&effects), Vec::<&Effect>::new());
             }
             "sharing off" => assert_eq!(
-                withdrawals(&core.handle(Input::ScreenHoldsOff).unwrap()),
+                withdrawals(&core.handle(Input::ShowScreenOff).unwrap()),
                 [R]
             ),
             _ => {
@@ -1621,7 +1607,7 @@ fn an_inline_compaction_s_grant_leaves_a_held_image_untold() {
                     [
                         Effect::HoldScreen {
                             hold: KEY,
-                            outcome: HeldScreen::Attached,
+                            outcome: HeldScreen::Screen,
                         },
                         Effect::Store(StoreOp::SentScreen { run: R }),
                         Effect::EventsChanged {
@@ -1639,7 +1625,7 @@ fn an_inline_compaction_s_grant_leaves_a_held_image_untold() {
 mod sent;
 
 #[test]
-fn turning_screen_holds_off_before_any_send_is_granted_records_the_turn_withdrawn() {
+fn turning_showing_the_screen_off_before_any_send_is_granted_records_the_turn_withdrawn() {
     let mut core = ready_for("captured");
     core.submit_hold(prepared(&core, Some(T)), "words".into(), Some(image()))
         .unwrap();
@@ -1647,7 +1633,7 @@ fn turning_screen_holds_off_before_any_send_is_granted_records_the_turn_withdraw
     let first = engine_key(&core, R);
     assert_eq!(starts(&core.handle(screened(first, &[T])).unwrap()), 1);
     assert_eq!(
-        withdrawals(&core.handle(Input::ScreenHoldsOff).unwrap()),
+        withdrawals(&core.handle(Input::ShowScreenOff).unwrap()),
         [R]
     );
 }

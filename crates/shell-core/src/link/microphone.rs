@@ -37,7 +37,6 @@ impl Shared {
         message: ControlToBrain,
     ) -> bool {
         let (ControlToBrain::VoiceHoldRecognized { gesture, .. }
-        | ControlToBrain::HoldRecognized { gesture, .. }
         | ControlToBrain::ScreenHoldRecognized { gesture, .. }) = &message
         else {
             return out.try_send(message).is_ok();
@@ -208,12 +207,10 @@ mod tests {
     fn a_screen_hold_reserves_the_microphone_stop_as_a_voice_hold_does() {
         let shared = Shared::default();
         let (out, queue) = async_channel::bounded(2);
-        let recognized = ControlToBrain::HoldRecognized {
+        let recognized = ControlToBrain::ScreenHoldRecognized {
             gesture: GestureId(7),
             thread: None,
             selection: 0,
-            pointer: kumochi_protocol::geometry::PhysicalPoint([0; 2]),
-            lease: kumochi_protocol::message::LeaseGeneration(1),
             t_qpc: 0,
             notice: None,
         };

@@ -260,8 +260,6 @@ hold-lost-restored = Not sent. Your words are in the box.
 hold-lost-picture = The picture wasn't kept.
 hold-lost-pictured = { hold-lost } { hold-lost-picture }
 hold-lost-restored-pictured = { hold-lost-restored } { hold-lost-picture }
-# { $model } is the model's name as the picker shows it.
-screen-hold-will-see = { $model } will see this window
 screen-not-included-model = Screen not included: screen sharing isn't available with this model
 screen-not-included-not-ready = Screen not included: the screen wasn't ready
 screen-not-included-nothing-there = Screen not included: nothing under the pointer

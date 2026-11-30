@@ -273,7 +273,15 @@ impl Rig {
         };
         let admitted = rig
             .core
-            .submit_hold(hold, "words".into(), Some(Screen::Image(jpeg())))
+            .submit_hold(
+                hold,
+                "words".into(),
+                Some(Screen::Picture(
+                    jpeg(),
+                    None,
+                    crate::context::Geometry::FIXTURE,
+                )),
+            )
             .expect("admitted");
         rig.apply(&admitted);
         rig.handle(Input::TurnStored { run: R });
@@ -656,8 +664,16 @@ fn withdrawal_or_sign_out_after_a_grant_closes_it_by_its_own_cause() {
             choice(CHATGPT, "m"),
             Some(T),
         );
-        core.submit_hold(hold, "words".into(), Some(Screen::Image(jpeg())))
-            .expect("admitted");
+        core.submit_hold(
+            hold,
+            "words".into(),
+            Some(Screen::Picture(
+                jpeg(),
+                None,
+                crate::context::Geometry::FIXTURE,
+            )),
+        )
+        .expect("admitted");
         core.handle(Input::TurnStored { run: R }).expect("current");
         core.handle(built_for(key(), &choice(CHATGPT, "m")))
             .expect("current");
@@ -671,7 +687,7 @@ fn withdrawal_or_sign_out_after_a_grant_closes_it_by_its_own_cause() {
         );
         let grant = core.picture_grant(lease).expect("a revocable grant");
         let changed = if withdrawn {
-            core.handle(Input::ScreenHoldsOff).expect("the setting")
+            core.handle(Input::ShowScreenOff).expect("the setting")
         } else {
             core.handle(Input::Engines(
                 CHATGPT,
@@ -724,7 +740,7 @@ async fn sharing_off_mid_upload_stops_its_writes_and_ends_as_the_picture_unavail
     settle_tasks().await;
     let polls = peer.polls();
     assert_eq!(polls, 2);
-    rig.handle(Input::ScreenHoldsOff);
+    rig.handle(Input::ShowScreenOff);
     assert!(!grant.is_open());
     let mut written = vec![0; 256];
     peer.server.read_exact(&mut written).await.expect("read");
@@ -789,7 +805,7 @@ async fn sharing_off_after_a_partial_inline_write_ends_as_the_picture_unavailabl
     settle_tasks().await;
     let polls = peer.polls();
     assert_eq!(polls, 2);
-    let off = rig.handle(Input::ScreenHoldsOff);
+    let off = rig.handle(Input::ShowScreenOff);
     assert!(!grant.is_open());
     assert_eq!(failure(&off), None);
     let mut written = vec![0; 256];
@@ -831,9 +847,9 @@ async fn a_grant_closed_by_two_causes_ends_its_run_by_the_first() {
         assert_eq!(peer.polls(), 1);
         let lost = Input::Engines(CHATGPT, pictured(7, &[]));
         let causes = if capability_first {
-            [lost, Input::ScreenHoldsOff]
+            [lost, Input::ShowScreenOff]
         } else {
-            [Input::ScreenHoldsOff, lost]
+            [Input::ShowScreenOff, lost]
         };
         for cause in causes {
             assert_eq!(failure(&rig.handle(cause)), None, "{capability_first}");

@@ -2767,8 +2767,16 @@ fn seed_private_overlay_only(
     );
     let snapshot = hold.defaults.clone();
     core.set_pictures(PictureRoutes::new(true, false));
-    core.submit_hold(hold, "seed overlay".into(), Some(Screen::Image(jpeg())))
-        .unwrap();
+    core.submit_hold(
+        hold,
+        "seed overlay".into(),
+        Some(Screen::Picture(
+            jpeg(),
+            None,
+            crate::context::Geometry::FIXTURE,
+        )),
+    )
+    .unwrap();
     core.handle(Input::TurnStored { run: R }).unwrap();
     let Input::ContextBuilt(mut built) = built_for(key(), &model) else {
         unreachable!()
@@ -3504,8 +3512,16 @@ fn a_mixed_picture_and_digest_send_keeps_its_valid_picture_when_only_a_drawing_c
     };
     let mut hold = read.snapshot;
     hold.generation = Some(crate::store::Generation(0));
-    core.submit_hold(hold, "mixed turn".into(), Some(Screen::Image(jpeg())))
-        .unwrap();
+    core.submit_hold(
+        hold,
+        "mixed turn".into(),
+        Some(Screen::Picture(
+            jpeg(),
+            None,
+            crate::context::Geometry::FIXTURE,
+        )),
+    )
+    .unwrap();
     let next = RunId(R.0 + 1);
     let stored = core.handle(Input::TurnStored { run: next }).unwrap();
     let key = stored
@@ -3815,10 +3831,11 @@ fn a_standalone_key_inline_rewrite_succeeds_and_keeps_continuation_guard() {
     }
 }
 
-/// `ShowScreenOff` carries through both an in-flight private overlay store write (acknowledged
-/// after `ShowScreenOff`) and a late `draw` call from an already-sent protected run that had not
-/// drawn before `ShowScreenOff`: both keep `protected: true` in storage and install as
-/// `Author::Unknown` (locally visible, never public, never in outbound digests).
+/// `ShowScreenOff` carries through an in-flight private overlay store write (acknowledged after
+/// `ShowScreenOff`): it keeps `protected: true` in storage and installs as `Author::Unknown`
+/// (locally visible, never public, never in outbound digests). A late `draw` call from an
+/// already-sent pictured run that had not drawn before `ShowScreenOff` is refused, because the Off
+/// withdrew the run's picture.
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -3848,8 +3865,16 @@ fn show_screen_off_carries_through_pending_overlay_write_and_late_protected_draw
         );
         let snapshot = hold.defaults.clone();
         core.set_pictures(PictureRoutes::new(true, false));
-        core.submit_hold(hold, "protected run".into(), Some(Screen::Image(jpeg())))
-            .unwrap();
+        core.submit_hold(
+            hold,
+            "protected run".into(),
+            Some(Screen::Picture(
+                jpeg(),
+                None,
+                crate::context::Geometry::FIXTURE,
+            )),
+        )
+        .unwrap();
         core.handle(Input::TurnStored { run: R }).unwrap();
         let Input::ContextBuilt(mut context) = built_for(key(), &model) else {
             unreachable!()
@@ -3871,51 +3896,22 @@ fn show_screen_off_carries_through_pending_overlay_write_and_late_protected_draw
         core.handle(Input::SendSettled { lease }).unwrap();
 
         if late_after_off {
-            // Turn off Show Screen before the protected run draws anything at all; a subsequent
-            // author() call (as provider draw dispatch performs) must never re-promote it.
+            // Show Screen Off withdraws the run's picture, so a draw it hadn't made yet is refused.
             core.handle(Input::ShowScreenOff).unwrap();
             core.drawing.author(R, Some(&recipient));
-            let mut effects = core
-                .handle(Input::Drawing(DrawInput::Call {
+            assert_eq!(
+                core.handle(Input::Drawing(DrawInput::Call {
                     thread: T,
                     run: R,
                     call: id("late-draw"),
                     args: LATER_KEY_OVERLAY.into(),
                 }))
-                .unwrap();
-            let mut saw_protected_step = false;
-            while let Some((serial, write)) = effects.iter().find_map(|effect| match effect {
-                Effect::Store(StoreOp::Drawing { serial, write }) => Some((*serial, write.clone())),
-                _ => None,
-            }) {
-                let reply = match write {
-                    Write::Lookup { .. } => Reply::Lookup(None),
-                    Write::Step { protected, .. } => {
-                        assert!(protected, "late draw keeps runs.protected = true");
-                        saw_protected_step = true;
-                        Reply::Step(SceneId(61))
-                    }
-                    Write::Cut { .. } => Reply::Cut,
-                };
-                effects = core
-                    .handle(Input::DrawingWritten {
-                        serial,
-                        reply: Ok(reply),
-                    })
-                    .unwrap();
-            }
-            assert!(saw_protected_step);
-            assert!(
-                core.drawing.digest(T).as_str().contains("later_scene"),
-                "late overlay stays visible locally"
+                .err(),
+                Some(super::super::Stale)
             );
             assert!(
-                !core.drawing.digest(T).off_screen().contains("later_scene"),
-                "late overlay never downgrades to public"
-            );
-            assert!(
-                !core.drawing.visible_to(T, &recipient),
-                "late overlay never enters outbound visibility"
+                !core.drawing.digest(T).as_str().contains("later_scene"),
+                "the withdrawn run's late draw installs nothing"
             );
             assert_eq!(core.drawing.digest(T).line_for(&recipient), None);
         } else {

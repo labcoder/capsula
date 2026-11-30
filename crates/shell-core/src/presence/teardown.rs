@@ -57,7 +57,7 @@ mod tests {
         runs.met(Incarnation(1));
         runs.connected(session.generation());
         runs.settings(ThreadId(1));
-        let offer = runs.begin_hold(HOLD, None).unwrap();
+        let offer = runs.begin_screen_hold(HOLD, 0, false, None, None).unwrap();
         assert!(link.send_control(&session, offer.clone()));
         assert_eq!(controls.try_recv(), Ok(offer));
         (link, session, runs, controls)
@@ -212,7 +212,7 @@ mod tests {
         runs.met(Incarnation(2));
         runs.connected(session.generation());
         runs.settings(ThreadId(1));
-        runs.begin_hold(HOLD, None).unwrap();
+        runs.begin_screen_hold(HOLD, 0, false, None, None).unwrap();
         link.track_input(HOLD);
 
         let queued = cancel_tracked_input(&link);

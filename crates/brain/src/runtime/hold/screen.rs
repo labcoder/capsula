@@ -13,7 +13,7 @@ use kumochi_protocol::message::{
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use super::{Kind, NoScreen};
+use super::NoScreen;
 use crate::context::{Screen, ScreenClass};
 use crate::coordinator::HoldKey;
 use crate::runtime::{Full, Link};
@@ -31,27 +31,21 @@ const EXCLUSION_LEASE: Duration = Duration::from_secs(3);
 /// earlier than the recognition.
 pub(super) const LATEST_START: Duration = EXCLUSION_LEASE.saturating_sub(MAX_TTL);
 
-/// `None` is a voice hold. A window hold starts at `Waiting`, a screen hold at `Armed` and then
-/// `Capturing` from its release; its run takes what it ends with, and every other closer leaves
-/// `Closed` or `Discarded`.
+/// `None` is a voice hold. A screen hold starts at `Armed` and then `Capturing` from its release;
+/// its run takes what it ends with, and every other closer leaves `Closed` or `Discarded`.
 pub(super) enum ScreenPart {
     None,
     /// A screen hold before its release: nothing captured, no lease and no ticket.
     Armed,
-    /// A screen hold's capture from its release, as `Waiting`; `until` is its ticket's deadline,
-    /// which also bounds how long the hold's words wait for its picture.
+    /// A screen hold's capture from its release. `generation` is the worker that captured, once
+    /// one answered; `lease` is the shell's exclusion lease over the capture. `stop` tells the
+    /// hold's task that the part closed. `until` is its ticket's deadline, which also bounds how
+    /// long the hold's words wait for its picture.
     Capturing {
         generation: Option<Generation>,
         lease: LeaseGeneration,
         stop: Arc<AtomicBool>,
         until: Instant,
-    },
-    /// `generation` is the worker that captured, once one answered; `lease` is the shell's
-    /// exclusion lease over the capture. `stop` tells the hold's task that the part closed.
-    Waiting {
-        generation: Option<Generation>,
-        lease: LeaseGeneration,
-        stop: Arc<AtomicBool>,
     },
     Ready(ScreenContext),
     Closed(ScreenClass),
@@ -65,10 +59,6 @@ impl std::fmt::Debug for ScreenPart {
         match self {
             Self::None => f.write_str("None"),
             Self::Armed => f.write_str("Armed"),
-            Self::Waiting { generation, .. } => f
-                .debug_struct("Waiting")
-                .field("generation", generation)
-                .finish_non_exhaustive(),
             Self::Capturing { generation, .. } => f
                 .debug_struct("Capturing")
                 .field("generation", generation)
@@ -94,7 +84,7 @@ pub(super) enum Outcome {
     Sealed(ScreenContext),
     /// The worker's answer, or the loss, that ended the task.
     Closed(Closed),
-    /// The worker's system can't capture a window; the part closes `NotReady` and the brain
+    /// The worker's system can't capture the display; the part closes `NotReady` and the brain
     /// remembers it until it restarts, across shell reconnects.
     Unsupported,
 }
@@ -122,55 +112,18 @@ impl std::fmt::Debug for ScreenEvent {
     }
 }
 
-/// What a hold's task captures.
-pub(super) enum Aim {
-    /// The window under the point, for a window hold.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no shell sends a window hold; its worker path stays tested"
-        )
-    )]
-    Window(PhysicalPoint),
-    /// The display under `point`, drawn after `excluded`, with `ink` to paint, for a screen hold.
-    Display {
-        point: PhysicalPoint,
-        excluded: u64,
-        ink: PointerPath,
-    },
+/// What a hold's task captures: the display under `point`, drawn after `excluded`, with `ink`
+/// to paint.
+pub(super) struct Aim {
+    pub(super) point: PhysicalPoint,
+    pub(super) excluded: u64,
+    pub(super) ink: PointerPath,
 }
 
 impl super::Holds {
-    /// Starts the pending hold `key`'s screen part on the window under `point`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no shell sends a window hold; its worker path stays tested"
-        )
-    )]
-    pub(super) fn start_screen(
-        &mut self,
-        key: HoldKey,
-        point: PhysicalPoint,
-        lease: LeaseGeneration,
-        deadline: CaptureDeadline,
-        recipient: (ConnectionKind, ModelSlug),
-    ) -> bool {
-        if !self.start(key, Aim::Window(point), lease, deadline) {
-            return false;
-        }
-        self.pending
-            .as_mut()
-            .expect("the started part has a pending hold")
-            .screen_recipient = Some(recipient);
-        true
-    }
-
-    /// Starts the pending hold `key`'s screen part on `aim`: a window from no part, a display
-    /// from `Armed`. A hold that isn't pending, has another part, has no worker client, or whose
-    /// aim this platform can't capture gets none.
+    /// Starts the pending hold `key`'s screen part on `aim` from `Armed`. A hold that isn't
+    /// pending, isn't armed, has no worker client, or on a platform that can't capture a display
+    /// gets none.
     pub(super) fn start(
         &mut self,
         key: HoldKey,
@@ -181,26 +134,15 @@ impl super::Holds {
         let (Some(client), Some(hold)) = (&self.screen, &mut self.pending) else {
             return false;
         };
-        let from = match aim {
-            Aim::Window(_) => self.window_capture && matches!(hold.screen, ScreenPart::None),
-            Aim::Display { .. } => self.display_capture && matches!(hold.screen, ScreenPart::Armed),
-        };
-        if hold.key != key || !from {
+        if hold.key != key || !self.display_capture || !matches!(hold.screen, ScreenPart::Armed) {
             return false;
         }
         let stop = Arc::<AtomicBool>::default();
-        hold.screen = match aim {
-            Aim::Window(_) => ScreenPart::Waiting {
-                generation: None,
-                lease,
-                stop: Arc::clone(&stop),
-            },
-            Aim::Display { .. } => ScreenPart::Capturing {
-                generation: None,
-                lease,
-                stop: Arc::clone(&stop),
-                until: deadline.until,
-            },
+        hold.screen = ScreenPart::Capturing {
+            generation: None,
+            lease,
+            stop: Arc::clone(&stop),
+            until: deadline.until,
         };
         drop(tokio::spawn(work(
             Arc::clone(client),
@@ -261,16 +203,11 @@ impl super::Holds {
             }
             return ScreenAcceptance::None;
         };
-        let (ScreenPart::Waiting {
+        let ScreenPart::Capturing {
             generation: holder,
             stop,
             ..
-        }
-        | ScreenPart::Capturing {
-            generation: holder,
-            stop,
-            ..
-        }) = &mut hold.screen
+        } = &mut hold.screen
         else {
             return ScreenAcceptance::None;
         };
@@ -343,8 +280,7 @@ impl super::Holds {
         let ours = self.pending.as_ref().is_some_and(|hold| {
             matches!(
                 hold.screen,
-                ScreenPart::Waiting { generation: None, lease, .. }
-                | ScreenPart::Capturing { generation: None, lease, .. } if lease == lapsed
+                ScreenPart::Capturing { generation: None, lease, .. } if lease == lapsed
             )
         });
         if ours {
@@ -353,8 +289,8 @@ impl super::Holds {
         ours
     }
 
-    /// What the pending hold's screen part hands its run, under a screen hold's own lines for a
-    /// screen hold. A part still capturing closes first, and an armed one is `NotReady`.
+    /// What the pending hold's screen part hands its run. A part still capturing closes first, and
+    /// an armed one is `NotReady`.
     pub(super) fn submit_screen(&mut self) -> Option<Screen> {
         self.retire_waiting();
         let hold = self.pending.as_mut()?;
@@ -366,35 +302,26 @@ impl super::Holds {
             tracing::info!(closed = ?ScreenClass::NotReady, "hold screen part closed");
             hold.screen = ScreenPart::Closed(ScreenClass::NotReady);
         }
-        let picture = hold.kind == super::Kind::Screen;
         match std::mem::replace(&mut hold.screen, ScreenPart::None) {
-            ScreenPart::Ready(context) if picture => {
+            ScreenPart::Ready(context) => {
                 let (ink, geometry) = (context.ink(), context.geometry());
                 Some(Screen::Picture(context.into_jpeg(), ink, geometry))
             }
-            ScreenPart::Ready(context) => Some(Screen::Image(context.into_jpeg())),
-            ScreenPart::Closed(class) if picture => Some(Screen::PictureNotIncluded(class)),
-            ScreenPart::Closed(class) => Some(Screen::NotIncluded(class)),
+            ScreenPart::Closed(class) => Some(Screen::PictureNotIncluded(class)),
             ScreenPart::Armed => Some(Screen::PictureNotIncluded(ScreenClass::NotReady)),
-            ScreenPart::None
-            | ScreenPart::Waiting { .. }
-            | ScreenPart::Capturing { .. }
-            | ScreenPart::Discarded => None,
+            ScreenPart::None | ScreenPart::Capturing { .. } | ScreenPart::Discarded => None,
         }
     }
 
-    /// A waiting or capturing part may hold a frame in the worker, so it closes as `NotReady`, its
-    /// task is stopped, and the worker is told to release it.
+    /// A capturing part may hold a frame in the worker, so it closes as `NotReady`, its task is
+    /// stopped, and the worker is told to release it.
     fn retire_waiting(&mut self) {
         let Some(hold) = &mut self.pending else {
             return;
         };
-        let (ScreenPart::Waiting {
+        let ScreenPart::Capturing {
             generation, stop, ..
-        }
-        | ScreenPart::Capturing {
-            generation, stop, ..
-        }) = &hold.screen
+        } = &hold.screen
         else {
             return;
         };
@@ -454,9 +381,7 @@ impl crate::runtime::Brain {
             return Ok(());
         };
         if self.holds.pending.as_ref().is_some_and(|hold| {
-            hold.key == key
-                && (hold.kind == Kind::Window
-                    || matches!(hold.screen, ScreenPart::Capturing { .. }))
+            hold.key == key && matches!(hold.screen, ScreenPart::Capturing { .. })
         }) {
             tracing::info!("hold screen release dropped");
             return Ok(());
@@ -485,7 +410,7 @@ impl crate::runtime::Brain {
     }
 
     /// Starts the armed screen hold `key`'s capture of the display under `point`: the gate again,
-    /// then the release stamp's age as for a window hold's recognition, then the exclusion stamp,
+    /// then the release stamp's age, then the exclusion stamp,
     /// which can't be earlier than the release or later than now. The ticket's deadline bounds
     /// the seal too, which the worker runs to its end with nothing else answered meanwhile: an
     /// overrun closes the part `NotReady`, and its retire waits behind the seal.
@@ -530,7 +455,7 @@ impl crate::runtime::Brain {
         if (self.holds.stamp_age)(excluded).is_none() {
             return Err(NoScreen::ExcludedLate);
         }
-        let aim = Aim::Display {
+        let aim = Aim {
             point,
             excluded,
             ink,
@@ -553,10 +478,7 @@ impl crate::runtime::Brain {
 
 /// Whether `part` has a capture under way, whose answers it takes.
 pub(super) fn capturing(part: &ScreenPart) -> bool {
-    matches!(
-        part,
-        ScreenPart::Waiting { .. } | ScreenPart::Capturing { .. }
-    )
+    matches!(part, ScreenPart::Capturing { .. })
 }
 
 /// The hold's screen work by its deadline: capture, then seal. Each answer goes
@@ -578,18 +500,14 @@ async fn work(
             outcome,
         })
     };
-    let captured = match aim {
-        Aim::Window(point) => client.context(key.into(), point, deadline).await,
-        Aim::Display {
-            point,
-            excluded,
-            ink,
-        } => {
-            client
-                .display(key.into(), point, excluded, ink, deadline)
-                .await
-        }
-    };
+    let Aim {
+        point,
+        excluded,
+        ink,
+    } = aim;
+    let captured = client
+        .display(key.into(), point, excluded, ink, deadline)
+        .await;
     let held = match captured {
         Ok(held) => held,
         Err(closed) => {
@@ -680,7 +598,7 @@ pub(super) fn class(closed: Closed) -> ScreenClass {
         | Refusal::Protected
         | Refusal::Excluded => ScreenClass::CantShare,
         Refusal::Unmasked | Refusal::Ambiguous => ScreenClass::Unreadable,
-        // A window wider or taller than the frame's side cap is refused as `Invalid`.
+        // A frame wider or taller than its side cap is refused as `Invalid`.
         Refusal::TooLarge | Refusal::Invalid => ScreenClass::TooLarge,
         Refusal::WindowChanged | Refusal::DisplayChanged | Refusal::Stale => ScreenClass::Changed,
     }

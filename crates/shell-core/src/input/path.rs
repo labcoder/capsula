@@ -648,6 +648,5 @@ mod tests {
         );
         assert!(!Probe::<PathRecorder>(PhantomData).prints());
         assert!(!Probe::<crate::runs::HoldRelease>(PhantomData).prints());
-        assert!(!Probe::<crate::runs::ScreenHold>(PhantomData).prints());
     }
 }
