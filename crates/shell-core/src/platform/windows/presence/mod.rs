@@ -1,8 +1,9 @@
 //! Win32 operations on presence windows that every shell shares: placement, hiding, the pointer,
-//! the input clock, capture exclusion, the dock's hit proxy and the tray icon. Callers hand in the
-//! window and its destruction witness.
+//! the input clock, capture exclusion, the dock's hit proxy, the tray icon and a typing surface's
+//! foreground. Callers hand in the window and its destruction witness.
 
 mod capture;
+pub mod focus;
 mod hit_mask;
 #[cfg_attr(
     not(any(test, feature = "test-support")),
@@ -40,6 +41,9 @@ pub enum WindowError {
     /// The shell refused the tray icon; it gives no code.
     #[error("the tray refused the icon")]
     Tray,
+    /// Windows kept the current foreground; it gives no code.
+    #[error("Windows kept the foreground")]
+    Activate,
     /// A Win32 call failed.
     #[error("a Win32 call failed")]
     Os(#[from] windows::core::Error),
@@ -52,6 +56,7 @@ impl fmt::Debug for WindowError {
             Self::NotWin32 => f.write_str("NotWin32"),
             Self::MaskSize => f.write_str("MaskSize"),
             Self::Tray => f.write_str("Tray"),
+            Self::Activate => f.write_str("Activate"),
             Self::Os(error) => write!(f, "Os({})", os_code(error)),
         }
     }
