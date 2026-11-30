@@ -14,8 +14,8 @@ mod thread;
 use std::fmt;
 
 pub use event::{
-    BatchLease, Event, EventSink, FrameLease, HostEnd, HostFailure, HostId, OpenFailure, Opened,
-    Report, RequestId, SubmissionId, Tick,
+    BatchLease, Event, EventSink, FrameLease, HostEnd, HostFailure, HostId, Open, OpenFailure,
+    Opened, Report, RequestId, Stack, SubmissionId, Tick,
 };
 pub(crate) use event::{Control, Inbox, Submission, fresh, queues};
 pub use frame::{FrameBuf, Picture, Record, Swap};
@@ -24,9 +24,9 @@ pub use input::{Align, BuildInput, Object, Part, Shape, Span};
 #[cfg(test)]
 pub(crate) use mesh::earliest;
 pub use mesh::{Mesh, Piece, Vertex};
-pub(crate) use platform::Signal;
 #[cfg(test)]
 pub(crate) use platform::Timer;
+pub(crate) use platform::{Shaper, Signal, Weight};
 #[cfg(all(test, windows))]
 pub(crate) use platform::{Visual, Window, Woke, dispatch, probe, refresh, wait};
 #[cfg(test)]
@@ -34,10 +34,10 @@ pub(crate) use show::Geometry;
 pub use show::Outcome;
 pub(crate) use show::Show;
 pub(crate) use thread::run;
+#[cfg(all(test, windows))]
+pub(crate) use thread::{HOOK, Step, TRACE, count};
 #[cfg(test)]
 pub(crate) use thread::{Stage, Turn};
-#[cfg(all(test, windows))]
-pub(crate) use thread::{Step, TRACE, count};
 
 /// One staged view's geometry, numbered by the stager that staged it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

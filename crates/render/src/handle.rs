@@ -11,12 +11,12 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use kumochi_protocol::{constants::OBJECT_PREFIX, message::SceneId};
+use kumochi_protocol::{constants::OBJECT_PREFIX, geometry::WindowRef, message::SceneId};
 
 use crate::{
     limits::{FRAME_BUFFERS, PICTURES},
     stage::{
-        BatchLease, Control, Event, EventSink, FrameLease, HostId, Inbox, Report, RequestId,
+        BatchLease, Control, Event, EventSink, FrameLease, HostId, Inbox, Open, Report, RequestId,
         Signal, Submission, SubmissionId, Swap, fresh, queues, run,
     },
 };
@@ -57,6 +57,8 @@ pub struct Answer {
     pub report: Report,
     /// The waiting barrier this event let go, now sent.
     pub sent: Option<RequestId>,
+    /// The waiting restack this event let go, now sent.
+    pub restacked: Option<RequestId>,
 }
 
 struct Queues {
@@ -92,6 +94,8 @@ pub struct Renderer {
     retiring: Option<(RequestId, HostId)>,
     barrier: Option<RequestId>,
     waiting: Option<Cut>,
+    restacking: Option<RequestId>,
+    restack: Option<(HostId, WindowRef)>,
     tick: bool,
     start: Option<Start>,
     thread: Option<JoinHandle<()>>,
@@ -208,6 +212,8 @@ impl Renderer {
             retiring: None,
             barrier: None,
             waiting: None,
+            restacking: None,
+            restack: None,
             tick: false,
             start: None,
             thread: None,
@@ -353,15 +359,24 @@ impl Renderer {
         Some(request)
     }
 
-    /// Opens the one host, once the last is proved gone and no retire is outstanding. The first
-    /// call starts the stage thread.
+    /// Opens the one host topmost, as [`Renderer::open_with`] does with no anchor.
     pub fn open(&mut self) -> Option<(HostId, RequestId)> {
+        self.open_with(Open::default())
+    }
+
+    /// Opens the one host where `open` asks, and shows it, once the last is proved gone and no
+    /// retire is outstanding. The first call starts the stage thread.
+    pub fn open_with(&mut self, open: Open) -> Option<(HostId, RequestId)> {
         if self.unproved.is_some() || self.stuck || self.retiring.is_some() || !self.started() {
             return None;
         }
         let (host, request) = (HostId::next(), RequestId::next());
-        self.send(|queues| &queues.controls, Control::Open { request, host })
-            .ok()?;
+        let control = Control::Open {
+            request,
+            host,
+            open,
+        };
+        self.send(|queues| &queues.controls, control).ok()?;
         self.current = Some(host);
         self.unproved = Some(host);
         self.opening = Some((request, host));
@@ -381,6 +396,30 @@ impl Renderer {
         Some(request)
     }
 
+    /// Places the open host directly behind `behind`. Some when it was sent; none when it waits
+    /// behind the one that is out, in place of any other waiting, or for any other host.
+    pub fn restack(&mut self, host: HostId, behind: WindowRef) -> Option<RequestId> {
+        if self.current != Some(host) {
+            return None;
+        }
+        if self.restacking.is_some() {
+            self.restack = Some((host, behind));
+            return None;
+        }
+        self.send_restack(host, behind)
+    }
+
+    fn send_restack(&mut self, host: HostId, behind: WindowRef) -> Option<RequestId> {
+        let request = RequestId::next();
+        let to = Open {
+            behind: Some(behind),
+        };
+        let control = Control::Restack { request, host, to };
+        self.send(|queues| &queues.controls, control).ok()?;
+        self.restacking = Some(request);
+        Some(request)
+    }
+
     /// Takes an event's leases home, cleared, and counts back what it answers. Settle events in
     /// the order the route delivered them. An event from another renderer changes nothing and
     /// answers none. Its leases are dropped, so an event settled on the wrong live renderer is
@@ -389,7 +428,11 @@ impl Renderer {
     pub fn settle(&mut self, event: Event) -> Option<Answer> {
         let ours = event.renderer() == self.id;
         let (report, frame, input) = event.into_parts();
-        let mut answer = Answer { report, sent: None };
+        let mut answer = Answer {
+            report,
+            sent: None,
+            restacked: None,
+        };
         if !ours {
             return None;
         }
@@ -410,6 +453,13 @@ impl Renderer {
             Report::Barrier { request, .. } if self.barrier == Some(request) => {
                 self.barrier = None;
                 answer.sent = self.waiting.take().and_then(|cut| self.send_barrier(cut));
+            }
+            Report::Restacked { request, .. } if self.restacking == Some(request) => {
+                self.restacking = None;
+                answer.restacked = self
+                    .restack
+                    .take()
+                    .and_then(|(host, behind)| self.restack(host, behind));
             }
             Report::Opened {
                 request,

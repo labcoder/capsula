@@ -196,7 +196,7 @@ impl std::fmt::Debug for Diagnostic<'_> {
 
 #[derive(Debug)]
 pub(crate) struct Installer {
-    parts: [Entry; 2],
+    parts: [Entry; VoicePart::COUNT],
     /// The part and token of the fetch still running, cancelled or not. Only one runs at a time.
     fetching: Option<(VoicePart, u64)>,
     /// Quit began: no fetch starts again.
@@ -208,7 +208,7 @@ pub(crate) struct Installer {
 
 impl Installer {
     #[cfg(test)]
-    pub(crate) fn diagnostics(&self) -> [Diagnostic<'_>; 2] {
+    pub(crate) fn diagnostics(&self) -> [Diagnostic<'_>; VoicePart::COUNT] {
         self.parts.each_ref().map(Diagnostic)
     }
 
@@ -222,14 +222,14 @@ impl Installer {
         reason = "the committed input residency choice"
     )]
     pub(crate) fn start(
-        durable: [Durable; 2],
-        whole: [Result<bool, ErrorKey>; 2],
-        available: [bool; 2],
+        durable: [Durable; VoicePart::COUNT],
+        whole: [Result<bool, ErrorKey>; VoicePart::COUNT],
+        available: [bool; VoicePart::COUNT],
         stuck: &[(VoicePart, Folder)],
         input_enabled: bool,
     ) -> (Self, Vec<Effect>) {
         let mut installer = Self {
-            parts: [0, 1].map(|index| Entry {
+            parts: std::array::from_fn(|index| Entry {
                 durable: durable[index],
                 phase: Phase::Idle,
                 token: 0,
@@ -281,10 +281,9 @@ impl Installer {
     }
 
     pub(crate) fn view(&self) -> VoiceView {
-        let [speech_input, spoken_replies] = &self.parts;
         VoiceView {
-            speech_input: speech_input.state(),
-            spoken_replies: spoken_replies.state(),
+            speech_input: self.parts[index(VoicePart::SpeechInput)].state(),
+            spoken_replies: self.parts[index(VoicePart::SpokenReplies)].state(),
         }
     }
 
@@ -892,7 +891,10 @@ impl Installer {
 
 /// A part's place in `VoicePart::ALL`.
 pub(crate) fn index(part: VoicePart) -> usize {
-    usize::from(part == VoicePart::SpokenReplies)
+    match part {
+        VoicePart::SpeechInput => 0,
+        VoicePart::SpokenReplies => 1,
+    }
 }
 
 impl Rest {

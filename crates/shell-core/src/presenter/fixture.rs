@@ -314,6 +314,7 @@ pub fn preparing() -> (Presenter, Instant, PrepareJob) {
 }
 
 pub fn preparing_for(generation: u64, stage: Box<dyn Stage>) -> (Presenter, Instant, PrepareJob) {
+    kumochi_scene::deferred::start().expect("the dropper starts");
     let mut presenter = Presenter::new(
         SurfaceGeometry::Overlay {
             default_canvas: [1920.0, 1080.0],

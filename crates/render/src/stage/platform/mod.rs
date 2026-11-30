@@ -1,22 +1,23 @@
 //! What the stage side needs from the system, one set of names on every system: a compositor
 //! visual of the stage thread, the surface wgpu makes on it, whether Direct3D removed a device,
 //! and the stage thread's host: its wake, timer and wait, its messages, the refresh, and the
-//! hidden window. Every unsafe block of the stage side lives here.
+//! host window; and DirectWrite's shaping for the owner side's measure. Every unsafe block of
+//! the stage side, and the measure's, lives here.
 
 #[cfg(windows)]
 #[expect(
     unsafe_code,
-    reason = "the compositor, the Direct3D calls wgpu doesn't wrap, and the stage thread's event, \
-              timer, wait, message and window calls"
+    reason = "the compositor, the Direct3D calls wgpu doesn't wrap, the stage thread's event, \
+              timer, wait, message and window calls, and DirectWrite's layout for the measure"
 )]
 mod windows;
 
 #[cfg(not(windows))]
 pub(crate) use self::host::{Signal, Timer, Window, dispatch, refresh, wait};
 #[cfg(windows)]
-pub(crate) use self::windows::{Signal, Timer, Window, dispatch, refresh, wait};
+pub(crate) use self::windows::{Shaper, Visual, removed, surface};
 #[cfg(windows)]
-pub(crate) use self::windows::{Visual, removed, surface};
+pub(crate) use self::windows::{Signal, Timer, Window, dispatch, refresh, wait};
 #[cfg(all(test, windows))]
 pub(crate) use self::windows::{probe, remove, swap_chain};
 
@@ -42,6 +43,37 @@ pub(crate) struct Seen {
     pub(crate) display: bool,
     /// The window was destroyed.
     pub(crate) gone: bool,
+}
+
+/// The face a label is measured in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Weight {
+    Regular,
+    Bold,
+}
+
+/// Without DirectWrite there is no shaper: no value of this type is ever made, so every measure
+/// is refused.
+#[cfg(not(windows))]
+pub(crate) enum Shaper {}
+
+#[cfg(not(windows))]
+impl Shaper {
+    /// None: this system has no shaper.
+    pub(crate) fn new(_: &str) -> Option<Self> {
+        None
+    }
+
+    /// Never reached: no shaper exists.
+    pub(crate) fn measure(
+        &mut self,
+        _: &[u16],
+        _: f32,
+        _: Weight,
+        _: Option<f32>,
+    ) -> Option<[f32; 2]> {
+        match *self {}
+    }
 }
 
 /// Without a compositor in this build there is no visual: no value of this type is ever made.
@@ -83,8 +115,10 @@ mod host {
         time::{Duration, Instant},
     };
 
+    use kumochi_protocol::geometry::WindowRef;
+
     use super::{Seen, Visual, Woke};
-    use crate::stage::{HostFailure, OpenFailure, Opened};
+    use crate::stage::{HostFailure, OpenFailure, Opened, Stack};
 
     /// The stage thread's wake: a raised flag and the condition it is waited on with.
     pub(crate) struct Signal {
@@ -194,6 +228,26 @@ mod host {
 
         /// Never reached: no window exists.
         pub(crate) fn moved(&self) -> bool {
+            match *self {}
+        }
+
+        /// Never reached: no window exists.
+        pub(crate) fn place(&self, _: Option<WindowRef>) -> Stack {
+            match *self {}
+        }
+
+        /// Never reached: no window exists.
+        pub(crate) fn stack(&self, _: Option<WindowRef>) -> Stack {
+            match *self {}
+        }
+
+        /// Never reached: no window exists.
+        pub(crate) fn show(&self) -> bool {
+            match *self {}
+        }
+
+        /// Never reached: no window exists.
+        pub(crate) fn hide(&self) -> bool {
             match *self {}
         }
 

@@ -10,7 +10,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kumochi_protocol::message::{DataToShell, SceneDescriptorV1, SceneId, SceneSnapshotChunk};
+use kumochi_protocol::{
+    geometry::WindowRef,
+    message::{DataToShell, SceneDescriptorV1, SceneId, SceneSnapshotChunk},
+};
 use kumochi_scene::{
     SceneEvent, Step,
     geom::{Rect, Vec2},
@@ -29,8 +32,8 @@ use kumochi_shell_core::presenter::{
 
 use super::allocation;
 use crate::{
-    Cursor, Event, Failure, FrameLease, HostEnd, HostId, OpenFailure, Opened, Outcome, Painter,
-    Pass, Renderer, Report, RequestId, Stager, Swap, Taken,
+    Cursor, Event, Failure, FrameLease, HostEnd, HostId, Open, OpenFailure, Opened, Outcome,
+    Painter, Pass, Renderer, Report, RequestId, Stack, Stager, Swap, Taken,
     limits::{
         BARRIER_DEADLINE, FRAME_BUFFERS, OPEN_DEADLINE, PICTURES, PRESENT_DEADLINE, RETIRE_DEADLINE,
     },
@@ -312,6 +315,35 @@ fn nothing_is_submitted_before_a_confirmed_show_and_an_unchanged_first_sample_co
     assert!(taken.counted);
     assert!(!presenter.sample_at(now).expect("a sample").0.changed);
     assert!(!painter.owed(), "so nothing is submitted again");
+}
+
+#[test]
+fn a_waiting_restack_a_receipt_lets_go_comes_out_of_take() {
+    let (_presenter, frames, now) = presenter(&[LIVE]);
+    let (mut painter, inbox) = painter();
+    let anchored = Open {
+        behind: Some(WindowRef(7)),
+    };
+    let (host, _) = painter.open_with(now, anchored).expect("an open is sent");
+    assert!(matches!(
+        inbox.control(),
+        Ok(Control::Open { open, .. }) if open.behind == Some(WindowRef(7))
+    ));
+    let out = painter.restack(host, WindowRef(8)).expect("sent");
+    assert_eq!(painter.restack(host, WindowRef(9)), None, "it waits");
+    assert!(matches!(inbox.control(), Ok(Control::Restack { request, .. }) if request == out));
+    let report = Report::Restacked {
+        request: out,
+        host,
+        stack: Stack::Behind,
+    };
+    let taken = painter.take(Event::report(&inbox, report), &frames.borrow(), now);
+    let sent = taken.restacked.expect("the waiting restack goes out");
+    assert!(matches!(
+        inbox.control(),
+        Ok(Control::Restack { request, to, .. })
+            if request == sent && to.behind == Some(WindowRef(9))
+    ));
 }
 
 #[test]
@@ -1053,5 +1085,184 @@ fn nothing_is_owed_on_an_uncertain_host_and_unshown_frames_settle() {
     assert!(
         frame.input.is_none(),
         "the geometry is held, so nothing is copied again"
+    );
+}
+
+#[test]
+fn next_due_is_none_while_no_deadline_of_the_current_host_is_out() {
+    let (_presenter, frames, now) = presenter(&[LIVE]);
+    let (mut cutting, inbox) = painter();
+    assert_eq!(cutting.next_due(), None, "no host");
+    cutting.cut(&frames.borrow(), now);
+    barrier(&inbox);
+    assert_eq!(cutting.next_due(), None, "a barrier sent with no host");
+    shown_host(&mut cutting, &inbox, &frames, now);
+    assert_eq!(
+        cutting.next_due(),
+        None,
+        "an answered open, and a barrier sent with no host"
+    );
+
+    let (mut stale, inbox) = painter();
+    let first = shown_host(&mut stale, &inbox, &frames, now);
+    stale.cut(&frames.borrow(), now);
+    barrier(&inbox);
+    retired(&mut stale, &inbox, first, &frames, now);
+    shown_host(&mut stale, &inbox, &frames, now);
+    assert_eq!(
+        stale.next_due(),
+        None,
+        "a barrier sent while an old host stood"
+    );
+
+    let (mut replaced, inbox) = painter();
+    let host = shown_host(&mut replaced, &inbox, &frames, now);
+    assert!(replaced.paint(&frames.borrow(), now).submitted);
+    retired(&mut replaced, &inbox, host, &frames, now);
+    shown_host(&mut replaced, &inbox, &frames, now);
+    assert_eq!(replaced.next_due(), None, "an old host's frame");
+}
+
+#[test]
+fn next_due_names_one_deadline_and_clears_once_it_is_answered() {
+    let (_presenter, frames, now) = presenter(&[LIVE]);
+    let (mut painter, inbox) = painter();
+    let (host, request) = painter.open(now).expect("an open is sent");
+    assert!(matches!(inbox.control(), Ok(Control::Open { .. })));
+    assert_eq!(painter.next_due(), Some(now + OPEN_DEADLINE));
+    let opened = Report::Opened {
+        request,
+        host,
+        result: OPENED,
+    };
+    painter.take(Event::report(&inbox, opened), &frames.borrow(), now);
+    assert_eq!(painter.next_due(), None, "opened");
+    painter.shown(host);
+    assert!(painter.paint(&frames.borrow(), now).submitted);
+    assert_eq!(painter.next_due(), Some(now + PRESENT_DEADLINE));
+    painter.take(answer(&inbox, Outcome::Presented), &frames.borrow(), now);
+    assert_eq!(painter.next_due(), None, "presented");
+    let request = painter.retire(host, now).expect("a retire is sent");
+    assert_eq!(painter.next_due(), Some(now + RETIRE_DEADLINE));
+    let gone = Report::Retired {
+        request,
+        host,
+        gone: true,
+    };
+    painter.take(Event::report(&inbox, gone), &frames.borrow(), now);
+    assert_eq!(painter.next_due(), None, "retired");
+}
+
+#[test]
+fn next_due_names_the_earliest_of_several_without_allocating() {
+    let (_presenter, frames, now) = presenter(&[LIVE]);
+    let (mut painter, inbox) = painter();
+    shown_host(&mut painter, &inbox, &frames, now);
+    let (early, late) = (
+        now + Duration::from_millis(200),
+        now + Duration::from_millis(300),
+    );
+    assert!(painter.paint(&frames.borrow(), late).submitted);
+    assert!(painter.paint(&frames.borrow(), early).submitted);
+    painter.cut(&frames.borrow(), now);
+    let (due, counts) = allocation::activity(|| painter.next_due());
+    assert_eq!(due, Some(now + BARRIER_DEADLINE));
+    assert_eq!(counts, [0, 0]);
+    let (request, ..) = barrier(&inbox);
+    painter.take(receipt(&inbox, request, true), &frames.borrow(), now);
+    assert_eq!(
+        painter.next_due(),
+        Some(early + PRESENT_DEADLINE),
+        "the earlier frame, though it went out second"
+    );
+}
+
+#[test]
+fn a_successors_presented_frame_is_acknowledged_once() {
+    let (mut presenter, frames, now) = presenter(&[LIVE]);
+    let (mut painter, inbox) = painter();
+    shown_host(&mut painter, &inbox, &frames, now);
+    replace(&mut presenter, &[LIVE], now);
+    hand_off(&mut presenter, now);
+    let mut shown = || {
+        let shown = presenter.take_shown(GENERATION).into_iter().flatten();
+        shown
+            .map(|shown| (shown.run, shown.scene, shown.index))
+            .collect::<Vec<_>>()
+    };
+    assert!(painter.paint(&frames.borrow(), now).submitted);
+    assert!(shown().is_empty(), "nothing counts before the presentation");
+    let taken = painter.take(answer(&inbox, Outcome::Presented), &frames.borrow(), now);
+    assert!(taken.counted);
+    assert_eq!(shown(), [(RUN, NEXT, 0)]);
+    assert!(painter.paint(&frames.borrow(), now).submitted);
+    let taken = painter.take(answer(&inbox, Outcome::Presented), &frames.borrow(), now);
+    assert!(taken.counted, "a later paint counts too");
+    assert!(shown().is_empty(), "but its step is acknowledged once");
+}
+
+#[test]
+fn next_due_is_where_overdue_first_names_the_host() {
+    let (_presenter, frames, now) = presenter(&[LIVE]);
+    let agrees = |painter: &mut Painter, host: HostId, due: Instant, case: &str| {
+        assert_eq!(painter.next_due(), Some(due), "{case}");
+        let before = due.checked_sub(Duration::from_nanos(1)).expect("a due");
+        assert_eq!(painter.overdue(before), None, "{case}");
+        assert_eq!(painter.overdue(due), Some(host), "{case}");
+    };
+    let (mut opening, _inbox) = painter();
+    let (host, _) = opening.open(now).expect("an open is sent");
+    agrees(&mut opening, host, now + OPEN_DEADLINE, "open");
+
+    let (mut drawing, inbox) = painter();
+    let host = shown_host(&mut drawing, &inbox, &frames, now);
+    assert!(drawing.paint(&frames.borrow(), now).submitted);
+    agrees(&mut drawing, host, now + PRESENT_DEADLINE, "frame");
+
+    let (mut cutting, inbox) = painter();
+    let host = shown_host(&mut cutting, &inbox, &frames, now);
+    cutting.cut(&frames.borrow(), now);
+    agrees(&mut cutting, host, now + BARRIER_DEADLINE, "barrier");
+
+    let (mut retiring, inbox) = painter();
+    let host = shown_host(&mut retiring, &inbox, &frames, now);
+    retiring.retire(host, now).expect("a retire is sent");
+    agrees(&mut retiring, host, now + RETIRE_DEADLINE, "retire");
+
+    let much_later = now + Duration::from_secs(3600);
+    let (mut replaced, inbox) = painter();
+    let host = shown_host(&mut replaced, &inbox, &frames, now);
+    assert!(replaced.paint(&frames.borrow(), now).submitted);
+    retired(&mut replaced, &inbox, host, &frames, now);
+    shown_host(&mut replaced, &inbox, &frames, now);
+    assert_eq!(replaced.next_due(), None);
+    assert_eq!(replaced.overdue(much_later), None, "an old host's frame");
+
+    let (mut unhosted, inbox) = painter();
+    unhosted.cut(&frames.borrow(), now);
+    barrier(&inbox);
+    shown_host(&mut unhosted, &inbox, &frames, now);
+    assert_eq!(unhosted.next_due(), None);
+    assert_eq!(
+        unhosted.overdue(much_later),
+        None,
+        "a barrier sent with no host"
+    );
+
+    let (mut doubted, inbox) = painter();
+    let host = shown_host(&mut doubted, &inbox, &frames, now);
+    doubted.cut(&frames.borrow(), now);
+    let (request, ..) = barrier(&inbox);
+    doubted.take(receipt(&inbox, request, false), &frames.borrow(), now);
+    assert_eq!(
+        doubted.next_due(),
+        None,
+        "an uncertain host has no deadline"
+    );
+    assert_eq!(doubted.overdue(now), Some(host));
+    assert_eq!(
+        doubted.overdue(much_later),
+        Some(host),
+        "only the uncertain host"
     );
 }
