@@ -8,12 +8,12 @@ use kumochi_protocol::frame;
 use kumochi_protocol::geometry::{PhysicalPoint, PointerPath};
 use serde::{Deserialize, Serialize};
 
-use super::capture::{Capturer, Deadline, Failure, Screen, Shown};
+use super::capture::{Capturer, Deadline, Failure, Screen};
 use super::client::Holds as Kind;
 use super::context::ScreenContext;
 use super::elements::{ElementTree, OpenElements, Wake};
 use super::encode::JPEG_CAP;
-use super::native::{Aim, CaptureThread, Job};
+use super::native::{CaptureThread, Job};
 use super::reader::{CONNECTION_TIMEOUT, TRANSACTION_TIMEOUT};
 #[cfg(debug_assertions)]
 use super::wire::WorkerFault;
@@ -52,12 +52,6 @@ pub(crate) struct Key {
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Request {
     Ping,
-    /// One frame of the window under `point`, the hold's pointer when it was recognized.
-    Context {
-        key: Key,
-        ticket: TicketWire,
-        point: PhysicalPoint,
-    },
     Elements {
         key: Key,
         target: ElementTarget,
@@ -249,29 +243,13 @@ fn run(
                         send(id, Reply::Pong)?;
                         None
                     }
-                    request @ (Request::Context { .. } | Request::Display { .. }) => {
-                        let (key, ticket, point, aim, ink) = match request {
-                            Request::Context { key, ticket, point } => {
-                                let aim = Aim::Window {
-                                    shell: ticket.shell_pid(),
-                                };
-                                (key, ticket, point, aim, None)
-                            }
-                            Request::Display {
-                                key,
-                                ticket,
-                                point,
-                                excluded,
-                                ink,
-                            } => {
-                                let aim = Aim::Display {
-                                    shell: ticket.shell_pid(),
-                                    excluded,
-                                };
-                                (key, ticket, point, aim, Some(ink))
-                            }
-                            _ => unreachable!(),
-                        };
+                    Request::Display {
+                        key,
+                        ticket,
+                        point,
+                        excluded,
+                        ink,
+                    } => {
                         if current.is_some_and(|held: Key| held.owner != key.owner) {
                             screen.clear();
                         }
@@ -285,7 +263,7 @@ fn run(
                         let result =
                             if retired || key.capture != ticket.capture() || capturing.is_some() {
                                 Err(Failure::Refused(Refusal::Stale))
-                            } else if ink.as_ref().is_some_and(|ink| ink.check().is_err()) {
+                            } else if ink.check().is_err() {
                                 Err(Failure::Refused(Refusal::Invalid))
                             } else {
                                 admitted
@@ -299,7 +277,8 @@ fn run(
                                     key,
                                     frame: std::mem::take(&mut screen.frame),
                                     point,
-                                    aim,
+                                    shell: ticket.shell_pid(),
+                                    excluded,
                                     deadline,
                                 };
                                 match native.begin(job) {
@@ -310,7 +289,7 @@ fn run(
                                             key,
                                             ticket,
                                             received,
-                                            ink: ink.map(|ink| ink.0).unwrap_or_default(),
+                                            ink: ink.0,
                                             expired: false,
                                         });
                                     }
@@ -465,17 +444,13 @@ fn run(
                         }
                     });
                     let result = result.and_then(|(acquired, shown)| {
-                        let (surface, foreground) = match &shown {
-                            Shown::Window(target) => (target.top.rect, Some(target.top.clone())),
-                            Shown::Display { bounds, .. } => (*bounds, None),
-                        };
                         let meta = screen.acquired(
                             &pending.ticket,
-                            surface,
+                            shown.bounds,
                             pending.received,
                             deadline,
                             now(),
-                            (acquired, foreground),
+                            (acquired, None),
                         )?;
                         screen.pin(shown, std::mem::take(&mut pending.ink));
                         Ok(meta)
@@ -594,8 +569,7 @@ fn open_elements(_wake: Wake) -> Result<Box<dyn super::elements::ElementReader>,
     Err(NO_CAPTURER)
 }
 
-/// Only `Retire` ends the worker. A refusal or a fault, a window capture's included, answers
-/// this request alone: no screen for that hold, and the same capturer serves the next one.
+/// Only `Retire` ends the worker. A refusal or a fault answers this request alone: no screen for that hold, and the same capturer serves the next one.
 fn failed(error: Failure) -> Reply {
     match error {
         Failure::Refused(why) => Reply::Refused(why),

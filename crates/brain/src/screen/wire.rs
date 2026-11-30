@@ -104,15 +104,16 @@ pub(crate) enum Refusal {
     DisplayChanged,
     /// The requested bounds are empty, overflow or exceed the size cap.
     Invalid,
-    /// Only Kumochi or the desktop is under the pointer, so there's no window to capture.
+    /// Not sent since the window hold was removed, like the next four, `WindowChanged` and
+    /// `Ambiguous`; each keeps its place on the wire. No window was under the pointer.
     NoWindow,
-    /// The window is minimised.
+    /// The window was minimised.
     Minimized,
-    /// The window is cloaked, such as on another virtual desktop.
+    /// The window was cloaked, such as on another virtual desktop.
     Cloaked,
-    /// The window's process is elevated, or can't be opened to tell.
+    /// The window's process was elevated, or couldn't be opened to tell.
     Elevated,
-    /// The window asks not to be captured (display affinity).
+    /// The window asked not to be captured (display affinity).
     Protected,
     /// The window is Kumochi's own.
     Excluded,
@@ -125,7 +126,7 @@ pub(crate) enum Refusal {
     Unmasked,
     /// The sealed image is over the JPEG cap, so it isn't exported.
     TooLarge,
-    /// The system said it can't capture a window when the capturer opened. Appended.
+    /// The system said it can't capture the display when the capturer opened. Appended.
     Unsupported,
     /// The system hasn't granted Kumochi screen capture, or the user declined it. Unlike
     /// `Unsupported`, a grant can come later. Appended.
@@ -140,7 +141,7 @@ pub(crate) enum Refusal {
 pub(crate) struct FrameMeta {
     /// The ticket's capture.
     pub(crate) capture: CaptureId,
-    /// The captured surface's physical bounds: the display, or a window's frame.
+    /// The captured display's physical bounds.
     pub(crate) display: PhysicalRect,
     /// The display's effective DPI.
     pub(crate) dpi: u32,

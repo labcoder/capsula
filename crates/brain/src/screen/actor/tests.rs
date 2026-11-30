@@ -6,9 +6,9 @@ use std::thread;
 use std::time::Duration;
 
 use super::*;
-use crate::screen::capture::{Acquired, Target};
+use crate::screen::capture::Acquired;
 use crate::screen::elements::{
-    ElementPlatform, ElementReader, ElementSource, NodeProps, SourceError, TopWindow,
+    ElementPlatform, ElementReader, ElementSource, NodeProps, SourceError,
 };
 use crate::screen::elements::{WalkJob, Walked};
 use crate::screen::frame::RawFrame;
@@ -46,21 +46,16 @@ fn context(id: u64) -> Request {
 }
 
 fn context_for(id: u64, owner: Owner) -> Request {
-    Request::Context {
+    Request::Display {
         key: Key {
             owner,
             capture: CaptureId(id),
         },
         ticket: TicketWire::new(CaptureId(id), id, [91; 16], 30_000, FAR),
         point: PhysicalPoint([1, 1]),
+        excluded: 1,
+        ink: kumochi_protocol::geometry::PointerPath(Vec::new()),
     }
-}
-
-/// The fake's window under `point` reads as changed by the time it's sealed.
-const CHANGES: PhysicalPoint = PhysicalPoint([1, 2]);
-
-fn unchanged(target: &Target) -> bool {
-    target.instance == 9
 }
 
 /// A deadline stamp the fake counter reads as a minute away, past every ticket's own length.
@@ -151,52 +146,8 @@ struct Fake {
     _local: Rc<()>,
 }
 impl Capturer for Fake {
-    /// Resolves the walk's window; a point left of the display has none.
-    fn pointer_window(
-        &mut self,
-        point: PhysicalPoint,
-        _: u32,
-        _: Deadline,
-    ) -> Result<Target, Refusal> {
-        if let Some(gate) = self.foreground.take() {
-            gate.wait();
-        }
-        self.sampled
-            .send(thread::current().id())
-            .expect("test listens");
-        if point.0[0] < 0 {
-            return Err(Refusal::NoWindow);
-        }
-        Ok(Target {
-            top: TopWindow {
-                window: WindowRef(7),
-                pid: 8,
-                rect: RECT,
-            },
-            instance: if point == CHANGES { 10 } else { 9 },
-            dpi: 96,
-        })
-    }
-    fn capture_window(
-        &mut self,
-        _: &Target,
-        _: Deadline,
-        frame: &mut RawFrame,
-    ) -> Result<Acquired, Failure> {
-        frame.audit(self.audit.clone());
-        frame.begin(4, 3)?.fill(91);
-        if let Some(gate) = self.capture.take() {
-            gate.wait();
-        }
-        if let Some(failure) = self.completion.take() {
-            return Err(failure);
-        }
-        Ok(Acquired {
-            arrived: *self.clock.lock().unwrap(),
-            dpi: 96,
-        })
-    }
-    /// One frame of the fake's monitor; a point left of it reads as a changed display.
+    /// One frame of the fake's monitor, after the `foreground` gate before sampling and the
+    /// `capture` gate after; a point left of it reads as a changed display.
     fn capture_display(
         &mut self,
         point: PhysicalPoint,
@@ -205,10 +156,22 @@ impl Capturer for Fake {
         _: Deadline,
         frame: &mut RawFrame,
     ) -> Result<(Acquired, PhysicalRect), Failure> {
+        if let Some(gate) = self.foreground.take() {
+            gate.wait();
+        }
+        self.sampled
+            .send(thread::current().id())
+            .expect("test listens");
         frame.audit(self.audit.clone());
         frame.begin(4, 3)?.fill(91);
+        if let Some(gate) = self.capture.take() {
+            gate.wait();
+        }
         if point.0[0] < 0 {
             return Err(Refusal::DisplayChanged.into());
+        }
+        if let Some(failure) = self.completion.take() {
+            return Err(failure);
         }
         let arrived = *self.clock.lock().unwrap();
         Ok((Acquired { arrived, dpi: 120 }, DISPLAY))
@@ -219,7 +182,7 @@ struct Source(Option<Gate>);
 impl ElementSource for Source {
     type Node = ();
     fn root(&mut self, _: ElementTarget) -> Result<((), PhysicalRect, u32), SourceError> {
-        Ok(((), RECT, 8))
+        Ok(((), DISPLAY, 8))
     }
     fn read(&mut self, (): &()) -> Result<NodeProps, SourceError> {
         if let Some(gate) = self.0.take() {
@@ -229,7 +192,7 @@ impl ElementSource for Source {
             name: "late_tree_content_sentinel".into(),
             password: false,
             control_type: 0,
-            rect: RECT,
+            rect: DISPLAY,
         })
     }
     fn first_child(&mut self, (): &()) -> Result<Option<()>, SourceError> {
@@ -371,15 +334,14 @@ impl Rig {
                 },
                 {
                     let mut screen = Screen::default();
-                    screen.unchanged = if matches!(clock_mode, Clock::ExpireOnSeal) {
-                        |target| {
+                    screen.display_at = if matches!(clock_mode, Clock::ExpireOnSeal) {
+                        |bounds| {
                             STAMP_EXPIRED.set(true);
-                            unchanged(target)
+                            (bounds == DISPLAY).then_some((DISPLAY, 120))
                         }
                     } else {
-                        unchanged
+                        |bounds| (bounds == DISPLAY).then_some((DISPLAY, 120))
                     };
-                    screen.display_at = |bounds| (bounds == DISPLAY).then_some((DISPLAY, 120));
                     screen.left_until = match clock_mode {
                         Clock::StampOnly => |stamp| {
                             let left =
@@ -425,7 +387,7 @@ impl Rig {
         };
         assert_eq!(
             (request, actual, meta.capture, meta.display, meta.dpi),
-            (id, key(id), CaptureId(id), RECT, 96)
+            (id, key(id), CaptureId(id), DISPLAY, 120)
         );
         assert_eq!(self.reply(), (id, Reply::Complete(key(id))));
     }
@@ -464,11 +426,7 @@ fn stamp_expiry_without_local_time_passing_refuses_start_and_discards_a_late_fra
         STAMP_ELAPSED_MS.store(FAR, Ordering::SeqCst);
         release.send(()).unwrap();
         assert_eq!(rig.reply(), (1, Reply::Refused(Refusal::Expired)));
-        if during_capture {
-            rig.scrubbed();
-        } else {
-            assert_eq!(rig.scrubbed.try_recv(), Err(mpsc::TryRecvError::Empty));
-        }
+        rig.scrubbed();
         rig.send(2, &Request::Seal(key(1)));
         assert_eq!(rig.reply(), (2, Reply::Refused(Refusal::Stale)));
         rig.finish();
@@ -796,11 +754,11 @@ fn a_failed_new_attempt_revokes_the_old_frame_and_invalid_elements_stay_spent() 
     );
     assert_eq!(rig.reply(), (3, Reply::Refused(Refusal::Reused)));
     let mut nowhere = context(4);
-    if let Request::Context { point, .. } = &mut nowhere {
+    if let Request::Display { point, .. } = &mut nowhere {
         *point = PhysicalPoint([-1, 1]);
     }
     rig.send(4, &nowhere);
-    assert_eq!(rig.reply(), (4, Reply::Refused(Refusal::NoWindow)));
+    assert_eq!(rig.reply(), (4, Reply::Refused(Refusal::DisplayChanged)));
     rig.scrubbed();
     rig.send(
         5,
@@ -833,10 +791,12 @@ fn protocol_debug_redacts_the_outer_tree_and_ticket() {
         screen: RECT,
         in_window: RECT,
     });
-    let request = Request::Context {
+    let request = Request::Display {
         key: key(1),
         ticket: TicketWire::new(CaptureId(1), 1, *nonce, 30_000, FAR),
         point: PhysicalPoint([1, 1]),
+        excluded: 1,
+        ink: kumochi_protocol::geometry::PointerPath(Vec::new()),
     };
     crate::test_support::assert_no_preview(&format!("{:?}", Reply::Elements(key(1), tree)), marker);
     crate::test_support::assert_no_preview(
@@ -849,7 +809,7 @@ fn protocol_debug_redacts_the_outer_tree_and_ticket() {
 fn expiry_disposes_an_acquired_frame_without_any_followup_request() {
     let rig = Rig::create(None, None, None, Clock::Realtime, None);
     let mut request = context(1);
-    if let Request::Context { ticket, .. } = &mut request {
+    if let Request::Display { ticket, .. } = &mut request {
         *ticket = TicketWire::new(CaptureId(1), 1, [91; 16], 2_000, FAR);
     }
     rig.send(1, &request);
@@ -896,7 +856,7 @@ fn a_refused_repeat_while_capture_is_pending_prevents_that_jobs_late_publication
 fn a_wrong_capture_stamp_spends_admission_before_any_native_dispatch() {
     let rig = Rig::start(None, None, None);
     let mut wrong = context(1);
-    if let Request::Context { key, .. } = &mut wrong {
+    if let Request::Display { key, .. } = &mut wrong {
         key.capture = CaptureId(2);
     }
     rig.send(1, &wrong);
@@ -1093,7 +1053,10 @@ fn a_hold_seals_its_frame_as_captured_with_no_walk_and_only_once() {
         let rig = Rig::start(None, None, None);
         let elements = Request::Elements {
             key: key(1),
-            target: ElementTarget::Foreground,
+            target: ElementTarget::Window {
+                window: WindowRef(7),
+                pid: 8,
+            },
         };
         rig.send(1, &context(1));
         rig.acquired(1);
@@ -1125,7 +1088,7 @@ fn a_hold_seals_its_frame_as_captured_with_no_walk_and_only_once() {
                 geometry.display.dpi,
                 geometry.picture
             ),
-            ([0, 0], [4, 3], 96, [4, 3])
+            ([-4, 0], [4, 3], 120, [4, 3])
         );
         rig.scrubbed();
         rig.send(4, &elements);
@@ -1134,28 +1097,6 @@ fn a_hold_seals_its_frame_as_captured_with_no_walk_and_only_once() {
         assert_eq!(rig.reply(), (5, Reply::Refused(Refusal::Stale)));
         rig.finish();
     }
-}
-#[test]
-fn a_window_changed_since_its_capture_refuses_the_seal_and_releases_the_frame() {
-    let rig = Rig::start(None, None, None);
-    let Request::Context { key, ticket, .. } = context(1) else {
-        unreachable!()
-    };
-    rig.send(
-        1,
-        &Request::Context {
-            key,
-            ticket,
-            point: CHANGES,
-        },
-    );
-    rig.acquired(1);
-    rig.send(3, &Request::Seal(key));
-    assert_eq!(rig.reply(), (3, Reply::Refused(Refusal::WindowChanged)));
-    rig.scrubbed();
-    rig.send(4, &Request::Seal(key));
-    assert_eq!(rig.reply(), (4, Reply::Refused(Refusal::Stale)));
-    rig.finish();
 }
 
 #[test]

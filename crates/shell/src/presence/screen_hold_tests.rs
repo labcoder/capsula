@@ -395,10 +395,10 @@ fn notice(ready: &Ready, cx: &mut TestAppContext) -> &'static str {
         })
 }
 
-pub(super) fn line(ready: &Ready, cx: &mut TestAppContext) -> Option<(Text, Option<ModelName>)> {
+pub(super) fn line(ready: &Ready, cx: &mut TestAppContext) -> Option<Text> {
     ready
         .owner
-        .read_with(cx, |owner, cx| owner.panel.read(cx).screen_line.clone())
+        .read_with(cx, |owner, cx| owner.panel.read(cx).screen_line)
 }
 
 /// The newest lease's generation, and whether it is still in force.
@@ -586,7 +586,7 @@ fn a_notice_that_goes_off_while_the_keys_are_down_ends_the_line_and_the_release_
         assert_eq!(sampled(&ready, cx), Some(2));
         change(&ready, cx);
         assert_eq!(sampled(&ready, cx), None, "{said:?}");
-        assert_eq!(line(&ready, cx), Some((said, None)));
+        assert_eq!(line(&ready, cx), Some(said));
         // The keys are still down, and the line's frames end with it all the same.
         frame(cx);
         frame(cx);
@@ -605,7 +605,7 @@ fn a_notice_that_goes_off_while_the_keys_are_down_ends_the_line_and_the_release_
         release(&ready.owner, 1, Some(DOWN), cx);
         assert_eq!(sent(&ready), [], "{said:?}");
         assert_eq!(lease(&ready, cx), (0, false), "{said:?}");
-        assert_eq!(line(&ready, cx), Some((said, None)));
+        assert_eq!(line(&ready, cx), Some(said));
     }
 }
 
@@ -613,7 +613,7 @@ fn a_notice_that_goes_off_while_the_keys_are_down_ends_the_line_and_the_release_
 fn a_release_that_cant_take_what_its_capture_needs_sends_nothing_and_says_so(
     cx: &mut TestAppContext,
 ) {
-    let not_ready = Some((Text::ScreenNotIncludedNotReady, None));
+    let not_ready = Some(Text::ScreenNotIncludedNotReady);
 
     // A surface that can't be covered.
     let ready = screen_ready(Some(on(&luna())), cx);
@@ -875,15 +875,15 @@ fn the_holds_line_follows_the_brains_refusal_and_a_disconnect_clears_the_notice(
     for (outcome, shown) in [
         (
             HeldScreen::NotIncluded(ScreenClass::Changed),
-            Some((Text::ShowScreenChanged, None)),
+            Some(Text::ShowScreenChanged),
         ),
         (
             HeldScreen::NotIncluded(ScreenClass::TooLarge),
-            Some((Text::ScreenNotIncludedPictureTooLarge, None)),
+            Some(Text::ScreenNotIncludedPictureTooLarge),
         ),
         (
             HeldScreen::NotIncluded(ScreenClass::ModelCantSee),
-            Some((Text::ScreenNotIncludedModel, None)),
+            Some(Text::ScreenNotIncludedModel),
         ),
         (HeldScreen::Screen, None),
     ] {
@@ -952,10 +952,7 @@ fn a_lease_that_stops_protecting_a_sent_release_tells_the_brain_once(cx: &mut Te
     held(&ready, 2, cx);
     release(&ready.owner, 2, Some(DOWN), cx);
     assert_eq!(sent(&ready), []);
-    assert_eq!(
-        line(&ready, cx),
-        Some((Text::ScreenNotIncludedNotReady, None))
-    );
+    assert_eq!(line(&ready, cx), Some(Text::ScreenNotIncludedNotReady));
     assert_eq!(
         lease(&ready, cx),
         (1, true),
@@ -1205,7 +1202,7 @@ fn the_peek_shows_a_holds_line_in_place_of_the_settings_notice_and_nothing_else_
     assert_eq!(drawn(cx), [false, true]);
     // A refusal's line takes the settings notice's place while it shows.
     panel.update(cx, |panel, cx| {
-        panel.screen_line = Some((Text::ShowScreenChanged, None));
+        panel.screen_line = Some(Text::ShowScreenChanged);
         cx.notify();
     });
     assert_eq!(drawn(cx), [true, false]);
@@ -1237,10 +1234,7 @@ fn a_release_while_the_box_is_unchecked_and_still_saving_sends_nothing_and_says_
     assert_eq!(notice(&ready, cx), "on");
     release(&ready.owner, 1, Some(DOWN), cx);
     assert_eq!(sent(&ready), []);
-    assert_eq!(
-        line(&ready, cx),
-        Some((Text::ScreenNotIncludedTurnedOff, None))
-    );
+    assert_eq!(line(&ready, cx), Some(Text::ScreenNotIncludedTurnedOff));
     assert_eq!(lease(&ready, cx), (0, false));
     assert_eq!(ready.fixture.borrow().affinities(), PRIOR);
 }
@@ -1636,10 +1630,7 @@ fn an_off_whose_save_was_refused_keeps_its_press_off_and_the_next_press_shares(
     assert_eq!(notice(&ready, cx), "on");
     release(&ready.owner, 1, Some(DOWN), cx);
     assert_eq!(sent(&ready), []);
-    assert_eq!(
-        line(&ready, cx),
-        Some((Text::ScreenNotIncludedNotReady, None))
-    );
+    assert_eq!(line(&ready, cx), Some(Text::ScreenNotIncludedNotReady));
     assert_eq!(lease(&ready, cx), (0, false));
     ready.owner.read_with(cx, |owner, _| {
         assert!(owner.voice.watched.is_none());
@@ -1702,10 +1693,7 @@ fn an_off_that_cant_be_queued_keeps_its_press_off_and_the_next_press_shares(
     );
     release(&ready.owner, 1, Some(DOWN), cx);
     assert_eq!(drained(&full), []);
-    assert_eq!(
-        line(&ready, cx),
-        Some((Text::ScreenNotIncludedNotReady, None))
-    );
+    assert_eq!(line(&ready, cx), Some(Text::ScreenNotIncludedNotReady));
     assert_eq!(lease(&ready, cx), (0, false));
     ready.owner.read_with(cx, |owner, _| {
         assert!(owner.voice.watched.is_none());

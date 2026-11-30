@@ -404,8 +404,6 @@ pub enum Input {
         /// They're loaded.
         loaded: bool,
     },
-    /// The user turned screen holds off: every run's window image is withdrawn.
-    ScreenHoldsOff,
     /// The user turned showing the screen off: every run's screen picture is withdrawn.
     ShowScreenOff,
     /// The pump forwarded what TTS made of `run`'s segment.
@@ -1282,10 +1280,6 @@ impl Coordinator {
                 }
                 crate::dispatch::Committed::Failed => self.call_failed(&key, &mut effects)?,
             },
-            Input::ScreenHoldsOff => self.screen_holds_off(
-                |screen| matches!(screen, crate::context::Screen::Image(_)),
-                &mut effects,
-            ),
             Input::ShowScreenOff => {
                 if let Some(carried) = self
                     .current
@@ -1304,10 +1298,7 @@ impl Coordinator {
                     self.drawing.author(id, Some(&recipient));
                 }
                 self.drawing.revoke_private();
-                self.screen_holds_off(
-                    |screen| matches!(screen, crate::context::Screen::Picture(..)),
-                    &mut effects,
-                );
+                self.pictures_off(&mut effects);
                 if self.screen_marks == crate::drawing::ScreenMarks::On {
                     self.drawing_input(crate::drawing::Input::ScreenOff, &mut effects)?;
                 }

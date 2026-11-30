@@ -1693,11 +1693,27 @@ fn screen_hold(brain: &mut Brain, key: HoldKey, screen: ScreenPart) {
 }
 
 fn waiting() -> ScreenPart {
-    ScreenPart::Waiting {
+    ScreenPart::Capturing {
         generation: Some(crate::screen::Generation(0)),
         lease: LEASE,
         stop: Arc::default(),
+        until: Instant::now() + crate::screen::MAX_TTL,
     }
+}
+
+/// Starts the pending hold `key`'s display capture from an armed part, as its release does.
+fn start_capture(brain: &mut Brain, key: HoldKey, deadline: CaptureDeadline) -> bool {
+    if let Some(hold) = brain.holds.pending.as_mut().filter(|hold| hold.key == key)
+        && matches!(hold.screen, ScreenPart::None)
+    {
+        hold.screen = ScreenPart::Armed;
+    }
+    let aim = screen::Aim {
+        point: kumochi_protocol::geometry::PhysicalPoint([5, 5]),
+        excluded: 1,
+        ink: kumochi_protocol::geometry::PointerPath(Vec::new()),
+    };
+    brain.holds.start(key, aim, LEASE, deadline)
 }
 
 const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF, 0xD9];
@@ -1736,7 +1752,6 @@ async fn every_closer_of_a_waiting_screen_part_retires_its_frame_once() {
     let closers = closers(brain.config.view().main_thread);
     for (index, closer) in closers.into_iter().enumerate() {
         screen_hold(&mut brain, KEY, waiting());
-        let submits = matches!(closer, Closer::Event(Event::Decoded(..)));
         match closer {
             Closer::Control(message) => {
                 brain.hold_control(&message, &mut link).unwrap();
@@ -1758,19 +1773,7 @@ async fn every_closer_of_a_waiting_screen_part_retires_its_frame_once() {
         );
         crate::screen::release_next(&mut rig, KEY).await;
         brain.holds.lost();
-        while let Ok(bytes) = output.try_recv() {
-            let busy = ControlToShell::VoiceHoldStatus {
-                gesture: KEY.gesture,
-                status: HoldStatus::Failed(HoldFailure::Busy),
-            };
-            let frame = kumochi_protocol::frame::decode::<ControlToShell>(
-                &bytes[kumochi_protocol::frame::HEADER_LEN..],
-            );
-            assert!(
-                !submits || frame.ok() != Some(busy),
-                "the transcript reached submit"
-            );
-        }
+        while output.try_recv().is_ok() {}
     }
     let voice = HoldKey {
         epoch: 0,
@@ -1798,7 +1801,9 @@ async fn a_ready_image_goes_to_its_run_and_a_waiting_part_closes_before_its_run_
     let (mut rig, _, _) = sees_on_sol(&mut brain);
     screen_hold(&mut brain, KEY, ready());
     let image = Jpeg::new(JPEG.to_vec()).unwrap();
-    assert!(matches!(brain.holds.submit_screen(), Some(Screen::Image(sent)) if sent == image));
+    assert!(
+        matches!(brain.holds.submit_screen(), Some(Screen::Picture(sent, ..)) if sent == image)
+    );
     assert!(matches!(
         brain.holds.pending.as_ref().unwrap().screen,
         ScreenPart::None
@@ -1807,7 +1812,7 @@ async fn a_ready_image_goes_to_its_run_and_a_waiting_part_closes_before_its_run_
     screen_hold(&mut brain, KEY, waiting());
     assert!(matches!(
         brain.holds.submit_screen(),
-        Some(Screen::NotIncluded(ScreenClass::NotReady))
+        Some(Screen::PictureNotIncluded(ScreenClass::NotReady))
     ));
     crate::screen::release_next(&mut rig, KEY).await;
     brain.holds.lost();
@@ -1832,24 +1837,16 @@ async fn a_ready_hold_part_without_a_prepared_choice_is_not_included() {
     use crate::context::Screen;
     let scratch = Scratch::new("hold-screen-unresolved");
     let mut brain = test_support::brain(&scratch, "");
-    for kind in [Kind::Window, Kind::Screen] {
-        screen_hold(&mut brain, KEY, ready());
-        let hold = brain.holds.pending.as_mut().unwrap();
-        hold.kind = kind;
-        hold.snapshot.as_mut().unwrap().defaults.choice = None;
-        assert!(matches!(
-            (kind, brain.holds.submit_screen()),
-            (
-                Kind::Window,
-                Some(Screen::NotIncluded(ScreenClass::NotReady))
-            ) | (
-                Kind::Screen,
-                Some(Screen::PictureNotIncluded(ScreenClass::NotReady))
-            )
-        ));
-        assert!(brain.holds.submit_screen().is_none());
-        brain.holds.lost();
-    }
+    screen_hold(&mut brain, KEY, ready());
+    let hold = brain.holds.pending.as_mut().unwrap();
+    hold.kind = Kind::Screen;
+    hold.snapshot.as_mut().unwrap().defaults.choice = None;
+    assert!(matches!(
+        brain.holds.submit_screen(),
+        Some(Screen::PictureNotIncluded(ScreenClass::NotReady))
+    ));
+    assert!(brain.holds.submit_screen().is_none());
+    brain.holds.lost();
     brain.close().await;
 }
 
@@ -1881,35 +1878,20 @@ async fn a_ready_part_is_only_paired_with_its_armed_recipient() {
         ),
     ];
     for (choice, includes) in cases {
-        for kind in [Kind::Window, Kind::Screen] {
-            screen_hold(&mut brain, KEY, ready());
-            let hold = brain.holds.pending.as_mut().unwrap();
-            hold.kind = kind;
-            hold.snapshot.as_mut().unwrap().defaults.choice = Some(choice.clone());
-            let part = brain.holds.submit_screen();
-            match (kind, includes) {
-                (Kind::Window, true) => {
-                    assert!(matches!(part, Some(Screen::Image(sent)) if sent == jpeg));
-                }
-                (Kind::Screen, true) => {
-                    assert!(matches!(part, Some(Screen::Picture(sent, None, _)) if sent == jpeg));
-                }
-                (Kind::Window, false) => {
-                    assert!(matches!(
-                        part,
-                        Some(Screen::NotIncluded(ScreenClass::NotReady))
-                    ));
-                }
-                (Kind::Screen, false) => {
-                    assert!(matches!(
-                        part,
-                        Some(Screen::PictureNotIncluded(ScreenClass::NotReady))
-                    ));
-                }
-                (Kind::Voice, _) => unreachable!(),
-            }
-            brain.holds.lost();
+        screen_hold(&mut brain, KEY, ready());
+        let hold = brain.holds.pending.as_mut().unwrap();
+        hold.kind = Kind::Screen;
+        hold.snapshot.as_mut().unwrap().defaults.choice = Some(choice.clone());
+        let part = brain.holds.submit_screen();
+        if includes {
+            assert!(matches!(part, Some(Screen::Picture(sent, None, _)) if sent == jpeg));
+        } else {
+            assert!(matches!(
+                part,
+                Some(Screen::PictureNotIncluded(ScreenClass::NotReady))
+            ));
         }
+        brain.holds.lost();
     }
     brain.close().await;
 }
@@ -1935,7 +1917,7 @@ async fn the_transcript_hands_a_ready_image_to_its_run() {
     assert!(brain.holds.pending.is_none());
     assert!(matches!(
         brain.coordinator.current_screen(),
-        Some(crate::context::Screen::Image(image))
+        Some(crate::context::Screen::Picture(image, ..))
             if *image == crate::context::Jpeg::new(JPEG.to_vec()).unwrap()
     ));
     brain.close().await;
@@ -1971,8 +1953,10 @@ fn a_screen_hold_prints_no_image_bytes() {
     let marker = MARKER.as_bytes();
     let part = || ScreenPart::Ready(crate::screen::ScreenContext::fixture(marker));
     screen_hold(&mut brain, KEY, part());
-    let screen = crate::context::Screen::Image(
+    let screen = crate::context::Screen::Picture(
         crate::context::Jpeg::new([&[0xFF, 0xD8, 0xFF][..], marker].concat()).unwrap(),
+        None,
+        crate::context::Geometry::FIXTURE,
     );
     let texts = [
         format!("{:?}", brain.holds),
@@ -2040,7 +2024,6 @@ fn closers(thread: ThreadId) -> Vec<Closer> {
             }),
         )),
         Closer::Event(Event::Deadline),
-        Closer::Event(Event::Decoded(KEY, SttResult::Text("words".into()))),
         Closer::Invalidate(HoldStatus::Cancelled),
         Closer::Invalidate(HoldStatus::Failed(HoldFailure::ChoiceChanged)),
         Closer::Lost,
@@ -2097,10 +2080,11 @@ async fn only_a_waiting_parts_own_worker_finishes_it() {
     screen_hold(
         &mut brain,
         KEY,
-        ScreenPart::Waiting {
+        ScreenPart::Capturing {
             generation: Some(Generation(1)),
             lease: LEASE,
             stop: Arc::default(),
+            until: Instant::now() + crate::screen::MAX_TTL,
         },
     );
     brain.holds.screen_event(event(0, sealed()));
@@ -2109,7 +2093,7 @@ async fn only_a_waiting_parts_own_worker_finishes_it() {
         .screen_event(event(0, Outcome::Closed(changed())));
     assert!(matches!(
         brain.holds.pending.as_ref().unwrap().screen,
-        ScreenPart::Waiting {
+        ScreenPart::Capturing {
             generation: Some(Generation(1)),
             ..
         }
@@ -2163,26 +2147,12 @@ async fn a_frame_held_after_its_part_closed_is_retired_on_the_worker_that_holds_
 async fn a_part_closed_during_its_capture_retires_the_frame_without_a_walk() {
     let scratch = Scratch::new("hold-screen-stop");
     let mut brain = test_support::brain(&scratch, "");
-    let (mut rig, sol, _) = sees_on_sol(&mut brain);
-    brain.holds.window_capture = true;
-    let recipient = (sol.connection, sol.model);
+    let (mut rig, _, _) = sees_on_sol(&mut brain);
+    brain.holds.display_capture = true;
     screen_hold(&mut brain, KEY, ScreenPart::None);
-    let point = kumochi_protocol::geometry::PhysicalPoint([5, 5]);
-    assert!(brain.holds.start_screen(
-        KEY,
-        point,
-        LEASE,
-        CaptureDeadline::after(MAX_TTL),
-        recipient.clone()
-    ));
+    assert!(start_capture(&mut brain, KEY, screen_deadline()));
     assert!(
-        !brain.holds.start_screen(
-            KEY,
-            point,
-            LEASE,
-            CaptureDeadline::after(MAX_TTL),
-            recipient
-        ),
+        !start_capture(&mut brain, KEY, screen_deadline()),
         "one part per hold"
     );
     let (id, capture) = rig.next().await;
@@ -2212,10 +2182,11 @@ async fn a_lapse_of_the_parts_own_lease_before_its_capture_closes_it() {
     let mut tap = Tap::from_env();
     let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
     let lapse = |lease| ControlToBrain::ExclusionLapsed { lease };
-    let part = |generation| ScreenPart::Waiting {
+    let part = |generation| ScreenPart::Capturing {
         generation,
         lease: LEASE,
         stop: Arc::default(),
+        until: Instant::now() + crate::screen::MAX_TTL,
     };
     for (generation, lapsed, closes) in [
         (None, LEASE, true),
@@ -2279,7 +2250,6 @@ pub(in crate::runtime) fn attach_capture_fixture(
 ) -> crate::supervise::fixture::Rig<crate::screen::Holds> {
     let rig = crate::supervise::fixture::start::<crate::screen::Holds>();
     brain.attach_screen(Arc::new(HoldClient::new(rig.handle.clone())));
-    brain.holds.window_capture = true;
     brain.holds.display_capture = true;
     rig
 }
@@ -2333,7 +2303,6 @@ async fn the_threads_choice_rechecks_the_gate_and_a_closed_gate_closes_the_part_
     let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
     link.recovery = Some(crate::runtime::Recovery::new(&[], 1024));
     let (mut rig, sol, luna) = sees_on_sol(&mut brain);
-    brain.holds.window_capture = true;
     brain.holds.display_capture = true;
     // The pin, the switch, and how the part ends: open (`None`), or closed with its line, if any.
     let cases = [
@@ -2343,9 +2312,9 @@ async fn the_threads_choice_rechecks_the_gate_and_a_closed_gate_closes_the_part_
         (Some(sol), false, Some(None)),
     ];
     for (index, (pin, on, ends)) in cases.into_iter().enumerate() {
-        set(&mut brain, SettingsOp::SetScreenHolds(on));
+        set(&mut brain, SettingsOp::SetShowScreen(on));
         for part in [ready(), waiting()] {
-            let waits = matches!(part, ScreenPart::Waiting { .. });
+            let waits = matches!(part, ScreenPart::Capturing { .. });
             let before = format!("{part:?}");
             recording(&mut brain);
             brain.holds.debt = None;
@@ -2382,7 +2351,6 @@ async fn the_threads_choice_rechecks_the_gate_and_a_closed_gate_closes_the_part_
 async fn a_screen_worker_that_cant_start_leaves_screen_holds_unsupported() {
     let scratch = Scratch::new("screen-worker-missing");
     let mut brain = test_support::brain(&scratch, "");
-    brain.holds.window_capture = true;
     brain.holds.display_capture = true;
     let jobs = Arc::new(crate::platform::Job::new().expect("job"));
     crate::start_screen(&mut brain, scratch.dir().join("missing.exe"), Ok(jobs));
@@ -2396,10 +2364,9 @@ async fn unavailable_containment_leaves_screen_holds_unsupported() {
     let scratch = Scratch::new("screen-worker-no-containment");
     let mut brain = test_support::brain(&scratch, "");
     assert!(
-        !brain.holds.window_capture && !brain.holds.display_capture,
+        !brain.holds.display_capture,
         "native capture is unavailable"
     );
-    brain.holds.window_capture = true;
     brain.holds.display_capture = true;
     // What product builds' `Job::new` returns here; macOS test builds can make a Job.
     let job = Err(std::io::ErrorKind::Unsupported.into());
@@ -2445,10 +2412,11 @@ fn gates(output: &mut mpsc::Receiver<Vec<u8>>) -> Vec<ScreenHolds> {
 }
 
 fn unanswered() -> ScreenPart {
-    ScreenPart::Waiting {
+    ScreenPart::Capturing {
         generation: None,
         lease: LEASE,
         stop: Arc::default(),
+        until: Instant::now() + crate::screen::MAX_TTL,
     }
 }
 
@@ -2465,7 +2433,6 @@ async fn a_system_that_cant_capture_ends_the_hold_not_ready_and_holds_stay_unsup
     let mut tap = Tap::from_env();
     let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
     let (rig, sol, _luna) = sees_on_sol(&mut brain);
-    brain.holds.window_capture = true;
     brain.holds.display_capture = true;
     brain.screen_holds_changed(&mut link).unwrap();
     assert!(matches!(gates(&mut output)[..], [ScreenHolds::On { .. }]));
@@ -2494,7 +2461,7 @@ async fn a_system_that_cant_capture_ends_the_hold_not_ready_and_holds_stay_unsup
     brain.hold_screen_event(unsupported(), &mut link).unwrap();
     assert_eq!(gates(&mut output), []);
     for on in [false, true] {
-        let pending = brain.config.stage(SettingsOp::SetScreenHolds(on)).unwrap();
+        let pending = brain.config.stage(SettingsOp::SetShowScreen(on)).unwrap();
         pending.write().unwrap();
         brain
             .settings_done((0, None, None, Ok((pending, Ok(())))), Some(&mut link))
@@ -2505,7 +2472,7 @@ async fn a_system_that_cant_capture_ends_the_hold_not_ready_and_holds_stay_unsup
     brain.screen_holds_changed(&mut link).unwrap();
     assert_eq!(gates(&mut output), []);
     assert_eq!(
-        brain.screen_gate(Some(&sol)),
+        brain.display_gate(Some(&sol)),
         ScreenHolds::Off(ScreenOff::Unsupported)
     );
 }
@@ -2526,10 +2493,11 @@ async fn each_part_logs_one_line_with_the_cause_that_closed_it() {
     screen_hold(
         &mut brain,
         KEY,
-        ScreenPart::Waiting {
+        ScreenPart::Capturing {
             generation: None,
             lease: LEASE,
             stop: Arc::default(),
+            until: Instant::now() + crate::screen::MAX_TTL,
         },
     );
     assert!(brain.holds.lease_lapsed(LEASE));
@@ -2568,18 +2536,10 @@ async fn a_capture_the_system_refuses_comes_back_from_the_task_as_unsupported() 
     type Reply = <crate::screen::Holds as crate::supervise::Kind>::Reply;
     let scratch = Scratch::new("hold-screen-refused");
     let mut brain = test_support::brain(&scratch, "");
-    let (mut rig, sol, _) = sees_on_sol(&mut brain);
-    brain.holds.window_capture = true;
-    let recipient = (sol.connection, sol.model);
+    let (mut rig, _, _) = sees_on_sol(&mut brain);
+    brain.holds.display_capture = true;
     screen_hold(&mut brain, KEY, ScreenPart::None);
-    let point = kumochi_protocol::geometry::PhysicalPoint([5, 5]);
-    assert!(brain.holds.start_screen(
-        KEY,
-        point,
-        LEASE,
-        CaptureDeadline::after(MAX_TTL),
-        recipient
-    ));
+    assert!(start_capture(&mut brain, KEY, screen_deadline()));
     let (id, _capture) = rig.next().await;
     rig.reply(id, &Reply::Refused(Refusal::Unsupported)).await;
     let Event::Screen(answer) = super::next(&mut brain.holds).await else {
@@ -2598,18 +2558,10 @@ async fn a_hold_asks_for_its_picture_without_a_walk_that_could_be_cut_short() {
     type Reply = <Kind as crate::supervise::Kind>::Reply;
     let scratch = Scratch::new("hold-screen-no-walk");
     let mut brain = test_support::brain(&scratch, "");
-    let (mut rig, sol, _) = sees_on_sol(&mut brain);
-    brain.holds.window_capture = true;
-    let recipient = (sol.connection, sol.model);
+    let (mut rig, _, _) = sees_on_sol(&mut brain);
+    brain.holds.display_capture = true;
     screen_hold(&mut brain, KEY, ScreenPart::None);
-    let point = kumochi_protocol::geometry::PhysicalPoint([5, 5]);
-    assert!(brain.holds.start_screen(
-        KEY,
-        point,
-        LEASE,
-        CaptureDeadline::after(MAX_TTL),
-        recipient
-    ));
+    assert!(start_capture(&mut brain, KEY, screen_deadline()));
     let (id, capture) = rig.next().await;
     crate::screen::hold_frame(&rig, id, capture).await;
     let Event::Screen(held) = super::next(&mut brain.holds).await else {
@@ -2660,16 +2612,7 @@ async fn a_queued_picture_is_accepted_only_while_its_stamp_is_live() {
         brain.holds.screen_time_left = |_| LEFT.get();
         screen_hold(&mut brain, KEY, ScreenPart::None);
         let deadline = screen_deadline();
-        assert!(brain.holds.start_screen(
-            KEY,
-            kumochi_protocol::geometry::PhysicalPoint([5, 5]),
-            LEASE,
-            deadline,
-            (
-                ConnectionKind::ChatGpt,
-                ModelSlug::new("gpt-6-sol").unwrap()
-            ),
-        ));
+        assert!(start_capture(&mut brain, KEY, deadline));
         let (id, capture) = rig.next().await;
         crate::screen::hold_frame(&rig, id, capture).await;
         let held = tokio::time::timeout(Duration::from_secs(5), brain.holds.screen_answers.recv())
@@ -2832,7 +2775,6 @@ async fn a_capture_fault_ends_the_hold_not_ready_and_leaves_screen_holds_on() {
     let mut tap = Tap::from_env();
     let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
     let (_rig, sol, _luna) = sees_on_sol(&mut brain);
-    brain.holds.window_capture = true;
     brain.holds.display_capture = true;
     brain.screen_holds_changed(&mut link).unwrap();
     gates(&mut output);
@@ -2850,30 +2792,9 @@ async fn a_capture_fault_ends_the_hold_not_ready_and_leaves_screen_holds_on() {
     ));
     assert_eq!(gates(&mut output), []);
     assert!(matches!(
-        brain.screen_gate(Some(&sol)),
+        brain.display_gate(Some(&sol)),
         ScreenHolds::On { .. }
     ));
-}
-
-#[tokio::test]
-async fn without_window_capture_the_gate_reads_unsupported_whatever_the_client() {
-    use kumochi_protocol::message::{ScreenHolds, ScreenOff};
-    let scratch = Scratch::new("hold-screen-unsupported");
-    let (mut brain, _release, _decoded, _fetch) =
-        crate::runtime::tests::holds::input(&scratch, Vec::new(), "not submitted").await;
-    let (_rig, sol, _luna) = sees_on_sol(&mut brain);
-    brain.holds.window_capture = true;
-    brain.holds.display_capture = true;
-    assert!(matches!(
-        brain.screen_gate(Some(&sol)),
-        ScreenHolds::On { .. }
-    ));
-    brain.holds.window_capture = false;
-    assert!(matches!(
-        brain.screen_gate(Some(&sol)),
-        ScreenHolds::Off(ScreenOff::Unsupported)
-    ));
-    brain.close().await;
 }
 
 #[tokio::test]
@@ -2888,7 +2809,6 @@ async fn the_gate_is_sent_once_per_connection_and_again_only_when_it_changes() {
     let mut tap = Tap::from_env();
     let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
     let (_rig, _sol, luna) = sees_on_sol(&mut brain);
-    brain.holds.window_capture = true;
     brain.holds.display_capture = true;
     let off = |why| ControlToShell::ScreenHolds(ScreenHolds::Off(why));
     brain.screen_holds_changed(&mut link).unwrap();
@@ -2903,10 +2823,10 @@ async fn the_gate_is_sent_once_per_connection_and_again_only_when_it_changes() {
     );
     brain.screen_holds_changed(&mut link).unwrap();
     assert!(output.is_empty(), "an unchanged gate isn't resent");
-    set(&mut brain, SettingsOp::SetScreenHolds(false));
+    set(&mut brain, SettingsOp::SetShowScreen(false));
     brain.screen_holds_changed(&mut link).unwrap();
     assert_eq!(control(&mut output), off(ScreenOff::TurnedOff));
-    set(&mut brain, SettingsOp::SetScreenHolds(true));
+    set(&mut brain, SettingsOp::SetShowScreen(true));
     set(&mut brain, SettingsOp::SetDefaultModel(luna));
     brain.screen_holds_changed(&mut link).unwrap();
     assert_eq!(control(&mut output), off(ScreenOff::ModelCantSee));
@@ -2939,7 +2859,6 @@ async fn a_new_sign_in_alone_revises_the_offer_once() {
     let mut tap = Tap::from_env();
     let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
     let (_rig, _sol, _luna) = sees_on_sol(&mut brain);
-    brain.holds.window_capture = true;
     brain.holds.display_capture = true;
     let seen = ModelSlug::new("seen").unwrap();
     brain
@@ -3004,7 +2923,6 @@ async fn only_a_change_in_what_the_offer_authorizes_counts_its_revision_up() {
     let mut tap = Tap::from_env();
     let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
     let (_rig, sol, _luna) = sees_on_sol(&mut brain);
-    brain.holds.window_capture = true;
     brain.holds.display_capture = true;
     let on = |name: &str, revision| {
         [ScreenHolds::On {
@@ -3030,10 +2948,10 @@ async fn only_a_change_in_what_the_offer_authorizes_counts_its_revision_up() {
         on("Sol renamed", NoticeRevision::FIRST),
         "a new name alone"
     );
-    set(&mut brain, SettingsOp::SetScreenHolds(false));
+    set(&mut brain, SettingsOp::SetShowScreen(false));
     brain.screen_holds_changed(&mut link).unwrap();
     gates(&mut output);
-    set(&mut brain, SettingsOp::SetScreenHolds(true));
+    set(&mut brain, SettingsOp::SetShowScreen(true));
     brain.screen_holds_changed(&mut link).unwrap();
     assert_eq!(
         gates(&mut output),
@@ -3182,56 +3100,6 @@ async fn the_end_of_a_capture_releases_the_lease_on_its_own_connection() {
 fn control(output: &mut mpsc::Receiver<Vec<u8>>) -> ControlToShell {
     let bytes = output.try_recv().unwrap();
     kumochi_protocol::frame::decode(&bytes[kumochi_protocol::frame::HEADER_LEN..]).unwrap()
-}
-
-#[tokio::test]
-async fn turning_screen_holds_off_closes_the_pending_part_and_withdraws_the_runs_image() {
-    use crate::context::{Jpeg, Screen};
-    let scratch = Scratch::new("hold-screen-off");
-    let (mut brain, _release, _decoded, _fetch) =
-        crate::runtime::tests::holds::input(&scratch, Vec::new(), "not submitted").await;
-    let switched = |brain: &mut Brain, on: bool| {
-        let pending = brain.config.stage(SettingsOp::SetScreenHolds(on)).unwrap();
-        pending.write().unwrap();
-        brain
-            .settings_done((0, None, None, Ok((pending, Ok(())))), None)
-            .unwrap();
-    };
-    recording(&mut brain);
-    let snapshot = brain
-        .holds
-        .pending
-        .as_ref()
-        .unwrap()
-        .snapshot
-        .clone()
-        .unwrap();
-    let image = Screen::Image(Jpeg::new(JPEG.to_vec()).unwrap());
-    brain
-        .coordinator
-        .submit_hold(snapshot, "words".into(), Some(image))
-        .unwrap();
-    brain.holds.pending.as_mut().unwrap().screen = ready();
-    switched(&mut brain, false);
-    assert!(matches!(
-        brain.holds.pending.as_ref().unwrap().screen,
-        ScreenPart::Discarded
-    ));
-    assert!(matches!(
-        brain.coordinator.current_screen(),
-        Some(Screen::Withdrawn)
-    ));
-    brain.holds.pending.as_mut().unwrap().screen = ready();
-    switched(&mut brain, false);
-    assert!(
-        matches!(
-            brain.holds.pending.as_ref().unwrap().screen,
-            ScreenPart::Ready(_)
-        ),
-        "only turning it off closes a part"
-    );
-    brain.holds.lost();
-    brain.close().await;
 }
 
 #[tokio::test]
@@ -3389,7 +3257,6 @@ async fn a_connection_control_sends_the_screen_notice_it_changed_at_once() {
     let mut tap = Tap::from_env();
     let mut link = Link::new(&out, &queue, &ready_notify, &mut tap);
     let (_rig, _sol, _luna) = sees_on_sol(&mut brain);
-    brain.holds.window_capture = true;
     brain.holds.display_capture = true;
     let seen = ModelSlug::new("seen").unwrap();
     brain

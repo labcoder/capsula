@@ -22,10 +22,9 @@ mod process;
 mod protected;
 mod root_store;
 mod spawn;
-mod window;
 
 pub(crate) use super::Untrusted;
-pub(crate) use capture::{WINDOW_CAPTURE, display_at, screen_capturer};
+pub(crate) use capture::{DISPLAY_CAPTURE, display_at, screen_capturer};
 #[cfg(any(debug_assertions, feature = "gate-draw-replay"))]
 pub(crate) use clock::qpc_now;
 pub(crate) use clock::{qpc_age, qpc_at, qpc_left};
@@ -72,4 +71,3 @@ pub use spawn::spawn;
 pub(crate) use spawn::spawn_if;
 #[cfg(test)]
 pub(crate) use spawn::{SpawnEdge, observe_next_spawn};
-pub(crate) use window::unchanged as window_unchanged;

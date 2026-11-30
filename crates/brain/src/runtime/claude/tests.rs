@@ -86,7 +86,11 @@ async fn a_claude_generation_change_after_the_picture_commit_rebuilds_without_th
         images: vec![slug],
         trusted_draw: false,
     };
-    let picture = Screen::Image(crate::context::Jpeg::new(vec![0xFF, 0xD8, 0xFF, 0xD9]).unwrap());
+    let picture = Screen::Picture(
+        crate::context::Jpeg::new(vec![0xFF, 0xD8, 0xFF, 0xD9]).unwrap(),
+        None,
+        crate::context::Geometry::FIXTURE,
+    );
     let (coordinator, effects) =
         crate::coordinator::pictured_claude_run(Availability::Ready(ready), picture);
     *brain.coordinator = coordinator;

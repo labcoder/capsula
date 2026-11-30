@@ -491,15 +491,9 @@ impl Brain {
         github: Option<&GitHubWrite>,
         mut link: Option<&mut Link<'_, '_>>,
     ) -> bool {
-        let (screen_holds, show_screen) = {
-            let view = self.config.view();
-            (view.screen_holds, view.show_screen)
-        };
+        let show_screen = self.config.view().show_screen;
         self.config.unconfirmed(pending);
         self.voice_policy();
-        if screen_holds {
-            self.screen_holds_off();
-        }
         tracing::warn!("a settings change may not be saved; refusing changes until restart");
         if show_screen && self.show_screen_off(link.as_deref_mut()).is_err() {
             return false;
@@ -530,10 +524,7 @@ impl Brain {
         let mut lost = false;
         let outcome = match written {
             Ok((pending, Ok(()))) => {
-                let (screen_holds, show_screen) = {
-                    let view = self.config.view();
-                    (view.screen_holds, view.show_screen)
-                };
+                let show_screen = self.config.view().show_screen;
                 let first_spoken_install = matches!(
                     voice,
                     Some(VoiceWrite::Activate {
@@ -552,9 +543,6 @@ impl Brain {
                         self.config.view().talk_back && (voice.deferred_talk_back || defaulted);
                 }
                 self.voice_policy();
-                if screen_holds && !self.config.view().screen_holds {
-                    self.screen_holds_off();
-                }
                 if show_screen && !self.config.view().show_screen {
                     self.show_screen_off(link.as_deref_mut())
                         .map_err(|_| Full)?;

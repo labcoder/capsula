@@ -15,7 +15,7 @@ use super::wire::CaptureId;
 /// Which top-level window supplies the control view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ElementTarget {
-    /// Use the foreground window pinned by the capture.
+    /// The window the capture pinned in front; a display capture pins none, so it's `NoWindow`.
     Foreground,
     /// A visible top-level window, validated at walk time.
     Window {

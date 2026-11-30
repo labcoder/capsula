@@ -644,8 +644,8 @@ impl Accounts {
                 .is_some_and(|listing| listing.images.contains(&choice.model))
     }
 
-    /// The image gate: whether a hold on `choice` also shows the model the window under the
-    /// pointer, given whether this platform has window capture and whether the user allows it.
+    /// The image gate: whether a hold on `choice` also shows the model a picture of the screen,
+    /// given whether this platform has display capture and whether the user allows it.
     /// With no catalog read, or no model chosen, it isn't known yet, so it's `NotReady` rather
     /// than `ModelCantSee`; the switch comes first, so turning it off always reads as off.
     #[expect(

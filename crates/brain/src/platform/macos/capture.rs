@@ -64,8 +64,7 @@ const REQUIRED: &[(&CStr, bool, &CStr)] = &[
     (c"SCRunningApplication", false, c"processID"),
 ];
 
-/// `ScreenCaptureKit`'s capturer. A display capture runs; a window capture refuses with the
-/// trait's defaults until its path lands.
+/// `ScreenCaptureKit`'s display capturer.
 struct ScreenCaptureKit<S> {
     sck: Arc<S>,
     clock: Clock,

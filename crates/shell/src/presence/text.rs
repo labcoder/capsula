@@ -485,8 +485,8 @@ impl Presence {
                     .map(|status| strings.get(status).into())
                     // A hold's screen line outlives its voice status: the reason arrives with the run.
                     .or_else(|| {
-                        let (text, model) = self.panel.read(cx).screen_line.as_ref()?;
-                        Some(super::voice::screen_text(strings, *text, model.as_ref()).into())
+                        let text = self.panel.read(cx).screen_line?;
+                        Some(strings.get(text).into())
                     });
                 (status, None)
             }

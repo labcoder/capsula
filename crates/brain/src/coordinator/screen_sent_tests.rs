@@ -22,7 +22,7 @@ fn lease_of(effects: &[Effect]) -> LeaseId {
 fn sent() -> Effect {
     Effect::HoldScreen {
         hold: KEY,
-        outcome: HeldScreen::Attached,
+        outcome: HeldScreen::Screen,
     }
 }
 
@@ -170,7 +170,7 @@ fn a_connection_lost_before_authorization_ack_is_not_sent_and_cannot_be_regrante
 fn withdrawal_while_authorizing_rechecks_the_picture_after_commit() {
     let (mut core, lease) = awaiting_grant();
     assert_eq!(
-        withdrawals(&core.handle(Input::ScreenHoldsOff).unwrap()),
+        withdrawals(&core.handle(Input::ShowScreenOff).unwrap()),
         [R]
     );
     let effects = core
@@ -354,10 +354,7 @@ fn a_failed_lease_s_late_settlement_settles_its_picture_once_and_nothing_else() 
 #[test]
 fn withdrawing_while_a_send_carries_the_picture_waits_for_that_send() {
     let (mut core, lease) = granted();
-    assert_eq!(
-        withdrawals(&core.handle(Input::ScreenHoldsOff).unwrap()),
-        []
-    );
+    assert_eq!(withdrawals(&core.handle(Input::ShowScreenOff).unwrap()), []);
     let unsent = core.handle(Input::SendUnsent { lease }).unwrap();
     assert_eq!(
         unsent[..2],
@@ -376,7 +373,7 @@ fn withdrawing_while_a_send_carries_the_picture_waits_for_that_send() {
         core.handle(Input::SendSettled { lease }).unwrap(),
         [sent(), marked(), refreshed()]
     );
-    let mut effects = core.handle(Input::ScreenHoldsOff).unwrap();
+    let mut effects = core.handle(Input::ShowScreenOff).unwrap();
     effects.extend(ended(&mut core, 4));
     assert_eq!(withdrawals(&effects), []);
     assert_eq!(forgotten(&effects), []);

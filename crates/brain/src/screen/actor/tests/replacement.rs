@@ -28,34 +28,19 @@ impl Drop for Captures {
 }
 
 impl Capturer for Captures {
-    /// The point names the window's size, so each hold can ask for its own.
-    fn pointer_window(
+    /// The point names the display's size, so each hold can ask for its own.
+    fn capture_display(
         &mut self,
         point: PhysicalPoint,
         _: u32,
-        _: Deadline,
-    ) -> Result<Target, Refusal> {
-        let [width, height] = point.0.map(|side| u32::try_from(side).unwrap());
-        Ok(Target {
-            top: TopWindow {
-                window: WindowRef(7),
-                pid: 8,
-                rect: PhysicalRect {
-                    origin: [0, 0],
-                    size: [width, height],
-                },
-            },
-            instance: 9,
-            dpi: 96,
-        })
-    }
-    fn capture_window(
-        &mut self,
-        target: &Target,
+        _: u64,
         _: Deadline,
         frame: &mut RawFrame,
-    ) -> Result<Acquired, Failure> {
-        let display = target.top.rect;
+    ) -> Result<(Acquired, PhysicalRect), Failure> {
+        let display = PhysicalRect {
+            origin: [0, 0],
+            size: point.0.map(|side| u32::try_from(side).unwrap()),
+        };
         self.calls += 1;
         if self.calls == 2 {
             let (pointer, capacity) = frame.allocation();
@@ -66,10 +51,11 @@ impl Capturer for Captures {
         frame.begin(display.size[0], display.size[1])?.fill(91);
         let (pointer, capacity) = frame.allocation();
         self.allocations.send((pointer.addr(), capacity)).unwrap();
-        Ok(Acquired {
+        let acquired = Acquired {
             arrived: *self.clock.lock().unwrap(),
             dpi: 96,
-        })
+        };
+        Ok((acquired, display))
     }
 }
 
@@ -202,10 +188,12 @@ impl Replacement {
     fn context(&self, key: Key, display: PhysicalRect) {
         self.send(
             key.capture.0,
-            Request::Context {
+            Request::Display {
                 key,
                 ticket: TicketWire::new(key.capture, key.capture.0, [91; 16], 30_000, FAR),
                 point: PhysicalPoint(display.size.map(|side| i32::try_from(side).unwrap())),
+                excluded: 1,
+                ink: kumochi_protocol::geometry::PointerPath(Vec::new()),
             },
         );
     }

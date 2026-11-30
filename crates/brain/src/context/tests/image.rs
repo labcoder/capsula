@@ -216,11 +216,6 @@ fn a_run_without_a_sent_picture_of_the_first_display_has_no_canvas() {
     beside.display.origin = [-1920, 0];
     for (screen, expected) in [
         (None, NoCanvas::NoPicture),
-        (Some(Screen::Image(jpeg(&SOI))), NoCanvas::NoPicture),
-        (
-            Some(Screen::NotIncluded(ScreenClass::NotReady)),
-            NoCanvas::NoPicture,
-        ),
         (
             Some(Screen::PictureNotIncluded(ScreenClass::NotReady)),
             NoCanvas::NoPicture,
