@@ -907,6 +907,33 @@ fn an_older_openings_report_changes_nothing() {
 }
 
 #[test]
+fn an_older_openings_report_cannot_move_its_successor() {
+    let (mut shell, _) = placed(LinkHandle::detached(), Instant::now());
+    assert_eq!(open(&mut shell).len(), 1);
+    assert!(typed(&mut shell, [TypingEvent::Refused(1)]).is_empty());
+    assert_eq!(open(&mut shell).len(), 1);
+    let asked = [TypingEvent::Shown(1), TypingEvent::Dismissed(2)];
+    assert!(typed(&mut shell, asked).is_empty(), "still asked");
+    let shown = [
+        TypingEvent::Shown(2),
+        TypingEvent::Activated(1),
+        TypingEvent::Deactivated(2),
+    ];
+    assert!(typed(&mut shell, shown).is_empty(), "not activated");
+    let active = [
+        TypingEvent::Activated(2),
+        TypingEvent::Deactivated(1),
+        TypingEvent::Dismissed(1),
+    ];
+    assert!(typed(&mut shell, active).is_empty(), "still active");
+    assert_eq!(
+        typed(&mut shell, [TypingEvent::Dismissed(2)]),
+        ["Hide { opening: 2, restore: true }"],
+        "opening 2 stands"
+    );
+}
+
+#[test]
 fn the_quit_closes_the_panel_once_without_giving_the_foreground_back() {
     let now = Instant::now();
     let (mut asked, _) = placed(LinkHandle::detached(), now);

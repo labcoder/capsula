@@ -345,7 +345,8 @@ request to type opens it (`NativeEvent::OpenTyping`, from the Gate opener for no
 the tray, the link and the settings never reach it. The pump's `Shell` owns core's
 `presence::typing::Typing` and the panel's state, `Closed`, `Asked(opening)`, `Shown(opening)`
 or `Ended` after the quit, where `opening` is `Typing::opening`. It opens only against a placed
-dock and asks the root `TypingAsk::Open` with the dock's position. Every report the panel sends
+dock, and an `OpenTyping` before the dock is placed is dropped, not deferred; it asks the root
+`TypingAsk::Open` with the dock's position. Every report the panel sends
 (`TypingEvent`) carries its opening, and the pump drops one for any other.
 
 ```mermaid
@@ -392,8 +393,8 @@ the root drops the answer when it no longer serves that opening, so a hide or th
 panel still holds it and the saved window is still the same process's. Losing the focus after the
 activation hides it without a restore; a loss before it changes nothing, as core's `Typing` rules.
 
-A hide forgets the opening on the root and the UI thread at once, so an open, show or activation
-still on its way for it does nothing, and the window hides only if no later open took it. The UI
+A hide forgets the opening on the root at once and on the UI thread when the hide's task runs
+there, so an open, show or activation still on its way for it does nothing, and the window hides only if no later open took it. The UI
 thread's typing calls answer `None` inside a dock turn and are asked again behind it. The draft
 lives only in the native field: Enter keeps it, nothing in this crate reads, logs or carries it,
 and no model send exists yet.
@@ -501,7 +502,9 @@ machine stretches them.
   activation, opening checks and dock-turn waits through a scripted activation on hidden windows of
   their own; no test takes the foreground. Nothing drives the root's `Panel` (its open, reuse and
   answer), which needs the NativeShell runtime: a reopen over a visible panel, the answer's
-  recheck and the frameless rect are native rows.
+  recheck and the frameless rect are native rows, and the reopen test is owed with the first
+  repeatable opener (6.11). No unit test reaches the foreground's restore either: a scripted
+  activation never yields a `Foreground`, so Q-18's native row owes it.
 - A placement that shows the dock is native only: the tests show no window, so they drive the
   dock's machine, the shell's wiring and the failure paths on hidden windows of their own.
 - The line follows no scale change after the root mounts, and the proxy's mask is sized at the
