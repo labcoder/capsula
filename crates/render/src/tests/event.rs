@@ -220,6 +220,10 @@ fn a_fourth_frame_is_handed_back() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "both queues at their bounds, sent and taken in order, side by side"
+)]
 fn an_inbox_hands_back_frames_and_control_in_the_order_sent() {
     let owner = fresh();
     let (frames, control, inbox) = queues(owner);
