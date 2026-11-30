@@ -179,10 +179,11 @@ reply can carry signed thinking blocks, usually with empty text, before its call
 
 The cap is sized from recorded replies, not derived from a bound. At 2,048, Haiku 5.5 spent up to
 1,966 tokens thinking and was cut off before or while writing its `draw` call; the largest drawing
-recorded took 1,128 tokens. 8,192 leaves room for both several times over. Messages bills the
+recorded took 1,128 tokens. 8,192 is about 2.6 times the two together. Messages bills the
 tokens a reply generates, so a reply that ends on its own costs the same; only one that would have
-run past 2,048 can cost more, up to four times as much. Every turn offers `draw`, so the cap can't
-be raised for drawing turns alone. A reply that still reaches the cap ends as `Exhausted`.
+run past 2,048 can cost more, up to four times as much. The envelope accepts one value, so the cap
+is the same for every request, including ones with no tools. A reply that still reaches the cap
+ends as `Exhausted`.
 
 Input items become content blocks, and neighbouring blocks of one role merge into one message,
 since Messages wants roles to alternate:
