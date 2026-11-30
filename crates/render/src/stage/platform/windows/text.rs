@@ -13,7 +13,7 @@ use windows::{
     core::{BOOL, PCWSTR, w},
 };
 
-use super::super::Weight;
+use crate::stage::Weight;
 
 /// One family's shaping for the measure, on this thread.
 pub(crate) struct Shaper {
