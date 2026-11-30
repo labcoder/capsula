@@ -6,8 +6,8 @@
 //! records the surface it bound until that surface's retire or the marker's destruction, which it
 //! tells the pump while a surface is bound. Nothing else finds it. Only the dock's placements,
 //! handed the bound window, show or move it; nothing styles it. The typing panel's content mounts
-//! a marker of its own the same way, whose parent is the panel only while the same holds and it
-//! isn't the dock's window.
+//! a marker of its own, which keeps its parent at the first `true` of its prop, once the panel's
+//! window has a state; that parent is the panel only while the same holds and it isn't the dock's.
 
 use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
@@ -36,7 +36,7 @@ pub(super) const MARKER: &str = "shell/marker";
 /// The typing panel's marker, which its content mounts.
 pub(super) const PANEL_MARKER: &str = "shell/panel-marker";
 
-/// The marker's one prop, which the root mounts with it, so the pin hands it its first props.
+/// The marker's one prop: `true` once its parent is its window, at once for the dock's.
 pub(super) const ADOPTED: &str = "adopted";
 
 /// The marker's window class, registered in this process only.
@@ -281,10 +281,10 @@ impl NativeComponent for Marker {
         self.0
     }
 
-    /// Its first props come in the batch that adopted it, straight after: its parent then is the
-    /// one it was adopted under. Later props change nothing.
-    fn set_prop(&mut self, _name: &str, _value: Option<&JsonValue>) {
-        if self.0.is_none() {
+    /// The first `true` pins its parent then: the dock's comes in the batch that adopted it,
+    /// straight after; the panel's once its window has a state. Later props change nothing.
+    fn set_prop(&mut self, _name: &str, value: Option<&JsonValue>) {
+        if self.0.is_none() || value != Some(&JsonValue::Bool(true)) {
             return;
         }
         let Some(life) = life(self.1).get() else {
@@ -761,6 +761,25 @@ pub(super) mod tests {
         drop(marker);
         let _marker = adopted_as(Kind::Panel, dock.0);
         assert_eq!(super::panel(), None, "the dock's own window");
+    }
+
+    #[test]
+    fn the_panel_marker_keeps_the_parent_it_has_at_its_first_true() {
+        let dock = Window::top_level();
+        let _dock = adopted(dock.0);
+        let panel = Window::top_level();
+        let mut marker = Marker::new(Kind::Panel);
+        let window = marker.window().expect("the one marker");
+        move_under(window, dock.0);
+        marker.set_prop(ADOPTED, Some(&JsonValue::Bool(false)));
+        assert_eq!(super::panel(), None, "made under the dock, no state yet");
+        move_under(window, panel.0);
+        assert_eq!(super::panel(), None, "moved, still no state");
+        marker.set_prop(ADOPTED, Some(&JsonValue::Bool(true)));
+        assert_eq!(super::panel(), Some(panel.0), "pinned at the first state");
+        move_under(window, dock.0);
+        marker.set_prop(ADOPTED, Some(&JsonValue::Bool(true)));
+        assert_eq!(super::panel(), None, "a later move isn't pinned again");
     }
 
     #[test]

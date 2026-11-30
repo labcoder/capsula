@@ -375,13 +375,14 @@ position, and the panel anchored to it by core's `Layout`, in points. Later open
 window and show it; one that finds it still visible, because its hide was overtaken, activates it
 at once, since the pin reports no new show for a visible window.
 
-Its content mounts the field and, once the window reports its first state, a second marker
-(`shell/panel-marker`). The pin mounts a window's content earlier in the batch than the command
-that makes its window, and adopts a component whose window has none yet under the main window, so
-a marker mounted with the content would keep the dock as its parent. The binding keeps one
-record per marker kind with the dock's rules ([the binding](#the-hidden-windows-binding)): the
-panel is the marker's immediate parent only while it is the parent the marker was adopted under, a
-top-level window of this thread and process, and not the dock's window. It is checked again at
+Its content mounts the field and a second marker (`shell/panel-marker`). The pin makes a
+component before its view is in any tree, so it adopts the marker under the main window, the dock's,
+and moves it under the panel on the panel's first frame, which it paints before it reports the
+window's first state. So the marker's `adopted` prop is `window.state().is_some()`, and the
+marker keeps the parent it has at the first `true`. The binding keeps one record per marker kind
+with the dock's rules ([the binding](#the-hidden-windows-binding)): the panel is the marker's
+immediate parent only while it is that kept parent, a top-level window of this thread and process,
+and not the dock's window. It is checked again at
 every activation, never searched for.
 
 Each time the pin reports the window visible, the root asks the UI thread to activate it for the
@@ -508,8 +509,8 @@ machine stretches them.
   recheck and the frameless rect are native rows, and the reopen test is owed with the first
   repeatable opener (6.11). No unit test reaches the foreground's restore either: a scripted
   activation never yields a `Foreground`, so Q-18's native row owes it.
-- No unit test reaches the pin's mount order, so only the native typing-set rows show the panel's
-  marker is adopted under the panel.
+- No unit test reaches the pin's mount order or its first frame's move, so only the native
+  typing-set rows show the panel's marker is under the panel at its first state.
 - A placement that shows the dock is native only: the tests show no window, so they drive the
   dock's machine, the shell's wiring and the failure paths on hidden windows of their own.
 - The line follows no scale change after the root mounts, and the proxy's mask is sized at the

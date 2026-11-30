@@ -16,7 +16,7 @@ use nsh_core::desktop::{WindowAttributes, WindowFrame, WindowKind, WindowPositio
 use nsh_core::element::desktop::{WindowRef, current_window, open_window, window};
 use nsh_core::element::{
     ElementRef, IntoElement, Owner, ParentElement, Styled, effect, element_ref, native, point, px,
-    size, stored, view, when,
+    size, stored, view,
 };
 use windows::Win32::Foundation::HWND;
 
@@ -150,20 +150,18 @@ impl Panel {
         });
         let field = element_ref();
         self.field.set(Some(field));
+        // The pin makes the marker under the dock and moves it under the panel on the panel's first
+        // frame, which it paints before it reports the first state.
+        let adopted = move || JsonValue::Bool(window.state().is_some());
         view()
             .size_full()
-            // Mounted once the window has a state: before the pin makes the panel's window, a
-            // component is adopted under the main window, the dock.
-            .child(when(
-                move || window.state().is_some(),
-                || {
-                    native(binding::PANEL_MARKER)
-                        .prop(binding::ADOPTED, JsonValue::Bool(true))
-                        .absolute()
-                        .w(px(0.0))
-                        .h(px(0.0))
-                },
-            ))
+            .child(
+                native(binding::PANEL_MARKER)
+                    .prop(binding::ADOPTED, adopted)
+                    .absolute()
+                    .w(px(0.0))
+                    .h(px(0.0)),
+            )
             .child(typing_view::field(field, move || {
                 told(TypingEvent::Dismissed);
             }))
