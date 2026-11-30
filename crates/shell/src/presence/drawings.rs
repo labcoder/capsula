@@ -6,6 +6,8 @@ use gpui_kit::{Context, Window};
 use kumochi_protocol::message::{AudioSession, ControlToBrain};
 
 use super::line::on_next_frame;
+use super::overlay::Driver;
+use super::owner;
 use super::{EscapePanel, OpenError, Presence};
 use crate::escape::{RunStop, run_stop};
 use crate::presenter::{Broken, Completion, Effect, Measure, PairFont};
@@ -194,37 +196,7 @@ impl Presence {
         moving: bool,
         cx: &mut Context<'_, Self>,
     ) {
-        let wake = (!moving).then(|| self.presenter.next_wake(now)).flatten();
-        let deadline = self.presenter.deadline().into_iter().chain(wake).min();
-        if self.scene_deadline == deadline {
-            return;
-        }
-        self.scene_timer = None;
-        self.scene_deadline = deadline;
-        let Some(deadline) = deadline else {
-            return;
-        };
-        let generation = self.session.as_ref().map(crate::link::Session::generation);
-        self.scene_timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(deadline.saturating_duration_since(Instant::now()))
-                .await;
-            let result = this.update(cx, |this, cx| {
-                if this.scene_deadline != Some(deadline)
-                    || this.session.as_ref().map(crate::link::Session::generation) != generation
-                {
-                    return Ok(());
-                }
-                this.scene_timer = None;
-                this.scene_deadline = None;
-                let effects = this.presenter.tick(Instant::now());
-                this.scene_effects(effects, cx);
-                this.runs_changed(cx)
-            });
-            if let Ok(Err(error)) = result {
-                tracing::error!(%error, "scene watchdog update failed");
-            }
-        }));
+        owner::watchdog(&mut Driver { presence: self, cx }, now, moving);
     }
 
     pub(super) fn end_scene_connection(&mut self, cx: &mut Context<'_, Self>) {
