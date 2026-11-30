@@ -142,6 +142,65 @@ fn a_trailing_space_counts_in_the_width() {
     assert!(spaced > bare, "{spaced} > {bare}");
 }
 
+/// The height of `text` unwrapped.
+#[cfg(windows)]
+fn height(text: &str) -> Result<f32, MeasureError> {
+    segoe()
+        .measure(text, REGULAR, None)
+        .map(|[_, height]| height)
+}
+
+#[cfg(windows)]
+#[test]
+fn a_lone_carriage_return_breaks_no_line() {
+    assert_eq!(height("a\rb"), Ok(LINE));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_line_tabulation_breaks_no_line() {
+    assert_eq!(height("a\u{B}b"), Ok(LINE));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_form_feed_breaks_no_line() {
+    assert_eq!(height("a\u{C}b"), Ok(LINE));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_next_line_breaks_no_line() {
+    assert_eq!(height("a\u{85}b"), Ok(LINE));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_line_separator_breaks_no_line() {
+    assert_eq!(height("a\u{2028}b"), Ok(LINE));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_paragraph_separator_breaks_no_line() {
+    assert_eq!(height("a\u{2029}b"), Ok(LINE));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_carriage_return_and_line_feed_break_once() {
+    assert_eq!(height("a\r\nb"), Ok(2.0 * LINE));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_tab_is_no_wider_than_a_space() {
+    let mut measure = segoe();
+    let [tab, _] = measure.measure("a\tb", REGULAR, None).expect("shaped");
+    let [space, _] = measure.measure("a b", REGULAR, None).expect("shaped");
+    assert!(tab <= space, "{tab} <= {space}");
+}
+
 #[cfg(windows)]
 #[test]
 fn a_measure_prints_no_label_and_zeroes_its_copy() {

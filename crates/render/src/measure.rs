@@ -55,7 +55,13 @@ impl TextMeasure for Measure {
             Weight::Regular
         };
         self.text16.clear();
-        self.text16.extend(text.encode_utf16());
+        // DirectWrite breaks a line at these where the brain and GPUI break only at `\n`, and
+        // takes a tab to its next stop, past the brain's charge: each is measured as a space.
+        self.text16
+            .extend(text.encode_utf16().map(|unit| match unit {
+                0x09 | 0x0B | 0x0C | 0x0D | 0x85 | 0x2028 | 0x2029 => 0x20,
+                unit => unit,
+            }));
         let measured = self
             .shaper
             .measure(&self.text16, style.size, weight, max_width);
