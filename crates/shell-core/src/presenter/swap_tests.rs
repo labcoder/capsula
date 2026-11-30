@@ -881,6 +881,88 @@ fn four_retiring_frames_never_paint_a_fifth_and_their_failures_emit_no_old_ack()
     assert!(!presenter.sample_at(now).expect("a sample").0.visible);
 }
 
+const NEVER: SceneId = SceneId(11);
+const OTHER: SceneId = SceneId(10);
+
+fn replaced(presenter: &Presenter) -> Option<(SceneId, Vec<SceneId>, Instant)> {
+    let swap = presenter.frames.borrow().swap()?;
+    Some((
+        swap.successor,
+        swap.replaced.into_iter().flatten().collect(),
+        swap.until,
+    ))
+}
+
+#[test]
+fn the_swap_names_only_the_pictures_frozen_with_the_retirement_s_expiry() {
+    let (mut presenter, now) = fixture(&[LIVE]);
+    begin(&mut presenter, NEVER, now);
+    assert_eq!(replaced(&presenter), None);
+    replace(&mut presenter, &[LIVE, NEVER], NEXT, now);
+    assert_eq!(
+        replaced(&presenter),
+        Some((NEXT, vec![LIVE], ms(now, 250))),
+        "a scene never sampled froze no picture"
+    );
+}
+
+#[test]
+fn the_swap_outlives_the_handoff_and_ends_at_the_successor_s_first_paint() {
+    let (mut presenter, now) = fixture(&[LIVE]);
+    replace(&mut presenter, &[LIVE], NEXT, now);
+    begin(&mut presenter, NEXT, now);
+    prepare(&mut presenter, 0, rect("new"), now);
+    presenter.advance(GENERATION, now).expect("activation");
+    assert!(presenter.sample_at(now).expect("a sample").0.visible);
+    assert_eq!(
+        presenter.frames.borrow().retirement_bytes(),
+        0,
+        "handed off"
+    );
+    assert_eq!(replaced(&presenter), Some((NEXT, vec![LIVE], ms(now, 250))));
+    paint_shown(&mut presenter, now);
+    assert!(presenter.sample_at(now).expect("a sample").0.visible);
+    assert_eq!(replaced(&presenter), None);
+}
+
+#[test]
+fn a_frozen_picture_that_fails_leaves_the_swap() {
+    let (mut presenter, now) = fixture(&[OTHER, LIVE]);
+    replace(&mut presenter, &[OTHER, LIVE], NEXT, now);
+    begin(&mut presenter, NEXT, now);
+    let frozen = later(&presenter);
+    assert_eq!(frozen[1].scene, LIVE);
+    assert!(presenter.frames.borrow().mark_failed(frozen[1]));
+    assert!(controls(&presenter.paint_failed()).is_empty());
+    assert_eq!(
+        replaced(&presenter),
+        Some((NEXT, vec![OTHER], ms(now, 250)))
+    );
+    assert!(presenter.frames.borrow().mark_failed(later(&presenter)[0]));
+    assert!(controls(&presenter.paint_failed()).is_empty());
+    assert_eq!(replaced(&presenter), None, "every frozen picture failed");
+}
+
+#[test]
+fn no_swap_without_a_frozen_picture_after_expiry_or_after_a_discard() {
+    let (mut presenter, now) = fixture(&[LIVE]);
+    begin(&mut presenter, NEVER, now);
+    replace(&mut presenter, &[NEVER], NEXT, now);
+    assert_eq!(presenter.deadline(), Some(ms(now, 250)), "a retirement");
+    assert_eq!(replaced(&presenter), None);
+    for discard in [false, true] {
+        let (mut presenter, now) = fixture(&[LIVE]);
+        replace(&mut presenter, &[LIVE], NEXT, now);
+        assert!(replaced(&presenter).is_some());
+        if discard {
+            presenter.discard_replacement();
+        } else {
+            presenter.tick(ms(now, 250)).expect("expiry");
+        }
+        assert_eq!(replaced(&presenter), None, "discarded {discard}");
+    }
+}
+
 fn later(presenter: &Presenter) -> Vec<PaintTicket> {
     let mut tickets = Vec::new();
     assert!(!presenter.frames.borrow().paint_with(|ticket, _, _| {

@@ -225,7 +225,8 @@ sequenceDiagram
   locally), when a carried drawing changes or queues a failed cut, when the run ends, or, on a
   true key continuation (not a standalone inline rewrite), when any round-1 carried private scene
   changes, leaves, or loses authority in between. Claude Code's digest-only sends aren't gated
-  yet; its pictures stay off.
+  yet, so a Claude Code build never carries a protected digest, even in a Gate build where its
+  pictures are on.
   Both HTTP routes (`ChatGPT` Responses and Anthropic Messages) upload through `ModelConn::upload`
   and check the grant before every write and flush poll (see Write admission): closing the grant
   before the first admission prevents any request bytes from being written, while bytes already
