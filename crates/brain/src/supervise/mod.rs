@@ -47,14 +47,6 @@ use crate::platform::{Helper, Job};
 const WINDOW: Duration = Duration::from_secs(60);
 /// Pending requests, and queued frames per channel [guess].
 const QUEUE: usize = 16;
-/// Whole replies queued per stream, under the message cap so a reader that falls behind is caught
-/// [guess].
-const STREAM_QUEUE: usize = 4;
-/// Messages per request, the terminal one included [guess].
-const MAX_MESSAGES: usize = 16;
-/// Serialized reply bytes per stream across all its messages, each still under its kind's cap
-/// [guess]. A single request keeps its kind's cap.
-const MAX_STREAM_BYTES: usize = 12 * 1024 * 1024;
 /// How long a terminated worker gets to show it exited [guess].
 const EXIT_CONFIRMATION: Duration = Duration::from_secs(2);
 
@@ -67,6 +59,14 @@ pub(crate) trait Kind: 'static {
     /// The largest request and reply, serialized, before chunking.
     const MAX_REQUEST: usize;
     const MAX_REPLY: usize;
+    /// Whole replies queued per stream, under the message cap so a reader that falls behind is
+    /// caught [guess].
+    const STREAM_QUEUE: usize = 4;
+    /// Messages per request, the terminal one included [guess].
+    const MAX_MESSAGES: usize = 16;
+    /// Serialized reply bytes per stream across all its messages, each still under its kind's cap
+    /// [guess]. A single request keeps its kind's cap.
+    const MAX_STREAM_BYTES: usize = 12 * 1024 * 1024;
     type Request: Serialize + Send + 'static;
     type Reply: DeserializeOwned + Send + 'static;
     /// How its replies are read and put back together: [`Zeroed`] when they can carry the
@@ -380,7 +380,7 @@ impl<K: Kind> Handle<K> {
         if failure(&fatal) == WorkerLost::ExitUnconfirmed {
             return Err(WorkerLost::ExitUnconfirmed);
         }
-        let (stages, replies) = mpsc::channel(STREAM_QUEUE);
+        let (stages, replies) = mpsc::channel(K::STREAM_QUEUE);
         self.commands
             .try_send(Command {
                 body,
@@ -684,15 +684,23 @@ struct Pending<K: Kind> {
 
 impl<K: Kind> Pending<K> {
     fn new(until: Instant, answer: Destination<K>) -> Self {
+        const {
+            assert!(K::STREAM_QUEUE > 0, "a stream queues at least one reply");
+            assert!(
+                K::STREAM_QUEUE < K::MAX_MESSAGES,
+                "a stream queues fewer replies than its message cap, so a slow reader is caught"
+            );
+            assert!(K::MAX_STREAM_BYTES > 0, "a stream may carry bytes");
+        }
         let bytes = match answer {
             Destination::Single(_) | Destination::Resource(_) => K::MAX_REPLY,
-            Destination::Stream(_) | Destination::Discard => MAX_STREAM_BYTES,
+            Destination::Stream(_) | Destination::Discard => K::MAX_STREAM_BYTES,
         };
         Self {
             until,
             answer,
             assembly: K::Assembly::new(K::MAX_REPLY),
-            messages: MAX_MESSAGES,
+            messages: K::MAX_MESSAGES,
             bytes,
         }
     }
