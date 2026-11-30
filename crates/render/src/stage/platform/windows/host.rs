@@ -460,15 +460,15 @@ impl Window {
         self.visible(SWP_HIDEWINDOW)
     }
 
-    /// Keeps the window out of every capture and reads it back: the affinity it had before, or
-    /// none when the cover isn't confirmed, with that affinity put back where it can be.
-    pub(crate) fn exclude(&self) -> Option<u32> {
-        let prior = self.affinity()?;
+    /// Keeps the window out of every capture and reads it back: the affinity it had before. A
+    /// cover that isn't confirmed puts that affinity back and fails, carrying it only when the
+    /// put-back isn't confirmed either, since the window may still be covered.
+    pub(crate) fn exclude(&self) -> Result<u32, Option<u32>> {
+        let prior = self.affinity().ok_or(None)?;
         if self.set(WDA_EXCLUDEFROMCAPTURE.0) {
-            return Some(prior);
+            return Ok(prior);
         }
-        self.set(prior);
-        None
+        Err((!self.set(prior)).then_some(prior))
     }
 
     /// Puts `prior` back and reads it back; a window already destroyed has nothing left on it.
@@ -565,8 +565,8 @@ pub(crate) mod probe {
                     PM_REMOVE, PeekMessageW, PostMessageW, PostThreadMessageW, SM_CXSCREEN,
                     SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendMessageW,
                     SetWindowDisplayAffinity, SetWindowPos, WINDOW_DISPLAY_AFFINITY,
-                    WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DISPLAYCHANGE, WM_USER, WS_EX_NOACTIVATE,
-                    WS_EX_TOOLWINDOW, WS_POPUP,
+                    WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DISPLAYCHANGE, WM_USER, WS_CHILD,
+                    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
                 },
             },
         },
@@ -657,6 +657,29 @@ pub(crate) mod probe {
             )
         };
         made.expect("an anchor window")
+    }
+
+    /// A hidden child of `parent`: its affinity reads, but no affinity can be set on it.
+    pub(crate) fn child(parent: HWND) -> HWND {
+        // SAFETY: a system class, a live parent of this thread, and no pointer but the class's
+        // name, which is static.
+        let made = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                PCWSTR::null(),
+                WS_CHILD,
+                0,
+                0,
+                1,
+                1,
+                Some(parent),
+                None,
+                None,
+                None,
+            )
+        };
+        made.expect("a child window")
     }
 
     /// The window directly above `hwnd` in the order; none at the top.

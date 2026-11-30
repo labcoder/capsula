@@ -378,15 +378,20 @@ impl Stage {
 
     /// Keeps the held host out of capture under `lease`, keeping the affinity it replaced. Covered
     /// already under that lease is a yes that keeps the first prior; under another lease, or for
-    /// a host that isn't held or has ended, a no that touches nothing.
+    /// a host that isn't held or has ended, a no that touches nothing. A cover the window may
+    /// hold with its prior not put back is a no that keeps the prior, so a restore can.
     fn exclude(&mut self, request: RequestId, host: HostId, lease: LeaseGeneration) {
         let ok = match &mut self.live {
             Some(live) if live.id == host && !live.ended => {
                 if let Some(cover) = live.cover {
                     cover.lease == lease
                 } else {
-                    live.cover = exclude(&live.window).map(|prior| Cover { lease, prior });
-                    live.cover.is_some()
+                    let (prior, ok) = match exclude(&live.window) {
+                        Ok(prior) => (Some(prior), true),
+                        Err(unsure) => (unsure, false),
+                    };
+                    live.cover = prior.map(|prior| Cover { lease, prior });
+                    ok
                 }
             }
             _ => false,
@@ -818,7 +823,7 @@ fn show(window: &Window) -> bool {
 }
 
 /// Covers the window, as a test reads the step back.
-fn exclude(window: &Window) -> Option<u32> {
+fn exclude(window: &Window) -> Result<u32, Option<u32>> {
     #[cfg(test)]
     step(Step::Cover);
     #[cfg(test)]
@@ -839,7 +844,7 @@ fn ready(window: &Window, open: Open) -> Result<Option<Cover>, HostFailure> {
     let cover = match open.lease {
         Some(lease) => Some(Cover {
             lease,
-            prior: exclude(window).ok_or(HostFailure::Exclusion)?,
+            prior: exclude(window).map_err(|_| HostFailure::Exclusion)?,
         }),
         None => None,
     };

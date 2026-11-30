@@ -252,7 +252,7 @@ mod host {
         }
 
         /// Never reached: no window exists.
-        pub(crate) fn exclude(&self) -> Option<u32> {
+        pub(crate) fn exclude(&self) -> Result<u32, Option<u32>> {
             match *self {}
         }
 

@@ -249,6 +249,23 @@ fn an_exclude_under_another_lease_changes_nothing_and_says_no() {
 }
 
 #[test]
+fn an_exclude_that_can_neither_cover_nor_put_back_answers_no_and_keeps_the_prior_for_a_restore() {
+    let (mut rig, host, hwnd) = opened();
+    probe::exclude(hwnd, MONITOR);
+    let child = probe::child(hwnd);
+    let own = rig.stage.window().expect("a live host").adopt(child);
+    let unsure = exclude(&mut rig, host, L1);
+    let refused = restore(&mut rig, host, L1);
+    let own = own.expect("a window");
+    rig.stage.window().expect("a live host").adopt(own);
+    let restored = restore(&mut rig, host, L1);
+    assert_eq!(
+        (unsure, refused, restored, probe::affinity(hwnd)),
+        (Some(false), Some(false), Some(true), 0)
+    );
+}
+
+#[test]
 fn a_cover_request_for_a_host_not_held_touches_nothing() {
     let (mut rig, host, hwnd) = opened();
     probe::exclude(hwnd, MONITOR);
@@ -370,7 +387,9 @@ fn a_restore_reaches_a_host_a_retire_left_and_only_its_own_receipt_lets_the_next
     };
     renderer.settle(Event::report(&inbox, left));
     let out = renderer.exclude(host, L1).expect("an exclude is sent");
-    let back = renderer.restore(host, L1).expect("a restore reaches the window left");
+    let back = renderer
+        .restore(host, L1)
+        .expect("a restore reaches the window left");
     let strays = [
         Report::Excluded {
             request: RequestId::next(),
