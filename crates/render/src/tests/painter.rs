@@ -12,7 +12,7 @@ use std::{
 
 use kumochi_protocol::{
     geometry::WindowRef,
-    message::{DataToShell, SceneDescriptorV1, SceneId, SceneSnapshotChunk},
+    message::{DataToShell, LeaseGeneration, SceneDescriptorV1, SceneId, SceneSnapshotChunk},
 };
 use kumochi_scene::{
     SceneEvent, Step,
@@ -1267,4 +1267,20 @@ fn next_due_is_where_overdue_first_names_the_host() {
         Some(host),
         "only the uncertain host"
     );
+}
+
+#[test]
+fn the_painter_passes_unproved_exclude_and_restore_through() {
+    let (mut painter, inbox) = painter();
+    let (host, _) = painter.open(Instant::now()).expect("an open is sent");
+    let lease = LeaseGeneration(1);
+    let sent = (
+        painter.unproved(),
+        painter.exclude(host, lease).is_some(),
+        painter.restore(host, lease).is_some(),
+    );
+    assert_eq!(sent, (Some(host), true, true));
+    assert!(matches!(inbox.control(), Ok(Control::Open { .. })));
+    assert!(matches!(inbox.control(), Ok(Control::Exclude { .. })));
+    assert!(matches!(inbox.control(), Ok(Control::Restore { .. })));
 }
