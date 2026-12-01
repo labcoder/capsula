@@ -1,5 +1,7 @@
 //! The error and admission boundary for desktop-native presence surfaces.
 
+#[cfg(windows)]
+use kumochi_shell_core::platform::keys::dispatch::KeysError;
 #[cfg(not(windows))]
 use raw_window_handle::HasWindowHandle;
 
@@ -70,6 +72,19 @@ pub enum PresenceError {
     #[cfg(windows)]
     #[error("can't watch the host window")]
     HostWatch,
+}
+
+#[cfg(windows)]
+impl From<KeysError> for PresenceError {
+    fn from(error: KeysError) -> Self {
+        match error {
+            KeysError::Armed => Self::KeyboardArmed,
+            KeysError::Os(error) => Self::Os(error),
+            KeysError::SessionWatch(error) => Self::SessionWatch(error),
+            KeysError::DesktopWatch => Self::DesktopWatch,
+            KeysError::EscapeLease => Self::EscapeLease,
+        }
+    }
 }
 
 #[cfg(windows)]

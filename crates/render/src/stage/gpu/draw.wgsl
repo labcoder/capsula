@@ -1,5 +1,6 @@
 // One pass: each record's range of its geometry, posed in the vertex stage and painted per
-// sample in the fragment stage, so a reveal's or a dash's end is antialiased like an edge.
+// sample in the fragment stage, so a reveal's or a dash's end is antialiased like an edge; then
+// the record's labels, upright on whole pixels, from the geometry's atlas.
 
 override ON: f32;
 override PERIOD: f32;
@@ -8,8 +9,8 @@ const DASHED: u32 = 1u;
 const REVEALED: u32 = 2u;
 const RETRACE: u32 = 4u;
 
-// pose: a, b, c, d to clip space; place: e, f, opacity, draw; dash: phase, override, 0, 0;
-// over: the override's red, green, blue and opacity.
+// pose: a, b, c, d to clip space; place: e, f, opacity, draw; dash: phase, override, the
+// target's width and height; over: the override's red, green, blue and opacity.
 struct Record {
     pose: vec4<f32>,
     place: vec4<f32>,
@@ -98,4 +99,70 @@ fn fragment(s: Sample) -> @location(0) vec4<f32> {
     }
     let alpha = clamp(color.w * r.place.z, 0.0, 1.0);
     return vec4(color.xyz * alpha, alpha);
+}
+
+// cell: x and y, then width and height, as u16 pairs; anchor: the first baseline's leftmost ink
+// in primitive space; baseline: its row in the cell; alpha: the label's opacity; recolour: 1 when
+// an override recolours it.
+struct Label {
+    cell: vec2<u32>,
+    anchor: vec2<f32>,
+    baseline: f32,
+    alpha: f32,
+    recolour: u32,
+    pad: u32,
+}
+
+@group(1) @binding(0) var atlas: texture_2d<f32>;
+@group(1) @binding(1) var bilinear: sampler;
+@group(1) @binding(2) var<storage, read> labels: array<Label>;
+
+struct Texel {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat, first) label: u32,
+    @location(2) @interpolate(flat, first) record: u32,
+}
+
+// Six vertices a label: corners (0, 0), (1, 0), (0, 1), then (0, 1), (1, 0), (1, 1). The anchor
+// goes through the record's pose and is rounded to a whole pixel, half up; the cell hangs from it
+// upright, scaled by the pose's area, so a mirror or a turn moves a label and never flips it.
+@vertex
+fn label_vertex(@builtin(vertex_index) at: u32, @builtin(instance_index) record: u32) -> Texel {
+    let r = records[record];
+    let index = at / 6u;
+    let l = labels[index];
+    let corner = vec2(f32((0x32u >> (at % 6u)) & 1u), f32((0x2Cu >> (at % 6u)) & 1u));
+    let half = r.dash.zw * 0.5;
+    let clip = vec2(
+        r.pose.x * l.anchor.x + r.pose.z * l.anchor.y + r.place.x,
+        r.pose.y * l.anchor.x + r.pose.w * l.anchor.y + r.place.y,
+    );
+    let snapped = floor(vec2(clip.x + 1.0, 1.0 - clip.y) * half + 0.5);
+    // shortcut: the atlas is rastered at 96 dpi, so any zoom but 1, a display scale's included,
+    // stretches it bilinearly; raster at the display scale if that loses to GPUI's text there.
+    let zoom = sqrt(abs(r.pose.x * r.pose.w - r.pose.z * r.pose.y) * half.x * half.y);
+    let packed = vec4(l.cell.x & 0xFFFFu, l.cell.x >> 16u, l.cell.y & 0xFFFFu, l.cell.y >> 16u);
+    let cell = vec4<f32>(packed);
+    let pixel = snapped + zoom * (corner * cell.zw - vec2(1.0, l.baseline));
+    let uv = (cell.xy + corner * cell.zw) / vec2<f32>(textureDimensions(atlas));
+    return Texel(vec4(pixel.x / half.x - 1.0, 1.0 - pixel.y / half.y, 0.0, 1.0), uv, index, record);
+}
+
+// The atlas is premultiplied with the label's colour at full opacity, so one factor fades it;
+// an override replaces the colour of a label without colour glyphs and fades every label.
+@fragment
+fn label_fragment(t: Texel) -> @location(0) vec4<f32> {
+    let r = records[t.record];
+    let l = labels[t.label];
+    let texel = textureSample(atlas, bilinear, t.uv);
+    var color = texel.xyz;
+    var k = l.alpha * r.place.z;
+    if r.dash.y > 0.0 {
+        k = k * r.over.w;
+        if l.recolour != 0u {
+            color = r.over.xyz * texel.w;
+        }
+    }
+    return vec4(color, texel.w) * clamp(k, 0.0, 1.0);
 }

@@ -88,6 +88,17 @@ pub(crate) fn colour_glyphs(text: &str) -> bool {
     })
 }
 
+/// The page's part `placed` covers, `[width, height]` from its top left.
+pub(crate) fn extent(placed: &[Placed]) -> [u16; 2] {
+    placed.iter().fold([0, 0], |[width, height], label| {
+        let [x, y, w, h] = label.cell;
+        [
+            width.max(x.saturating_add(w)),
+            height.max(y.saturating_add(h)),
+        ]
+    })
+}
+
 /// Rows on the page: the next cell's corner and the height of the row it is on.
 #[derive(Clone, Copy)]
 struct Packer {

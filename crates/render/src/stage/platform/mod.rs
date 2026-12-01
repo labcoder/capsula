@@ -112,6 +112,11 @@ impl Raster {
     pub(crate) fn wipe(&mut self) {
         match *self {}
     }
+
+    /// Never reached: no raster exists.
+    pub(crate) fn page<T>(&self, _: u16, _: impl FnOnce(&[u8], u32) -> T) -> Option<T> {
+        match *self {}
+    }
 }
 
 /// Without a compositor in this build there is no visual: no value of this type is ever made.

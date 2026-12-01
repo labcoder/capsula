@@ -1,5 +1,5 @@
 //! Raw Input keyboard records: reading one, filling in a missing make code, naming the key, and the
-//! exact-chord check. No state; the shell's keyboard callback keeps it.
+//! exact-chord check. No state; the dispatcher keeps it.
 
 use windows::Win32::Foundation::{HANDLE, LPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -32,11 +32,7 @@ pub type RawKey = (HANDLE, RAWKEYBOARD);
 ///
 /// # Errors
 /// Fails when the record can't be read or normalized.
-#[expect(
-    clippy::result_unit_err,
-    reason = "the callback only needs to know the record was lost"
-)]
-pub fn read_key(lparam: LPARAM) -> Result<Option<RawKey>, ()> {
+pub(super) fn read_key(lparam: LPARAM) -> Result<Option<RawKey>, ()> {
     let handle = HRAWINPUT(std::ptr::with_exposed_provenance_mut(
         lparam.0.cast_unsigned(),
     ));
@@ -79,11 +75,7 @@ pub fn read_key(lparam: LPARAM) -> Result<Option<RawKey>, ()> {
 ///
 /// # Errors
 /// Fails on any of those refusals.
-#[expect(
-    clippy::result_unit_err,
-    reason = "a refused record is lost input, with no detail to keep"
-)]
-pub fn normalize_keyboard(
+pub(super) fn normalize_keyboard(
     mut keyboard: RAWKEYBOARD,
     map: impl FnOnce(u16) -> u32,
 ) -> Result<RAWKEYBOARD, ()> {

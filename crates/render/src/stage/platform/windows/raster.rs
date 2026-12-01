@@ -6,10 +6,7 @@
 use std::str;
 
 #[cfg(test)]
-use windows::Win32::{
-    Graphics::Imaging::{WICBitmapLockRead, WICRect},
-    System::Com::COINIT,
-};
+use windows::Win32::System::Com::COINIT;
 use windows::Win32::{
     Graphics::{
         Direct2D::{
@@ -23,7 +20,7 @@ use windows::Win32::{
         Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
         Imaging::{
             CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmap, IWICImagingFactory,
-            WICBitmapCacheOnDemand,
+            WICBitmapCacheOnDemand, WICBitmapLockRead, WICRect,
         },
     },
     System::Com::{
@@ -42,14 +39,7 @@ use crate::stage::{BuildInput, Failure, Label, Part, Shape, Sheet, Weight, colou
 pub(crate) struct Raster {
     target: ID2D1RenderTarget,
     brush: ID2D1SolidColorBrush,
-    /// What the target draws into, the pixels a label texture's upload will read in place.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the label texture's upload will read it; tests read it now"
-        )
-    )]
+    /// What the target draws into, the pixels a label texture's upload reads in place.
     page: IWICBitmap,
     shaper: Shaper,
     /// One label's UTF-16 copy, zeroed after each label.
@@ -59,6 +49,9 @@ pub(crate) struct Raster {
     /// A test's refusal of the next pass's end.
     #[cfg(test)]
     refuse_end: bool,
+    /// A test's refusal of every later lock of the page.
+    #[cfg(test)]
+    refuse_lock: bool,
     /// This thread's apartment, if this raster joined it. It must stay the last field.
     _apartment: Apartment,
 }
@@ -111,6 +104,8 @@ impl Raster {
             dirty: true,
             #[cfg(test)]
             refuse_end: false,
+            #[cfg(test)]
+            refuse_lock: false,
             _apartment: apartment,
         };
         // WIC doesn't document what a new bitmap holds, so the page is cleared before any label.
@@ -318,37 +313,58 @@ impl Drop for Apartment {
     }
 }
 
-#[cfg(test)]
 impl Raster {
-    /// The page's pixels, row after row, four bytes each in B, G, R, A order.
-    pub(crate) fn read(&self) -> Option<Vec<u8>> {
+    /// Lends the page's top `rows` rows, in place, to `read`: their bytes, premultiplied BGRA,
+    /// and the stride between rows. None when WIC refuses the lock.
+    pub(crate) fn page<T>(&self, rows: u16, read: impl FnOnce(&[u8], u32) -> T) -> Option<T> {
+        #[cfg(test)]
+        if self.refuse_lock {
+            return None;
+        }
+        self.lock(rows, read)
+    }
+
+    fn lock<T>(&self, rows: u16, read: impl FnOnce(&[u8], u32) -> T) -> Option<T> {
         let rect = WICRect {
             X: 0,
             Y: 0,
             Width: i32::from(PAGE[0]),
-            Height: i32::from(PAGE[1]),
+            Height: i32::from(rows),
         };
         let flags = u32::try_from(WICBitmapLockRead.0).ok()?;
         // SAFETY: a rectangle inside the page that outlives the call, for reading.
         let lock = unsafe { self.page.Lock(&raw const rect, flags) }.ok()?;
         // SAFETY: takes nothing.
-        let stride = usize::try_from(unsafe { lock.GetStride() }.ok()?).ok()?;
+        let stride = unsafe { lock.GetStride() }.ok()?;
         let (mut size, mut data) = (0, std::ptr::null_mut());
         // SAFETY: two writable answers.
         unsafe { lock.GetDataPointer(&raw mut size, &raw mut data) }.ok()?;
         if data.is_null() {
             return None;
         }
-        // SAFETY: the lock keeps `size` bytes at `data` readable until it drops, after the copy.
+        // SAFETY: the lock keeps `size` bytes at `data` readable until it drops, after `read`.
         let bytes = unsafe { std::slice::from_raw_parts(data, usize::try_from(size).ok()?) };
+        Some(read(bytes, stride))
+    }
+}
+
+#[cfg(test)]
+impl Raster {
+    /// The page's pixels, row after row, four bytes each in B, G, R, A order.
+    pub(crate) fn read(&self) -> Option<Vec<u8>> {
         let row = usize::from(PAGE[0]) * 4;
-        Some(
+        self.lock(PAGE[1], |bytes, stride| {
             bytes
-                .chunks(stride)
+                .chunks(usize::try_from(stride).unwrap_or(row))
                 .flat_map(|line| &line[..row])
                 .copied()
-                .collect(),
-        )
+                .collect()
+        })
+    }
+
+    /// Makes every later lend of the page answer a refusal; `read` still reads it.
+    pub(crate) fn refuse_lock(&mut self) {
+        self.refuse_lock = true;
     }
 
     /// The label copy as the last label left it.

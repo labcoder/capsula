@@ -444,6 +444,14 @@ impl fmt::Debug for Mesh {
 /// The indices `record` draws from a geometry's range tables, if it names primitives of one
 /// of its objects.
 pub(super) fn range(starts: &[u32], objects: &[u32], record: &Record) -> Option<Range<u32>> {
+    let span = span(starts, objects, record)?;
+    let start = *starts.get(usize::try_from(span.start).ok()?)?;
+    Some(start..*starts.get(usize::try_from(span.end).ok()?)?)
+}
+
+/// The primitives `record` names, numbered across the geometry, if they are one of its
+/// objects'.
+pub(super) fn span(starts: &[u32], objects: &[u32], record: &Record) -> Option<Range<u32>> {
     let object = usize::try_from(record.object).ok()?;
     let first = objects.get(object)?.checked_add(record.first)?;
     let end = first.checked_add(record.count)?;
@@ -451,11 +459,7 @@ pub(super) fn range(starts: &[u32], objects: &[u32], record: &Record) -> Option<
         Some(next) => *next,
         None => index(starts.len().checked_sub(1)?).ok()?,
     };
-    if end > next {
-        return None;
-    }
-    let start = *starts.get(usize::try_from(first).ok()?)?;
-    Some(start..*starts.get(usize::try_from(end).ok()?)?)
+    (end <= next).then_some(first..end)
 }
 
 fn finished(result: &TessellationResult, sink: &Sink<'_, '_>) -> Result<(), Failure> {
