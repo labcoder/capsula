@@ -51,7 +51,7 @@ pub fn detached_layout(current: fn() -> bool) {
 }
 
 /// When the native callback that carried an event began, for gesture timing.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct EventTime {
     /// When the native callback began.
     pub instant: Instant,
@@ -70,6 +70,13 @@ pub struct EventTime {
     /// The keyboard layout the event was read in.
     #[cfg(windows)]
     pub layout: Option<HKL>,
+}
+
+// The layout's low word is the language and the press tick is input timing, so neither is shown.
+impl std::fmt::Debug for EventTime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EventTime").finish_non_exhaustive()
+    }
 }
 
 impl EventTime {
@@ -161,5 +168,38 @@ mod tests {
         assert_eq!(read.recovery_time(), Ok(at.instant));
         read.layout = Some(HKL(std::ptr::without_provenance_mut(usize::MAX)));
         assert_eq!(read.recovery_time(), Err(Refusal::Layout));
+    }
+}
+
+#[cfg(test)]
+mod debug_tests {
+    use std::time::Instant;
+
+    use super::EventTime;
+
+    #[test]
+    fn debug_shows_no_layout_or_press_tick() {
+        const PRESS: u64 = 0x5EC4_E7D0_0D1E_A51D;
+        let at = EventTime::new(Instant::now()).with_queued_press(PRESS);
+        #[cfg(windows)]
+        let at = EventTime {
+            layout: Some(super::HKL(std::ptr::without_provenance_mut(0x5EC4_E7D1))),
+            ..at
+        };
+        let shown = format!("{at:?}");
+        assert_eq!(shown, "EventTime { .. }", "only the type name");
+        for marker in [
+            PRESS.to_string(),
+            format!("{PRESS:x}"),
+            "5ec4e7d1".to_owned(),
+        ] {
+            assert!(!shown.contains(&marker), "marker shown as text");
+        }
+        for marker in [PRESS.to_le_bytes(), PRESS.to_be_bytes()] {
+            assert!(
+                !shown.as_bytes().windows(8).any(|bytes| bytes == marker),
+                "marker shown as bytes"
+            );
+        }
     }
 }
