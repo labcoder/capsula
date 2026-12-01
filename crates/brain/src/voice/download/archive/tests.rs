@@ -173,7 +173,10 @@ fn an_entry_of_the_wrong_size_or_hash_is_refused() {
         bytes: 14,
         ..pin("a.dll", A)
     };
-    assert_eq!(run(&bytes, &[wrong_size]).0, Err(DownloadError::Size));
+    assert_eq!(
+        run(&bytes, &[wrong_size]),
+        (Err(DownloadError::Size), vec![Vec::new()])
+    );
 }
 
 #[test]
@@ -192,6 +195,19 @@ fn an_entry_longer_than_its_pin_is_refused_before_anything_is_written() {
         run(&bytes, &[short]),
         (Err(DownloadError::Hash), vec![Vec::new()])
     );
+}
+
+#[test]
+fn a_name_that_differs_from_a_pin_only_in_case_is_never_written() {
+    for entries in [
+        [entry("llama.dll", A), entry("LLAMA.DLL", B)],
+        [entry("LLAMA.DLL", B), entry("llama.dll", A)],
+    ] {
+        assert_eq!(
+            run(&archive(&entries), &[pin("llama.dll", A)]),
+            (Ok(()), vec![A.to_vec()])
+        );
+    }
 }
 
 #[test]
