@@ -66,10 +66,10 @@ pub struct EventTime {
     /// Which surface owns a plain Esc.
     pub speech_escape_owner: crate::escape::SpeechEscapeOwner,
     /// The exact key-state read a re-arm runs, when the event came with one.
-    pub read_chord: Option<fn(Instant) -> Result<Instant, Refusal>>,
+    pub(crate) read_chord: Option<fn(Instant) -> Result<Instant, Refusal>>,
     /// The keyboard layout the event was read in.
     #[cfg(windows)]
-    pub layout: Option<HKL>,
+    pub(crate) layout: Option<HKL>,
 }
 
 // The layout's low word is the language and the press tick is input timing, so neither is shown.

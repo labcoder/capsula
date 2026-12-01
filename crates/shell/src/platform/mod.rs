@@ -21,7 +21,7 @@ mod rearm;
 pub(crate) use connected_events::{MaskUpdate, PresenceEvent, PresenceLabels, PresenceSurface};
 #[cfg(any(test, feature = "gate-recorder"))]
 pub(crate) use connected_events::{Observe, ProxyNote};
-#[cfg(any(windows, test, feature = "gate-recorder"))]
+#[cfg(any(test, feature = "gate-recorder"))]
 pub(crate) use kumochi_shell_core::platform::delivery::Refusal;
 pub(crate) use kumochi_shell_core::platform::delivery::{Deliver, EventTime};
 #[cfg(any(test, feature = "gate-recorder"))]

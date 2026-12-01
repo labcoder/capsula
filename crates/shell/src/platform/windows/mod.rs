@@ -8,16 +8,16 @@ use kumochi_shell_core::platform::screen_watch::{ScreenSources, Wake};
 use crate::platform::PresenceEvent;
 
 mod host;
-mod keyboard;
+mod keys;
 mod observer;
 mod overlay_input;
 mod presence;
 mod taskbar;
 
 pub(crate) use host::{HostWatch, host_at, watch_host};
-pub(crate) use keyboard::EscapeHotkey;
 #[cfg(test)]
-pub(crate) use keyboard::{with_raw_keys, with_raw_modifiers};
+pub(crate) use keys::{with_raw_keys, with_raw_modifiers};
+pub(crate) use kumochi_shell_core::platform::keys::dispatch::EscapeHotkey;
 pub(crate) use observer::client_origin;
 #[cfg(any(test, feature = "gate-recorder"))]
 pub(crate) use observer::{ProxyHandle, performance_frequency, window_handle};

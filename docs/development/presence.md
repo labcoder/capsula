@@ -343,7 +343,8 @@ flowchart LR
   (`crates/shell-core/src/platform/windows/presence/{proxy,hit_mask}.rs`). It owns the window,
   its class, the mask and the destruction witness. Its window procedure refuses activation
   first. When the window is destroyed from outside, it retires the window and sets the witness.
-  Then the owner's callback runs, where the GPUI shell answers the keys, the observer, the tray
+  Then the owner's callback runs, where the GPUI shell answers the keys (through shell-core's
+  `Keys` in `crates/shell-core/src/platform/windows/keys/dispatch.rs`), the observer, the tray
   (one forward to `TrayIcon::on_message`) and the pointer; `None` leaves the message to default
   processing, which is how the pointer and display handlers fall through after their work. Once
   retired, `reshape`, `show` and `hide` refuse with `NotWin32` and the drop leaves the handle
