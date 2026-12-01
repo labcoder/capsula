@@ -1,13 +1,13 @@
-//! The layout the label raster will draw: a line that falls back to a taller font is spaced at
+//! The layout the label raster will draw: a line that falls back to another font is spaced at
 //! the face's line, as the measure counts it.
 
 use crate::stage::{Shaper, Weight, units};
 
 #[test]
-fn a_kept_layout_spaces_an_emoji_line_at_the_faces_line() {
+fn a_kept_layout_spaces_a_fallback_line_at_the_faces_line() {
     let mut segoe = Shaper::new("Segoe UI").expect("Windows ships Segoe UI");
     let mut text16 = Vec::new();
-    units("a\n🙂", &mut text16);
+    units("a\n🙂 नमस्ते", &mut text16);
     let shaped = segoe
         .shaped(&text16, 14.0, Weight::Regular, None)
         .expect("it lays out");
