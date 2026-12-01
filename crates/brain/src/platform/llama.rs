@@ -59,6 +59,8 @@ pub(crate) enum LlamaError {
     Load,
     #[error("a native library lacks an export")]
     Symbol,
+    #[error("a native structure doesn't match its mirror")]
+    Layout,
     #[error("no CPU variant runs on this processor")]
     NoCpu,
     #[error("a backend didn't register")]
