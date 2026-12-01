@@ -69,7 +69,7 @@ mod windows {
     use sha2::{Digest as _, Sha256};
 
     use super::super::native::{ContextParams, Defaults, FILL, check_layout, check_loaded, pick};
-    use super::super::{LlamaError, load_once, verify};
+    use super::super::{LlamaError, load_once, verify, verify_weights};
     use super::names;
     use crate::test_support::Scratch;
 
@@ -107,6 +107,25 @@ mod windows {
         let (dir, pins) = folder(&scratch);
         fs::write(dir.join("notes.txt"), b"not a library").expect("notes");
         assert!(verify(&dir, &pins).is_ok(), "only pinned libraries");
+    }
+
+    #[test]
+    fn weights_must_both_be_there_at_their_pins() {
+        let scratch = Scratch::trusted("llama-weights");
+        let dir = scratch.dir().join("part");
+        fs::create_dir_all(&dir).expect("part folder");
+        let mut names = kumochi_protocol::voice::VoicePart::SpokenRepliesGpu
+            .files()
+            .map(|file| file.name);
+        let (backbone, projector) = (
+            names.next().expect("a backbone"),
+            names.next().expect("a projector"),
+        );
+        assert!(projector.starts_with("mmproj-") && !backbone.starts_with("mmproj-"));
+        fs::write(dir.join(backbone), b"not the backbone").expect("backbone");
+        assert_eq!(verify_weights(&dir).map(drop), Err(LlamaError::Missing));
+        fs::write(dir.join(projector), b"not the projector").expect("projector");
+        assert_eq!(verify_weights(&dir).map(drop), Err(LlamaError::Pin));
     }
 
     #[test]

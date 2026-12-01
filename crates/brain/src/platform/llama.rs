@@ -1,6 +1,6 @@
 //! The GPU voice's pinned llama.cpp natives (see `docs/development/voice-natives.md`, "The
 //! loader"). Every library is checked against its pin and held before anything loads, and the
-//! loader refuses a folder holding any other library. Nothing calls it until the voice worker does.
+//! loader refuses a folder holding any other library. The GPU voice worker is its only caller.
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[expect(unsafe_code, reason = "loads and calls the pinned llama.cpp natives")]
@@ -9,6 +9,12 @@ mod native;
 mod tests;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod verify;
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[expect(
+    unsafe_code,
+    reason = "loads and frees the GPU voice's model through the natives"
+)]
+mod voice;
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -17,7 +23,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) use native::Natives;
 #[cfg(all(windows, target_arch = "x86_64"))]
-pub(crate) use verify::{Verified, verify};
+pub(crate) use verify::{Verified, Weights, verify, verify_weights};
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) use voice::Voice;
 
 /// The prefixes of the environment variables llama.cpp, ggml, OpenMP and the Vulkan loader read.
 /// `INTEL_` and `VK_` name libraries that libomp's ITT loader and vulkan-1 load. [`load`] refuses

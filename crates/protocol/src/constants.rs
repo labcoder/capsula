@@ -182,6 +182,8 @@ pub const BRAIN_LOG: &str = "kumochi-brain";
 pub const SCREEN_LOG: &str = "kumochi-screen";
 /// See [`BRAIN_LOG`]; the speech worker's own file.
 pub const SPEECH_LOG: &str = "kumochi-speech";
+/// See [`BRAIN_LOG`]; the GPU voice worker's own file.
+pub const VOICE_LOG: &str = "kumochi-voice";
 /// See [`BRAIN_LOG`]; Claude Code's MCP bridge, in the launch's own folder.
 pub const BRIDGE_LOG: &str = "kumochi-bridge";
 /// See [`BRAIN_LOG`].
@@ -441,7 +443,7 @@ mod identity_tests;
 mod tests {
     use super::{
         BRAIN_LOG, CREDENTIAL_GENERATION_SEGMENT, CREDENTIAL_SERVICE, EDITION, GATE_EDITION,
-        SCREEN_LOG, SHELL_LOG, SPEECH_LOG, account_targets, generation_target,
+        SCREEN_LOG, SHELL_LOG, SPEECH_LOG, VOICE_LOG, account_targets, generation_target,
     };
 
     #[test]
@@ -481,7 +483,7 @@ mod tests {
 
     #[test]
     fn log_prefixes_dont_overlap() {
-        let logs = [BRAIN_LOG, SCREEN_LOG, SHELL_LOG, SPEECH_LOG];
+        let logs = [BRAIN_LOG, SCREEN_LOG, SHELL_LOG, SPEECH_LOG, VOICE_LOG];
         for (index, one) in logs.iter().enumerate() {
             for other in &logs[index + 1..] {
                 assert!(

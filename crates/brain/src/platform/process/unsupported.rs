@@ -27,6 +27,14 @@ impl Job {
         Err(io::ErrorKind::Unsupported.into())
     }
 
+    /// Creates process containment with a process limit.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` without starting anything.
+    pub fn limited(_: u32) -> io::Result<Self> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     pub(crate) fn is_shut_down(&self) -> bool {
         match self.0 {}
     }
