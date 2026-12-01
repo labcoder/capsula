@@ -13,7 +13,7 @@ use kumochi_protocol::message::{LeaseGeneration, SceneId};
 use super::{
     BuildInput, Built, Control, Cursor, Event, EventSink, Failure, FrameBuf, GeometryId, Gpu,
     GpuFailure, HostEnd, HostFailure, HostId, Inbox, Mesh, Open, OpenFailure, Opened, Outcome,
-    Report, RequestId, Show, Stack, Submission, Surface, Swap, Tick, View,
+    Report, RequestId, Sheet, Show, Stack, Submission, Surface, Swap, Tick, View,
     platform::{Signal, Timer, Window, Woke, dispatch, refresh, wait},
     show::Geometry,
 };
@@ -99,6 +99,7 @@ pub(crate) struct Stage {
     gpu: Option<Gpu>,
     show: Show,
     mesh: Mesh,
+    sheet: Sheet,
     wanted: Option<Tick>,
     slept: bool,
     cut_short: bool,
@@ -148,6 +149,7 @@ impl Stage {
             gpu: None,
             show: Show::new(),
             mesh: Mesh::new(),
+            sheet: Sheet::new(),
             wanted: None,
             slept: false,
             cut_short: false,
@@ -486,17 +488,25 @@ impl Stage {
         self.post(Report::Ended { host, why });
     }
 
-    /// Every geometry goes back to the device, both lists empty and the unfinished mesh is
-    /// dropped.
+    /// Every geometry goes back to the device, both lists empty and the unfinished mesh and
+    /// label sheet are dropped.
     fn give_up(&mut self) {
         self.show.clear();
-        self.mesh.cancel();
+        self.cancel_build();
         self.release_unneeded();
     }
 
+    /// Drops the unfinished build, the mesh's and its labels together, so neither keeps a part
+    /// the other dropped: at a host's end, at a barrier and when a part fails.
+    fn cancel_build(&mut self) {
+        self.mesh.cancel();
+        self.sheet.cancel();
+    }
+
     /// Every queued frame is answered `Dropped` before the receipt, so none is drawn after it.
-    /// Then the unfinished mesh is dropped, the keep-list and the swap cut the shown list, and the
-    /// cut is presented. With no host to draw to nothing is presented, so `cleared` is false.
+    /// Then the unfinished mesh and label sheet are dropped, the keep-list and the swap cut the
+    /// shown list, and the cut is presented. With no host to draw to nothing is presented, so
+    /// `cleared` is false.
     fn barrier(
         &mut self,
         request: RequestId,
@@ -509,7 +519,7 @@ impl Stage {
         {
             self.drop_frame(submission, clock());
         }
-        self.mesh.cancel();
+        self.cancel_build();
         self.show.keep(keep, swap, clock());
         let shown = self.redraw();
         self.post(Report::Barrier {
@@ -703,7 +713,7 @@ impl Stage {
             });
             if let Err(failure) = extended {
                 if failure != Failure::Order {
-                    self.mesh.cancel();
+                    self.cancel_build();
                     took.failed = Some((id, failure));
                 }
                 break;

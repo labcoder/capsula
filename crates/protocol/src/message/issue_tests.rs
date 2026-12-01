@@ -119,7 +119,7 @@ fn tagged_github_refusal_keeps_frame_validation() {
     use crate::frame::{FrameError, read};
     let refusal = ControlToShell::GitHubError(ErrorKey::GitHubUnavailable.into());
     let wire = encode(&refusal, Pipe::Control).unwrap();
-    assert_eq!(wire, [4, 0, 0, 0, 25, 42, 0, 0]);
+    assert_eq!(wire, [4, 0, 0, 0, 25, 40, 0, 0]);
     assert_eq!(
         read::<ControlToShell>(&mut wire.as_slice(), Pipe::Control).unwrap(),
         Some(refusal)
@@ -130,7 +130,7 @@ fn tagged_github_refusal_keeps_frame_validation() {
         read::<ControlToShell>(&mut unknown.as_slice(), Pipe::Control),
         Err(FrameError::Malformed(_))
     ));
-    let too_many = [14, 0, 0, 0, 25, 42, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let too_many = [14, 0, 0, 0, 25, 40, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     assert!(matches!(
         read::<ControlToShell>(&mut too_many.as_slice(), Pipe::Control),
         Err(FrameError::Malformed(_))
@@ -164,58 +164,58 @@ fn control_messages_and_error_keys_keep_their_wire_tags() {
     }
     assert_eq!(
         postcard::to_allocvec(&ErrorKey::VoiceUnavailable).unwrap(),
-        [41]
+        [39]
     );
     assert_eq!(
         postcard::to_allocvec(&ErrorKey::VoiceModelPath).unwrap(),
-        [43]
+        [41]
     );
     assert_eq!(
         postcard::to_allocvec(&ErrorKey::DrawingReplacementFailed).unwrap(),
-        [44]
+        [42]
     );
     assert_eq!(
         postcard::to_allocvec(&ErrorKey::DrawingNotReturned).unwrap(),
-        [45]
+        [43]
     );
     assert_eq!(
         postcard::to_allocvec(&ErrorKey::ScreenUnavailable).unwrap(),
-        [46]
+        [44]
     );
     assert_eq!(
         postcard::to_allocvec(&ErrorKey::ConnectionNeeded).unwrap(),
-        [47]
+        [45]
     );
     assert_eq!(
         postcard::to_allocvec(&ErrorKey::ClaudeCodeUnavailable).unwrap(),
-        [48]
+        [46]
     );
     assert_eq!(
         postcard::to_allocvec(&ErrorKey::ClaudeCodeBusy).unwrap(),
-        [49]
+        [47]
     );
     let hold_off = ControlToShell::Error(ErrorKey::HoldToTalkOff.into());
     let hold_off_wire = encode(&hold_off, Pipe::Control).unwrap();
-    assert_eq!(hold_off_wire, [4, 0, 0, 0, 8, 50, 0, 0]);
+    assert_eq!(hold_off_wire, [4, 0, 0, 0, 8, 48, 0, 0]);
     assert_eq!(
         read::<ControlToShell>(&mut hold_off_wire.as_slice(), Pipe::Control).unwrap(),
         Some(hold_off)
     );
     assert_eq!(
         postcard::to_allocvec(&ErrorKey::ScreenPictureStopped).unwrap(),
-        [51]
+        [49]
     );
     assert_eq!(
         postcard::to_allocvec(&ErrorKey::ScreenConnectionChanged).unwrap(),
-        [52]
+        [50]
     );
     assert_eq!(
         postcard::to_allocvec(&ErrorKey::UnsupportedPlatform).unwrap(),
-        [53]
+        [51]
     );
     assert_eq!(
         postcard::to_allocvec(&ErrorKey::LiveBudgetSpent).unwrap(),
-        [54]
+        [52]
     );
 }
 

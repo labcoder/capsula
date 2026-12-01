@@ -44,13 +44,7 @@ pub(super) fn from_finish(key: BuildKey, run: &Run, finish: &Finish) -> Failure 
             };
             (cause, http_rejection(error.status()))
         }
-        EngineFailure::ClaudeSignedOut { stage, .. } => (
-            HistoryFailureCause::ClaudeCodeSignedOut,
-            stage
-                .audit_launch()
-                .is_some()
-                .then_some(DeliveryProof::NotSent),
-        ),
+        EngineFailure::ClaudeSignedOut { .. } => (HistoryFailureCause::ClaudeCodeSignedOut, None),
         _ => return Failure::Engine,
     };
     let first = match first {

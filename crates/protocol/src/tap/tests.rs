@@ -49,7 +49,7 @@ fn github_refusal_is_content_free_while_its_repository_request_remains_redacted(
         record(Direction::ToShell, &refusal),
     ];
     assert_eq!(records[0].payload, None);
-    assert_eq!(records[1].payload, Some(vec![25, 42, 0, 0]));
+    assert_eq!(records[1].payload, Some(vec![25, 40, 0, 0]));
     let file = recording(&records);
     assert!(!contains(&file, marker.as_bytes()));
     let mut reader = &file[MAGIC.len()..];

@@ -1228,7 +1228,6 @@ fn claude_code_review_keeps_its_disclosures_before_connect(cx: &mut TestAppConte
                 minor: 1,
                 patch: 306,
             },
-            analytics_on: false,
         },
         cx,
     );
@@ -1624,7 +1623,6 @@ fn a_ready_claude_code_turns_not_now_into_continue(cx: &mut TestAppContext) {
                 minor: 1,
                 patch: 306,
             },
-            analytics_on: false,
         },
         cx,
     );

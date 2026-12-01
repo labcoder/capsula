@@ -434,6 +434,28 @@ fn a_pose_failure_from_before_a_re_placement_is_dropped_and_owes_a_frame() {
 }
 
 #[test]
+fn a_label_failure_from_before_a_re_placement_still_fails_its_picture() {
+    let (mut presenter, frames, now) = presenter(&[LIVE]);
+    let (mut painter, inbox) = painter();
+    shown_host(&mut painter, &inbox, &frames, now);
+    assert!(painter.paint(&frames.borrow(), now).submitted);
+    assert!(presenter.set_stage(Rect {
+        origin: Vec2::new(1.0, 0.0),
+        size: Vec2::new(400.0, 300.0),
+    }));
+    let taken = painter.take(
+        answer(&inbox, Outcome::Failed(Failure::Label)),
+        &frames.borrow(),
+        now,
+    );
+    assert!(
+        taken.failed,
+        "labels are shaped at their logical size, so a move can't help"
+    );
+    assert!(!painter.owed(), "nothing is retried");
+}
+
+#[test]
 fn a_failure_stays_failed_after_a_later_valid_presentation() {
     let (mut presenter, frames, now) = presenter(&[LIVE]);
     let (mut painter, inbox) = painter();

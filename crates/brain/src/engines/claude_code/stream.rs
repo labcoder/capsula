@@ -1,5 +1,5 @@
 //! Claude Code's `stream-json` stdout, framed into lines under one budget and mapped one line at a
-//! time, so the launch can audit `system:init` before it passes the next line on.
+//! time, so the launch can check `system:init` before it passes the next line on.
 //!
 //! Text comes only from `stream_event` deltas, which Claude Code sends only with
 //! `--include-partial-messages`; without that flag a question maps to an empty answer.
@@ -7,9 +7,8 @@
 
 use std::fmt;
 
-use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::de::{self, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use serde_json::Value;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::super::{ClaudeStreamFailure, EngineFailure, Finish, Tokens, TurnEvent, Usage};
@@ -19,7 +18,7 @@ use super::supervisor::CHUNK;
 pub(crate) const MAX_LINE: usize = 1 << 20;
 /// Every byte of stdout counts, ignored lines included.
 pub(crate) const MAX_STDOUT: u64 = 16 << 20;
-/// The native requests one question may make: the launch policy's verified `--max-turns 8`.
+/// The native requests one question may make: the `--max-turns 8` every launch passes.
 pub(crate) const MAX_NATIVE_TURNS: u8 = 8;
 
 /// Where the framer stops doubling: a partial line of [`MAX_LINE`] and one [`CHUNK`] read.
@@ -132,234 +131,59 @@ pub(crate) enum Mapped {
         /// How it ended.
         finish: Finish,
     },
-    /// An answer to one of the brain's control requests, for the audit before input.
-    Control(ControlResponse),
-    /// The facts Claude Code reports once the first user message arrives, for the audit after it.
+    /// The facts Claude Code reports once the first user message arrives, for the start check.
     Init(InitFacts),
+    /// The answer to one of the launch's control requests, read before the seed.
+    Control(ControlResponse),
     /// Nothing to act on.
     Ignored,
 }
 
-/// A control response: which request it answers and its body, which the audit reads.
+/// The fields of `system:init` the start check reads; every other field is skipped unread. A
+/// missing one reads as empty, so the start check refuses it rather than the stream.
+#[derive(PartialEq, Deserialize)]
+pub(crate) struct InitFacts {
+    /// Every tool the model may call.
+    #[serde(default)]
+    pub tools: Vec<String>,
+    /// MCP servers and their status.
+    #[serde(default)]
+    pub mcp_servers: Vec<McpServer>,
+}
+
+/// One MCP server in `system:init` or in an `mcp_status` answer.
+#[derive(PartialEq, Deserialize)]
+pub(crate) struct McpServer {
+    /// Its name.
+    #[serde(default)]
+    pub name: String,
+    /// `connected`, `pending`, `failed` and so on.
+    #[serde(default)]
+    pub status: String,
+}
+
+/// A `control_response`'s answer: its kind, its request's id, and the MCP servers an
+/// `mcp_status` answer lists. Everything else, an `initialize` answer's account included, is
+/// skipped unread.
 #[derive(PartialEq, Deserialize)]
 pub(crate) struct ControlResponse {
     /// `success` or `error`.
     pub subtype: String,
-    /// The brain's request id.
     pub request_id: String,
-    /// The body, absent on an error.
-    #[serde(default)]
-    pub response: ControlBody,
+    #[serde(default, rename = "response")]
+    pub body: ControlBody,
 }
 
-/// A control response's body. `account` is read straight into [`Account`] as the line is parsed,
-/// so its email and organization are never held; every other field is kept as sent.
-#[derive(Default, PartialEq)]
-pub(crate) struct ControlBody {
-    /// `initialize`'s `account`; `None` when the body has none.
-    pub account: Option<Account>,
-    /// Every other field, as an object.
-    pub rest: Value,
-}
-
-/// `initialize`'s `account`, by the fields the audit judges; the rest are skipped unread.
+/// The part of a control answer's body the server wait reads.
 #[derive(Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Account {
-    #[serde(default)]
-    pub api_provider: Field,
-    #[serde(default)]
-    pub token_source: Field,
-    #[serde(default)]
-    pub api_key_source: Field,
-    #[serde(default)]
-    pub subscription_type: Field,
-}
-
-/// One `account` field as sent, so the audit can tell absent from null and a string from another
-/// type.
-#[derive(Default, PartialEq)]
-pub(crate) enum Field {
-    #[default]
-    Absent,
-    Null,
-    Text(String),
-    Other,
-}
-
-impl<'de> Deserialize<'de> for Field {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(match Value::deserialize(deserializer)? {
-            Value::Null => Self::Null,
-            Value::String(text) => Self::Text(text),
-            _ => Self::Other,
-        })
-    }
-}
-
-impl<'de> Deserialize<'de> for ControlBody {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(BodyVisitor)
-    }
-}
-
-/// The type error for a string where a map or a list belongs. It names only the kind:
-/// `deserialize_map` or `deserialize_seq` would copy the whole string into the error.
-fn no_string<E: de::Error>(expected: &dyn de::Expected) -> E {
-    E::invalid_type(de::Unexpected::Other("string"), expected)
-}
-
-/// [`ControlResponse`] by its derive, from a map or a positional list as before.
-fn response_object<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<ControlResponse, D::Error> {
-    deserializer.deserialize_any(ResponseVisitor)
-}
-
-struct ResponseVisitor;
-
-impl<'de> Visitor<'de> for ResponseVisitor {
-    type Value = ControlResponse;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a control response")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<ControlResponse, A::Error> {
-        ControlResponse::deserialize(de::value::MapAccessDeserializer::new(map))
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<ControlResponse, A::Error> {
-        ControlResponse::deserialize(de::value::SeqAccessDeserializer::new(seq))
-    }
-
-    fn visit_str<E: de::Error>(self, _: &str) -> Result<ControlResponse, E> {
-        Err(no_string(&self))
-    }
-}
-
-/// An [`Account`] that must be a JSON object: serde's derive alone also takes an array.
-struct AccountObject(Account);
-
-impl<'de> Deserialize<'de> for AccountObject {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(AccountVisitor).map(Self)
-    }
-}
-
-struct AccountVisitor;
-
-impl<'de> Visitor<'de> for AccountVisitor {
-    type Value = Account;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("an account object")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Account, A::Error> {
-        Account::deserialize(de::value::MapAccessDeserializer::new(map))
-    }
-
-    fn visit_str<E: de::Error>(self, _: &str) -> Result<Account, E> {
-        Err(no_string(&self))
-    }
-}
-
-struct BodyVisitor;
-
-impl<'de> Visitor<'de> for BodyVisitor {
-    type Value = ControlBody;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a control response body")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<ControlBody, A::Error> {
-        let mut account = None;
-        let mut rest = serde_json::Map::new();
-        while let Some(key) = map.next_key::<String>()? {
-            if key == "account" {
-                if account.is_some() {
-                    return Err(de::Error::duplicate_field("account"));
-                }
-                account = Some(map.next_value::<AccountObject>()?.0);
-            } else {
-                rest.insert(key, map.next_value()?);
-            }
-        }
-        Ok(ControlBody {
-            account,
-            rest: Value::Object(rest),
-        })
-    }
-
-    fn visit_str<E: de::Error>(self, _: &str) -> Result<ControlBody, E> {
-        Err(no_string(&self))
-    }
-}
-
-/// `system:init`'s audited fields; nothing here is judged until the audit.
-#[derive(PartialEq, Deserialize)]
-pub(crate) struct InitFacts {
-    /// Claude Code's version.
-    pub claude_code_version: String,
-    /// Every tool the model may call.
-    pub tools: Vec<String>,
-    /// MCP servers and their status.
+pub(crate) struct ControlBody {
+    #[serde(default, rename = "mcpServers")]
     pub mcp_servers: Vec<McpServer>,
-    /// Plugins by name and path.
-    pub plugins: Vec<Plugin>,
-    /// Skills.
-    pub skills: Vec<String>,
-    /// Slash commands.
-    pub slash_commands: Vec<String>,
-    /// Where the credential came from.
-    #[serde(rename = "apiKeySource")]
-    pub api_key_source: String,
-    /// Agents.
-    pub agents: Vec<String>,
-    /// Whether Claude Code reports its analytics as off; shown, never a reason to refuse the route.
-    /// Missing or not a boolean reads as `None`.
-    #[serde(default, deserialize_with = "bool_or_none")]
-    pub analytics_disabled: Option<bool>,
 }
 
-fn bool_or_none<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<bool>, D::Error> {
-    Ok(Value::deserialize(deserializer)?.as_bool())
-}
-
-/// One MCP server in `system:init`.
-#[derive(PartialEq, Deserialize)]
-pub(crate) struct McpServer {
-    /// Its name.
-    pub name: String,
-    /// `connected`, `failed` and so on.
-    pub status: String,
-}
-
-/// One plugin in `system:init`.
-#[derive(PartialEq, Deserialize)]
-pub(crate) struct Plugin {
-    /// Its name.
-    pub name: String,
-    /// `builtin` for the ones Claude Code ships.
-    pub path: String,
-}
-
-/// A JSON value's kind and size, never its content.
-struct Shape<'a>(&'a Value);
-
-impl fmt::Debug for Shape<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            Value::Null => f.write_str("null"),
-            Value::Bool(_) => f.write_str("bool"),
-            Value::Number(_) => f.write_str("number"),
-            Value::String(text) => write!(f, "string(len={})", text.len()),
-            Value::Array(items) => write!(f, "array(len={})", items.len()),
-            Value::Object(fields) => write!(f, "object(len={})", fields.len()),
-        }
-    }
+#[derive(Deserialize)]
+struct ControlLine {
+    response: ControlResponse,
 }
 
 /// A string's length, never its content.
@@ -371,51 +195,21 @@ impl fmt::Debug for Len<'_> {
     }
 }
 
+impl fmt::Debug for InitFacts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InitFacts")
+            .field("tools", &self.tools.len())
+            .field("mcp_servers", &self.mcp_servers)
+            .finish()
+    }
+}
+
 impl fmt::Debug for ControlResponse {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ControlResponse")
             .field("subtype", &Len(&self.subtype))
             .field("request_id", &Len(&self.request_id))
-            .field("account", &self.response.account)
-            .field("response", &Shape(&self.response.rest))
-            .finish()
-    }
-}
-
-impl fmt::Debug for Account {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Account")
-            .field("api_provider", &self.api_provider)
-            .field("token_source", &self.token_source)
-            .field("api_key_source", &self.api_key_source)
-            .field("subscription_type", &self.subscription_type)
-            .finish()
-    }
-}
-
-impl fmt::Debug for Field {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Absent => f.write_str("absent"),
-            Self::Null => f.write_str("null"),
-            Self::Text(text) => write!(f, "text(len={})", text.len()),
-            Self::Other => f.write_str("other"),
-        }
-    }
-}
-
-impl fmt::Debug for InitFacts {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("InitFacts")
-            .field("claude_code_version", &Len(&self.claude_code_version))
-            .field("tools", &self.tools.len())
-            .field("mcp_servers", &self.mcp_servers)
-            .field("plugins", &self.plugins)
-            .field("skills", &self.skills.len())
-            .field("slash_commands", &self.slash_commands.len())
-            .field("api_key_source", &Len(&self.api_key_source))
-            .field("agents", &self.agents.len())
-            .field("analytics_disabled", &self.analytics_disabled)
+            .field("mcp_servers", &self.body.mcp_servers)
             .finish()
     }
 }
@@ -425,15 +219,6 @@ impl fmt::Debug for McpServer {
         f.debug_struct("McpServer")
             .field("name", &Len(&self.name))
             .field("status", &Len(&self.status))
-            .finish()
-    }
-}
-
-impl fmt::Debug for Plugin {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Plugin")
-            .field("name", &Len(&self.name))
-            .field("path", &Len(&self.path))
             .finish()
     }
 }
@@ -578,6 +363,12 @@ struct UserMessage {
     content: Blocks,
 }
 
+/// The type error for a string where a list belongs. It names only the kind: `deserialize_seq`
+/// would copy the whole string into the error.
+fn no_string<E: de::Error>(expected: &dyn de::Expected) -> E {
+    E::invalid_type(de::Unexpected::Other("string"), expected)
+}
+
 /// Whether a user message's blocks hold an image, with every block read as a [`UserBlock`] first.
 struct Blocks {
     image: bool,
@@ -620,12 +411,6 @@ struct UserBlock<'a> {
 #[derive(Deserialize)]
 struct Wrapped {
     event: StreamEvent,
-}
-
-#[derive(Deserialize)]
-struct ControlLine {
-    #[serde(deserialize_with = "response_object")]
-    response: ControlResponse,
 }
 
 #[derive(Deserialize)]

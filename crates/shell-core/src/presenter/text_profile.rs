@@ -25,19 +25,20 @@ pub trait Shaper {
     type Font;
 
     /// The drawing font at `weight`; none when it doesn't resolve.
-    fn font(&self, weight: Weight) -> Option<Self::Font>;
+    fn font(&mut self, weight: Weight) -> Option<Self::Font>;
 
     /// The font's ascent and descent at `size`, added.
-    fn line(&self, font: &Self::Font, size: f32) -> f32;
+    fn line(&mut self, font: &Self::Font, size: f32) -> f32;
 
     /// The width of `text` shaped as one line at `size`, and that line's ascent and descent,
-    /// added; none when it doesn't shape, shapes to no glyph or misses one.
-    fn shape(&self, font: &Self::Font, text: &str, size: f32) -> Option<(f32, f32)>;
+    /// added; none when it doesn't shape, shapes to no glyph or misses one. A non-finite or
+    /// non-positive line, width or height ends the sample with none.
+    fn shape(&mut self, font: &Self::Font, text: &str, size: f32) -> Option<(f32, f32)>;
 }
 
 /// Measures the corpus with `shaper` and pads it into a profile; none past `deadline`, on a
 /// measure that fails, or for a profile that isn't valid.
-pub fn sample(shaper: &impl Shaper, deadline: Instant) -> Option<TextMetricsV1> {
+pub fn sample(shaper: &mut impl Shaper, deadline: Instant) -> Option<TextMetricsV1> {
     let mut advances = [0.0_f32; 95];
     let mut line_em = 0.0_f32;
     let mut ranges = [0.0_f32; 3];
@@ -109,3 +110,7 @@ fn padded(em: f32, max: u16) -> Option<u16> {
     }
     Some(units as u16)
 }
+
+#[cfg(test)]
+#[path = "text_profile_tests.rs"]
+mod tests;
