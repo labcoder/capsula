@@ -140,7 +140,7 @@ fn label_vertex(@builtin(vertex_index) at: u32, @builtin(instance_index) record:
     );
     let snapped = floor(vec2(clip.x + 1.0, 1.0 - clip.y) * half + 0.5);
     // shortcut: the atlas is rastered at 96 dpi, so any zoom but 1, a display scale's included,
-    // stretches it bilinearly; raster at the display scale if the owner's side-by-side asks.
+    // stretches it bilinearly; raster at the display scale if that loses to GPUI's text there.
     let zoom = sqrt(abs(r.pose.x * r.pose.w - r.pose.z * r.pose.y) * half.x * half.y);
     let packed = vec4(l.cell.x & 0xFFFFu, l.cell.x >> 16u, l.cell.y & 0xFFFFu, l.cell.y >> 16u);
     let cell = vec4<f32>(packed);

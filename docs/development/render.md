@@ -906,12 +906,12 @@ vertices a label:
 
 - **Upright on whole pixels.** The anchor goes through the record's pose to pixels and is
   rounded half up, `floor(v + 0.5)`; the cell hangs from it upright, its baseline row on that
-  pixel. Hold 5's labels had no exact half, so half up is a choice, which a test pins at 2.5 and
-  9.5. A turn or a mirror moves the label without turning or flipping it, and the pose's area
+  pixel. No recorded label sat at an exact half, so half up is a choice, which a test pins at
+  2.5 and 9.5. A turn or a mirror moves the label without turning or flipping it, and the pose's area
   scales it, `sqrt(|det|)`. Words 10 and 11 of each record carry the target's size for this.
 - **Scale.** The atlas is rastered at 96 dpi, so at any other zoom, a display scale included,
-  it is stretched bilinearly; whether that is good enough is the owner's call at the
-  side-by-side, marked `shortcut:` in the shader.
+  it is stretched bilinearly until that stretch is judged against GPUI's text at the same scale,
+  marked `shortcut:` in the shader.
 - **Colour.** The texel is premultiplied, so the label's and the record's opacity scale it once,
   clamped to 1, and blending is premultiplied. An override replaces the colour of a label
   without colour glyphs, `override × coverage`, and fades every label by its opacity.
