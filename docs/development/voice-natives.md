@@ -122,4 +122,6 @@ A string search of all twenty DLLs found no GPL, LGPL or AGPL license text. As w
 runtime, that and the import tables don't prove nothing else is statically linked. The module
 list after a real load is owed when a worker first loads them.
 
-[THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md) lists each component.
+[THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md) carries the licences that ship with these
+libraries: llama.cpp's and LLVM OpenMP's. The components seen only by string search are listed here
+for completeness and have no notice of their own.

@@ -1809,8 +1809,9 @@ async fn a_whole_published_set_skips_the_archive_and_space_counts_the_libraries(
     use super::archive::tests::{A, B, archive, entry, pin};
 
     let bytes = archive(&[entry("a.dll", A), entry("b.dll", B)]);
-    let (reply, zip) = served_archive(&bytes);
-    let server = Server::start(vec![reply]);
+    let (first, zip) = served_archive(&bytes);
+    let (second, _) = served_archive(&bytes);
+    let server = Server::start(vec![first, second]);
     let (_scratch, mut downloader) = server.downloader();
     let natives: &'static [NativeFile] = Box::leak(Box::new([pin("a.dll", A), pin("b.dll", B)]));
     let (_halt, cancel) = watch::channel(false);
@@ -1844,5 +1845,32 @@ async fn a_whole_published_set_skips_the_archive_and_space_counts_the_libraries(
         "one archive download"
     );
     let dir = downloader.models.join(VoicePart::SpokenRepliesGpu.dir());
+    seed(&dir.join(zip.name), &bytes);
+    assert_eq!(
+        downloader
+            .fetch_with(&[], natives, zip, &progress, &cancel)
+            .await,
+        Ok(())
+    );
+    assert_eq!(
+        listed(&dir),
+        ["a.dll", "b.dll"],
+        "an archive left by a crash goes"
+    );
+    let mut wrong = A.to_vec();
+    wrong[0] ^= 1;
+    seed(&dir.join("a.dll"), &wrong);
+    assert_eq!(
+        downloader
+            .fetch_with(&[], natives, zip, &progress, &cancel)
+            .await,
+        Ok(())
+    );
+    assert_eq!(
+        server.accepted.load(Ordering::SeqCst),
+        2,
+        "a library of the right size and wrong bytes fetches the archive again"
+    );
     assert_eq!(listed(&dir), ["a.dll", "b.dll"]);
+    assert_eq!(fs::read(dir.join("a.dll")).expect("valid voice fixture"), A);
 }

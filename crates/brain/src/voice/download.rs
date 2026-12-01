@@ -262,7 +262,7 @@ impl Downloader {
         cancel: &watch::Receiver<bool>,
     ) -> Result<(), DownloadError> {
         let mut files = files.to_vec();
-        let unpack = !natives.is_empty() && !self.published(archive.part, natives, cancel).await?;
+        let unpack = !natives.is_empty() && !self.published(archive, natives, cancel).await?;
         let mut reserve = 0;
         if unpack {
             files.push(archive);
@@ -275,14 +275,15 @@ impl Downloader {
         self.unpack(archive, natives, cancel).await
     }
 
-    /// Whether each of `natives` is published in `part`'s folder at its pinned size and SHA-256.
+    /// Whether each of `natives` is published beside `archive` at its pinned size and SHA-256. With
+    /// the set whole, an `archive` a crash left behind is deleted.
     async fn published(
         &self,
-        part: VoicePart,
+        archive: &ModelFile,
         natives: &[NativeFile],
         cancel: &watch::Receiver<bool>,
     ) -> Result<bool, DownloadError> {
-        let dir = self.models.join(part.dir());
+        let dir = self.models.join(archive.part.dir());
         let mut held = create_model_dir(&self.models).map_err(path_error)?;
         held.extend(create_model_dir(&dir).map_err(path_error)?);
         for native in natives {
@@ -294,6 +295,11 @@ impl Downloader {
             {
                 return Ok(false);
             }
+        }
+        let leftover = dir.join(archive.name);
+        if let Some(file) = optional_file(model_final(&leftover))? {
+            let parent = held.last().expect("the part's folder is held");
+            discard_model(file, parent, &leftover).map_err(|_| DownloadError::Io)?;
         }
         Ok(true)
     }

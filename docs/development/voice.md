@@ -180,8 +180,9 @@ untrusted input:
    must verify all twenty itself before it loads any.
 
 The archive is deleted when extraction succeeds and when it fails, a cancel or a full disk during
-extraction included, so the next attempt downloads it again. Start-up counts the part whole only
-when its weights and all twenty libraries have their pinned sizes.
+extraction included, so the next attempt downloads it again. A fetch that finds the set whole
+deletes an archive a crash left behind. Start-up counts the part whole only when its weights and
+all twenty libraries have their pinned sizes.
 
 ## Spoken replies
 
