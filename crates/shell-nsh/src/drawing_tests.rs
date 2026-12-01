@@ -217,6 +217,48 @@ fn a_refused_stop_seals_the_session_once() {
 }
 
 #[test]
+fn a_broken_stream_ends_the_connection_once() {
+    let mut rig = Rig::new();
+    rig.frame(1, begin(A), 10);
+    rig.frame(1, begin(A), 10);
+    let ended = (rig.ended(), rig.session.is_none());
+    rig.frame(1, begin(A), 10);
+    assert_eq!(ended, (vec![1], true));
+    assert_eq!(rig.ended(), vec![1], "a later frame ends nothing more");
+}
+
+#[test]
+fn a_told_run_stop_keeps_the_connection() {
+    let mut rig = Rig::new();
+    let stop = || ControlToBrain::Stop {
+        run: RUN,
+        revealed: Vec::new(),
+    };
+    let effects = Ok(vec![Effect::Control(stop())]);
+    owner::scene_effects_at(&mut rig.driver(), effects, Instant::now());
+    assert_eq!(
+        (rig.heard(), rig.session.is_some(), rig.ended()),
+        (vec![stop()], true, Vec::new())
+    );
+}
+
+#[test]
+fn a_frame_the_port_cannot_arm_leaves_the_loop_idle() {
+    let mut rig = Rig::new();
+    owner::want_frames(&mut rig.driver());
+    assert!(rig.drawings.frames.want(Instant::now()));
+}
+
+#[test]
+fn a_watchdog_firing_at_its_armed_deadline_disarms_it() {
+    let mut rig = Rig::new();
+    let deadline = Instant::now();
+    rig.driver().arm(Some(deadline));
+    let Ok(()) = owner::watchdog_fired(&mut rig.driver(), deadline, Some(1));
+    assert_eq!(rig.drawings.watchdog(), None);
+}
+
+#[test]
 fn two_cuts_before_the_painter_takes_one_owe_one() {
     let mut rig = Rig::new();
     let failed = vec![Effect::Control(ControlToBrain::SceneFailed { scene: A })];
