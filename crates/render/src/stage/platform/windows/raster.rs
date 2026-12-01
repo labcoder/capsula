@@ -34,10 +34,8 @@ use windows::Win32::{
 use windows_numerics::Vector2;
 
 use super::text::Shaper;
-use crate::{
-    limits::{LABEL_TEXT_UNITS, PAGE},
-    stage::{BuildInput, Failure, Label, Part, Shape, Sheet, Weight, colour_glyphs, units},
-};
+use crate::limits::{LABEL_TEXT_UNITS, PAGE};
+use crate::stage::{BuildInput, Failure, Label, Part, Shape, Sheet, Weight, colour_glyphs, units};
 
 /// One geometry's labels on the page. Fields drop in this order: the target, brush and page
 /// before the apartment they were made in.
