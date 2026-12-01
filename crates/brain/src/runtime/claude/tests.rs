@@ -18,11 +18,13 @@ use crate::connections::account::Worker;
 use crate::connections::clock::FixedClock;
 use crate::connections::vault::{Vault, fake::FakeStore};
 #[cfg(windows)]
+use crate::coordinator::{Coordinator, Input};
+#[cfg(windows)]
 use crate::engines::claude_code::lane::LANE_QUEUE;
 use crate::engines::claude_code::lane::TEST_VERSION as V;
 #[cfg(windows)]
 use crate::engines::claude_code::lane::tests::{
-    Base, host, host_finding, locked, marked, soon, started,
+    Base, NEWER, host, host_finding, locked, marked, soon, started,
 };
 #[cfg(windows)]
 use crate::platform::Job;
@@ -1203,7 +1205,7 @@ impl Pipe {
     }
 }
 
-/// The reviewed row's models, in its order, as the picker shows them.
+/// Claude Code's models, in their order, as the picker shows them.
 #[cfg(windows)]
 pub(super) fn row() -> Vec<ModelInfo> {
     [
@@ -1257,11 +1259,64 @@ async fn reported(brain: &mut Brain, pipe: &mut Pipe) {
     .expect("the lane settles");
 }
 
-/// The picker's catalog: the reviewed row's models go out, in its order, once Claude Code can
-/// answer, and not while it's still being found.
+/// A version no build has seen reaches Ready, and the picker hears every model.
 #[cfg(windows)]
 #[tokio::test]
-async fn claude_codes_models_go_out_in_the_reviewed_rows_order_once_it_can_answer() {
+async fn a_version_no_build_has_seen_is_ready_with_every_model() {
+    let scratch = Scratch::new("claude-models-newer");
+    let base = Base::new("claude-models-newer");
+    let mut brain = test_support::brain(&scratch, "");
+    let (host, _switches) = host(&base, "newer");
+    brain.attach_claude(Claude::start(
+        Lane::start(host).expect("lane"),
+        SignInStore::FileWithDacl,
+    ));
+    let mut pipe = Pipe::new();
+    reported(&mut brain, &mut pipe).await;
+    assert_eq!(
+        brain.claude.view(),
+        ClaudeCodeView::Ready { version: NEWER }
+    );
+    assert_eq!(pipe.heard(), [row()]);
+    assert!(brain.claude.close(soon()).await);
+}
+
+/// The routes every build ships let each of Claude Code's models take a picture; only the
+/// model, consent and screen-grant checks decide one.
+#[cfg(windows)]
+#[tokio::test]
+async fn every_claude_code_model_takes_pictures_in_a_shipped_build() {
+    let scratch = Scratch::new("claude-models-pictures");
+    let base = Base::new("claude-models-pictures");
+    let mut brain = finding(&scratch, &base);
+    let mut pipe = Pipe::new();
+    reported(&mut brain, &mut pipe).await;
+    let mut core = Coordinator::new(
+        ThreadId(1),
+        ThreadId(3),
+        kumochi_protocol::message::RunId(9),
+        Vec::new(),
+    );
+    core.handle(Input::Engines(
+        ConnectionKind::ClaudeCode,
+        brain.claude.availability(),
+    ))
+    .expect("never stale");
+    for model in row() {
+        assert!(
+            core.takes_pictures(ConnectionKind::ClaudeCode, &model.slug),
+            "{}",
+            model.slug.as_str()
+        );
+    }
+    assert!(brain.claude.close(soon()).await);
+}
+
+/// The picker's catalog: every model goes out, in order, once Claude Code can answer, and not
+/// while it's still being found.
+#[cfg(windows)]
+#[tokio::test]
+async fn claude_codes_models_go_out_in_order_once_it_can_answer() {
     let scratch = Scratch::new("claude-models-ready");
     let base = Base::new("claude-models-ready");
     let mut brain = finding(&scratch, &base);

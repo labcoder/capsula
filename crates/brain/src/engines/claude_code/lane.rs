@@ -16,7 +16,7 @@ use std::time::Instant;
 use kumochi_protocol::constants::{
     CLAUDE_CODE_DELETING, CLAUDE_CODE_DIR, CLAUDE_CODE_LOCK, ENGINE_DIR,
 };
-use kumochi_protocol::message::{ClaudeVersion, Unsupported};
+use kumochi_protocol::message::ClaudeVersion;
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use super::auth;
@@ -118,7 +118,6 @@ pub(crate) enum Failure {
     /// vault's.
     Busy,
     Find(FindError),
-    Unsupported(Unsupported),
     /// Kumochi's folders couldn't be made or trusted.
     Folders,
     /// Kumochi's folder is marked for deletion and isn't deleted yet.
@@ -371,14 +370,12 @@ impl Worker {
                     .then(|| install::parse_version(&stdout))
                     .flatten()
                     .ok_or(Failure::Version)?;
-                policy::reviewed(version).map_err(Failure::Unsupported)?;
                 self.found = Some((program, version));
                 Ok(Outcome::Version(version))
             }
             Work::Status => {
                 self.settle()?;
                 let (program, version) = self.found()?;
-                reviewed(version)?;
                 let folders = self.preflight()?;
                 let (exit, stdout) = self.call(
                     &program,
@@ -386,14 +383,13 @@ impl Worker {
                     &EntryPoint::Status,
                     piped(STATUS_CAP),
                 )?;
-                let signed_in = auth::parse_status(&stdout, exit, &folders.paths.config)
+                let signed_in = auth::parse_status(&stdout, exit, &folders.paths.config, version)
                     .map_err(Failure::Status)?;
                 Ok(Outcome::Status { version, signed_in })
             }
             Work::Login => {
                 self.settle()?;
-                let (program, version) = self.found()?;
-                reviewed(version)?;
+                let (program, _) = self.found()?;
                 let folders = self.preflight()?;
                 let login = Call {
                     generation,
@@ -414,14 +410,14 @@ impl Worker {
                 self.hold()?;
                 platform::mark(&self.host.base.join(CLAUDE_CODE_DELETING))
                     .map_err(|_| Failure::Cleanup)?;
-                if logout && let Ok((program, version)) = self.found() {
-                    let folders = reviewed(version).and_then(|()| self.preflight());
-                    if let Ok(folders) = folders {
-                        let logout = piped(STATUS_CAP);
-                        // How the sign-out went changes nothing: the folder goes either way.
-                        self.call(&program, &folders.paths, &EntryPoint::Logout, logout)
-                            .ok();
-                    }
+                if logout
+                    && let Ok((program, _)) = self.found()
+                    && let Ok(folders) = self.preflight()
+                {
+                    let logout = piped(STATUS_CAP);
+                    // How the sign-out went changes nothing: the folder goes either way.
+                    self.call(&program, &folders.paths, &EntryPoint::Logout, logout)
+                        .ok();
                 }
                 self.found = None;
                 self.settle()?;
@@ -451,8 +447,7 @@ impl Worker {
     /// What a question needs before its own folder: everything a Status call needs.
     fn ready(&mut self) -> Result<Ready, Failure> {
         self.settle()?;
-        let (program, version) = self.found()?;
-        reviewed(version)?;
+        let (program, _) = self.found()?;
         let folders = self.preflight()?;
         Ok(Ready { program, folders })
     }
@@ -635,13 +630,6 @@ struct Call<'a> {
     cap: usize,
     deadline: Duration,
     recheck: Option<&'a Recheck>,
-}
-
-/// Whether `version` has a reviewed row, which every call after `--version` needs.
-fn reviewed(version: ClaudeVersion) -> Result<(), Failure> {
-    policy::reviewed(version)
-        .map(|_| ())
-        .map_err(Failure::Unsupported)
 }
 
 /// Kumochi's Claude Code folder and the folders in it, each owner-only and private, made if
