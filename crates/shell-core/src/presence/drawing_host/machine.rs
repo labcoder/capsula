@@ -338,8 +338,8 @@ impl<H: Copy + Eq> DrawingHost<H> {
         }
     }
 
-    /// The renderer is closed for good, with `host`'s window gone if `gone`. 8e-2 also calls it
-    /// with none when the painter closes without a `Stopped`.
+    /// The renderer is closed for good, with `host`'s window gone if `gone`. The shell also calls
+    /// it with none when the painter closes without a `Stopped`.
     #[expect(
         clippy::fn_params_excessive_bools,
         reason = "whether the window is gone, as render's receipt reports it"

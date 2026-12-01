@@ -661,7 +661,7 @@ its window with `presence/drawing_host/machine.rs` in shell-core. The window liv
 thread, so every step is a control whose receipt comes later. The GPUI overlay keeps its own
 `Visibility` in crates/shell, and both follow the same rules: a host is never shown before its
 receipt says so, blank before hide, one window at a time, and a host whose show or hide is
-uncertain is never shown again. The two copies last until the GPUI shell goes (N-12.3).
+uncertain is never shown again. The two copies last until the GPUI shell is removed.
 
 `DrawingHost<H>` is generic over the renderer's host id and drives it through `HostPort`: `open`,
 `retire`, `shown` and `hidden` go to the painter, and `bind`, `revoke` and `gone` go to the
