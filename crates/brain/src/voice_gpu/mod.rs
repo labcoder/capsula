@@ -14,8 +14,11 @@ use kumochi_protocol::frame::FrameError;
 
 use crate::platform::{self, Mode};
 
-pub use crate::platform::voice_wire::{GpuVoiceError, LoadFailure, Ready};
-pub use supervisor::{DEADLINES, Deadlines, GpuVoiceHandle, GpuVoiceSupervisor};
+pub use crate::platform::voice_wire::{
+    End, GpuVoiceError, Lang, LoadFailure, MAX_PCM_BYTES, MAX_SEGMENT_SECONDS, MAX_TEXT_BYTES,
+    Ready, SpeakFailure,
+};
+pub use supervisor::{DEADLINES, Deadlines, GpuVoiceHandle, GpuVoiceSupervisor, Speech, Spoken};
 
 /// Serves stdin/stdout after the caller initializes content-free logging.
 ///
