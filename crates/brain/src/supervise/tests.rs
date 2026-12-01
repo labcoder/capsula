@@ -353,6 +353,7 @@ fn staged(process: Option<Box<dyn Process>>) -> (Worker<Test>, Played) {
         process,
         writes,
         reads,
+        _limit: None,
     };
     (worker, (requests, replies))
 }

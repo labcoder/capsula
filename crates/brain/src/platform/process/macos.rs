@@ -82,6 +82,15 @@ impl Job {
         })
     }
 
+    /// A job that caps how many processes run at once. Nothing here can enforce one, so a worker
+    /// that needs it doesn't start.
+    ///
+    /// # Errors
+    /// Always `Unsupported`.
+    pub fn limited(_: u32) -> io::Result<Self> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     /// Starts the reaper before the job exists, so no child can outlive a missing one.
     fn start(spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>) -> io::Result<Self> {
         let shared = Arc::new(Shared {

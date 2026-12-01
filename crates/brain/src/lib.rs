@@ -47,6 +47,7 @@ pub use startup::parent_bound::fixture::serve_pair_credit_fixture;
     )
 )]
 mod voice;
+pub mod voice_gpu;
 
 use std::io;
 use std::path::PathBuf;
@@ -85,6 +86,8 @@ const UNWATCHED_GRACE: Duration = Duration::from_secs(15);
 pub const SCREEN_WORKER: &str = "--screen";
 /// The argument that starts `kumochid` as the speech worker.
 pub const SPEECH_WORKER: &str = "--speech";
+/// The argument that starts `kumochid` as the GPU voice worker.
+pub const VOICE_WORKER: &str = "--voice";
 
 /// The argument that starts `kumochid` as Claude Code's MCP bridge, before the launch value.
 pub const MCP_BRIDGE: &str = "--mcp-bridge";
@@ -636,7 +639,7 @@ async fn native_library_entries_return_unsupported() {
         bridge::serve("not a launch id"),
         Err(bridge::BridgeError::NativeRuntime(error)) if error.kind() == io::ErrorKind::Unsupported
     ));
-    for serve in [screen::serve, speech::serve] {
+    for serve in [screen::serve, speech::serve, voice_gpu::serve] {
         assert!(matches!(
             serve(),
             Err(kumochi_protocol::frame::FrameError::Io(error))
