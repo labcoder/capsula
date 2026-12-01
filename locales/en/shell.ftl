@@ -492,9 +492,7 @@ error-anthropic-answer-limit = The answer reached the limit Kumochi sets for one
 error-claude-code-not-found = Claude Code isn't installed, or isn't where Kumochi looks for it.
 error-claude-code-unsupported = Kumochi can't use this Claude Code install yet.
 error-claude-code-signed-out = Claude Code isn't signed in. Connect it in Accounts.
-error-claude-code-audit-failed = Claude Code didn't pass Kumochi's safety check, so Kumochi stopped it. Your message may already have reached Claude, but no tool ran.
-error-claude-code-policy = A policy or safety check keeps Kumochi from using Claude Code.
-error-claude-code-input-unsupported = Claude Code can't take a screenshot here. Switch connection to send one.
+error-claude-code-failed = Claude Code didn't start correctly. Update Claude Code or try again.
 error-claude-code-budget = The Claude Code test request limit for this session is used up. Relaunch to reset it.
 error-claude-code-cleanup-pending = Disconnecting Claude Code isn't finished yet. Kumochi keeps retrying.
 error-claude-code-unavailable = Claude Code is unavailable. Restart Kumochi before trying again.
@@ -510,7 +508,6 @@ claude-before = A Claude Code window will open. If it asks how to sign in, choos
 claude-during = Continue in the Claude Code window. If it asks how to sign in, choose “Claude account with subscription,” not the Anthropic Console API option.
 claude-fallback = If your browser doesn’t open, open the link shown in that window yourself, sign in and authorize access. Copy the code from the page, paste it into the Claude Code window, and press Enter.
 claude-deadline = Sign-in stops after five minutes. You can cancel it or try again afterwards.
-claude-analytics = Claude Code reports its own analytics as on.
 claude-disconnect-body = This signs Claude Code out of Kumochi and removes Kumochi’s Claude Code folder. Your other apps’ sign-ins are not changed.
 claude-status-waiting = Waiting for Claude Code status…
 claude-status-finding = Looking for Claude Code…
@@ -527,25 +524,6 @@ claude-status-unsupported =
         [shim] This Claude Code installation is a wrapper or shim, not the native executable.
         [store] This build cannot use Claude Code’s sign-in store.
        *[version] Claude Code { $version } has not been reviewed for this build.
-    }
-claude-status-audit =
-    Claude Code’s launch audit failed: { $reason ->
-        [version] version mismatch
-        [commands] unexpected slash commands
-        [agents] unexpected agents
-        [mcp] unexpected MCP server
-        [tools] unexpected tools
-        [plugins] unexpected plugins
-        [skills] unexpected skills
-        [key] unexpected API key source
-        [token] unexpected sign-in source
-        [deadline] audit timed out
-       *[malformed] unreadable launch facts
-    }.
-claude-status-policy =
-    { $reason ->
-        [managed] A managed policy is present or could not be ruled out. Claude Code cannot be used.
-       *[turns] This Claude Code version’s turn limit is not verified.
     }
 
 # Voice

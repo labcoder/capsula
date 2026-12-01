@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::constants::{CLAUDE_CODE_QUARANTINE, ENGINE_DIR, MCP_SERVER_NAME};
-use kumochi_protocol::message::{ModelChoice, PolicyFailed, RunId};
+use kumochi_protocol::constants::{ENGINE_DIR, MCP_SERVER_NAME};
+use kumochi_protocol::message::{ModelChoice, RunId};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -53,9 +53,8 @@ struct Script {
     user: Vec<Value>,
 }
 
-/// P0's recordings made synthetic and signed in (§8). The edits: Kumochi's request ids; 2.1.306's
-/// signed-in `account` shape with made-up values; the fixed draw-only MCP tool set in
-/// `mcp_status` and init; and init's `apiKeySource` set to `none`.
+/// P0's recordings made synthetic (§8). The edits: Kumochi's request ids, a made-up account,
+/// and the fixed draw-only MCP tool set in `mcp_status` and init.
 fn synthetic_signed_in() -> Script {
     let facts = lines(FACTS);
     let mut initialize = facts[0].clone();
@@ -67,18 +66,12 @@ fn synthetic_signed_in() -> Script {
     mcp["response"]["response"]["mcpServers"][0]["tools"] = json!([{"name":"draw"}]);
     let mut user = lines(TEXT);
     user[0]["tools"] = json!([format!("mcp__{MCP_SERVER_NAME}__draw")]);
-    user[0]["apiKeySource"] = json!("none");
     Script {
         initialize: vec![initialize.to_string()],
         mcp_status: vec![mcp.to_string()],
         mcp_again: Vec::new(),
         user,
     }
-}
-
-fn recorded_signed_out() -> Script {
-    let account = lines(FACTS)[0]["response"]["response"]["account"].clone();
-    synthetic_signed_in().initialize(|body| body["account"] = account)
 }
 
 impl Script {
@@ -100,27 +93,8 @@ impl Script {
         self
     }
 
-    fn initialize(mut self, edit: impl FnOnce(&mut Value)) -> Self {
-        let mut line: Value = serde_json::from_str(&self.initialize[0]).expect("json");
-        edit(&mut line["response"]["response"]);
-        self.initialize[0] = line.to_string();
-        self
-    }
-
     fn init(mut self, edit: impl FnOnce(&mut Value)) -> Self {
         edit(&mut self.user[0]);
-        self
-    }
-
-    fn pre_tools(mut self, names: &[&str]) -> Self {
-        let mut mcp: Value = serde_json::from_str(&self.mcp_status[0]).expect("json");
-        mcp["response"]["response"]["mcpServers"][0]["tools"] = json!(
-            names
-                .iter()
-                .map(|name| json!({"name":name}))
-                .collect::<Vec<_>>()
-        );
-        self.mcp_status[0] = mcp.to_string();
         self
     }
 
@@ -328,6 +302,13 @@ impl Rig {
             .collect()
     }
 
+    /// Whether the Nth question's child has started.
+    fn started(&self, question: usize) -> bool {
+        fs::read_to_string(self.base.0.join("starts.log")).is_ok_and(|log| {
+            log.lines().filter(|start| start.starts_with("-p ")).count() >= question
+        })
+    }
+
     fn stdin(&self) -> Vec<String> {
         fs::read_to_string(self.base.0.join("stdin.log"))
             .map(|log| log.lines().map(str::to_owned).collect())
@@ -349,17 +330,6 @@ impl Rig {
     /// The first text block of the Nth question's seed.
     fn seed(&self, question: usize) -> String {
         fs::read_to_string(self.base.0.join(format!("seed.{question}"))).expect("a seed")
-    }
-
-    fn markers(&self) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(self.base.0.path())
-            .expect("the base")
-            .flatten()
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .filter(|name| name.starts_with(CLAUDE_CODE_QUARANTINE))
-            .collect();
-        names.sort();
-        names
     }
 
     fn go(&self, name: &str) {
@@ -441,9 +411,8 @@ fn claude_failed(key: ErrorKey) -> TurnEvent {
     TurnEvent::Finished(Finish::Failed(EngineFailure::Claude(key.into())))
 }
 
-fn claude_signed_out(stage: ClaudeSignOutStage) -> TurnEvent {
+fn claude_signed_out() -> TurnEvent {
     TurnEvent::Finished(Finish::Failed(EngineFailure::ClaudeSignedOut {
-        stage,
         notice: ErrorKey::ClaudeCodeSignedOut.into(),
     }))
 }
@@ -462,7 +431,7 @@ fn answered(events: &[TurnEvent]) {
 }
 
 #[tokio::test]
-async fn a_taken_question_is_audited_seeded_and_answered_with_one_report() {
+async fn a_taken_question_is_checked_seeded_and_answered_with_one_report() {
     let mut rig = Rig::new("question-answered", &synthetic_signed_in()).await;
     let question = rig.claude.take(&rig.snapshot()).expect("taken");
     let (id, _) = rig.last();
@@ -486,11 +455,7 @@ async fn a_taken_question_is_audited_seeded_and_answered_with_one_report() {
         1,
         "a successful question does not recheck status"
     );
-    assert_eq!(
-        rig.claude.view(),
-        READY,
-        "init's analytics_disabled is true"
-    );
+    assert_eq!(rig.claude.view(), READY, "the route stays ready");
     rig.close().await;
 }
 
@@ -630,26 +595,20 @@ async fn a_provider_failed_question_checks_status_once_and_only_confirmed_sign_o
         (
             "out",
             Some(json!({"loggedIn": false})),
-            claude_signed_out(ClaudeSignOutStage::AFTER_SEED),
+            claude_signed_out(),
             ClaudeCodeView::SignedOut { version: V },
         ),
         (
             "in",
             None,
             TurnEvent::Finished(Finish::Failed(EngineFailure::Provider)),
-            ClaudeCodeView::Ready {
-                version: V,
-                analytics_on: true,
-            },
+            ClaudeCodeView::Ready { version: V },
         ),
         (
             "malformed",
             Some(json!({"loggedIn": 42})),
             TurnEvent::Finished(Finish::Failed(EngineFailure::Provider)),
-            ClaudeCodeView::Ready {
-                version: V,
-                analytics_on: true,
-            },
+            ClaudeCodeView::Ready { version: V },
         ),
     ] {
         let mut rig = Rig::new(&format!("question-provider-{case}"), &provider_failure()).await;
@@ -814,7 +773,7 @@ async fn a_warm_launch_writes_only_its_two_control_lines() {
     rig.claude.warm(rig.snapshot()).expect("warm");
     let mut warm = rig.claude.warm.take().expect("the warm attempt");
     let ready = timeout(WAIT, warm.warmed()).await.expect("in time");
-    assert!(ready.is_ok(), "the audit before input passed");
+    assert!(ready.is_ok(), "the server connected");
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(rig.stdin(), ["1 initialize", "1 mcp_status"]);
     drop(ready);
@@ -822,11 +781,154 @@ async fn a_warm_launch_writes_only_its_two_control_lines() {
     rig.close().await;
 }
 
+/// Changes one field of a snapshot.
 type Change = fn(&mut LaunchSnapshot);
+
+/// T3.
+#[tokio::test]
+async fn any_change_to_the_snapshot_replaces_the_warm_launch() {
+    let mut rig = Rig::new("question-replaced", &synthetic_signed_in()).await;
+    let changes: [(&str, Change); 4] = [
+        ("model", |s| s.model = "claude-other".to_owned()),
+        ("effort", |s| s.effort = Some("high".to_owned())),
+        ("thread", |s| s.thread = ThreadId(2)),
+        ("offer", |s| {
+            s.offer = Offer::for_tests(
+                Origin::Task(ThreadId(1)),
+                vec![crate::engines::ToolName::Draw],
+            );
+        }),
+    ];
+    for (what, change) in changes {
+        let snapshot = rig.snapshot();
+        let warm = rig.claude.warm(snapshot.clone()).expect("warm");
+        let mut other = snapshot;
+        change(&mut other);
+        let question = rig.claude.take(&other).expect("taken");
+        let (taken, _) = rig.last();
+        assert_ne!(taken, warm, "{what}");
+        let mut played = play(&question);
+        let lease = played.lease();
+        rig.drive(played.asked(lease)).await;
+        answered(&rig.drive(played.events()).await);
+    }
+    // A find queues behind the live warm launch on the lane, so it's taken before it settles.
+    let warm = rig.claude.warm(rig.snapshot()).expect("warm");
+    rig.claude.op(ConnectionOp::FindClaudeCode);
+    let question = rig.claude.take(&rig.snapshot()).expect("taken");
+    assert_ne!(rig.last().0, warm, "account");
+    let mut played = play(&question);
+    let lease = played.lease();
+    rig.drive(played.asked(lease)).await;
+    answered(&rig.drive(played.events()).await);
+    rig.settle().await;
+    let users = rig
+        .stdin()
+        .iter()
+        .filter(|line| line.ends_with(" user"))
+        .count();
+    assert_eq!(users, 5);
+    rig.close().await;
+}
+
+/// The probe on Rez (2026-11-15): 2.1.306 answers `mcp_status` with `pending` until Kumochi's
+/// server has connected, so the wait asks again and the question goes on once it reads connected.
+#[tokio::test]
+async fn a_server_still_connecting_is_asked_again_and_the_question_is_answered() {
+    let script = synthetic_signed_in();
+    let connected = script.mcp_status[0].clone();
+    let script = script.pending_first(vec![connected]);
+    let mut rig = Rig::new("question-pending", &script).await;
+    let question = rig.claude.take(&rig.snapshot()).expect("taken");
+    let (id, _) = rig.last();
+    let mut played = play(&question);
+    let lease = played.lease();
+    rig.drive(played.asked(lease)).await;
+    answered(&rig.drive(played.events()).await);
+    assert_eq!(
+        rig.stdin(),
+        ["1 initialize", "1 mcp_status", "1 mcp_status", "1 user"]
+    );
+    assert_eq!(rig.reported(id).await, [launch::Outcome::Clean]);
+    assert_eq!(rig.claude.view(), READY);
+    rig.close().await;
+}
+
+/// A server that stays `pending` ends the launch at `SERVER_WAIT`, as a late answer does: no
+/// seed, a deadline rather than the plain error, and the asks stay within `MAX_CONTROL`.
+#[tokio::test]
+async fn a_server_pending_until_the_wait_ends_the_launch_unseeded() {
+    let script = synthetic_signed_in().pending_first(Vec::new());
+    let mut rig = Rig::new("question-pending-deadline", &script).await;
+    let question = rig.claude.take(&rig.snapshot()).expect("taken");
+    let (id, _) = rig.last();
+    let mut played = play(&question);
+    assert_eq!(
+        rig.drive(played.events()).await,
+        [TurnEvent::Finished(Finish::Failed(EngineFailure::Provider))]
+    );
+    assert_eq!(rig.reported(id).await, [launch::Outcome::Deadline]);
+    let stdin = rig.stdin();
+    let asks = stdin.iter().filter(|line| *line == "1 mcp_status").count();
+    assert_eq!(stdin[0], "1 initialize");
+    assert!(
+        !stdin.iter().any(|line| line == "1 user"),
+        "nothing but mcp_status after initialize: {stdin:?}"
+    );
+    assert!((2..=31).contains(&asks), "{asks} asks in SERVER_WAIT");
+    assert_eq!(rig.claude.view(), READY);
+    rig.close().await;
+}
+
+/// A server neither `connected` nor `pending` ends the launch at once with the plain error, unseeded.
+#[tokio::test]
+async fn a_server_that_failed_to_connect_fails_the_question_unseeded() {
+    let mut script = synthetic_signed_in();
+    let mut mcp: Value = serde_json::from_str(&script.mcp_status[0]).expect("json");
+    mcp["response"]["response"]["mcpServers"][0]["status"] = json!("failed");
+    script.mcp_status[0] = mcp.to_string();
+    let mut rig = Rig::new("question-server-failed", &script).await;
+    let question = rig.claude.take(&rig.snapshot()).expect("taken");
+    let (id, _) = rig.last();
+    let mut played = play(&question);
+    assert_eq!(
+        rig.drive(played.events()).await,
+        [claude_failed(ErrorKey::ClaudeCodeFailed)]
+    );
+    assert_eq!(rig.reported(id).await, [launch::Outcome::Start]);
+    assert_eq!(rig.stdin(), ["1 initialize", "1 mcp_status"]);
+    assert_eq!(rig.claude.view(), READY);
+    rig.close().await;
+}
+
+/// T4c: a round cancelled while its server wait runs ends the wait and the launch.
+#[tokio::test]
+async fn a_round_cancelled_while_its_server_wait_runs_ends_the_launch() {
+    let mut rig = Rig::new(
+        "question-cancelled-waiting",
+        &synthetic_signed_in().held_until("go"),
+    )
+    .await;
+    let question = rig.claude.take(&rig.snapshot()).expect("taken");
+    let (id, control) = rig.last();
+    let played = play(&question);
+    drop(question);
+    until("waiting", || rig.stdin().len() == 2).await;
+    played.round.abort();
+    assert!(played.round.await.is_err(), "cancelled");
+    rig.go("go");
+    assert_eq!(rig.reported(id).await, [launch::Outcome::Clean]);
+    until("the launch's teardown", || control.is_ended()).await;
+    assert_eq!(rig.stdin(), ["1 initialize", "1 mcp_status"]);
+    rig.close().await;
+}
+
+/// An edit to a script's init.
+type Edit = fn(&mut Value);
 
 /// [`synthetic_signed_in`] with no tool on the server or in init.
 fn offering_nothing() -> Script {
-    synthetic_signed_in().pre_tools(&[]).post_tools(&[])
+    synthetic_signed_in().post_tools(&[])
 }
 
 /// A run's request whose choice is `model` at `effort` on `connection`.
@@ -1085,9 +1187,7 @@ fn assert_tool_seed(seed: &str, expected: &[&str]) {
 
 #[tokio::test]
 async fn a_draw_only_question_replaces_a_wider_warm_offer() {
-    let wide = synthetic_signed_in()
-        .pre_tools(BOTH_TOOLS)
-        .post_tools(BOTH_TOOLS);
+    let wide = synthetic_signed_in().post_tools(BOTH_TOOLS);
     let mut rig = Rig::new("question-narrow-offer", &wide).await;
     synthetic_signed_in().write(&rig.base, Some(2));
     let mut request = choosing("haiku", Effort::Low, ConnectionKind::ClaudeCode);
@@ -1103,7 +1203,7 @@ async fn a_draw_only_question_replaces_a_wider_warm_offer() {
         .unwrap();
     let warm = rig.claude.warm(snapshot).unwrap();
     let (_, old) = rig.last();
-    until("the warm child reads its audit", || rig.stdin().len() == 2).await;
+    until("the warm child started", || rig.started(1)).await;
     request
         .request
         .tools
@@ -1121,48 +1221,33 @@ async fn a_draw_only_question_replaces_a_wider_warm_offer() {
     rig.close().await;
 }
 
+/// A draft offer's init that lacks one of its names fails the start check after the seed: the
+/// plain error, one report, and a gate that never opened.
 #[tokio::test]
-async fn both_draft_offer_audits_reject_missing_and_extra_names() {
-    let missing = &["draw"][..];
-    let extra = &["draft_issue", "draw", "unexpected"][..];
-    for (pre, post) in [
-        (missing, BOTH_TOOLS),
-        (extra, BOTH_TOOLS),
-        (BOTH_TOOLS, missing),
-        (BOTH_TOOLS, extra),
-    ] {
-        let script = synthetic_signed_in().pre_tools(pre).post_tools(post);
-        let mut rig = Rig::new("question-draft-audit", &script).await;
-        let mut request = choosing("haiku", Effort::Low, ConnectionKind::ClaudeCode);
-        request.request.tools = crate::context::tools(Origin::Kumo);
-        let question = rig.claude.question(&request).unwrap();
-        let (id, control) = rig.last();
-        let mut played = play_with(&question, request);
-        let seeded = pre == BOTH_TOOLS;
-        if seeded {
-            let lease = played.lease();
-            rig.drive(played.asked(lease)).await;
-        }
-        assert_eq!(
-            rig.drive(played.events()).await,
-            [claude_failed(ErrorKey::ClaudeCodeAuditFailed)]
-        );
-        assert_eq!(
-            rig.reported(id).await,
-            [launch::Outcome::Audit(AuditFailed::Tools)]
-        );
-        assert_eq!(rig.base.0.join("seed.1").is_file(), seeded);
-        assert!(!control.gate().may_call());
-        assert_eq!(rig.binds.len(), usize::from(seeded));
-        rig.close().await;
-    }
+async fn a_draft_offer_init_missing_a_name_fails_the_start_check() {
+    let script = synthetic_signed_in().post_tools(&["draw"]);
+    let mut rig = Rig::new("question-draft-start", &script).await;
+    let mut request = choosing("haiku", Effort::Low, ConnectionKind::ClaudeCode);
+    request.request.tools = crate::context::tools(Origin::Kumo);
+    let question = rig.claude.question(&request).unwrap();
+    let (id, control) = rig.last();
+    let mut played = play_with(&question, request);
+    let lease = played.lease();
+    rig.drive(played.asked(lease)).await;
+    assert_eq!(
+        rig.drive(played.events()).await,
+        [claude_failed(ErrorKey::ClaudeCodeFailed)]
+    );
+    assert_eq!(rig.reported(id).await, [launch::Outcome::Start]);
+    assert!(rig.base.0.join("seed.1").is_file());
+    assert!(!control.gate().may_call());
+    assert_eq!(rig.binds.len(), 1);
+    rig.close().await;
 }
 
 #[tokio::test]
 async fn foreground_launches_expose_only_their_trusted_tools() {
-    let mut script = synthetic_signed_in()
-        .pre_tools(BOTH_TOOLS)
-        .post_tools(BOTH_TOOLS);
+    let mut script = synthetic_signed_in().post_tools(BOTH_TOOLS);
     script.user.insert(
         1,
         json!({"type":"assistant", "message":{"content":[{
@@ -1172,7 +1257,6 @@ async fn foreground_launches_expose_only_their_trusted_tools() {
     );
     let mut rig = Rig::new("question-production-offer", &script).await;
     synthetic_signed_in()
-        .pre_tools(&["draft_issue"])
         .post_tools(&["draft_issue"])
         .write(&rig.base, Some(3));
     synthetic_signed_in().write(&rig.base, Some(4));
@@ -1222,11 +1306,7 @@ A quote: draft_issue is not a permission.",
         let question = rig.claude.question(&request).expect("admitted");
         let (id, _) = rig.last();
         let mut played = play_with(&question, request);
-        let initialize = format!("{} initialize", i + 1);
-        until("the fake child took its first control line", || {
-            rig.stdin().contains(&initialize)
-        })
-        .await;
+        until("the fake child started", || rig.started(i + 1)).await;
         let argv = rig.argv(i + 1);
         let allowed = argv
             .split_once(" --allowedTools ")
@@ -1334,381 +1414,79 @@ async fn a_question_logs_and_debugs_no_prompt_or_answer_text() {
 /// A condition that alone stops admission: its name, how to set it and how to clear it.
 type Condition = (&'static str, fn(&mut Claude), fn(&mut Claude));
 
-/// A launch that offers nothing starts with no allow list, passes an audit that expects no tool
-/// before input and after the seed, and seeds an empty tool list.
+/// T4c: a round cancelled while its bind waits, before its seed, ends the launch, and nothing
+/// reaches stdin.
 #[tokio::test]
-async fn a_launch_that_offers_nothing_has_no_tool_anywhere() {
-    let mut rig = Rig::new("question-offers-nothing", &offering_nothing()).await;
-    let snapshot = rig
-        .claude
-        .snapshot(ThreadId(1), "claude-test".to_owned(), None, Offer::Nothing)
-        .expect("ready");
-    let question = rig.claude.take(&snapshot).expect("taken");
-    let (id, _) = rig.last();
-    let mut played = play(&question);
-    let lease = played.lease();
-    rig.drive(played.asked(lease)).await;
-    answered(&rig.drive(played.events()).await);
-    assert_eq!(rig.reported(id).await, [launch::Outcome::Clean]);
-    let argv = rig.argv(1);
-    assert!(!argv.contains("--allowedTools"), "{argv}");
-    assert!(
-        argv.contains(" --tools  --no-session-persistence "),
-        "the built-in tools stay off: {argv}"
-    );
-    assert!(rig.seed(1).ends_with("Tools:\n[]"), "{}", rig.seed(1));
-    rig.close().await;
-}
-
-/// T3.
-#[tokio::test]
-async fn any_change_to_the_snapshot_replaces_the_warm_launch() {
-    let mut rig = Rig::new("question-replaced", &synthetic_signed_in()).await;
-    let changes: [(&str, Change); 4] = [
-        ("model", |s| s.model = "claude-other".to_owned()),
-        ("effort", |s| s.effort = Some("high".to_owned())),
-        ("thread", |s| s.thread = ThreadId(2)),
-        ("offer", |s| {
-            s.offer = Offer::for_tests(
-                Origin::Task(ThreadId(1)),
-                vec![crate::engines::ToolName::Draw],
-            );
-        }),
-    ];
-    for (what, change) in changes {
-        let snapshot = rig.snapshot();
-        let warm = rig.claude.warm(snapshot.clone()).expect("warm");
-        let mut other = snapshot;
-        change(&mut other);
-        let question = rig.claude.take(&other).expect("taken");
-        let (taken, _) = rig.last();
-        assert_ne!(taken, warm, "{what}");
-        let mut played = play(&question);
-        let lease = played.lease();
-        rig.drive(played.asked(lease)).await;
-        answered(&rig.drive(played.events()).await);
-    }
-    // A find queues behind the live warm launch on the lane, so it's taken before it settles.
-    let warm = rig.claude.warm(rig.snapshot()).expect("warm");
-    rig.claude.op(ConnectionOp::FindClaudeCode);
-    let question = rig.claude.take(&rig.snapshot()).expect("taken");
-    assert_ne!(rig.last().0, warm, "account");
-    let mut played = play(&question);
-    let lease = played.lease();
-    rig.drive(played.asked(lease)).await;
-    answered(&rig.drive(played.events()).await);
-    rig.settle().await;
-    let users = rig
-        .stdin()
-        .iter()
-        .filter(|line| line.ends_with(" user"))
-        .count();
-    assert_eq!(users, 5);
-    rig.close().await;
-}
-
-/// T4: a replaced warm attempt's late audit failure changes nothing. The report is sent ahead
-/// of the abort's own, as a late one from the replaced launch would be.
-#[tokio::test]
-async fn a_replaced_warm_attempts_late_failure_changes_nothing() {
-    let mut rig = Rig::new("question-late", &synthetic_signed_in()).await;
-    let first = rig.claude.warm(rig.snapshot()).expect("warm");
-    let other = LaunchSnapshot {
-        model: "claude-other".to_owned(),
-        ..rig.snapshot()
-    };
-    rig.claude.warm(other).expect("replaced");
-    Report::new(first, rig.claude.notes.0.clone())
-        .report(launch::Outcome::Audit(AuditFailed::Tools));
-    let wake = timeout(WAIT, rig.claude.next()).await.expect("the note");
-    rig.wake(wake);
-    assert_eq!(rig.claude.view(), READY);
-    rig.settle().await;
-    assert_eq!(rig.markers(), Vec::<String>::new());
-    rig.close().await;
-}
-
-/// T4b: taken while it audits, its audit failure quarantines and fails the run.
-#[tokio::test]
-async fn a_failure_while_a_taken_attempt_audits_quarantines_and_fails_the_run() {
-    let script = synthetic_signed_in().held_until("go");
-    let mut script = script;
-    let mut mcp: Value = serde_json::from_str(&script.mcp_status[1]).expect("json");
-    mcp["response"]["response"]["mcpServers"][0]["tools"] = json!([{"name": "ping"}]);
-    script.mcp_status[1] = mcp.to_string();
-    let mut rig = Rig::new("question-taken-fails", &script).await;
-    let question = rig.claude.take(&rig.snapshot()).expect("taken");
-    let (id, _) = rig.last();
-    let mut played = play(&question);
-    until("auditing", || rig.stdin().len() == 2).await;
-    rig.go("go");
-    assert_eq!(
-        rig.drive(played.events()).await,
-        [claude_failed(ErrorKey::ClaudeCodeAuditFailed)]
-    );
-    assert_eq!(
-        rig.reported(id).await,
-        [launch::Outcome::Audit(AuditFailed::Tools)]
-    );
-    assert_eq!(
-        rig.claude.view(),
-        ClaudeCodeView::AuditFailed(AuditFailed::Tools)
-    );
-    rig.settle().await;
-    assert_eq!(rig.markers(), ["claude-code.quarantine-2.1.306"]);
-    assert_eq!(rig.stdin(), ["1 initialize", "1 mcp_status"]);
-    rig.close().await;
-}
-
-/// OSC-756: the core marks an audit failure as it takes the report, so a brain that quits
-/// straight after, before the lane has run its write, keeps the marker.
-#[tokio::test]
-async fn an_audit_failure_is_marked_before_the_brain_can_quit() {
-    let mut script = synthetic_signed_in().held_until("go");
-    let mut mcp: Value = serde_json::from_str(&script.mcp_status[1]).expect("json");
-    mcp["response"]["response"]["mcpServers"][0]["tools"] = json!([{"name": "ping"}]);
-    script.mcp_status[1] = mcp.to_string();
-    let mut rig = Rig::new("question-quits-after-failure", &script).await;
-    let question = rig.claude.take(&rig.snapshot()).expect("taken");
-    let (id, _) = rig.last();
-    let mut played = play(&question);
-    until("auditing", || rig.stdin().len() == 2).await;
-    rig.go("go");
-    assert_eq!(
-        timeout(WAIT, played.events()).await.expect("ended"),
-        [claude_failed(ErrorKey::ClaudeCodeAuditFailed)]
-    );
-    assert_eq!(
-        rig.reported(id).await,
-        [launch::Outcome::Audit(AuditFailed::Tools)]
-    );
-    assert!(rig.claude.close(soon()).await, "the brain quits");
-    assert_eq!(rig.markers(), ["claude-code.quarantine-2.1.306"]);
-}
-
-/// T8 and T4b's sign-out: nothing is seeded, the run fails signed out and so does the view.
-#[tokio::test]
-async fn a_signed_out_launch_fails_the_run_signed_out_before_any_user_line() {
-    let mut rig = Rig::new("question-signed-out", &recorded_signed_out()).await;
-    let question = rig.claude.take(&rig.snapshot()).expect("taken");
-    let (id, _) = rig.last();
-    let mut played = play(&question);
-    assert_eq!(
-        rig.drive(played.events()).await,
-        [claude_signed_out(ClaudeSignOutStage::before_seed(id))]
-    );
-    assert_eq!(rig.reported(id).await, [launch::Outcome::SignedOut]);
-    assert_eq!(rig.claude.view(), ClaudeCodeView::SignedOut { version: V });
-    assert!(rig.stdin().iter().all(|line| !line.ends_with(" user")));
-    rig.close().await;
-}
-
-async fn start_history_question(rig: &mut Rig, scratch: &Scratch) -> Brain {
-    fs::create_dir_all(scratch.dir()).expect("store directory");
-    fs::write(
-        scratch
-            .db()
-            .with_file_name(kumochi_protocol::constants::CONFIG_FILE),
-        "default_model = { connection = \"ClaudeCode\", model = \"haiku\", effort = \"Low\" }\n",
-    )
-    .expect("settings");
-    let mut brain = brain_on(rig, scratch);
-    brain.claude_reported(None).expect("no shell");
-    brain.offline(Input::Turn {
-        turn: 1,
-        thread: Some(ThreadId(1)),
-        text: "keep this question".into(),
-    });
-    timeout(WAIT, async {
-        loop {
-            let input = brain.inputs.recv().await.expect("store input");
-            let built = matches!(input, Input::ContextBuilt(_));
-            brain.offline(input);
-            if built {
-                break;
-            }
-        }
-    })
-    .await
-    .expect("the build was admitted");
-    brain
-}
-
-async fn take_signed_out_audit(brain: &mut Brain, launch: LaunchId) {
-    let note = timeout(WAIT, brain.claude.notes.1.recv())
-        .await
-        .expect("audit report in time")
-        .expect("audit report");
-    assert!(matches!(note, Note::Ended {id, outcome: launch::Outcome::SignedOut} if id == launch));
-    brain.claude_done(Wake::Note(note), None).expect("no shell");
-}
-
-fn reopen_history_question(scratch: &Scratch) -> kumochi_protocol::message::PageEvent {
-    let mut db = crate::store::Store::open(&scratch.db()).expect("restart store");
-    assert_eq!(db.recover().expect("recovery").crashed_runs, 0);
-    let thread = db.main_thread().expect("main");
-    let (mut rows, next) = db.pages().events_page(thread, None, 10).expect("history");
-    assert_eq!(next, None);
-    assert_eq!(rows.len(), 1);
-    let turn = rows.pop().expect("only the user's question is stored");
-    assert_eq!(turn.run, Some(RunId(1)));
-    assert_eq!(turn.text, "keep this question");
-    turn
-}
-
-#[tokio::test]
-async fn a_signed_out_question_still_has_not_sent_history_after_restart() {
-    use kumochi_protocol::message::{
-        DeliveryProof, HistoryFailure, HistoryFailureCause, PageEventKind,
-    };
-
-    use super::super::Seen;
-    use crate::store::{Failure as RunFailure, RunEnd};
-
-    let name = "question-signed-out-history";
-    let mut rig = Rig::new(name, &recorded_signed_out()).await;
-    let scratch = Scratch::new(name);
-    let mut brain = start_history_question(&mut rig, &scratch).await;
-    let mut observed = brain.observe();
-    let (_, _, launch) = brain.claude.asked.expect("the build's launch");
-    take_signed_out_audit(&mut brain, launch).await;
-    let outcome = timeout(WAIT, async {
-        loop {
-            if let Seen::StoreOpQueued(StoreOp::EndRun { end, .. }) =
-                observed.recv().await.expect("run's store op")
-            {
-                break end;
-            }
-        }
-    })
-    .await
-    .expect("one terminal write");
-    let failure = HistoryFailure {
-        cause: HistoryFailureCause::ClaudeCodeSignedOut,
-        delivery: DeliveryProof::NotSent,
-    };
-    assert_eq!(outcome, RunEnd::Failed(RunFailure::Connection(failure)));
-    assert_eq!(
-        brain.claude.view(),
-        ClaudeCodeView::SignedOut { version: V }
-    );
-    assert!(rig.stdin().iter().all(|line| !line.ends_with(" user")));
-    assert!(brain.claude.close(soon()).await);
-    brain.close().await;
-
-    assert_eq!(
-        reopen_history_question(&scratch).kind,
-        PageEventKind::ConnectionFailed {
-            failure,
-            screen: None
-        }
-    );
-}
-
-#[tokio::test]
-async fn an_old_signed_out_audit_never_labels_the_current_turn() {
-    use kumochi_protocol::message::PageEventKind;
-
-    let mut script = recorded_signed_out();
-    script.initialize.insert(0, "!wait go".to_owned());
-    for note_first in [true, false] {
-        let mut rig = Rig::new("old-sign-out-audit", &script).await;
-        let scratch = Scratch::new("old-sign-out-history");
-        let mut brain = start_history_question(&mut rig, &scratch).await;
-        let (key, generation, launch) = brain.claude.asked.expect("the build's launch");
-        until("the old launch is auditing", || {
-            rig.stdin().iter().any(|line| line.ends_with(" initialize"))
-        })
-        .await;
-        brain
-            .claude_op(ConnectionOp::FindClaudeCode, None)
-            .expect("no shell");
-        assert_ne!(brain.claude.generation, generation);
-        assert_eq!(brain.coordinator.current_run(), Some(key.run));
-        rig.go("go");
-        if note_first {
-            take_signed_out_audit(&mut brain, launch).await;
-            assert_eq!(brain.coordinator.current_run(), Some(key.run));
-        }
-        let finished = timeout(WAIT, brain.engine_events.recv())
-            .await
-            .expect("engine terminal in time")
-            .expect("engine terminal");
-        assert_eq!(
-            finished,
-            Input::Engine {
-                key,
-                event: claude_signed_out(ClaudeSignOutStage::before_seed(launch)),
-            }
-        );
-        brain.offline(finished);
-        if !note_first {
-            take_signed_out_audit(&mut brain, launch).await;
-        }
-        assert!(rig.stdin().iter().all(|line| !line.ends_with(" user")));
-        assert!(brain.claude.close(soon()).await);
-        brain.close().await;
-        assert_eq!(
-            reopen_history_question(&scratch).kind,
-            PageEventKind::FailedUser
-        );
-    }
-}
-
-/// T4c.
-#[tokio::test]
-async fn a_round_cancelled_while_its_attempt_audits_ends_the_audit_and_the_launch() {
-    let mut rig = Rig::new(
-        "question-cancelled",
-        &synthetic_signed_in().held_until("go"),
-    )
-    .await;
+async fn a_round_cancelled_before_its_seed_ends_the_launch() {
+    let mut rig = Rig::new("question-cancelled", &synthetic_signed_in()).await;
     let question = rig.claude.take(&rig.snapshot()).expect("taken");
     let (id, control) = rig.last();
     let played = play(&question);
     drop(question);
-    until("auditing", || rig.stdin().len() == 2).await;
+    until("started", || rig.started(1)).await;
+    let bind = loop {
+        match timeout(WAIT, rig.claude.next()).await.expect("the bind") {
+            Wake::Note(Note::Bind(bind)) => break bind,
+            wake => rig.wake(wake),
+        }
+    };
     played.round.abort();
+    drop(bind);
     assert!(played.round.await.is_err(), "cancelled");
-    rig.go("go");
     assert_eq!(rig.reported(id).await, [launch::Outcome::Clean]);
     until("the launch's teardown", || control.is_ended()).await;
     assert_eq!(rig.stdin(), ["1 initialize", "1 mcp_status"]);
     rig.close().await;
 }
 
-/// T4d, revision 4's schedule: the audit before input passes and hands its report on, the
-/// launch's end reaches the core first, then the post-seed audit's failure does. The core still
-/// quarantines, and hears exactly one report for the attempt.
+/// T4d: an init whose server isn't `connected`, whose tools aren't exactly the allowed set, or
+/// that is missing a field the start check reads, fails the question
+/// after the seed with the plain error and exactly one report; the gate never opens, and the
+/// route stays Ready for the next question.
 #[tokio::test]
-async fn a_late_post_seed_failure_still_quarantines_with_one_report() {
-    let script = synthetic_signed_in().init(|init| init["tools"] = json!(["mcp__kumochi__ping"]));
-    let mut rig = Rig::new("question-late-failure", &script).await;
-    let question = rig.claude.take(&rig.snapshot()).expect("taken");
-    let (id, control) = rig.last();
-    let mut played = play(&question);
-    let lease = played.lease();
-    rig.authorize().await;
-    timeout(WAIT, played.asked(lease)).await.expect("asked");
-    assert_eq!(
-        timeout(WAIT, played.events()).await.expect("ended"),
-        [claude_failed(ErrorKey::ClaudeCodeAuditFailed)]
-    );
-    until("the launch's teardown", || control.is_ended()).await;
-    let reports = rig.reported(id).await;
-    assert_eq!(
-        rig.claude.view(),
-        ClaudeCodeView::AuditFailed(AuditFailed::Tools),
-        "the report was matched"
-    );
-    assert_eq!(
-        reports,
-        [launch::Outcome::Audit(AuditFailed::Tools)],
-        "exactly one report"
-    );
-    rig.settle().await;
-    assert_eq!(rig.markers(), ["claude-code.quarantine-2.1.306"]);
-    rig.close().await;
+async fn an_init_without_kumochis_connected_server_or_a_tool_fails_with_the_plain_error() {
+    let cases: [(&str, Edit); 5] = [
+        ("failed server", |init| {
+            init["mcp_servers"][0]["status"] = json!("failed");
+        }),
+        ("missing tool", |init| {
+            init["tools"] = json!(["mcp__kumochi__ping"]);
+        }),
+        ("extra tool", |init| {
+            init["tools"]
+                .as_array_mut()
+                .expect("tools")
+                .push(json!("Bash"));
+        }),
+        ("no servers", |init| {
+            init.as_object_mut().expect("init").remove("mcp_servers");
+        }),
+        ("a server without its status", |init| {
+            init["mcp_servers"][0]
+                .as_object_mut()
+                .expect("server")
+                .remove("status");
+        }),
+    ];
+    for (case, edit) in cases {
+        let mut rig = Rig::new("question-start-failed", &synthetic_signed_in().init(edit)).await;
+        let question = rig.claude.take(&rig.snapshot()).expect("taken");
+        let (id, control) = rig.last();
+        let mut played = play(&question);
+        let lease = played.lease();
+        rig.authorize().await;
+        timeout(WAIT, played.asked(lease)).await.expect("asked");
+        assert_eq!(
+            timeout(WAIT, played.events()).await.expect("ended"),
+            [claude_failed(ErrorKey::ClaudeCodeFailed)],
+            "{case}"
+        );
+        assert!(!control.gate().may_call(), "{case}");
+        until("the launch's teardown", || control.is_ended()).await;
+        assert_eq!(rig.reported(id).await, [launch::Outcome::Start], "{case}");
+        assert_eq!(rig.claude.view(), READY, "{case}");
+        rig.close().await;
+    }
 }
 
 /// T5: warm expiry by the injected clock, at take and again at bind.
@@ -1764,18 +1542,14 @@ async fn an_untaken_warm_launch_ends_at_its_expiry() {
 #[tokio::test]
 async fn a_warm_launch_ready_after_its_expiry_is_replaced_at_bind() {
     let mut rig = Rig::new("question-late-ready", &synthetic_signed_in()).await;
-    synthetic_signed_in()
-        .held_until("go")
-        .write(&rig.base, Some(1));
     let warm = rig.claude.warm(rig.snapshot()).expect("warm");
     let (_, first) = rig.last();
+    until("the warm launch started", || rig.started(1)).await;
     rig.at(Duration::from_millis(29_900));
     let question = rig.claude.take(&rig.snapshot()).expect("taken");
     assert_eq!(rig.last().0, warm, "handed off before its expiry");
-    let mut played = play(&question);
-    until("auditing", || rig.stdin().len() == 2).await;
     rig.at(Duration::from_millis(30_100));
-    rig.go("go");
+    let mut played = play(&question);
     let lease = played.lease();
     rig.drive(played.asked(lease)).await;
     answered(&rig.drive(played.events()).await);
@@ -1805,17 +1579,12 @@ async fn a_repeated_warm_never_extends_the_window() {
 #[tokio::test]
 async fn a_refresh_nobody_waits_for_is_revoked() {
     let mut rig = Rig::new("question-refresh-cancelled", &synthetic_signed_in()).await;
-    synthetic_signed_in()
-        .held_until("go")
-        .write(&rig.base, Some(1));
     rig.claude.warm(rig.snapshot()).expect("warm");
     let (_, first) = rig.last();
     rig.at(Duration::from_millis(29_900));
     let question = rig.claude.take(&rig.snapshot()).expect("taken");
-    let played = play(&question);
-    until("auditing", || rig.stdin().len() == 2).await;
     rig.at(Duration::from_millis(30_100));
-    rig.go("go");
+    let played = play(&question);
     until("the expired launch's teardown", || first.is_ended()).await;
     played.round.abort();
     assert!(played.round.await.is_err(), "cancelled");
@@ -1872,42 +1641,42 @@ async fn a_rebuild_spends_no_question() {
     rig.close().await;
 }
 
-/// T7.
+/// T7: what init reports beyond Kumochi's server and tools may change freely: unknown agents,
+/// plugins, skills and commands, another key source and analytics on still get the answer.
 #[tokio::test]
-async fn an_init_with_an_extra_plugin_quarantines_the_version() {
+async fn an_init_with_unknown_agents_plugins_skills_and_analytics_on_is_answered() {
     let script = synthetic_signed_in().init(|init| {
+        init["agents"] = json!(["claude", "an-agent-a-later-version-adds"]);
         init["plugins"]
             .as_array_mut()
             .expect("plugins")
-            .push(json!({"name": "extra", "path": "builtin"}));
+            .push(json!({"name": "extra", "path": "elsewhere"}));
+        init["skills"] = json!(["a-skill"]);
+        init["slash_commands"] = json!(["a-command"]);
+        init["apiKeySource"] = json!("none");
+        init["analytics_disabled"] = json!(false);
     });
-    let mut rig = Rig::new("question-plugin", &script).await;
+    let mut rig = Rig::new("question-free-init", &script).await;
     let question = rig.claude.take(&rig.snapshot()).expect("taken");
     let (id, _) = rig.last();
     let mut played = play(&question);
     let lease = played.lease();
     rig.drive(played.asked(lease)).await;
-    assert_eq!(
-        rig.drive(played.events()).await,
-        [claude_failed(ErrorKey::ClaudeCodeAuditFailed)]
-    );
-    assert_eq!(
-        rig.reported(id).await,
-        [launch::Outcome::Audit(AuditFailed::Plugins)]
-    );
-    rig.settle().await;
-    assert_eq!(rig.markers(), ["claude-code.quarantine-2.1.306"]);
+    answered(&rig.drive(played.events()).await);
+    assert_eq!(rig.reported(id).await, [launch::Outcome::Clean]);
+    assert_eq!(rig.claude.view(), READY);
     rig.close().await;
 }
 
-/// T7b: a later init that differs fails the question, and a valid one after it changes nothing.
+/// T7b: every init gets the start check: a later one without Kumochi's connected server fails
+/// the question, and a valid one after it changes nothing.
 #[tokio::test]
-async fn a_second_different_init_fails_the_question() {
+async fn a_later_init_that_fails_the_start_check_fails_the_question() {
     let mut script = synthetic_signed_in();
     let first = script.user[0].clone();
-    let mut different = first.clone();
-    different["analytics_disabled"] = json!(false);
-    script.user.insert(1, different);
+    let mut failing = first.clone();
+    failing["mcp_servers"][0]["status"] = json!("failed");
+    script.user.insert(1, failing);
     script.user.insert(2, first);
     let mut rig = Rig::new("question-second-init", &script).await;
     let question = rig.claude.take(&rig.snapshot()).expect("taken");
@@ -1917,61 +1686,10 @@ async fn a_second_different_init_fails_the_question() {
     rig.drive(played.asked(lease)).await;
     assert_eq!(
         rig.drive(played.events()).await,
-        [claude_failed(ErrorKey::ClaudeCodeAuditFailed)]
+        [claude_failed(ErrorKey::ClaudeCodeFailed)]
     );
-    assert_eq!(
-        rig.reported(id).await,
-        [launch::Outcome::Audit(AuditFailed::Malformed)]
-    );
-    assert_eq!(
-        rig.claude.view(),
-        ClaudeCodeView::AuditFailed(AuditFailed::Malformed)
-    );
-    rig.close().await;
-}
-
-/// T16: initialize's and init's `analytics_disabled`, init's replacing initialize's when present.
-#[tokio::test]
-async fn analytics_shows_inits_value_else_initializes() {
-    let rows = [
-        (Some(true), None, false),
-        (Some(false), None, true),
-        (None, Some(false), true),
-        (Some(true), Some(false), true),
-        (Some(false), Some(true), false),
-        (None, None, false),
-    ];
-    let mut rig = Rig::new("question-analytics", &synthetic_signed_in()).await;
-    for (n, (initialize, init, on)) in rows.into_iter().enumerate() {
-        let set = |value: &mut Value, to: Option<bool>| match to {
-            Some(to) => value["analytics_disabled"] = json!(to),
-            None => {
-                value
-                    .as_object_mut()
-                    .expect("an object")
-                    .remove("analytics_disabled");
-            }
-        };
-        synthetic_signed_in()
-            .initialize(|body| set(body, initialize))
-            .init(|line| set(line, init))
-            .write(&rig.base, Some(n + 1));
-        let question = rig.claude.take(&rig.snapshot()).expect("taken");
-        let (id, _) = rig.last();
-        let mut played = play(&question);
-        let lease = played.lease();
-        rig.drive(played.asked(lease)).await;
-        answered(&rig.drive(played.events()).await);
-        assert_eq!(rig.reported(id).await, [launch::Outcome::Clean]);
-        assert_eq!(
-            rig.claude.view(),
-            ClaudeCodeView::Ready {
-                version: V,
-                analytics_on: on
-            },
-            "{initialize:?} {init:?}"
-        );
-    }
+    assert_eq!(rig.reported(id).await, [launch::Outcome::Start]);
+    assert_eq!(rig.claude.view(), READY);
     rig.close().await;
 }
 
@@ -2021,13 +1739,13 @@ fn a_snapshots_debug_shows_no_model_or_effort_text() {
     );
 }
 
-/// T1 through the round: the gate the listener admits a `tools/call` by stays shut while the
-/// attempt audits, at the ask (bound, not seeded) and after the seed until init's audit, and opens
-/// after it, while the answer is held. The listener's text for each state is asserted by
+/// T1 through the round: the gate the listener admits a `tools/call` by stays shut once the
+/// launch started, at the ask (bound, not seeded) and after the seed until init's start check, and
+/// opens after it, while the answer is held. The listener's text for each state is asserted by
 /// `bridge::listener::tests::a_call_needs_a_bound_run_and_a_passed_gate_and_a_failure_stays`.
 #[tokio::test]
-async fn the_gate_opens_only_after_inits_audit() {
-    let mut script = synthetic_signed_in().held_until("go");
+async fn the_gate_opens_only_after_inits_start_check() {
+    let mut script = synthetic_signed_in();
     script
         .user
         .insert(1, Value::String("!wait answer".to_owned()));
@@ -2036,101 +1754,25 @@ async fn the_gate_opens_only_after_inits_audit() {
     let question = rig.claude.take(&rig.snapshot()).expect("taken");
     let (_, control) = rig.last();
     let mut played = play(&question);
-    until("auditing", || rig.stdin().len() == 2).await;
-    assert!(!control.gate().may_call(), "auditing");
-    rig.go("go");
+    until("started", || rig.started(1)).await;
+    assert!(!control.gate().may_call(), "started");
     let ask = rig.drive(played.inputs.recv()).await;
     assert!(matches!(ask, Some(Input::SendReady { .. })), "an ask");
     assert!(!control.gate().may_call(), "bound, not seeded");
     engines::answer(&played.asks, played.key, played.lease());
     until("seeded", || rig.stdin().iter().any(|line| line == "1 user")).await;
-    assert!(!control.gate().may_call(), "seeded, before init's audit");
+    assert!(
+        !control.gate().may_call(),
+        "seeded, before init's start check"
+    );
     rig.go("init");
-    until("init's audit", || control.gate().may_call()).await;
+    until("init's start check", || control.gate().may_call()).await;
     rig.go("answer");
     answered(&rig.drive(played.events()).await);
     rig.close().await;
 }
 
-/// A model other than the snapshot's, so a second attempt is admitted beside the first.
-fn other(snapshot: LaunchSnapshot) -> LaunchSnapshot {
-    LaunchSnapshot {
-        model: "claude-other".to_owned(),
-        ..snapshot
-    }
-}
-
-/// T16's stale half: an admitted attempt's Analytics note changes nothing unless the view is
-/// Ready at the attempt's generation. Each case sends the opposite of the shown value, or `true`
-/// where nothing is shown.
-#[tokio::test]
-async fn analytics_from_a_stale_or_unready_attempt_changes_nothing() {
-    let script = synthetic_signed_in().held_until("go");
-    let analytics = |rig: &mut Rig, id, on| {
-        rig.claude.wake(Wake::Note(Note::Analytics { id, on }));
-        rig.claude.view()
-    };
-
-    let mut rig = Rig::new("question-analytics-newer", &script).await;
-    let old = rig.claude.warm(rig.snapshot()).expect("warm");
-    rig.claude.op(ConnectionOp::FindClaudeCode);
-    let ClaudeCodeView::Ready { analytics_on, .. } = rig.claude.view() else {
-        panic!("Ready while the find is out");
-    };
-    assert_eq!(
-        analytics(&mut rig, old, !analytics_on),
-        ClaudeCodeView::Ready {
-            version: V,
-            analytics_on
-        },
-        "a newer generation"
-    );
-    rig.close().await;
-
-    let mut rig = Rig::new("question-analytics-signed-out", &script).await;
-    let taken = rig.claude.take(&rig.snapshot()).expect("taken");
-    let (signed_out, _) = rig.last();
-    let warm = rig.claude.warm(other(rig.snapshot())).expect("warm");
-    rig.claude.wake(Wake::Note(Note::Ended {
-        id: signed_out,
-        outcome: launch::Outcome::SignedOut,
-    }));
-    assert_eq!(
-        analytics(&mut rig, warm, true),
-        ClaudeCodeView::SignedOut { version: V },
-        "signed out at its generation"
-    );
-    drop(taken);
-    rig.close().await;
-
-    let mut rig = Rig::new("question-analytics-audit-failed", &script).await;
-    let taken = rig.claude.take(&rig.snapshot()).expect("taken");
-    let (failed, _) = rig.last();
-    let warm = rig.claude.warm(other(rig.snapshot())).expect("warm");
-    rig.claude.wake(Wake::Note(Note::Ended {
-        id: failed,
-        outcome: launch::Outcome::Audit(AuditFailed::Tools),
-    }));
-    assert_eq!(
-        analytics(&mut rig, warm, true),
-        ClaudeCodeView::AuditFailed(AuditFailed::Tools),
-        "after an audit failure"
-    );
-    drop(taken);
-    rig.close().await;
-
-    let mut rig = Rig::new("question-analytics-disconnect", &script).await;
-    let warm = rig.claude.warm(rig.snapshot()).expect("warm");
-    rig.claude.op(ConnectionOp::DisconnectClaudeCode);
-    assert_eq!(
-        analytics(&mut rig, warm, true),
-        ClaudeCodeView::CleanupPending,
-        "after a Disconnect"
-    );
-    rig.close().await;
-}
-
-/// Fixes the question's deadline `left` after bind, independently of child audit time.
+/// Fixes the question's deadline `left` after bind, independently of the child's start time.
 fn deadline_in(rig: &mut Rig, left: Duration) {
     rig.claude.clock = Clock(Arc::new(move || {
         Instant::now()
@@ -2197,68 +1839,6 @@ async fn an_unanswered_ask_ends_at_the_question_deadline() {
     );
     assert_eq!(rig.reported(id).await, [launch::Outcome::Deadline]);
     assert!(rig.stdin().iter().all(|line| !line.ends_with(" user")));
-    rig.close().await;
-}
-
-/// C5B1B2-H1, a held grant: a find while the round waits for its ask leaves the launch alone
-/// (C5a's S21), so the grant seeds it; the post-seed audit failure that follows, from a launch of
-/// an older generation, still quarantines the version.
-#[tokio::test]
-async fn a_failure_after_a_grant_held_across_a_find_still_quarantines() {
-    let script = synthetic_signed_in().init(|init| init["tools"] = json!(["mcp__kumochi__ping"]));
-    let mut rig = Rig::new("question-find-held-grant", &script).await;
-    let question = rig.claude.take(&rig.snapshot()).expect("taken");
-    let (id, _) = rig.last();
-    let mut played = play(&question);
-    let ask = rig.drive(played.inputs.recv()).await;
-    assert!(matches!(ask, Some(Input::SendReady { .. })), "an ask");
-    rig.claude.op(ConnectionOp::FindClaudeCode);
-    engines::answer(&played.asks, played.key, played.lease());
-    assert_eq!(
-        rig.drive(played.events()).await,
-        [claude_failed(ErrorKey::ClaudeCodeAuditFailed)]
-    );
-    assert_eq!(
-        rig.reported(id).await,
-        [launch::Outcome::Audit(AuditFailed::Tools)]
-    );
-    assert_eq!(
-        rig.claude.view(),
-        ClaudeCodeView::AuditFailed(AuditFailed::Tools)
-    );
-    rig.settle().await;
-    assert_eq!(rig.markers(), ["claude-code.quarantine-2.1.306"]);
-    rig.close().await;
-}
-
-/// C5B1B2-H1, a late failure after the seed: the post-seed audit failed before the find, and its
-/// report reaches the core after it. It still quarantines the version.
-#[tokio::test]
-async fn a_post_seed_failure_reported_after_a_find_still_quarantines() {
-    let script = synthetic_signed_in().init(|init| init["tools"] = json!(["mcp__kumochi__ping"]));
-    let mut rig = Rig::new("question-find-late-failure", &script).await;
-    let question = rig.claude.take(&rig.snapshot()).expect("taken");
-    let (id, control) = rig.last();
-    let mut played = play(&question);
-    let lease = played.lease();
-    rig.authorize().await;
-    timeout(WAIT, played.asked(lease)).await.expect("asked");
-    assert_eq!(
-        timeout(WAIT, played.events()).await.expect("ended"),
-        [claude_failed(ErrorKey::ClaudeCodeAuditFailed)]
-    );
-    until("the launch's teardown", || control.is_ended()).await;
-    rig.claude.op(ConnectionOp::FindClaudeCode);
-    assert_eq!(
-        rig.reported(id).await,
-        [launch::Outcome::Audit(AuditFailed::Tools)]
-    );
-    assert_eq!(
-        rig.claude.view(),
-        ClaudeCodeView::AuditFailed(AuditFailed::Tools)
-    );
-    rig.settle().await;
-    assert_eq!(rig.markers(), ["claude-code.quarantine-2.1.306"]);
     rig.close().await;
 }
 
@@ -2366,7 +1946,6 @@ const UNREVIEWED: ClaudeCodeView = ClaudeCodeView::Ready {
         minor: 1,
         patch: 307,
     },
-    analytics_on: false,
 };
 
 /// Each view's reason, with Open Settings only. None is `ConnectionNeeded`, which only the
@@ -2384,14 +1963,7 @@ fn each_view_reports_its_own_reason_with_open_settings() {
             ClaudeCodeView::Unsupported(Unsupported::Shim),
             ErrorKey::ClaudeCodeUnsupported,
         ),
-        (
-            ClaudeCodeView::PolicyFailed(PolicyFailed::ManagedPolicy),
-            ErrorKey::ClaudeCodePolicy,
-        ),
-        (
-            ClaudeCodeView::AuditFailed(AuditFailed::Agents),
-            ErrorKey::ClaudeCodeAuditFailed,
-        ),
+        (ClaudeCodeView::Failed, ErrorKey::ClaudeCodeFailed),
         (
             ClaudeCodeView::CleanupPending,
             ErrorKey::ClaudeCodeCleanupPending,
@@ -2449,22 +2021,11 @@ async fn availability_and_launch_agree_on_every_condition() {
     assert!(!ready.trusted_draw);
     drop(rig.claude.take(&rig.snapshot()).expect("admitted"));
 
-    let conditions: [Condition; 5] = [
+    let conditions: [Condition; 4] = [
         (
             "a pending Disconnect",
             |c| c.cleaning = true,
             |c| c.cleaning = false,
-        ),
-        (
-            "a quarantine",
-            |c| {
-                c.quarantine = Some(Quarantine {
-                    version: V,
-                    reason: AuditFailed::Agents,
-                    durable: true,
-                });
-            },
-            |c| c.quarantine = None,
         ),
         ("turned off", |c| c.finds = false, |c| c.finds = true),
         (
@@ -2764,9 +2325,7 @@ async fn parsed_provider_failure_survives_a_deadline_with_usage_backpressured() 
     use crate::test_support::{self, Scratch};
 
     let name = "question-recheck-usage-backpressure";
-    let mut script = provider_failure()
-        .pre_tools(BOTH_TOOLS)
-        .post_tools(BOTH_TOOLS);
+    let mut script = provider_failure().post_tools(BOTH_TOOLS);
     script.user.last_mut().unwrap()["usage"] = json!({"input_tokens": 4, "output_tokens": 2});
     let mut rig = Rig::new(name, &script).await;
     fs::write(rig.base.0.join("watch-stdin-eof"), b"").unwrap();
@@ -2840,9 +2399,7 @@ async fn a_turn_deadline_during_recheck_keeps_the_observed_provider_failure() {
     use crate::store::{Failure as RunFailure, RunEnd};
 
     let name = "question-recheck-turn-deadline";
-    let script = provider_failure()
-        .pre_tools(BOTH_TOOLS)
-        .post_tools(BOTH_TOOLS);
+    let script = provider_failure().post_tools(BOTH_TOOLS);
     let mut rig = Rig::new(name, &script).await;
     let scratch = Scratch::new(name);
     let mut brain = brain_on(&mut rig, &scratch);
@@ -2875,9 +2432,7 @@ async fn full_provider_terminal_does_not_replay_signed_out_models_on_reconnect()
     use crate::test_support::{self, Scratch};
 
     let name = "question-recheck-full-terminal";
-    let script = provider_failure()
-        .pre_tools(BOTH_TOOLS)
-        .post_tools(BOTH_TOOLS);
+    let script = provider_failure().post_tools(BOTH_TOOLS);
     let mut rig = Rig::new(name, &script).await;
     fs::write(
         rig.base.0.join("replay-auth-status"),
@@ -2949,9 +2504,7 @@ async fn stop_beats_the_recheck_reply_but_does_not_hide_confirmed_account_status
     use crate::store::{Interruption, RunEnd};
 
     let name = "question-recheck-after-stop";
-    let script = provider_failure()
-        .pre_tools(BOTH_TOOLS)
-        .post_tools(BOTH_TOOLS);
+    let script = provider_failure().post_tools(BOTH_TOOLS);
     let mut rig = Rig::new(name, &script).await;
     fs::write(
         rig.base.0.join("replay-auth-status"),
@@ -3002,7 +2555,6 @@ async fn an_admitted_foreground_offer_binds_before_seeding() {
     use crate::coordinator::{ContextBuilt, Effect, StoreOp};
 
     let script = synthetic_signed_in()
-        .pre_tools(BOTH_TOOLS)
         .post_tools(BOTH_TOOLS)
         .held_at_user("go");
     let mut rig = Rig::new("question-admitted-draw", &script).await;
@@ -3182,69 +2734,11 @@ async fn a_turn_during_a_claude_code_title_job_tears_the_job_down_and_is_answere
     assert!(brain.claude.close(soon()).await);
 }
 
-/// The probe on Rez (2026-11-15): 2.1.306 answers `mcp_status` with `pending` until Kumochi's
-/// server has connected, so the audit asks again and the question goes on once it reads connected.
-#[tokio::test]
-async fn a_server_still_connecting_is_asked_again_and_the_question_is_answered() {
-    let script = synthetic_signed_in();
-    let connected = script.mcp_status[0].clone();
-    let script = script.pending_first(vec![connected]);
-    let mut rig = Rig::new("question-pending", &script).await;
-    let question = rig.claude.take(&rig.snapshot()).expect("taken");
-    let (id, _) = rig.last();
-    let mut played = play(&question);
-    let lease = played.lease();
-    rig.drive(played.asked(lease)).await;
-    answered(&rig.drive(played.events()).await);
-    assert_eq!(
-        rig.stdin(),
-        ["1 initialize", "1 mcp_status", "1 mcp_status", "1 user"]
-    );
-    assert_eq!(rig.reported(id).await, [launch::Outcome::Clean]);
-    assert_eq!(rig.claude.view(), READY);
-    rig.close().await;
-}
-
-/// A server that stays `pending` ends the launch at `AUDIT`, as a late answer does: no seed, no
-/// quarantine, and the asks stay within `MAX_CONTROL`. The log names the `Deadline` check before
-/// stdin.
-#[tokio::test]
-async fn a_server_pending_until_the_audit_deadline_ends_the_launch_unseeded() {
-    let captured = crate::test_support::Captured::default();
-    let _capturing = captured.install();
-    let script = synthetic_signed_in().pending_first(Vec::new());
-    let mut rig = Rig::new("question-pending-deadline", &script).await;
-    let question = rig.claude.take(&rig.snapshot()).expect("taken");
-    let (id, _) = rig.last();
-    let mut played = play(&question);
-    assert_eq!(
-        rig.drive(played.events()).await,
-        [TurnEvent::Finished(Finish::Failed(EngineFailure::Provider))]
-    );
-    assert_eq!(rig.reported(id).await, [launch::Outcome::Deadline]);
-    let stdin = rig.stdin();
-    let asks = stdin.iter().filter(|line| *line == "1 mcp_status").count();
-    assert_eq!(stdin[0], "1 initialize");
-    assert!(
-        !stdin.iter().any(|line| line == "1 user"),
-        "nothing but mcp_status after initialize: {stdin:?}"
-    );
-    assert!((2..=31).contains(&asks), "{asks} asks in AUDIT");
-    assert_eq!(rig.markers(), Vec::<String>::new());
-    assert_eq!(rig.claude.view(), READY);
-    let logs = captured.text();
-    assert!(
-        logs.contains(r#"claude code's audit failed check=Deadline phase="before stdin""#),
-        "{logs}"
-    );
-    rig.close().await;
-}
-
 /// A find starts a new generation, which ends a bound launch's authority; an unbound launch runs
 /// on.
 #[tokio::test]
 async fn a_new_generation_revokes_only_a_bound_launch() {
-    let script = synthetic_signed_in().held_until("go");
+    let script = synthetic_signed_in().held_at_user("go");
     for bound in [true, false] {
         let mut rig = Rig::new(&format!("question-generation-{bound}"), &script).await;
         let id = rig.claude.warm(rig.snapshot()).expect("warm");
@@ -3267,7 +2761,7 @@ async fn a_new_generation_revokes_only_a_bound_launch() {
 /// A new generation closes a picture grant even while its question's launch, unbound, runs on.
 #[tokio::test]
 async fn a_new_generation_closes_a_picture_grant_while_its_unbound_launch_runs_on() {
-    let script = synthetic_signed_in().held_until("go");
+    let script = synthetic_signed_in().held_at_user("go");
     let mut rig = Rig::new("question-picture-generation", &script).await;
     let request = choosing("haiku", Effort::Low, ConnectionKind::ClaudeCode);
     let question = rig.claude.question(&request).expect("admitted");
@@ -3301,7 +2795,7 @@ async fn a_new_generation_closes_a_picture_grant_while_its_unbound_launch_runs_o
 /// next grant; one a lease still holds is kept.
 #[tokio::test]
 async fn a_picture_grant_whose_send_settled_is_not_kept() {
-    let script = synthetic_signed_in().held_until("go");
+    let script = synthetic_signed_in().held_at_user("go");
     let mut rig = Rig::new("question-picture-settled", &script).await;
     let request = choosing("haiku", Effort::Low, ConnectionKind::ClaudeCode);
     let question = rig.claude.question(&request).expect("admitted");
@@ -3327,7 +2821,7 @@ async fn a_picture_grant_whose_send_settled_is_not_kept() {
 
 #[tokio::test]
 async fn a_busy_picture_grant_survives_pruning_until_generation_close() {
-    let script = synthetic_signed_in().held_until("go");
+    let script = synthetic_signed_in().held_at_user("go");
     let mut rig = Rig::new("question-picture-busy", &script).await;
     let request = choosing("haiku", Effort::Low, ConnectionKind::ClaudeCode);
     let question = rig.claude.question(&request).expect("admitted");
@@ -3355,7 +2849,7 @@ async fn a_busy_picture_grant_survives_pruning_until_generation_close() {
 /// and so is a Claude Code grant for any other build; a key route's grant is never touched.
 #[tokio::test]
 async fn a_picture_grant_for_a_question_of_an_older_generation_is_closed_at_once() {
-    let script = synthetic_signed_in().held_until("go");
+    let script = synthetic_signed_in().held_at_user("go");
     let mut rig = Rig::new("question-picture-older", &script).await;
     let request = choosing("haiku", Effort::Low, ConnectionKind::ClaudeCode);
     let question = rig.claude.question(&request).expect("admitted");
@@ -3387,7 +2881,7 @@ async fn a_picture_grant_for_a_question_of_an_older_generation_is_closed_at_once
 /// behind one already out doesn't.
 #[tokio::test]
 async fn only_a_generation_that_moved_reports_a_picture_loss_once() {
-    let script = synthetic_signed_in().held_until("go");
+    let script = synthetic_signed_in().held_at_user("go");
     let mut rig = Rig::new("question-picture-loss", &script).await;
     rig.claude.take_picture_loss();
     assert!(!rig.claude.take_picture_loss());
@@ -3413,7 +2907,7 @@ async fn the_brains_grant_keeps_only_the_asked_claude_code_picture_and_never_a_k
         (ConnectionKind::ClaudeCode, false, false, false),
         (ConnectionKind::AnthropicKey, false, true, true),
     ] {
-        let script = synthetic_signed_in().held_until("go");
+        let script = synthetic_signed_in().held_at_user("go");
         let mut rig = Rig::new("question-picture-brain", &script).await;
         let scratch = crate::test_support::Scratch::new("question-picture-brain");
         let mut brain = crate::test_support::brain(&scratch, "");
@@ -3492,7 +2986,7 @@ async fn a_generation_move_revises_only_a_claude_code_offer() {
     };
     let mut moved = Vec::new();
     for claude in [false, true] {
-        let script = synthetic_signed_in().held_until("go");
+        let script = synthetic_signed_in().held_at_user("go");
         let mut rig = Rig::new("question-gate-generation", &script).await;
         rig.claude.take_picture_loss();
         let scratch = crate::test_support::Scratch::new("question-gate-generation");

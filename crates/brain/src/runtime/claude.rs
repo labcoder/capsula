@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::constants::CLAUDE_QUESTIONS_ENV;
 use kumochi_protocol::message::{
-    Action, AuditFailed, ClaudeCodeView, ClaudeVersion, ConnectionKind, ConnectionOp,
-    ConnectionsView, ControlToShell, DataToShell, Effort, EffortSet, ErrorKey, ModelChoice,
-    ModelInfo, ModelName, ModelSlug, ThreadId, Unsupported, UserError,
+    Action, ClaudeCodeView, ClaudeVersion, ConnectionKind, ConnectionOp, ConnectionsView,
+    ControlToShell, DataToShell, Effort, EffortSet, ErrorKey, ModelChoice, ModelInfo, ModelName,
+    ModelSlug, ThreadId, Unsupported, UserError,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -22,7 +22,7 @@ use crate::coordinator::{
     Availability, BuildKey, Input, PictureGrant, Ready, SendKey, StoreOp, model_unavailable,
 };
 use crate::engines::claude_code::install::FindError;
-use crate::engines::claude_code::lane::{self, Done, Failure, Lane, Outcome, Recheck, Work};
+use crate::engines::claude_code::lane::{Done, Failure, Lane, Outcome, Recheck, Work};
 use crate::engines::claude_code::launch::WARM;
 use crate::engines::claude_code::launch::{
     self, Attempt, ClaudeQuestion, Clock, LaunchSnapshot, Note, Offer, Refresh, Report,
@@ -31,7 +31,7 @@ use crate::engines::claude_code::policy::{self, Reviewed, ReviewedModel};
 use crate::engines::claude_code::supervisor::{
     self, Control, Launch, LaunchRefused, MAX_LAUNCH, Question,
 };
-use crate::engines::{ClaudeSignOutStage, EngineFailure, Finish, RunRequest, TurnEvent};
+use crate::engines::{EngineFailure, Finish, RunRequest, TurnEvent};
 use crate::recall::control::Control as Lifetime;
 
 /// Where Claude Code's sign-in may be kept, which owner call 1 decided.
@@ -81,9 +81,6 @@ pub(crate) struct Claude {
     /// The launches admitted, until each one's teardown is over and its report, if one is due,
     /// was heard.
     launches: Vec<Held>,
-    /// The version whose audit failed in this brain, until a different reviewed version is found
-    /// once its marker is written. The marker itself stays.
-    quarantine: Option<Quarantine>,
     /// The warm attempt, waiting for its question.
     warm: Option<Attempt>,
     /// What attempts tell the core.
@@ -105,8 +102,8 @@ pub(crate) struct Claude {
     owed: Option<Vec<ModelInfo>>,
     /// The last job the lane couldn't take: `Unavailable` is then a full queue, not a stuck lane.
     full: bool,
-    /// The build whose question was asked last, its generation, and its exact launch.
-    asked: Option<(BuildKey, u64, LaunchId)>,
+    /// The build whose question was asked last, and its generation.
+    asked: Option<(BuildKey, u64)>,
     /// The picture grants of this generation's questions, closed when it ends.
     pictures: Vec<PictureGrant>,
     /// The generation moved since the brain last looked, so every picture held for Claude Code
@@ -116,8 +113,8 @@ pub(crate) struct Claude {
     fixture_picture: Option<ModelSlug>,
 }
 
-/// Runs bound under one epoch go on through a Find; a sign-out, a Disconnect, an audit failure,
-/// a stuck lane or another version ends it, and the next admitted state draws a new one.
+/// Runs bound under one epoch go on through a Find; a sign-out, a Disconnect, a stuck lane or
+/// another version ends it, and the next admitted state draws a new one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Epoch {
     tag: u64,
@@ -136,7 +133,6 @@ impl StatusRecheck {
         let failure = if self.guard.check().is_ok() {
             self.signed_out.send(()).ok()?;
             EngineFailure::ClaudeSignedOut {
-                stage: ClaudeSignOutStage::AFTER_SEED,
                 notice: open_settings(ErrorKey::ClaudeCodeSignedOut),
             }
         } else {
@@ -155,9 +151,8 @@ struct Held {
     thread: ThreadId,
     id: LaunchId,
     control: Arc<Control>,
-    /// The generation and version it was admitted under.
+    /// The generation it was admitted under.
     generation: u64,
-    version: ClaudeVersion,
     /// An attempt's one report is still to come.
     due: bool,
     /// A replacement revoked it: its report changes nothing.
@@ -177,15 +172,6 @@ pub(crate) enum Wake {
     Expired,
     /// The lane took a job off its queue, so work a full queue refused may fit now.
     Room,
-}
-
-/// A version this brain saw fail its audit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Quarantine {
-    version: ClaudeVersion,
-    reason: AuditFailed,
-    /// Its marker was written.
-    durable: bool,
 }
 
 impl Default for Claude {
@@ -210,7 +196,6 @@ impl Claude {
             cleaning: false,
             cancelled: None,
             launches: Vec::new(),
-            quarantine: None,
             warm: None,
             notes: mpsc::unbounded_channel(),
             calls: mpsc::channel(1),
@@ -311,41 +296,12 @@ impl Claude {
             (true, true) => {
                 self.begin(Work::Disconnect { logout: false });
             }
-            (true, false) => match self.quarantine {
-                Some(Quarantine {
-                    version,
-                    durable: false,
-                    ..
-                }) => {
-                    self.begin(Work::Quarantine(version));
+            (true, false) => {
+                if self.begin(Work::Version) && !matches!(self.view, ClaudeCodeView::Ready { .. }) {
+                    self.view = ClaudeCodeView::Finding;
                 }
-                _ => {
-                    if self.begin(Work::Version)
-                        && !matches!(self.view, ClaudeCodeView::Ready { .. })
-                    {
-                        self.view = ClaudeCodeView::Finding;
-                    }
-                }
-            },
+            }
         }
-    }
-
-    /// Refuses `version` from now on for `reason`: every launch ends, and the lane writes its
-    /// marker, which survives Disconnect and restarts. Until that write succeeds, every version
-    /// stays refused. The first failure's reason stays.
-    pub(crate) fn audit_failed(&mut self, version: ClaudeVersion, reason: AuditFailed) {
-        if self.quarantine.is_none_or(|held| held.version != version) {
-            self.quarantine = Some(Quarantine {
-                version,
-                reason,
-                durable: false,
-            });
-        }
-        self.revoke_all();
-        if let Some(held) = self.quarantine {
-            self.view = ClaudeCodeView::AuditFailed(held.reason);
-        }
-        self.find();
     }
 
     /// One of Claude Code's ops; every one is answered with the view.
@@ -402,24 +358,6 @@ impl Claude {
             return (false, None);
         }
         let question = recheck.and_then(StatusRecheck::finish);
-        if let Some(held) = &mut self.quarantine
-            && self.out == Some(Work::Quarantine(held.version))
-            && !matches!(
-                result,
-                Err(Failure::Quarantine | Failure::Refused | Failure::Busy)
-            )
-        {
-            held.durable = true;
-        }
-        // A reviewed version found past the quarantine check; the marker keeps the refused one
-        // refused.
-        if let Ok(Outcome::Version(found)) = result
-            && self
-                .quarantine
-                .is_some_and(|held| held.durable && held.version != found)
-        {
-            self.quarantine = None;
-        }
         // The Version and Status after a Cancel: unless the Status is signed in, or the lane
         // couldn't run the call (Busy, Refused), the sign-in may have left Claude Code's file in
         // Kumochi's folder, and only a Disconnect removes it.
@@ -439,16 +377,9 @@ impl Claude {
                     return (false, None);
                 }
             }
-            Ok(Outcome::Status { .. }) if let Some(held) = self.quarantine => {
-                self.view = ClaudeCodeView::AuditFailed(held.reason);
-            }
             Ok(Outcome::Status { version, signed_in }) => {
                 self.view = match (signed_in, self.sign_in) {
-                    (true, _) => ClaudeCodeView::Ready {
-                        version,
-                        // The audit's to report, when C5b runs it.
-                        analytics_on: false,
-                    },
+                    (true, _) => ClaudeCodeView::Ready { version },
                     (false, SignInStore::Undecided) => {
                         ClaudeCodeView::Unsupported(Unsupported::SignInStore)
                     }
@@ -463,19 +394,7 @@ impl Claude {
                     self.view = ClaudeCodeView::TurnedOff;
                 }
             }
-            Err(Failure::Quarantined(version)) => {
-                self.view = ClaudeCodeView::AuditFailed(
-                    self.quarantine
-                        .filter(|held| held.version == version)
-                        .map_or(AuditFailed::Version, |held| held.reason),
-                );
-            }
-            Err(failure) => {
-                self.view = match self.quarantine {
-                    Some(held) if !held.durable => ClaudeCodeView::AuditFailed(held.reason),
-                    _ => failed(failure),
-                };
-            }
+            Err(failure) => self.view = failed(failure),
         }
         self.out = None;
         if leftover {
@@ -502,7 +421,7 @@ impl Claude {
     /// [`LaunchRefused::Busy`] when the lane's queue is full. Nothing is queued then.
     pub(crate) fn launch(&mut self, question: Question) -> Result<Launch, LaunchRefused> {
         self.prune();
-        let (version, _) = self.admitted().ok_or(LaunchRefused::NotReady)?;
+        self.admitted().ok_or(LaunchRefused::NotReady)?;
         let lane = self.lane.as_ref().ok_or(LaunchRefused::NotReady)?;
         if question.lifetime > MAX_LAUNCH {
             return Err(LaunchRefused::Lifetime);
@@ -518,7 +437,6 @@ impl Claude {
             id: launch.id(),
             control,
             generation: self.generation,
-            version,
             due: false,
             replaced: false,
             bound: false,
@@ -527,8 +445,7 @@ impl Claude {
     }
 
     /// The version and its reviewed row while a question launch would be admitted: Ready under
-    /// the decided sign-in store, on, no Disconnect pending, no version quarantined, a lane, and
-    /// a reviewed version. [`launch`](Self::launch) and [`availability`](Self::availability)
+    /// the decided sign-in store, on, no Disconnect pending, a lane, and a reviewed version. [`launch`](Self::launch) and [`availability`](Self::availability)
     /// both ask this, so a run is never bound to Claude Code while a launch would be refused.
     fn admitted(&self) -> Option<(ClaudeVersion, &'static Reviewed)> {
         let ClaudeCodeView::Ready { version, .. } = self.view else {
@@ -537,7 +454,6 @@ impl Claude {
         let ready = self.sign_in == SignInStore::FileWithDacl
             && self.finds
             && !self.cleaning
-            && self.quarantine.is_none()
             && self.lane.is_some();
         ready
             .then(|| policy::reviewed(version).ok())
@@ -628,8 +544,7 @@ impl Claude {
             ClaudeCodeView::SignedOut { .. } | ClaudeCodeView::SigningIn => {
                 ErrorKey::ClaudeCodeSignedOut
             }
-            ClaudeCodeView::PolicyFailed(_) => ErrorKey::ClaudeCodePolicy,
-            ClaudeCodeView::AuditFailed(_) => ErrorKey::ClaudeCodeAuditFailed,
+            ClaudeCodeView::Failed => ErrorKey::ClaudeCodeFailed,
             ClaudeCodeView::CleanupPending => ErrorKey::ClaudeCodeCleanupPending,
             ClaudeCodeView::Busy => return busy(),
             ClaudeCodeView::Unavailable => ErrorKey::ClaudeCodeUnavailable,
@@ -680,7 +595,7 @@ impl Claude {
             Effort::XHigh => "xhigh",
             Effort::Max => "max",
         };
-        // The one-turn check offers no tool, so its allow list, server, audits and seed have none.
+        // The one-turn check offers no tool, so its allow list, start check and seed have none.
         let offer = match request.key {
             SendKey::Build(_) if policy::native_turns() > 1 => {
                 Offer::authorized(request.origin, &request.request.tools)
@@ -723,28 +638,13 @@ impl Claude {
 
     pub(super) fn picture_launch_current(&self, key: SendKey) -> bool {
         matches!((key, self.asked),
-            (SendKey::Build(build), Some((asked, generation, _)))
+            (SendKey::Build(build), Some((asked, generation)))
                 if asked == build && generation == self.generation)
     }
 
     /// Whether the generation moved since the last call.
     pub(crate) fn take_picture_loss(&mut self) -> bool {
         std::mem::take(&mut self.picture_loss)
-    }
-
-    pub(super) fn history_event(&self, key: BuildKey, event: TurnEvent) -> TurnEvent {
-        match event {
-            TurnEvent::Finished(Finish::Failed(EngineFailure::ClaudeSignedOut {
-                stage,
-                notice,
-            })) if stage
-                .audit_launch()
-                .is_some_and(|launch| self.asked != Some((key, self.generation, launch))) =>
-            {
-                TurnEvent::Finished(Finish::Failed(EngineFailure::Claude(notice)))
-            }
-            other => other,
-        }
     }
 
     /// Claude Code's half of the brain's repair of `default_model`, while a launch would be
@@ -867,7 +767,7 @@ impl Claude {
             }
         };
         if let Some(build) = build {
-            self.asked = Some((build, snapshot.account, attempt.id()));
+            self.asked = Some((build, snapshot.account));
         }
         Ok(ClaudeQuestion::new(
             attempt,
@@ -899,7 +799,6 @@ impl Claude {
         if !self.current(&snapshot) {
             return Err(LaunchRefused::NotReady);
         }
-        let reviewed = policy::reviewed(snapshot.version).map_err(|_| LaunchRefused::NotReady)?;
         let launch = self.launch(Question {
             thread: snapshot.thread,
             model: snapshot.model.clone(),
@@ -915,7 +814,7 @@ impl Claude {
             held.due = true;
         }
         let report = Report::new(launch.id(), self.notes.0.clone());
-        Ok(Attempt::new(snapshot, launch, reviewed, report, expires))
+        Ok(Attempt::new(snapshot, launch, report, expires))
     }
 
     /// Revokes the launch `id` for a replacement, so its report changes nothing.
@@ -927,7 +826,7 @@ impl Claude {
     }
 
     /// Forgets the launches whose teardown is over, unless an attempt's report that still counts
-    /// is to come; one from an older generation still counts for an audit failure.
+    /// is to come; one from an older generation still counts for a lane that refused it.
     fn prune(&mut self) {
         self.launches
             .retain(|held| !held.control.is_ended() || (held.due && !held.replaced));
@@ -938,18 +837,6 @@ impl Claude {
         self.prune();
         match note {
             Note::Ended { id, outcome } => self.ended(id, outcome),
-            Note::Analytics { id, on } => {
-                let current = self.launches.iter().any(|held| {
-                    held.id == id && !held.replaced && held.generation == self.generation
-                });
-                match &mut self.view {
-                    ClaudeCodeView::Ready { analytics_on, .. } if current => {
-                        *analytics_on = on;
-                        true
-                    }
-                    _ => false,
-                }
-            }
             Note::Refresh(refresh) => {
                 self.refresh(refresh);
                 false
@@ -1011,9 +898,8 @@ impl Claude {
             if self.admitted().is_some_and(|(current, _)| current == *version))
     }
 
-    /// An attempt's one report: an audit failure quarantines its version, and a sign-out shows.
+    /// An attempt's one report: a lane that refused it shows as unavailable.
     fn ended(&mut self, id: LaunchId, outcome: launch::Outcome) -> bool {
-        let generation = self.generation;
         let Some(held) = self
             .launches
             .iter_mut()
@@ -1025,31 +911,10 @@ impl Claude {
         if held.replaced {
             return false;
         }
-        let (version, current) = (held.version, held.generation == generation);
         match outcome {
-            // An audit failure is evidence about the version, whatever generation it ran under.
-            launch::Outcome::Audit(reason) => {
-                // Marked before anything else, so a brain that quits next keeps it (OSC-756).
-                // shortcut: one small durable write on the core, on an audit failure only; move it
-                // to a blocking task if it's ever seen to stall the core.
-                if let Some(lane) = &self.lane
-                    && lane::mark_quarantined(lane.base(), version).is_err()
-                {
-                    tracing::debug!("the audit failure's marker is left to the lane");
-                }
-                self.audit_failed(version, reason);
-                true
-            }
             // A lane that refuses a launch is stuck or closing, whatever generation admitted it.
             launch::Outcome::Refused if matches!(self.view, ClaudeCodeView::Ready { .. }) => {
                 self.view = ClaudeCodeView::Unavailable;
-                self.revoke_all();
-                true
-            }
-            launch::Outcome::SignedOut
-                if current && matches!(self.view, ClaudeCodeView::Ready { .. }) =>
-            {
-                self.view = ClaudeCodeView::SignedOut { version };
                 self.revoke_all();
                 true
             }
@@ -1068,13 +933,7 @@ impl Claude {
         }: Refresh,
     ) {
         self.replaced(old);
-        let fresh = self.attempt(snapshot, None);
-        if let (Some((_, _, id)), Ok(attempt)) = (&mut self.asked, &fresh)
-            && *id == old
-        {
-            *id = attempt.id();
-        }
-        reply.send(fresh).ok();
+        reply.send(self.attempt(snapshot, None)).ok();
     }
 
     /// Revokes every launch; each one's teardown runs on the lane before its next call.
@@ -1196,17 +1055,14 @@ fn failed(failure: Failure) -> ClaudeCodeView {
         Failure::Find(FindError::NotFound) => ClaudeCodeView::NotFound,
         Failure::Find(FindError::Shim) => ClaudeCodeView::Unsupported(Unsupported::Shim),
         Failure::Unsupported(unsupported) => ClaudeCodeView::Unsupported(unsupported),
-        Failure::Policy(policy) => ClaudeCodeView::PolicyFailed(policy),
-        Failure::Deadline => ClaudeCodeView::AuditFailed(AuditFailed::Deadline),
-        Failure::Version | Failure::Quarantined(_) => {
-            ClaudeCodeView::AuditFailed(AuditFailed::Version)
-        }
-        Failure::Quarantine
+        Failure::Policy(_)
+        | Failure::Deadline
+        | Failure::Version
         | Failure::Folders
         | Failure::Spawn
         | Failure::TooLong
         | Failure::Pipe
-        | Failure::Status(_) => ClaudeCodeView::AuditFailed(AuditFailed::Malformed),
+        | Failure::Status(_) => ClaudeCodeView::Failed,
     }
 }
 
@@ -1284,24 +1140,6 @@ impl Brain {
                     .recheck_failed(id, key, lifetime.map(|l| l.until(until)), signed_out);
                 (false, None)
             }
-            Wake::Note(Note::Ended {
-                id,
-                outcome: launch::Outcome::SignedOut,
-            }) => {
-                let changed = self.claude.wake(wake);
-                let question = self.claude.asked.and_then(|(key, generation, launch)| {
-                    (changed && generation == self.claude.generation && launch == id).then(|| {
-                        (
-                            key,
-                            EngineFailure::ClaudeSignedOut {
-                                stage: ClaudeSignOutStage::before_seed(id),
-                                notice: self.claude.reason(),
-                            },
-                        )
-                    })
-                });
-                (changed, question)
-            }
             Wake::Lane(done) => self.claude.done(done),
             wake => (self.claude.wake(wake), None),
         };
@@ -1343,8 +1181,6 @@ impl Brain {
 mod mcp;
 #[cfg(test)]
 mod mcp_tests;
-#[cfg(test)]
-mod quarantine_tests;
 #[cfg(test)]
 mod question_tests;
 #[cfg(test)]

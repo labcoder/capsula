@@ -218,12 +218,7 @@ fn connection_needed_goes_out_only_when_claude_code_is_installed_but_signed_out(
             declined.clone(),
         ),
         (
-            Some(open(ErrorKey::ClaudeCodePolicy)),
-            sign_in(),
-            declined.clone(),
-        ),
-        (
-            Some(open(ErrorKey::ClaudeCodeAuditFailed)),
+            Some(open(ErrorKey::ClaudeCodeFailed)),
             sign_in(),
             declined.clone(),
         ),

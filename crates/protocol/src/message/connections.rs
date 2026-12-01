@@ -243,13 +243,9 @@ pub enum ClaudeCodeView {
     Ready {
         /// Its version.
         version: ClaudeVersion,
-        /// Whether Claude Code reported its analytics as on.
-        analytics_on: bool,
     },
-    /// The last launch failed its audit.
-    AuditFailed(AuditFailed),
-    /// A policy check closed the route.
-    PolicyFailed(PolicyFailed),
+    /// Claude Code didn't start correctly.
+    Failed,
     /// A Disconnect's cleanup is still to finish.
     CleanupPending,
     /// Another Kumochi holds Claude Code, or this one doesn't hold its own accounts yet; nothing
@@ -273,33 +269,6 @@ pub enum Unsupported {
     SignInStore,
     /// Kumochi hasn't reviewed this version.
     Unreviewed(ClaudeVersion),
-}
-
-/// Which audit check failed: never what it saw.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AuditFailed {
-    /// The version.
-    Version,
-    /// The slash commands.
-    Commands,
-    /// The agents.
-    Agents,
-    /// The MCP server.
-    McpServer,
-    /// The tools.
-    Tools,
-    /// The plugins.
-    Plugins,
-    /// The skills.
-    Skills,
-    /// Where the API key came from.
-    KeySource,
-    /// Where the sign-in token came from.
-    TokenSource,
-    /// The facts didn't arrive in time.
-    Deadline,
-    /// The facts couldn't be read.
-    Malformed,
 }
 
 /// Which policy closed the route.
@@ -540,9 +509,9 @@ mod tests {
     #[test]
     fn claude_codes_last_views_keep_their_wire_tags() {
         for (view, tag) in [
-            (ClaudeCodeView::Unavailable, 10),
-            (ClaudeCodeView::Finding, 11),
-            (ClaudeCodeView::Busy, 12),
+            (ClaudeCodeView::Unavailable, 9),
+            (ClaudeCodeView::Finding, 10),
+            (ClaudeCodeView::Busy, 11),
         ] {
             assert_eq!(
                 postcard::to_stdvec(&view).expect("encode"),

@@ -102,14 +102,14 @@ writes `mcp.json`, under a fresh `LaunchId`; it's never recreated for the same l
   a defence against same-user code. They don't prove the connection's opener is the process the
   pid now names: the opener can exit and its pid be reused, or hand its pipe handle to another
   process. Job membership proves a process came from the run, not that it's the one bridge, so
-  execution stays gated by the audit, the bind and revocation.
+  execution stays gated by the start check, the bind and revocation.
 - **Requests.** One at a time, every read and write raced against the launch's deadline. A
   request's first chunk fixes its key, which must be one the bridge makes (`m:n:<i64>` or
   `m:s:<hex>` of at most 29 bytes), and its method; a chunk that doesn't continue it, an
   `initialized` inside it, or the pipe's end inside it ends the session `Broken`. A request over
   512 KiB gets one `-32603` when its last chunk arrives, and the session goes on.
 - **Methods.** `initialize` echoes a protocol version it knows, or offers `2025-06-18`.
-  `tools/list` gives the launch's frozen tools whatever the gate says, so the audit can see them.
+  `tools/list` gives the launch's frozen tools whatever the gate says, so init can list them.
   `tools/call` takes named params only (`name`, `arguments`, `_meta`), each once; anything
   else, `arguments` that isn't an object (`null` included), or a tool outside the frozen set, is
   `-32602` with fixed text. Omitted `arguments` are `{}`. The bridge relays `params` as the client
@@ -145,7 +145,7 @@ writes `mcp.json`, under a fresh `LaunchId`; it's never recreated for the same l
 ## The launch policy
 
 `REVIEWED_CLAUDE_CODE` (`engines/claude_code/policy.rs`) holds one row per reviewed Claude Code
-version: its launch policy and the facts its audit expects. Any other version is
+version: its launch policy and its models. Any other version is
 `Unsupported::Unreviewed`, with no override. Adding a version is a reviewed PR with its probe.
 
 - **Arguments.** `--version`, `auth status --json`, `auth login` and `auth logout` get only their
@@ -157,7 +157,7 @@ version: its launch policy and the facts its audit expects. Any other version is
   last. A dev brain whose environment sets `KUMOCHI_CLAUDE_ONE_TURN` (`policy::native_turns`)
   passes every Claude Code launch, title jobs included, `--max-turns 1` to request one native
   turn, `--permission-mode dontAsk` in place of `--allowedTools`, and an empty tool offer, so its
-  MCP server, both audits and its seed expect no tool. That's for the desk's picture check;
+  MCP server, the start check and its seed expect no tool. That's for the desk's picture check;
   release builds and unflagged dev builds launch as before. It doesn't bound provider requests:
   one native turn can retry its request (`system:api_retry`).
 - **Environment, built and never inherited.** `CLAUDE_CONFIG_DIR`, `USERPROFILE`, `HOME`,
@@ -167,8 +167,9 @@ version: its launch policy and the facts its audit expects. Any other version is
   `DISABLE_ERROR_REPORTING`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`,
   `CLAUDE_CODE_SKIP_PROMPT_HISTORY` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, and
   `ENABLE_CLAUDEAI_MCP_SERVERS` is `false`, so a claude.ai sign-in's connectors are never fetched
-  and Kumochi's server is the only one offered, whatever `--strict-mcp-config` does; the audit
-  still refuses any other server. `MCP_TOOL_TIMEOUT` is `300000`, above `MAX_LAUNCH`, which
+  and `--strict-mcp-config` with Kumochi's `mcp.json` offers only Kumochi's server; whatever
+  else applies, the start check refuses an init whose tools aren't exactly the launch's set.
+  `MCP_TOOL_TIMEOUT` is `300000`, above `MAX_LAUNCH`, which
   bounds every wait a call has, and `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` is `0`, which turns the
   idle check off (v2.1.187 and later): Claude Code can't time a call out while its launch lives, so
   it never repeats one under a new id after a timeout. `SystemRoot`,
@@ -306,7 +307,7 @@ stateDiagram-v2
     Finding --> NotFound: install not found
     Finding --> Unsupported: unsupported install or version
     Finding --> PolicyFailed: policy refused
-    Finding --> AuditFailed: discovery failed
+    Finding --> Failed: discovery failed
     Finding --> Unavailable: work cannot finish
     SignedOut --> SigningIn: Connect
     SigningIn --> CleanupPending: Cancel, then a Status not signed in or failing
@@ -388,7 +389,7 @@ one at a time. A run whose choice names Claude Code starts one through `Claude::
 [A question](#a-question)).
 
 - **Admission.** `Claude::launch` admits only while the view is `Ready`, `SIGN_IN` is
-  `FileWithDacl`, the lane finds and isn't cleaning, no version is quarantined, and the lifetime
+  `FileWithDacl`, the lane finds and isn't cleaning, and the lifetime
   is at most `MAX_LAUNCH` (150 s). Normal questions and their warm attempts use the configured
   `claude_launch_s`, which can only shorten that lifetime. Admission fixes the id, deadline,
   binding and gate, and `Launch` reads them (`id()`, `deadline()`, `binding()`, `gate()`), so the
@@ -411,14 +412,15 @@ one at a time. A run whose choice names Claude Code starts one through `Claude::
   one `CHUNK` (bigger only for a bigger push), by copying into a zeroed replacement and dropping
   the old allocation, which zeroes it. Compaction clears the bytes it vacates; consumed lines stay
   until the next push or the framer's drop.
-- **The stdin writer.** The round writes stdin only through the launch's one `StdinWriter`
-  (`Pipes::writer()` gives it once). The two control lines share `MAX_CONTROL` (4 KiB). The one
-  seed is checked whole against `MAX_SEED` (16 MiB, the encoded line and its newline) before its
-  first chunk, and asking for it uses it up, refused or not. Each chunk is at most `CHUNK`: the
-  writer reserves a slot under the deadline, then sends a copy of the borrowed slice, so at most
-  256 KiB of payload waits in the queue (the seed itself, the pump's buffer and the OS pipe come
-  on top). A wait for room ends with `Deadline`, or `Revoked` once the revoked launch's pump
-  lets go.
+- **The stdin writer.** The start task and the round write stdin only through the launch's one
+  `StdinWriter` (`Pipes::writer()` gives it once): the start task its control lines, the round
+  the seed. The two control lines and every `mcp_status` asked again share `MAX_CONTROL` (4 KiB).
+  The one seed is checked whole against `MAX_SEED` (16 MiB, the encoded line and its newline)
+  before its first chunk, and asking for it uses it up, refused or not. Each chunk is at most
+  `CHUNK`: the writer reserves a slot under the deadline, then sends a copy of the borrowed slice,
+  so at most 256 KiB of payload waits in the queue (the seed itself, the pump's buffer and the OS
+  pipe come on top). A wait for room ends with `Deadline`, or `Revoked` once the revoked
+  launch's pump lets go.
 - **Picture path, Gate builds only.** A Gate-identity build turns the Claude Code route's picture
   fact on and lists Haiku as taking pictures on 2.1.332, for the owner's desk check (OSC-1007);
   every other build and version keeps it off. The seed encoder budgets one validated capture's
@@ -438,7 +440,8 @@ one at a time. A run whose choice names Claude Code starts one through `Claude::
   run-end frames on their own pipes. If close wins, there is no new admission; if admission wins,
   that one write may still begin or finish after close returns. Only confirmed teardown proves
   the child and pumps have stopped. A first attempt counts even if the pipe accepted no bytes;
-  control writes don't count. Picture chunks are zeroed on drop, including queued chunks the
+  control writes don't count.
+  Picture chunks are zeroed on drop, including queued chunks the
   pump discards. Outside a Gate build no alias fact or switch is enabled here. A Claude Code
   request never carries a protected drawing digest: the build hands the page reader no Claude
   Code picture model, so its text gets the off-screen drawings line, because its digest-only
@@ -446,15 +449,14 @@ one at a time. A run whose choice names Claude Code starts one through `Claude::
   Stdin is the only picture sink: never argv, environment, files or chat history. A structured
   picture echo or oversized stdout fails closed without forwarding its contents. The read buffers,
   stdout's chunks and the framer zero their own storage as described under Pipes, but the
-  parser's copies (JSON values such as a control response's body, strings and errors), memory
+  parser's copies (JSON values, strings and errors), memory
   other code already freed, and the child's and the OS's pipe buffers are not wiped, so echoed
   picture bytes are still not fully wiped. The owner-only launch
   folder is removed best effort after confirmed teardown, not securely erased. This is not a
   sandbox or a guarantee about what the CLI or provider retains.
-  A string where a control response, its body or its `account`, or a pictured user message's
-  `content` belongs fails as `Mistyped` with a type error that names only the kind, so serde_json
-  doesn't copy the string into it. The pictured check reads every block before it judges an
-  image. Accepted controls still build `rest: Value` and `Field`. Other type errors, serde_json's
+  A string where a pictured user message's `content` belongs fails as `Mistyped` with a type
+  error that names only the kind, so serde_json doesn't copy the string into it. The pictured
+  check reads every block before it judges an image. Other type errors, serde_json's
   scratch and the child's or OS's copies can still hold echoed text.
   While the shortcut's current offer goes to Claude Code (`Presence::current_offer`, the check
   the shortcut publishes, so an unchecked box or another default model ends it before the brain
@@ -534,31 +536,6 @@ What the sweep leaves, and why it stays small (seen on Rez by name and size only
   backups, four files after nine days of use; Claude Code's own, not proven bounded. They stay:
   removing them could turn a damaged `.claude.json` into a reset.
 
-### Quarantined versions
-
-A version whose audit failed is never seeded again. `Claude::audit_failed(version, reason)`
-refuses every launch at once and shows `AuditFailed(reason)`; then the lane writes the empty
-marker `claude-code.quarantine-<version>` (`CLAUDE_CODE_QUARANTINE`) beside Kumochi's Claude
-Code folder, outside what Disconnect deletes, with the same marker checks as the Disconnect
-marker. Each `Version` find lists the markers under the account lock before it trusts a version:
-
-- a marker naming the found version refuses it (`AuditFailed`), so Disconnect, a sign-in and a
-  restart all keep it;
-- no find clears a marker, so going back to a refused version, after any other one, refuses it
-  again. A different reviewed version found once the marker is written ends the refusal held in
-  memory, which covers every version, and only that; an unreviewed one ends nothing;
-- a name with the prefix that isn't exactly a version's marker, or a listing that fails, refuses
-  every version (`AuditFailed(Malformed)`), clears nothing and shows nothing of the name.
-
-The core also writes that marker itself (`lane::mark_quarantined`) as it takes an audit failure
-it counts, before anything else it does with the report, so a brain that quits straight after,
-before the lane has run its queued write, still keeps the version refused; the lane's write then
-finds the marker there and keeps it. The core writes nothing for a replaced attempt's failure.
-
-Until the marker write succeeds, the refusal held in memory covers every version, and each find
-retries the write. Only a quit between the attempt sending its report and the core taking it, or a
-failure of both writes, loses the marker.
-
 ## A question
 
 `engines/claude_code/launch.rs` runs one question on one launch. `runtime/claude.rs` owns the
@@ -576,9 +553,8 @@ still has no production caller.
 The models and their supported efforts reach the shell as `Models` for `ClaudeCode`, from the same
 reviewed row that admits a launch, in its order (Sonnet, Opus, Haiku, Fable). The 2.1.306 and
 2.1.332 `initialize` probes listed all five efforts for each of those aliases; it isn't rerun to
-decide each question. 2.1.332's row differs from 2.1.306's only by the builtin
-`cc-plugin-privacy` plugin its `system:init` reports; its switches, agents and eight-turn cap
-were rechecked offline. The shell receives an empty list once a launch wouldn't be admitted.
+decide each question. 2.1.332's row keeps 2.1.306's switches and eight-turn cap, rechecked
+offline. The shell receives an empty list once a launch wouldn't be admitted.
 `Brain::claude_reported` records the
 list after every op and wake, and the shell hears it only when it changes. A shell that connects
 hears the current list if it isn't empty, and nothing before Claude Code's first report.
@@ -588,30 +564,33 @@ hears the current list if it isn't empty, and nothing before Claude Code's first
   `Offer::authorized` keeps those of the built request's tools that the origin may also call over
   MCP) and the version. A foreground build can call `draw` on the overlay and `draft_issue`
   with title and body only, each when the build offers it. Jobs and tool-free builds, including
-  inline compaction, offer `Nothing`. The same trusted schemas supply the listener's list, both
-  audits' expected names and the seed's tool inventory. Model-only history schemas aren't
+  inline compaction, offer `Nothing`. The same trusted schemas supply the listener's list, the
+  start check's expected names and the seed's tool inventory. Model-only history schemas aren't
   offered. Tool-shaped text in instructions, user text, history or stdout grants no authority.
   `Claude::snapshot` makes one only while the view is `Ready`. A snapshot is current only while
   the view is `Ready` at its version and its generation is Claude Code's current one; `warm`,
   `take` and every reuse of the warm attempt check that first. A stale snapshot is refused as
   `NotReady`, and an equal warm attempt is revoked rather than reused for it. Its `Debug` shows
   the model and effort by length only.
-- **The warm slot.** `warm(snapshot)` admits a launch before the question is asked. Its audit task
-  runs the audit before input straight away. A repeat for an equal snapshot keeps the slot and its
+- **The warm slot.** `warm(snapshot)` admits a launch before the question is asked. Its start
+  task starts the process straight away. A repeat for an equal snapshot keeps the slot and its
   expiry, and another snapshot replaces it. The slot expires `WARM` (30 s) after it's filled. The
   core's own wait then revokes it, so an unused launch never holds the lane, which runs one launch
   at a time.
 - **Taking.** `take(snapshot)` hands over the warm attempt if its snapshot is equal and current,
   its launch is neither revoked nor torn down, and the clock is before its expiry, whether or not
-  its audit has finished. A repeat `warm` keeps the slot on the same terms. Otherwise it drops
+  its process has started. A repeat `warm` keeps the slot on the same terms. Otherwise it drops
   the warm attempt and admits a fresh one with no expiry.
   It returns a `ClaudeQuestion`, an `Engine` whose one round owns the attempt; a second start
   fails at once.
-- **The audit task.** It writes the two control lines and reads stdout through the launch's one
-  `LineFramer` until the audit before input decides, within `AUDIT` (3 s) of the control lines
-  and before the launch's deadline. A pass hands the pipes, the writer, the framer, the mapper and
-  the attempt's `Report` over through `ready`. The framer keeps any bytes after the last control
-  answer, so nothing is read twice. Dropping the attempt aborts the task.
+- **The start task.** It waits for the launch's process, then writes the two control lines and
+  reads stdout through the launch's one `LineFramer` until [the server wait](#the-start-check)
+  ends, within `SERVER_WAIT` (3 s) of the control lines and before the launch's deadline. Once
+  Kumochi's server is connected it hands the pipes, the writer, the framer, the mapper and the
+  attempt's `Report` over through `ready`; the framer keeps any bytes after the last control
+  answer, so nothing is read twice. It reports its own failures: `Refused` from a stuck or
+  closing lane, `Launch` for a launch that never ran, `Deadline` for a server still `pending`,
+  `Start` for one that failed. Dropping the attempt aborts the task.
 - **The round.** In order, it:
   1. waits for `ready`;
   2. rechecks the warm expiry. A warm attempt that's ready only after its expiry is dropped, and
@@ -629,19 +608,17 @@ hears the current list if it isn't empty, and nothing before Claude Code's first
      `claude-question` budgets its title job for this reason;
   6. moves the lease into the launch, and seeds.
 
-  Then every init goes through the one `PostSeedAudit`. The gate passes only after the first one
-  matches; a text, end or control line before it is `Malformed`, and a later init that differs
-  fails the question. Text is forwarded, and at the end the round closes stdin, then sends
+  Then every `system:init` gets [the start check](#the-start-check). The gate passes at the first
+  one that passes; an init that fails it, or a text or end line before one passed, fails the
+  question with `ClaudeCodeFailed`. Text is forwarded, and at the end the round closes stdin, then sends
   `Usage` and `Finished`.
-- **One report per attempt.** `take` and `warm` make each attempt's one `Report`. The audit
-  task reports its own failures, and on a pass the `Report` moves into the round, which reports
-  the post-seed failures. If nobody reports, the guard's drop sends `Clean`. The core keeps an
+- **One report per attempt.** `take` and `warm` make each attempt's one `Report`. The start
+  task reports its own failures; otherwise the `Report` moves into the round, which reports
+  everything after. If nobody reports, the guard's drop sends `Clean`. The core keeps an
   attempt's entry until both its teardown has ended and its report has arrived, so the order the
-  two reach the core doesn't matter. An audit failure quarantines its version, and a sign-out shows
-  `SignedOut`. A report from an attempt that was replaced changes nothing. A find leaves
-  launches alone, so an attempt can outlive its generation; its audit failure still quarantines
-  the version, and its sign-out changes nothing. A seeded launch's `analytics_disabled`, init's value over initialize's, sets
-  `analytics_on` only while the view is `Ready` at the attempt's generation.
+  two reach the core doesn't matter. A failed start check fails only its question: the view stays
+  `Ready`, so the next question launches again. A report from an attempt that was replaced
+  changes nothing, and a find leaves launches alone, so an attempt can outlive its generation.
 - **Provider failure is not a sign-out verdict.** If a seeded question returns
   `Failed(Provider)`, record the failure before waiting for usage delivery, then
   retire its launch and ask the same lane for one `auth status --json`. The lane
@@ -654,77 +631,72 @@ hears the current list if it isn't empty, and nothing before Claude Code's first
   reclassified as `ClaudeCodeSignedOut`. Otherwise its provider failure stands,
   including at the turn deadline. If the shell is full when the terminal is sent,
   sign-out still clears the offered models before reconnect. A new Find or
-  Disconnect supersedes the recheck. The question is never retried. Audit refusals,
+  Disconnect supersedes the recheck. The question is never retried. Start-check failures,
   transport failures and turn-cap results do not recheck.
 
 ```mermaid
 sequenceDiagram
     participant Core as Claude (core)
-    participant Audit as audit task
+    participant Start as start task
     participant Round as ClaudeQuestion round
     participant Child as claude -p
-    Core->>Audit: warm or take admits a launch
-    Audit->>Child: initialize, mcp_status
-    Child-->>Audit: control answers
-    Audit-->>Round: ready (pipes, framer, Report)
+    Core->>Start: warm or take admits a launch
+    Start->>Child: initialize, mcp_status (again while pending)
+    Child-->>Start: control answers
+    Start-->>Round: ready (pipes, framer, Report)
     Round->>Round: expiry recheck, bind, ask_held, reserve
     Round->>Child: the seed
-    Child-->>Round: init, text, result
-    Round-->>Core: Analytics, then the one Report
+    Child-->>Round: init (the start check), text, result
+    Round-->>Core: the one Report
 ```
 
-## The audit
+## The start check
 
-`engines/claude_code/audit.rs` judges what C6's mapper parsed, in two parts, and returns an
-`AuditFailed` reason, never what it saw.
+`engines/claude_code/audit.rs` decides whether a launch started correctly from what C6's mapper
+parsed, in two steps: Kumochi's server connected before the seed, and `system:init` after it.
 
 ```mermaid
 sequenceDiagram
     participant B as brain (C5b)
     participant C as claude.exe
     B->>C: control_request initialize, mcp_status
-    C-->>B: two control_responses
-    Note over B: PreInputAudit: Ready, SignedOut or AuditFailed
+    C-->>B: control answers (mcp_status asked again while pending)
+    Note over B: ServerWait: Ready, a Deadline, or the plain error
     B->>C: the seed (one user message)
     C-->>B: system:init
-    Note over B: PostSeedAudit passes, then AuditGate::pass
+    Note over B: started passes, then AuditGate::pass
     Note over B: tools/call is admitted only while the gate is Passed
 ```
 
-- **Before stdin:** the version; no commands; exactly the reviewed agents; then `account`, by
-  shape, first failure wins. The stream parser reads `account` straight into its four judged
-  fields as the line is parsed, so `email` and `organization` are never held. A missing account,
-  an `apiProvider` that isn't a string, or a `tokenSource` or `subscriptionType` that is present
-  but not a string (null included) is `Malformed`. An `apiProvider` other than `firstParty` is
-  `TokenSource` (a third-party provider). An `apiKeySource` that is present at all, null included,
-  is `KeySource` (a key from the environment, settings or a helper overrides the sign-in). `tokenSource` `"none"` with no `subscriptionType` is signed
-  out: the launch is torn down before stdin and the run fails with `ClaudeCodeSignedOut`, not an
-  audit failure. A `subscriptionType` with no `tokenSource`, or with exactly `"claude.ai"`, is
-  the stored sign-in (2.1.306 sends no `tokenSource` for it). Anything else is `TokenSource`.
-  Then
-  exactly one server, `kumochi`, `connected`, whose tools are exactly the launch's frozen set. An
-  error response, an unknown or repeated id, or a body of the wrong shape is `Malformed`.
-  2.1.306 starts connecting the server at start-up and answers `pending`, with no tools, until it
-  has. While the one `kumochi` server reads `pending`, the audit task asks `mcp_status` again
-  every `ASK_AGAIN` (100 ms), each time with a fresh id (`k-mcp-status-1`, `-2`, …), and only
-  the latest ask's answer counts. Any other status fails at once, and a server still `pending` at
-  `AUDIT` ends the launch like a late answer: `Deadline`, unseeded, no quarantine. Nothing but
-  `mcp_status` reaches stdin before the audit passes.
-- **After the seed:** `system:init` must show the version, exactly the frozen tool set, the one
-  server, exactly the reviewed plugins each at `builtin`, no skills or slash commands, the reviewed
-  agents and an `apiKeySource` of `none`. A later init must equal the first. `analytics_disabled`
-  is recorded and shown, never judged; so is initialize's, which `PreInputAudit::analytics()`
-  gives once initialize passed.
+- **The server wait, before stdin:** both control answers must be `success` for their own ids.
+  `ServerWait` reads only the ids and the servers `mcp_status` lists; an `initialize` answer's
+  account and everything else is skipped unread. 2.1.306 starts connecting the server at
+  start-up and answers `pending` until it has, so while every `kumochi` entry reads `pending` the
+  task asks `mcp_status` again every `ASK_AGAIN` (100 ms), each time with a fresh id
+  (`k-mcp-status-1`, `-2`, …), and only the latest ask's answer counts. A server still `pending`
+  at `SERVER_WAIT` ends the launch like a late answer: `Deadline`, unseeded. An error answer, an
+  unknown or repeated id, a stream line, no `kumochi` entry, or one neither `connected` nor
+  `pending` fails the question with the plain error, unseeded. Nothing but `mcp_status` reaches
+  stdin before the wait ends.
+- **The check, after the seed:** `started` passes when init lists at least one server named
+  exactly `kumochi`, every such entry `connected`, and exactly the `mcp__kumochi__*` names the
+  launch allows: any other tool, built-in or from another server, refuses it. `InitFacts` keeps
+  only init's `tools` and `mcp_servers`, and a missing one reads as empty, so agents, plugins,
+  skills, commands, the key source and analytics may change from version to version without
+  refusing anything, and a missing field gets the plain error rather than a stream failure. Every
+  init gets the check; one that fails, a text or end line before one passed, or a control line
+  at any time after the seed fails the question with the plain `ClaudeCodeFailed` ("Claude Code
+  didn't start correctly. Update Claude Code or try again."). Nothing is remembered about the
+  version: the next question launches again.
 - **The gate** is pending, passed or failed, each read as one load. It starts pending, and only
-  the post-seed audit passes it. Failure is terminal, so a pass that races a failure loses, and
+  a passed start check passes it. Failure is terminal, so a pass that races a failure loses, and
   it wakes every wait on `AuditGate::failed`, which registers before it reads the state so no
   failure is missed. A tool already admitted isn't undone; a call still waiting for admission is
-  refused. Failing it neither kills the child nor reports an audit error.
+  refused. Failing it neither kills the child nor reports an error.
 - **The stated limit:** the seed can reach the chosen model before init is checked, but no tool
   runs before the check.
-- **The log:** a failure is logged as a warning with its closed check and its phase, before stdin
-  or after the seed, and nothing Claude Code sent. The audit's own deadline before stdin is logged
-  as the `Deadline` check, though the launch ends as `Deadline` with no quarantine.
+- **The log:** a server that failed to connect, and a failed check, are each logged as one fixed
+  warning, with nothing Claude Code sent.
 
 The brain's side of the pipe, and the launch that writes `mcp.json`, come with C4b and C5a.
 On macOS the pipe would be a Unix socket in the owned folder (unverified).
@@ -760,8 +732,8 @@ call on its own loop (`runtime/claude/mcp.rs`). Claude Code's stdout never runs 
 4. **One authority, one revocation.** A bound launch stands one of three ways: callable, pending
    or revoked. It's revoked unless it's the run's bound one for its current admitted build, its
    effective deadline is ahead, the build's control is live, the run isn't finishing and no source
-   of the build is deleted or voided; otherwise it's as its gate says. Pending (bound, its audit
-   still to pass) refuses work and replies as ended, charges nothing, records nothing and keeps the
+   of the build is deleted or voided; otherwise it's as its gate says. Pending (bound, its start
+   check still to pass) refuses work and replies as ended, charges nothing, records nothing and keeps the
    binding. `Coordinator::mcp_authorized(build, launch, tool)` is the one check, made wherever MCP
    work starts or content leaves the core: at dispatch, before the charge and the ledger, at
    settlement and on every reply. It holds only while callable and the tool is among those frozen
@@ -772,7 +744,7 @@ call on its own loop (`runtime/claude/mcp.rs`). Claude Code's stdout never runs 
    or rebuild, a delete that voids a source, the run finishing, a `SetModel` or other input that
    cancels a held run, and every way the run leaves, before it's detached. `fence_mcp`, before
    every coordinator input and at dispatch, revokes for causes outside the core: a gate failed by
-   the audit, a withdrawal, replacement or teardown, and the deadline. A revoked launch's waiter
+   the start check, a withdrawal, replacement or teardown, and the deadline. A revoked launch's waiter
    is let go by `settle_mcp`, which runs right after `Brain::handle`, `mcp_call` and
    `claude_reported`. ChatGPT's availability report (`availability_changed`) is the one direct
    coordinator input that doesn't, so a waiter revoked there goes at the next of those. Its gate
@@ -793,7 +765,7 @@ sequenceDiagram
 ```
 
 - **One schema set.** The foreground offer builds the trusted tool schemas once. The launch's
-  listener, audit and seed all read that same immutable set; binding still checks the offered
+  listener, start check and seed all read that same immutable set; binding still checks the offered
   tool names against the admitted build.
 - **Overlay only.** The Claude seed and MCP list offer the overlay schema and prompt. An MCP call
   containing a screen begin or a box target is refused before handing anything to the drawing

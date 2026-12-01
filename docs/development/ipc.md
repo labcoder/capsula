@@ -837,9 +837,9 @@ write, and these facts add no GPUI presentation.
 - No key, token or anything Claude Code printed crosses the pipe. The shell stages a pasted key
   in Credential Manager using a brain-issued plan, then sends its id in
   `AnthropicKeyStaged`; the brain validates and adopts it at fresh names.
-- Every reason is a closed enum: a refused key's `KeyRejection`, an `Unsupported` install, the
-  audit check that failed (`AuditFailed`, never what it saw) and the `PolicyFailed` that closed
-  the route. A `ClaudeVersion` is three 16-bit numbers.
+- Every reason is a closed enum: a refused key's `KeyRejection`, an `Unsupported` install and the
+  `PolicyFailed` that closed the route. A launch that didn't start correctly is the one
+  `ClaudeCodeView::Failed`, with no detail. A `ClaudeVersion` is three 16-bit numbers.
 - `Warm`, `Connections` and the fieldless connection ops are on the tap's
   content-free list. Staging ops and both paste replies redact their payloads.
 - A `ModelChoice` names its `ConnectionKind`; one saved before Claude existed reads as `ChatGpt`.

@@ -87,8 +87,8 @@ to delete Kumochi's Claude Code folder, Kumochi still tries to finish that clean
 
 Settings → Accounts shows Claude Code beside ChatGPT. Looking for Claude Code means discovery
 is still running; **Connect…** becomes available only after an installation is found and signed
-out. **Look again** retries discovery. A version, policy or launch-audit problem is shown with
-its reason.
+out. **Look again** retries discovery. A version or policy problem is shown with its reason. If
+Claude Code doesn't start correctly, the question says so; update Claude Code or try again.
 
 Choose **Connect…** to review the guidance without starting sign-in. Kumochi shows this notice:
 your Team or Enterprise organization's server-managed Claude Code settings apply to Kumochi's
@@ -108,7 +108,7 @@ Claude Code folder.
 Sign-in stops after five minutes. **Cancel** stops it sooner; if a sign-in was already saved,
 Cancel does not sign it out. **Disconnect Claude Code** asks for confirmation, signs Claude Code
 out of Kumochi, and removes Kumochi's Claude Code folder. Your other apps' sign-ins are not
-changed. When Claude Code reports its analytics as on, the row says so.
+changed.
 
 **Cleanup pending** means removing the folder has not finished. Choose **Look again** to retry
 that cleanup without another confirmation; Kumochi also retries at startup.

@@ -112,7 +112,7 @@ drops a Connect.
   succeeds only on `Ready`. The op's answer is the first view that differs from the one before
   the op: the brain also sends Connections snapshots for its own reasons, such as the Anthropic
   key's checks, and one queued before the op still shows the old view.
-- **Anything else** (unsupported, turned off, in use, unavailable, a failed audit or policy, a
+- **Anything else** (unsupported, turned off, in use, unavailable, a failed start or policy, a
   cleanup pending) is printed and refused at once, with no op sent. A main that ships
   `SIGN_IN = Undecided` ends discovery at `unsupported: sign-in store`, so it stops there.
 - **`--disconnect`** sends `DisconnectClaudeCode` after discovery, so the logout has an install to
@@ -177,7 +177,7 @@ rest. The owner's cap counts across runs; the Captain keeps that count.
 3. **Request 1, question 1.** A fixed one-line question on a new thread. It passes when text
    arrives, no tool frame does (a step or a focus move), and the run ends `Done`. The launch passes
    `--effort low` and `--tools ""`, so this is the first proof that 2.1.306 takes `--effort` and that
-   a launch with no tools passes the real audit.
+   a launch with no tools passes the real start check.
 4. **The title, question 2.** That `Done` starts the title job on the thread's connection, at Low.
    It waits at most 150 s for `ThreadsChanged`, which the brain sends only when it commits a title,
    and it commits one only from an answer within the job's 4 KiB cap that `clean_title` turned into
@@ -197,8 +197,9 @@ the PR 3 note, a second turn answered from the first, is covered offline instead
 **What it prints.** Counts, lengths, milliseconds, yes or no, and the brain's state words and
 error keys: never a prompt, an answer, a title, a version or a frame. Folder entries are printed by
 their path under the Claude Code folder, with their sizes. A step that fails from request 1 on also
-prints Claude Code's state, so a failed audit shows as `audit failed: <check>`. The brain then
-quarantines 2.1.306 in the dev profile, and removing the marker waits for the Captain's word.
+prints Claude Code's state. A question that fails the start check ends `failed (ClaudeCodeFailed)`,
+and the line points at the start check's warning in the brain's log; nothing is remembered about
+the version.
 
 ```
 live claude-question: building the dev brain (at most 1200s)
@@ -208,7 +209,7 @@ discovery: <n> ms
 at the reviewed version 2.1.306: yes
 default: claude code's haiku at low for this run, replacing <model> <effort> <connection>
 question: done, text <n> characters in <n> chunks, tool frames 0, <n> ms
-claude code took --effort, and a launch with no tools passed its audit: yes
+claude code took --effort, and a launch with no tools passed its start check: yes
 title: set, <n> characters, <n> ms
 title within the job's output cap and through clean_title: yes
 stop: interrupted after <n> characters, <n> ms; claude processes left 0, launch folders left 0
@@ -248,16 +249,10 @@ checkout.
 | 16 | the cleanup, after every proof passed | 3 |
 | other, or none | the harness was killed or panicked | at most 3 |
 
-When request 1 fails Claude Code's audit, the harness waits up to 10 s for the `AuditFailed` view,
-which the brain sends after the run's failure, so the failure line names the failed check. The
-view doesn't carry the phase, before stdin or after the seed; the brain's log does, so exit 13
-still counts at most 2.
-
 **Tests.** Offline tests cover what needs no request: the plan's budget and the refusal of a plan
 over it, the refusal while a product process runs, the argument table, the exit-code table, the
 restore file and the line about one left behind, the verdict after a timeout, the walk that finds
-`claude.exe` under the brain, the folder listing's changes, and when a failed audit waits for its
-view. The drive itself runs only live, including the put-back after a failed default, which needs
+`claude.exe` under the brain and the folder listing's changes. The drive itself runs only live, including the put-back after a failed default, which needs
 a brain that refuses it.
 
 **Known limits.**

@@ -10,16 +10,14 @@ use std::path::{Path, PathBuf};
 use kumochi_protocol::constants::{CLAUDE_ONE_TURN_ENV, GATE_IDENTITY};
 use kumochi_protocol::message::{ClaudeVersion, Effort, PolicyFailed, Unsupported};
 
-use super::audit::AuditSchema;
 use super::stream::MAX_NATIVE_TURNS;
 use crate::platform::{ManagedPresence, Presence, UserFolders};
 
-/// One reviewed Claude Code version: its launch policy and the facts its audit expects.
+/// One reviewed Claude Code version: its launch policy and its models.
 #[derive(Debug)]
 pub(crate) struct Reviewed {
     pub(crate) version: ClaudeVersion,
     pub(crate) policy: LaunchPolicy,
-    pub(crate) audit: AuditSchema,
     /// The aliases a run may name on this version, with the names the picker shows, in the
     /// order it lists them. Only these reach `--model`.
     pub(crate) models: &'static [ReviewedModel],
@@ -72,14 +70,6 @@ const MODELS: &[ReviewedModel] = &[
     },
 ];
 
-const AGENTS: &[&str] = &[
-    "claude",
-    "Explore",
-    "general-purpose",
-    "Plan",
-    "statusline-setup",
-];
-
 /// Adding a version is a reviewed PR that adds a row here, from that version's probe.
 pub(crate) static REVIEWED_CLAUDE_CODE: &[Reviewed] = &[
     Reviewed {
@@ -93,11 +83,6 @@ pub(crate) static REVIEWED_CLAUDE_CODE: &[Reviewed] = &[
             turn_cap: TurnCap::Verified,
             server_managed: ServerManaged::Disclosed,
         },
-        audit: AuditSchema {
-            agents: AGENTS,
-            plugins: &["cc-plugin-agents-md", "cc-plugin-plugin-authoring"],
-            api_key_sources: &["none"],
-        },
         models: MODELS,
         // No alias is probed for pictures on this version.
         images: &[],
@@ -105,8 +90,8 @@ pub(crate) static REVIEWED_CLAUDE_CODE: &[Reviewed] = &[
         default_model: "haiku",
     },
     Reviewed {
-        // P0, 2026-11-30: handoffs/CAPS-183/claude-code-2.1.332.md. It adds the builtin privacy
-        // plugin; the switches, agents, models, efforts and the eight-turn cap are unchanged.
+        // P0, 2026-11-30: handoffs/CAPS-183/claude-code-2.1.332.md. The switches, models, efforts
+        // and the eight-turn cap are unchanged.
         version: ClaudeVersion {
             major: 2,
             minor: 1,
@@ -115,15 +100,6 @@ pub(crate) static REVIEWED_CLAUDE_CODE: &[Reviewed] = &[
         policy: LaunchPolicy {
             turn_cap: TurnCap::Verified,
             server_managed: ServerManaged::Disclosed,
-        },
-        audit: AuditSchema {
-            agents: AGENTS,
-            plugins: &[
-                "cc-plugin-agents-md",
-                "cc-plugin-privacy",
-                "cc-plugin-plugin-authoring",
-            ],
-            api_key_sources: &["none"],
         },
         models: MODELS,
         // Haiku only in a Gate-identity build until the owner's desk check passes (OSC-1007).

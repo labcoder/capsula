@@ -901,10 +901,6 @@ impl Brain {
             Input::IssueWritten { serial, reply } => {
                 return Some(self.issue_written(serial, reply));
             }
-            Input::Engine { key, event } => Input::Engine {
-                key,
-                event: self.claude.history_event(key, event),
-            },
             Input::ScreenGrantStored { lease, result } => {
                 let before_deadline = self
                     .send_deadlines

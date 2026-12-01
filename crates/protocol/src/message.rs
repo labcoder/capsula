@@ -30,7 +30,7 @@ pub use account::{
     MAX_EMAIL_BYTES, PlanState, SavedSignInFailure,
 };
 pub use connections::{
-    ANTHROPIC_KEY_BYTES, AuditFailed, ClaudeCodeView, ClaudeVersion, ConnectionKind, ConnectionOp,
+    ANTHROPIC_KEY_BYTES, ClaudeCodeView, ClaudeVersion, ConnectionKind, ConnectionOp,
     ConnectionsView, KeyRecoveryRead, KeyRejection, KeyRemovalFailure, KeyStageFailure, KeyStageId,
     KeyStagePlan, KeyView, PolicyFailed, Unsupported, VersionError, validate_anthropic_key,
 };

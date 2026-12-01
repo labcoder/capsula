@@ -110,7 +110,7 @@ flowchart TD
   build, with what keeps it authorized (its build, gate, effective deadline and tools). A launch
   whose binding ends is revoked in the transition that ends it, or before the next input when
   the cause is outside the core, which fails its gate and interrupts its own draws; one whose
-  audit is still pending is refused without a charge and stays bound. `Coordinator::mcp_call`
+  start check is still pending is refused without a charge and stays bound. `Coordinator::mcp_call`
   checks that authority, and the dispatcher checks the launch and the build's control
   before the ledger sees any key, and that the build offered the tool before it replays a key's
   earlier answer. The check and the `CommitCall` it allows happen in one
