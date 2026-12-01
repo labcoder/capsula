@@ -235,6 +235,7 @@ const BEFORE: &str = "<|startoftext|><|im_start|>system\nPerform TTS in American
                       female voice.<|im_end|>\n<|im_start|>user\n";
 const AFTER: &str = "<|im_end|>\n<|im_start|>assistant\n<|audio_start|>";
 /// The template's bytes, which bound its tokens.
+#[cfg(any(test, target_arch = "x86_64"))]
 pub(crate) const TEMPLATE_BYTES: usize = BEFORE.len() + AFTER.len();
 
 /// The prompt for `text`. Every `<` in the text gets a space after it: each of the backbone's 140
