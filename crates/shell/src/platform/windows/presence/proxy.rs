@@ -2,6 +2,7 @@ use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
 use async_channel::Sender;
+use kumochi_shell_core::platform::keys::dispatch::{self as keyboard, EscapeHotkey};
 #[cfg(test)]
 use kumochi_shell_core::platform::presence::HitMask;
 #[cfg(test)]
@@ -16,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IDI_APPLICATION, LoadIconW, WM_CLOSE, WM_DISPLAYCHANGE, WM_LBUTTONDOWN, WM_MOUSEMOVE,
 };
 
-use super::super::keyboard::{self, EscapeHotkey, Keys};
+use super::super::keys::Keys;
 #[cfg(any(test, feature = "gate-recorder"))]
 use super::super::observer;
 use super::super::observer::ProxyHandle;
@@ -181,7 +182,10 @@ impl PresenceNative {
         if self.proxy.hwnd().is_invalid() {
             return Err(PresenceError::NotWin32);
         }
-        EscapeHotkey::register(self.proxy.hwnd(), &self.state().keys)
+        Ok(EscapeHotkey::register(
+            self.proxy.hwnd(),
+            &self.state().keys,
+        )?)
     }
 
     /// Holds Esc with Ctrl and Alt down system-wide until the returned value drops.
@@ -189,7 +193,10 @@ impl PresenceNative {
     /// # Errors
     /// Fails when another app, or this one, already holds that chord.
     pub(crate) fn register_talk_escape(&self) -> Result<EscapeHotkey, PresenceError> {
-        EscapeHotkey::register_with_talk_keys(self.proxy.hwnd(), &self.state().keys)
+        Ok(EscapeHotkey::register_with_talk_keys(
+            self.proxy.hwnd(),
+            &self.state().keys,
+        )?)
     }
 
     pub(crate) fn escape_trusted(&self) -> bool {

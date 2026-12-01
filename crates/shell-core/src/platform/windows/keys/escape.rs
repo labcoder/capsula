@@ -1,5 +1,5 @@
 //! The native half of the Esc lease: hotkey ids, registration and the `WM_HOTKEY` match. The
-//! shell keeps which lease holds which id.
+//! dispatcher keeps which lease holds which id.
 
 use std::cell::Cell;
 use std::ops::RangeInclusive;
@@ -19,11 +19,11 @@ thread_local! {
 
 /// This thread's next hotkey id, never handed out again, or `None` past the last id an
 /// application may register.
-pub fn next_id() -> Option<i32> {
+pub(super) fn next_id() -> Option<i32> {
     let id = NEXT_ESCAPE
         .get()
         .checked_add(1)
-        .filter(|id| *id <= 0xBFFF)?;
+        .filter(|id| IDS.contains(id))?;
     NEXT_ESCAPE.set(id);
     Some(id)
 }
@@ -36,7 +36,11 @@ pub fn next_id() -> Option<i32> {
 /// Refuses a null window or an id outside `1..=0xBFFF` with `E_INVALIDARG`, without asking
 /// Windows. Fails when another app or thread already holds that chord, or when the window belongs
 /// to another thread or is gone.
-pub fn register(hwnd: HWND, id: i32, modifiers: HOT_KEY_MODIFIERS) -> windows::core::Result<()> {
+pub(super) fn register(
+    hwnd: HWND,
+    id: i32,
+    modifiers: HOT_KEY_MODIFIERS,
+) -> windows::core::Result<()> {
     if hwnd.is_invalid() || !IDS.contains(&id) {
         return Err(E_INVALIDARG.into());
     }
@@ -48,7 +52,7 @@ pub fn register(hwnd: HWND, id: i32, modifiers: HOT_KEY_MODIFIERS) -> windows::c
 /// Gives back hotkey `id` held for `hwnd`. False means it was refused: a null window or an id
 /// outside `1..=0xBFFF` without asking Windows, or Windows itself, so whether it's still held is
 /// unknown.
-pub fn unregister(hwnd: HWND, id: i32) -> bool {
+pub(super) fn unregister(hwnd: HWND, id: i32) -> bool {
     if hwnd.is_invalid() || !IDS.contains(&id) {
         return false;
     }

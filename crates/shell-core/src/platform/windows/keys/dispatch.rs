@@ -9,14 +9,6 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use kumochi_shell_core::platform::keys::escape as hotkey;
-use kumochi_shell_core::platform::keys::physical::Physical;
-#[cfg(test)]
-use kumochi_shell_core::platform::keys::raw::normalize_keyboard;
-use kumochi_shell_core::platform::keys::raw::{
-    RawKey, exact_chord, foreground_layout, key_event, read_key,
-};
-use kumochi_shell_core::platform::screen_watch;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM};
 use windows::Win32::System::RemoteDesktop::{
     NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
@@ -25,10 +17,15 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWi
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, HKL, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
 };
-#[cfg(test)]
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_MENU};
-#[cfg(test)]
-use windows::Win32::UI::Input::RAWKEYBOARD;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(
+    not(test),
+    expect(unused_imports, reason = "only the tests name these")
+)]
+use windows::Win32::UI::Input::{
+    KeyboardAndMouse::{VK_CONTROL, VK_MENU},
+    RAWKEYBOARD,
+};
 use windows::Win32::UI::Input::{
     RAWINPUTDEVICE, RIDEV_DEVNOTIFY, RIDEV_INPUTSINK, RIDEV_REMOVE, RegisterRawInputDevices,
 };
@@ -40,10 +37,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_WTSSESSION_CHANGE,
 };
 
-use super::presence::{PresenceError, struct_size};
+use super::super::presence::struct_size;
+use super::escape as hotkey;
+use super::physical::Physical;
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(not(test), expect(unused_imports, reason = "only the tests name it"))]
+use super::raw::normalize_keyboard;
+use super::raw::{RawKey, exact_chord, foreground_layout, key_event, read_key};
 use crate::input::hold::{InputReason, InputStage};
 use crate::input::{Edge, Event, Key, PhysicalKey};
-use crate::platform::{Deliver, EventTime, Refusal};
+use crate::platform::delivery::{Deliver, EventTime, Refusal};
+use crate::platform::screen_watch;
 
 /// The proxy's only timer: the gesture's next one-shot deadline.
 const DEADLINE_TIMER: usize = 1;
@@ -59,83 +63,29 @@ thread_local! {
     static PROXY: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
 }
 
-#[cfg(test)]
-pub(crate) fn with_raw_modifiers(deliver: Deliver) -> Deliver {
-    let keys = Keys::default();
-    Box::new(move |event, mut at| {
-        let raw = match event {
-            Event::Key {
-                key: Key::LeftControl | Key::LeftAlt,
-                edge,
-            } => {
-                let make = if matches!(
-                    event,
-                    Event::Key {
-                        key: Key::LeftControl,
-                        ..
-                    }
-                ) {
-                    0x1D
-                } else {
-                    0x38
-                };
-                Ok(Some((
-                    HANDLE(std::ptr::without_provenance_mut(1)),
-                    RAWKEYBOARD {
-                        MakeCode: make,
-                        Flags: if edge == Edge::Up {
-                            u16::try_from(RI_KEY_BREAK).unwrap()
-                        } else {
-                            0
-                        },
-                        ..Default::default()
-                    },
-                )))
-            }
-            Event::Reset | Event::Escape => {
-                keys.physical.borrow_mut().reset();
-                return deliver(event, at);
-            }
-            _ => return deliver(event, at),
-        };
-        let (event, _) = keys.input(raw, &mut at, || {
-            Some(HKL(std::ptr::without_provenance_mut(1)))
-        })?;
-        at.layout = None;
-        deliver(event, at)
-    })
-}
-
-#[cfg(test)]
-pub(crate) fn with_raw_keys(deliver: &Deliver) -> impl Fn(usize, u16, Edge, EventTime) + '_ {
-    let keys = Keys::default();
-    move |device, make, edge, mut at| {
-        let raw = RAWKEYBOARD {
-            MakeCode: make,
-            Flags: if edge == Edge::Up {
-                u16::try_from(RI_KEY_BREAK).unwrap()
-            } else {
-                0
-            },
-            ..Default::default()
-        };
-        if let Some((event, _)) = keys.input(
-            Ok(Some((
-                HANDLE(std::ptr::without_provenance_mut(device)),
-                raw,
-            ))),
-            &mut at,
-            || Some(HKL(std::ptr::without_provenance_mut(1))),
-        ) {
-            at.layout = None;
-            deliver(event, at);
-        }
-    }
+/// Why the keyboard couldn't be armed or Esc held.
+#[derive(Debug, thiserror::Error)]
+pub enum KeysError {
+    /// Raw Input was started twice.
+    #[error("the keyboard is already armed")]
+    Armed,
+    /// A Win32 call failed.
+    #[error("a Win32 call failed")]
+    Os(#[from] windows::core::Error),
+    /// Session changes can't be watched, so a lock could leave keys held.
+    #[error("can't watch session changes")]
+    SessionWatch(#[source] windows::core::Error),
+    /// Desktop switches can't be watched, so the secure desktop could leave keys held.
+    #[error("can't watch desktop switches")]
+    DesktopWatch,
+    /// The native Escape lease couldn't be acquired.
+    #[error("the Escape lease is unavailable")]
+    EscapeLease,
 }
 
 /// The proxy's keyboard state. Only the UI thread touches it.
 #[derive(Default)]
-pub(super) struct Keys {
+pub struct Keys {
     deliver: OnceCell<Deliver>,
     covered_after: Cell<Option<u64>>,
     /// The deadline the timer is armed for, if any.
@@ -147,26 +97,45 @@ pub(super) struct Keys {
     physical: RefCell<Physical>,
     layout: Cell<Option<HKL>>,
     escapes: Rc<Escapes>,
-    #[cfg(test)]
-    pub(super) refuse_talk_escape: Cell<bool>,
+    /// Whether a panel is in front, so a plain Esc is the panel's.
+    owns_escape: Option<fn() -> bool>,
+    /// Where a left make that skips a re-arm is noted.
+    note: Option<fn(&'static str)>,
+    /// Refuses the next Esc lease taken for a null window.
+    #[cfg(any(test, feature = "test-support"))]
+    pub refuse_talk_escape: Cell<bool>,
+}
+
+// Shows nothing: held keys and the layout are typing state.
+impl std::fmt::Debug for Keys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Keys").finish_non_exhaustive()
+    }
 }
 
 impl Keys {
+    /// Keys that ask `owns_escape` whether a panel is in front when a plain Esc fires, and tell
+    /// `note`, when there is one, which left makes skip a re-arm.
+    pub fn new(owns_escape: fn() -> bool, note: Option<fn(&'static str)>) -> Self {
+        Self {
+            owns_escape: Some(owns_escape),
+            note,
+            ..Self::default()
+        }
+    }
+
     /// Handles keyboard and lifecycle messages for the proxy. True means the message is
     /// consumed; `WM_INPUT` always goes on to `DefWindowProc`, which frees its buffer.
-    pub(super) fn on_message(
-        &self,
-        hwnd: HWND,
-        message: u32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> bool {
+    ///
+    /// # Panics
+    /// Never: the low word of the keyboard tick count always fits a `u32`.
+    pub fn on_message(&self, hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
         // Stamped first, so gesture timing starts at callback entry.
         let mut at = EventTime::new(Instant::now());
         let mut id = None;
         let event = match message {
             _ if self.plain_escape(message, wparam) => {
-                if !hwnd.is_invalid() && super::presence::foreground_owns_escape() {
+                if !hwnd.is_invalid() && self.owns_escape.is_some_and(|owns| owns()) {
                     at.speech_escape_owner = crate::escape::SpeechEscapeOwner::Panel;
                 }
                 self.physical.borrow_mut().reset();
@@ -184,7 +153,7 @@ impl Keys {
                 {
                     // SAFETY: this thread is dispatching the queued WM_INPUT message.
                     let queued = unsafe { GetMessageTime() }.cast_unsigned();
-                    let now = kumochi_shell_core::platform::keyboard_ticks();
+                    let now = crate::platform::keyboard_ticks();
                     let low = u32::try_from(now & u64::from(u32::MAX)).expect("low clock word");
                     at.queued_press = Some(now.saturating_sub(u64::from(low.wrapping_sub(queued))));
                 }
@@ -297,7 +266,7 @@ impl Keys {
 
     fn mark_coverage_boundary(&self) {
         self.covered_after
-            .set(Some(kumochi_shell_core::platform::keyboard_ticks()));
+            .set(Some(crate::platform::keyboard_ticks()));
     }
 
     fn input(
@@ -306,21 +275,22 @@ impl Keys {
         at: &mut EventTime,
         layout: impl FnOnce() -> Option<HKL>,
     ) -> Option<(Event, Option<PhysicalKey>)> {
-        #[cfg(any(test, feature = "gate-recorder"))]
-        let left_make = matches!(&raw, Ok(Some((_, key))) if matches!(
-            key_event(key.MakeCode, key.Flags),
-            Event::Key {
-                key: Key::LeftControl | Key::LeftAlt,
-                edge: Edge::Down
-            }
-        ));
+        let left_make = self.note.is_some()
+            && matches!(&raw, Ok(Some((_, key))) if matches!(
+                key_event(key.MakeCode, key.Flags),
+                Event::Key {
+                    key: Key::LeftControl | Key::LeftAlt,
+                    edge: Edge::Down
+                }
+            ));
         let decoded = self.decode(raw, at, layout);
-        #[cfg(any(test, feature = "gate-recorder"))]
-        if left_make {
+        if let Some(note) = self.note
+            && left_make
+        {
             match decoded {
-                Some((Event::Reset, _)) => crate::platform::rearm_note("rearm skipped check=reset"),
+                Some((Event::Reset, _)) => note("rearm skipped check=reset"),
                 Some((_, None)) if at.repeated_modifier => {
-                    crate::platform::rearm_note("rearm skipped check=break");
+                    note("rearm skipped check=break");
                 }
                 _ => {}
             }
@@ -405,11 +375,13 @@ impl Keys {
         Some((event, id))
     }
 
-    pub(super) fn plain_escape(&self, message: u32, wparam: WPARAM) -> bool {
+    /// Whether `message` is the plain Esc hotkey firing.
+    pub fn plain_escape(&self, message: u32, wparam: WPARAM) -> bool {
         hotkey::fired(message, wparam, self.escapes.plain.get())
     }
 
-    pub(super) fn escape_trusted(&self) -> bool {
+    /// False once an Esc hotkey couldn't be given back: no Esc lease is trusted after that.
+    pub fn escape_trusted(&self) -> bool {
         !self.escapes.uncertain.get()
     }
 
@@ -460,33 +432,50 @@ impl Keys {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl Keys {
+    /// Decodes `raw` as `WM_INPUT` does, in `layout`, and leaves the event no layout to recheck.
+    pub fn input_for_test(
+        &self,
+        raw: RawKey,
+        at: &mut EventTime,
+        layout: Option<HKL>,
+    ) -> Option<(Event, Option<PhysicalKey>)> {
+        let decoded = self.input(Ok(Some(raw)), at, || layout);
+        at.layout = None;
+        decoded
+    }
+
+    /// Forgets every held key, as a reset does.
+    pub fn reset_for_test(&self) {
+        self.physical.borrow_mut().reset();
+    }
+}
+
 /// Starts Raw Input for `hwnd` with every reset source watched, then stores where its events
 /// go. Without the session and desktop watchers a key held across a lock would stay held, so
 /// arming fails closed and undoes what it registered.
 ///
 /// # Errors
 /// Fails when it was already armed or Windows refuses Raw Input or a watcher.
-pub(super) fn arm(hwnd: HWND, keys: &Keys, deliver: Deliver) -> Result<(), PresenceError> {
+pub fn arm(hwnd: HWND, keys: &Keys, deliver: Deliver) -> Result<(), KeysError> {
     if keys.deliver.get().is_some() {
         tracing::warn!(stage = ?InputStage::Native, reason = ?InputReason::AlreadyArmed, "held speech input failed");
-        return Err(PresenceError::KeyboardArmed);
+        return Err(KeysError::Armed);
     }
     if let Err(error) = watch(hwnd, keys) {
         disarm(hwnd, keys);
         return Err(error);
     }
     keys.mark_coverage_boundary();
-    let armed = keys
-        .deliver
-        .set(deliver)
-        .map_err(|_| PresenceError::KeyboardArmed);
+    let armed = keys.deliver.set(deliver).map_err(|_| KeysError::Armed);
     if armed.is_ok() {
         tracing::info!(stage = ?InputStage::Native, reason = ?InputReason::Armed, "held speech input boundary");
     }
     armed
 }
 
-fn watch(hwnd: HWND, keys: &Keys) -> Result<(), PresenceError> {
+fn watch(hwnd: HWND, keys: &Keys) -> Result<(), KeysError> {
     let device = RAWINPUTDEVICE {
         usUsagePage: KEYBOARD.0,
         usUsage: KEYBOARD.1,
@@ -499,7 +488,7 @@ fn watch(hwnd: HWND, keys: &Keys) -> Result<(), PresenceError> {
     // SAFETY: `hwnd` is live; the proxy unregisters it before it's destroyed.
     unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) }
         .inspect_err(|_| tracing::warn!(stage = ?InputStage::Native, reason = ?InputReason::SessionWatcher, "held speech input failed"))
-        .map_err(PresenceError::SessionWatch)?;
+        .map_err(KeysError::SessionWatch)?;
     keys.sessions.set(true);
     PROXY.set(hwnd);
     // SAFETY: an out-of-context hook calls back on this thread while it reads messages.
@@ -516,14 +505,14 @@ fn watch(hwnd: HWND, keys: &Keys) -> Result<(), PresenceError> {
     };
     if hook.is_invalid() {
         tracing::warn!(stage = ?InputStage::Native, reason = ?InputReason::DesktopWatcher, "held speech input failed");
-        return Err(PresenceError::DesktopWatch);
+        return Err(KeysError::DesktopWatch);
     }
     keys.desktop.set(Some(hook));
     Ok(())
 }
 
 /// Stops what `arm` started, before the proxy window goes away.
-pub(super) fn disarm(hwnd: HWND, keys: &Keys) {
+pub fn disarm(hwnd: HWND, keys: &Keys) {
     keys.forward(hwnd, Event::Reset, None, EventTime::new(Instant::now()));
     if let Some(hook) = keys.desktop.take() {
         // SAFETY: the hook was set on this thread by `arm` and is removed once.
@@ -553,7 +542,7 @@ pub(super) fn disarm(hwnd: HWND, keys: &Keys) {
 
 /// Esc held system-wide for the proxy window, alone or with the talk keys down; dropping it
 /// gives that Esc back to other apps.
-pub(crate) struct EscapeHotkey(HWND, i32, Rc<Escapes>, EscapeKind);
+pub struct EscapeHotkey(HWND, i32, Rc<Escapes>, EscapeKind);
 
 #[derive(Clone, Copy)]
 enum EscapeKind {
@@ -598,7 +587,7 @@ impl Escapes {
 }
 
 fn unregister_hotkey(hwnd: HWND, id: i32) -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if hwnd.is_invalid() {
         return true;
     }
@@ -614,7 +603,7 @@ impl std::fmt::Debug for EscapeHotkey {
 impl EscapeHotkey {
     /// # Errors
     /// Fails when another app, or this one, already holds Esc.
-    pub(super) fn register(hwnd: HWND, keys: &Keys) -> Result<Self, PresenceError> {
+    pub fn register(hwnd: HWND, keys: &Keys) -> Result<Self, KeysError> {
         Self::hold(hwnd, keys, EscapeKind::Plain, MOD_NOREPEAT)
     }
 
@@ -623,7 +612,7 @@ impl EscapeHotkey {
     ///
     /// # Errors
     /// Fails when another app, or this one, already holds that chord.
-    pub(super) fn register_with_talk_keys(hwnd: HWND, keys: &Keys) -> Result<Self, PresenceError> {
+    pub fn register_with_talk_keys(hwnd: HWND, keys: &Keys) -> Result<Self, KeysError> {
         Self::hold(
             hwnd,
             keys,
@@ -637,16 +626,16 @@ impl EscapeHotkey {
         keys: &Keys,
         kind: EscapeKind,
         modifiers: HOT_KEY_MODIFIERS,
-    ) -> Result<Self, PresenceError> {
+    ) -> Result<Self, KeysError> {
         let slot = keys.escapes.slot(kind);
         if !keys.escape_trusted() || slot.get() != 0 {
-            return Err(PresenceError::EscapeLease);
+            return Err(KeysError::EscapeLease);
         }
-        let id = hotkey::next_id().ok_or(PresenceError::EscapeLease)?;
-        #[cfg(test)]
+        let id = hotkey::next_id().ok_or(KeysError::EscapeLease)?;
+        #[cfg(any(test, feature = "test-support"))]
         if hwnd.is_invalid() {
             if keys.refuse_talk_escape.get() {
-                return Err(PresenceError::EscapeLease);
+                return Err(KeysError::EscapeLease);
             }
             slot.set(id);
             return Ok(Self(hwnd, id, Rc::clone(&keys.escapes), kind));
@@ -706,19 +695,16 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use async_channel::Receiver;
-    use kumochi_shell_core::platform::screen_watch::{self, Changed};
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WM_HOTKEY, WM_INPUT, WM_WTSSESSION_CHANGE,
-        WS_POPUP,
+        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WM_HOTKEY, WM_INPUT, WS_POPUP,
     };
     use windows::core::{PCWSTR, w};
 
     use super::EscapeHotkey;
+    use crate as kumochi_shell_core;
     use crate::escape::EscapeHold;
-    use crate::input::{Edge, Event, Key, TalkHeld};
-    use crate::platform::PresenceEvent;
+    use crate::input::{Edge, Event, Key};
 
     struct TestWindow(HWND);
 
@@ -902,7 +888,7 @@ mod tests {
         assert!(!keys.on_message(HWND::default(), WM_HOTKEY, WPARAM(id), LPARAM(0)));
         assert!(matches!(
             EscapeHotkey::register_with_talk_keys(HWND::default(), &keys),
-            Err(super::PresenceError::EscapeLease)
+            Err(super::KeysError::EscapeLease)
         ));
     }
 
@@ -1216,45 +1202,6 @@ mod tests {
         );
         let queued_before = raw_with_layout(&keys, 2, 0x38, 0, before, layout(2)).unwrap();
         assert!(queued_before.1.is_none() && queued_before.2.repeated_modifier);
-    }
-
-    #[test]
-    fn a_key_that_first_sees_a_new_layout_dates_the_makes_before_it() {
-        use kumochi_shell_core::platform::keyboard_ticks;
-
-        let (lines, recorded) = async_channel::unbounded();
-        crate::platform::listen_rearm(lines);
-        let keys = super::Keys::default();
-        let up = super::RI_KEY_BREAK;
-        let press = |make, flags, queued, at| {
-            raw_with_layout(&keys, 1, make, flags, queued, move || {
-                Some(super::HKL(std::ptr::without_provenance_mut(at)))
-            })
-        };
-        let before = keyboard_ticks();
-        assert!(press(0x10, 0, u64::MAX, 1).unwrap().1.is_none());
-        assert!(press(0x10, up, u64::MAX, 1).is_some());
-        assert_eq!(press(0x10, 0, u64::MAX, 2).unwrap().0, Event::Reset);
-        assert!(press(0x10, up, u64::MAX, 2).is_some());
-        let queued_before = press(0x1D, 0, before, 2).unwrap();
-        assert!(queued_before.1.is_none() && queued_before.2.repeated_modifier);
-        assert!(press(0x1D, up, u64::MAX, 2).unwrap().1.is_some());
-        let queued_after = press(0x1D, 0, keyboard_ticks() + 10_000, 2).unwrap();
-        assert!(queued_after.1.is_some() && !queued_after.2.repeated_modifier);
-        assert_eq!(
-            press(0x38, 0, keyboard_ticks() + 10_000, 3).unwrap().0,
-            Event::Reset
-        );
-        let held = press(0x1D, 0, keyboard_ticks() + 10_000, 3).unwrap();
-        assert!(held.1.is_none() && held.2.repeated_modifier);
-        assert_eq!(
-            std::iter::from_fn(|| recorded.try_recv().ok()).collect::<Vec<_>>(),
-            [
-                "rearm skipped check=break",
-                "rearm skipped check=reset",
-                "rearm skipped check=break",
-            ]
-        );
     }
 
     #[test]
@@ -1915,29 +1862,29 @@ mod tests {
     }
 
     #[test]
-    fn the_proxy_s_keyboard_arm_reaches_the_watch() {
+    fn wm_input_always_goes_on_to_def_window_proc() {
         let keys = super::Keys::default();
-        let proxy = |message| keys.on_message(HWND::default(), message, WPARAM(0), LPARAM(0));
-        // A watch armed through the shells' test export, with the wake GPUI's sources get.
-        let watch = || {
-            let (events, wakes) = async_channel::unbounded();
-            let bit = Changed::default();
-            let wake = super::super::screen_wake(events);
-            screen_watch::arm(bit.clone(), wake, TalkHeld::default());
-            (bit, wakes)
-        };
-        let seen = |bit: &Changed, wakes: &Receiver<PresenceEvent>| {
-            (wakes.try_recv(), wakes.is_empty(), !bit.set())
-        };
-        let woke = (Ok(PresenceEvent::ScreenWoke), true, true);
-        // A session change as the proxy receives it: a reset, which counts whatever is in front.
-        let (bit, wakes) = watch();
-        assert!(!proxy(WM_WTSSESSION_CHANGE));
-        assert_eq!(seen(&bit, &wakes), woke);
-        // A keyboard record that can't be read may have been typed anywhere.
-        let (bit, wakes) = watch();
-        assert!(!proxy(WM_INPUT));
-        assert_eq!(seen(&bit, &wakes), woke);
-        screen_watch::disarm();
+        let proxy = || keys.on_message(HWND::default(), WM_INPUT, WPARAM(0), LPARAM(0));
+        assert!(!proxy(), "unarmed");
+        assert!(keys.deliver.set(Box::new(|_, _| None)).is_ok());
+        assert!(!proxy(), "armed");
+    }
+
+    #[test]
+    fn an_uncertain_escape_release_stays_refused_after_a_clean_pair() {
+        let keys = super::Keys::default();
+        let lease = EscapeHotkey::register_with_talk_keys(HWND::default(), &keys).unwrap();
+        let id = usize::try_from(lease.1).unwrap();
+        keys.escapes.retire(lease.3, lease.1, || false);
+        let up = super::RI_KEY_BREAK;
+        for (make, flags) in [(0x1D, 0), (0x38, 0), (0x1D, up), (0x38, up)] {
+            raw(&keys, 1, make, flags);
+        }
+        assert!(!keys.escape_trusted());
+        assert!(!keys.on_message(HWND::default(), WM_HOTKEY, WPARAM(id), LPARAM(0)));
+        assert!(matches!(
+            EscapeHotkey::register_with_talk_keys(HWND::default(), &keys),
+            Err(super::KeysError::EscapeLease)
+        ));
     }
 }
