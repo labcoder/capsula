@@ -22,6 +22,8 @@ use crate::{
 
 /// Where every fixture label's wrapping box, or ink, starts.
 const ORIGIN: [f32; 2] = [10.0, 20.0];
+/// Segoe UI's ascent at 14 px: 2,210 of 2,048 units per em, as `tests/shape.rs` has it.
+const ASCENT: f32 = 2210.0 / 2048.0 * 14.0;
 
 fn style(size: f32) -> TextStyle {
     TextStyle { size, bold: false }
@@ -41,6 +43,15 @@ fn sized(content: &str, size: f32, wrap: Option<f32>, align: Align) -> Prim {
         max_width: wrap,
         align,
     }
+}
+
+/// A 14 px label in `rgb`.
+fn painted(content: &str, rgb: u32) -> Prim {
+    let mut prim = text(content, None, Align::Left);
+    if let Prim::Text { color, .. } = &mut prim {
+        *color = Paint::from(Rgb::try_from(rgb).expect("a colour"));
+    }
+    prim
 }
 
 fn raster() -> Raster {
@@ -140,7 +151,7 @@ fn a_label_s_lowest_ink_sits_on_its_stored_baseline() {
 }
 
 #[test]
-fn a_centred_label_is_shifted_within_its_wrap_and_not_at_all_without_one() {
+fn an_aligned_label_is_shifted_within_its_wrap_and_anchored_at_its_ascent() {
     let [width, _] = Measure::new(FAMILY)
         .expect("Windows ships Segoe UI")
         .measure("Hi", style(14.0), Some(100.0))
@@ -150,19 +161,54 @@ fn a_centred_label_is_shifted_within_its_wrap_and_not_at_all_without_one() {
         &mut page,
         &[
             text("Hi", Some(100.0), Align::Center),
+            text("Hi", Some(100.0), Align::Right),
             text("Hi", None, Align::Center),
         ],
     );
     assert_eq!(drawn, Ok(()));
-    let [wrapped, unwrapped] = [0, 1].map(|at| sheet.placed()[at].label.anchor[0] - ORIGIN[0]);
+    let shifts = [(100.0 - width) / 2.0, 100.0 - width, 0.0];
+    for (placed, shift) in sheet.placed().iter().zip(shifts) {
+        let [x, y] = [0, 1].map(|at| placed.label.anchor[at] - ORIGIN[at]);
+        assert!(
+            (x - shift).abs() < 1e-3 && (y - ASCENT).abs() < 1e-3,
+            "anchored {x}, {y} from the origin where {shift}, {ASCENT} is due"
+        );
+    }
+}
+
+#[test]
+fn a_label_is_drawn_in_its_colour_and_an_emoji_in_its_own() {
+    let mut page = raster();
+    let (sheet, drawn) = rastered(
+        &mut page,
+        &[painted("H", 0xFF_00_00), text("🙂", None, Align::Left)],
+    );
+    assert_eq!(drawn, Ok(()));
+    let all = page.read().expect("the page");
+    let [red, emoji] = [0, 1].map(|at| pixels(&all, sheet.placed()[at].cell));
+    let red: Vec<&[u8; 4]> = red.iter().flatten().filter(|pixel| pixel[3] > 0).collect();
     assert!(
-        (wrapped - (100.0 - width) / 2.0).abs() < 1e-3,
-        "shifted {wrapped} where the wrap leaves {}",
-        (100.0 - width) / 2.0
+        !red.is_empty()
+            && red
+                .iter()
+                .all(|&&[blue, green, red, alpha]| blue == 0 && green == 0 && red == alpha),
+        "red's coverage is in the red channel alone"
     );
     assert!(
-        unwrapped.abs() < 1e-3,
-        "unwrapped, the box is the text's own width, so it moved {unwrapped}"
+        emoji.iter().flatten().any(|&[blue, green, red, alpha]| {
+            alpha > 0 && !(blue == alpha && green == alpha && red == alpha)
+        }),
+        "the white-brushed emoji is drawn in its own colours"
+    );
+    let recolour: Vec<bool> = sheet
+        .placed()
+        .iter()
+        .map(|placed| placed.label.recolour)
+        .collect();
+    assert_eq!(
+        recolour,
+        [true, false],
+        "an override reaches the text, not the emoji"
     );
 }
 
