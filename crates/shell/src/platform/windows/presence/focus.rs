@@ -6,7 +6,6 @@ use super::{PresenceError, hwnd_of};
 pub(crate) use focus::Foreground;
 #[cfg(test)]
 pub(super) use focus::focus_input;
-pub(in crate::platform::windows) use focus::process_of;
 
 /// Brings a text surface to the front so it takes typing, as [`focus::activate`] does. Returns
 /// the window it replaced, or `None` when this window already had the front. Call it once per

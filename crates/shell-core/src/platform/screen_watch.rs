@@ -1,11 +1,16 @@
 //! What may have changed the screen while marks point at it, as the platform reports it: one
-//! bit. The Windows sources live in the shell's platform module, and the rules that use the bit
+//! bit. The Windows sources live in `windows/screen_watch.rs`, and the rules that use the bit
 //! in `presenter/watch.rs`. How it fits: docs/development/scene.md, "Screen scenes in the
 //! shell".
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(windows)]
+pub use super::windows::screen_watch::{ScreenSources, changed, heard};
+#[cfg(windows)]
+#[cfg(any(test, feature = "test-support"))]
+pub use super::windows::screen_watch::{arm, disarm};
 use crate::input::TalkHeld;
 
 /// The watch's one bit: something may have changed the screen. Which key went down, where the
@@ -34,6 +39,12 @@ impl Changed {
         self.take();
     }
 }
+
+/// What a source calls once it has set the bit, to wake the UI: on an event, never per frame.
+/// The call allocates nothing; what the wake queues, and any allocation that takes, is the
+/// shell's. It runs inside a source's event handler (on Windows a window procedure or a hook)
+/// while the watch's state is borrowed, so it must only queue and never call back into the watch.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// The platform's event sources, held only while a watch listens. Between `start` and `stop`
 /// each of these sets the bit, and nothing else does:

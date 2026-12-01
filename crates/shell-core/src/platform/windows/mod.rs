@@ -7,6 +7,7 @@ pub(super) mod microphone;
 pub(super) mod pipe;
 pub mod presence;
 mod process;
+pub(super) mod screen_watch;
 
 #[cfg(test)]
 pub(crate) use credential::assert_offline_native_header;

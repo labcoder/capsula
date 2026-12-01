@@ -751,8 +751,11 @@ of 2, 256 and 2,048 points, and a sampler's worst case of a new point on every f
 
 Screen marks stay up only while nothing may have changed the screen
 ([Screen scenes in the shell](scene.md#screen-scenes-in-the-shell)). What tells the
-watch on Windows is `platform/windows/screen_watch.rs`, the shell's side of shell-core's
-`Sources`. `Presenter::watch_sources` installs it once when a Windows presence is created.
+watch on Windows is shell-core's `platform/windows/screen_watch.rs`, beside the `Sources` trait
+it implements, so any shell can start it. The GPUI shell makes it with a wake (`Wake`, an
+`Arc<dyn Fn()>`) that queues a `PresenceEvent::ScreenWoke`, and `Presenter::watch_sources`
+installs it once when a Windows presence is created. The shell's keyboard arm, proxy and overlay
+call its `heard` and `changed`.
 The Windows platform guard stays: other platforms install no source, so the watch refuses
 and a screen scene is skipped. There is no evidence-only feature or launch switch. The
 former check-shipped task was removed with its now-empty evidence-feature list; clean builds
@@ -764,14 +767,15 @@ where each report is made is in [The shell's reports](scene.md#the-shells-report
 release is reported only when sources are installed. Without them no watch runs, and a
 screen scene that arrives all the same is skipped.
 
-Every source does one thing: it sets the watch's bit and queues a `PresenceEvent::ScreenWoke`,
-which carries nothing. The keys, the window in front and the proxy's messages queue at most
-one wake while a watch listens, because the presenter's read of a set bit ends the watch. The
-mouse thread queues at most one for each arm, however often its bit is read and set again,
-and that one can arrive after the watch has stopped. The event loop answers with
-`Presenter::source_woke`. Which key it was, where the pointer was and which window came
-forward stay inside the module and are never logged. An answer a source can't get counts as
-a change: a record that can't be read, a window that can't be named.
+Every source does one thing: it sets the watch's bit and calls the wake, which carries nothing.
+The call allocates nothing; what the wake queues is the shell's, and the GPUI shell's queues a
+`PresenceEvent::ScreenWoke`, which may allocate. The keys, the window in front and the proxy's
+messages queue at most one wake while a watch listens, because the presenter's read of a set
+bit ends the watch. The mouse thread queues at most one for each arm, however often its bit is
+read and set again, and that one can arrive after the watch has stopped. The event loop
+answers with `Presenter::source_woke`. Which key it was, where the pointer was and which
+window came forward stay inside the module and are never logged. An answer a source can't get
+counts as a change: a record that can't be read, a window that can't be named.
 
 | Source | Heard by | Registered | Counts when |
 |---|---|---|---|
@@ -788,8 +792,8 @@ a change: a record that can't be read, a window that can't be named.
   arm's bit waits in a queue the two threads share, under a lock held for one push or pop,
   until the thread dispatches that arm's message. A record costs one `GetRawInputData` and
   one mask; only a press or a wheel turn goes on to ask which window is under the pointer.
-  An arm's one wake is queued without waiting, which may allocate. No record takes a lock,
-  and none logs.
+  An arm's one wake is called without waiting; what it queues, and any allocation that
+  takes, is the shell's. No record takes a lock, and none logs.
 - **`start`**, on the UI thread, never joins the mouse thread or waits for its
   acknowledgement. It and `stop` share one lock with that thread, held for a push or a pop
   of a short queue; its contention was not measured. `start` first gives back
