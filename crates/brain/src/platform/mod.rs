@@ -427,6 +427,15 @@ pub(crate) fn spawn_lock_until(
 #[expect(unsafe_code, reason = "calls into the pinned sherpa-onnx C API")]
 pub(crate) mod sherpa;
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the GPU voice worker is the loader's first caller"
+    )
+)]
+pub(crate) mod llama;
+
 #[cfg(all(windows, debug_assertions))]
 pub(crate) use windows::call_throwing_export;
 #[cfg(all(test, windows))]

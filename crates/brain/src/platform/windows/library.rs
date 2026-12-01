@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::{ERROR_MOD_NOT_FOUND, FreeLibrary, HMODULE};
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use windows_sys::Win32::System::LibraryLoader::{
-    GetModuleFileNameW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    GetModuleFileNameW, GetProcAddress, LOAD_LIBRARY_FLAGS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+    LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows_sys::Win32::System::ProcessStatus::EnumProcessModules;
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
@@ -31,15 +32,23 @@ impl Library {
     /// same name and otherwise resolve from the system folder only, never from the DLL's own
     /// folder, `PATH` or the current directory.
     pub(crate) fn load(path: &Path) -> io::Result<Self> {
+        Self::load_with(path, LOAD_LIBRARY_SEARCH_SYSTEM32)
+    }
+
+    /// Loads the DLL at the absolute `path`. Its imports bind to modules already loaded under the
+    /// same name and otherwise resolve from the DLL's own folder or the system folder only, never
+    /// from `PATH` or the current directory.
+    pub(crate) fn load_beside(path: &Path) -> io::Result<Self> {
+        Self::load_with(
+            path,
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    }
+
+    fn load_with(path: &Path, flags: LOAD_LIBRARY_FLAGS) -> io::Result<Self> {
         let path = wide(path);
         // SAFETY: `path` is NUL-terminated and outlives the call; the reserved file handle is null.
-        let module = unsafe {
-            LoadLibraryExW(
-                path.as_ptr(),
-                std::ptr::null_mut(),
-                LOAD_LIBRARY_SEARCH_SYSTEM32,
-            )
-        };
+        let module = unsafe { LoadLibraryExW(path.as_ptr(), std::ptr::null_mut(), flags) };
         if module.is_null() {
             return Err(io::Error::last_os_error());
         }
