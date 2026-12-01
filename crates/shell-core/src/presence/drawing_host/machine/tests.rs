@@ -481,6 +481,16 @@ fn an_ended_host_is_retired_before_the_next_opens() {
 }
 
 #[test]
+fn an_overdue_host_whose_retire_is_refused_is_still_refused() {
+    let mut rig = Rig::showing();
+    rig.fake.refuse_retire = true;
+    assert_eq!(rig.overdue(1), (true, vec![Hidden(1), Retire(1, false)]));
+    assert_eq!(rig.state(), State::Lost { host: Some(1) });
+    assert!(!rig.shown());
+    assert_eq!(rig.sync(true), (LOST, vec![]));
+}
+
+#[test]
 fn an_overdue_host_is_retired_once_and_refused() {
     let mut rig = Rig::showing();
     assert_eq!(rig.overdue(1), (true, vec![Hidden(1), Retire(1, false)]));
@@ -874,6 +884,7 @@ fn every_variant_meets_the_table() {
         (opening(Some(3)), true, live, failed(false), Lost { host: Some(1) }, &[Revoke(3)], (FAILED, false)),
         (opening(Some(3)), false, live, Sync(false), retiring(Some(3), false), &[Retire(1, false)], ok),
         (opening(Some(3)), true, live, Ended, retiring(Some(3), false), &[Retire(1, false)], ok),
+        (opening(Some(3)), true, live, Overdue, retiring(Some(3), false), &[Retire(1, false)], (OK, true)),
         (open(None, true), true, None, Sync(true), open(None, true), &[], ok),
         (open(None, true), true, None, Sync(false), retiring(None, false), &[Hidden(1), Retire(1, false)], ok),
         (open(None, true), true, None, shown(None), open(None, true), &[], ok),
