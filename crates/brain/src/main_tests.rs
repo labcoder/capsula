@@ -27,6 +27,7 @@ fn only_the_first_flag_selects_a_route_and_only_parent_bound_rejects_a_tail() {
         (&["--screen", "--parent-bound"], Route::Screen),
         (&["--speech"], Route::Speech),
         (&["--speech", "--parent-bound"], Route::Speech),
+        (&["--voice"], Route::Voice),
         (&["--mcp-bridge"], Route::Bridge(String::new())),
         (
             &["--mcp-bridge", "--parent-bound"],

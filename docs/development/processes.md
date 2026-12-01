@@ -166,6 +166,10 @@ flowchart LR
   worker's process to exit before it reports the loss, and replaces it only when the exit was seen.
 - **The speech worker** sits there too, under the same supervisor. It's the only process that
   loads sherpa-onnx (see [voice.md](voice.md), "The speech worker").
+- **The GPU voice worker**, `kumochid --voice`, is the only process that loads llama.cpp. Nothing
+  starts it yet. A kind can set a process limit, and this one's is 1: the supervisor starts it in
+  its own job, nested in the brain job, with an active-process limit of 1, so nothing it starts can
+  run. Closing that job ends the worker too (see [voice.md](voice.md#the-gpu-voice-worker)).
 - **Ending a worker** asks Windows to terminate it, and only a wait shows that it ended. At quit
   the brain ends its job while each supervisor, seeing its command lane close, drops its worker's
   pipes and then terminates it. Either can start the worker's exit first, and Windows refuses

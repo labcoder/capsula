@@ -260,6 +260,9 @@ mod tls_control;
 mod trust_roots;
 #[cfg(unix)]
 mod unix;
+pub(crate) mod voice_wire;
+#[cfg(windows)]
+mod voice_worker;
 
 pub(crate) use model_files::ModelFiles;
 pub(crate) use shell_process::ShellProcess;
@@ -354,7 +357,7 @@ pub(crate) use protected::{
     resume_model_write, unmark, validate_model_path,
 };
 pub use runtime_admission::{Mode, admits_parent_bound, supports};
-pub(crate) use runtime_admission::{require_mode, serve_speech};
+pub(crate) use runtime_admission::{require_mode, serve_speech, serve_voice};
 pub use session_lock::{SessionLock, SessionLockError};
 pub(crate) use tls_control::{
     ConnectCut, connect_owned_scope, connect_scope, connect_timeout_at, connect_with_cut,
@@ -444,6 +447,8 @@ pub(crate) use windows::fake_claude::FAKE_CLAUDE;
 pub(crate) use windows::local_app_data;
 #[cfg(windows)]
 pub(crate) use windows::ocr::open as open_ocr;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) use windows::own_process_limit;
 #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
 pub(crate) use windows::qpc_now;
 #[cfg(all(windows, debug_assertions))]
