@@ -16,7 +16,6 @@ mod taskbar;
 
 pub(crate) use host::{HostWatch, host_at, watch_host};
 pub(crate) use keyboard::EscapeHotkey;
-pub(super) use keyboard::foreground_layout;
 #[cfg(test)]
 pub(crate) use keyboard::{with_raw_keys, with_raw_modifiers};
 pub(crate) use observer::client_origin;

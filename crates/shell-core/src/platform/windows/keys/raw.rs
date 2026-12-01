@@ -3,13 +3,15 @@
 
 use windows::Win32::Foundation::{HANDLE, LPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN,
-    VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+    GetKeyboardLayout, HKL, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, VK_CONTROL, VK_LCONTROL, VK_LMENU,
+    VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTHEADER, RAWKEYBOARD, RID_INPUT, RIM_TYPEKEYBOARD,
 };
-use windows::Win32::UI::WindowsAndMessaging::{RI_KEY_BREAK, RI_KEY_E0, RI_KEY_E1};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindowThreadProcessId, RI_KEY_BREAK, RI_KEY_E0, RI_KEY_E1,
+};
 
 use super::super::presence::struct_size;
 use crate::input::hold::{InputReason, InputStage};
@@ -179,6 +181,21 @@ pub fn key_event(make_code: u16, flags: u16) -> Event {
         }
     };
     Event::Key { key, edge }
+}
+
+/// The keyboard layout of the foreground window's thread, or `None` with no foreground window or
+/// layout.
+pub fn foreground_layout() -> Option<HKL> {
+    // SAFETY: a read-only query of the current foreground.
+    let window = unsafe { GetForegroundWindow() };
+    // SAFETY: no output pointer; an invalid window returns zero.
+    let thread = unsafe { GetWindowThreadProcessId(window, None) };
+    if thread == 0 {
+        return None;
+    }
+    // SAFETY: looks up a layout by thread ID without writing to either process.
+    let layout = unsafe { GetKeyboardLayout(thread) };
+    (!layout.is_invalid()).then_some(layout)
 }
 
 #[cfg(test)]
