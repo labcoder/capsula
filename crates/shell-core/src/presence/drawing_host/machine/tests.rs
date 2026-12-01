@@ -326,6 +326,21 @@ fn a_late_retire_shows_nothing_until_its_proof_then_a_fresh_host() {
 }
 
 #[test]
+fn a_hide_whose_window_stays_shows_nothing_after_it() {
+    let mut rig = Rig::showing();
+    assert_eq!(rig.sync(false), (OK, vec![Hidden(1), Retire(1, false)]));
+    assert_eq!(rig.retired(1, false), (OK, vec![]), "a window is left");
+    assert_eq!(rig.state(), State::Lost { host: Some(1) });
+    assert_eq!(
+        rig.sync(true),
+        (LOST, vec![]),
+        "no fresh host while the last may hold old pixels"
+    );
+    assert_eq!(rig.sync(true), (LOST, vec![]), "and no retry");
+    assert!(!rig.shown());
+}
+
+#[test]
 fn an_unconfirmed_open_never_counts_and_is_retired_not_reused() {
     let mut rig = Rig::new();
     assert_eq!(rig.sync(true), (OK, vec![Open(1, None, false)]));
