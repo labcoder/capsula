@@ -9,6 +9,11 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use kumochi_shell_core::platform::keys::escape as hotkey;
+use kumochi_shell_core::platform::keys::physical::Physical;
+#[cfg(test)]
+use kumochi_shell_core::platform::keys::raw::normalize_keyboard;
+use kumochi_shell_core::platform::keys::raw::{RawKey, exact_chord, key_event, read_key};
 use kumochi_shell_core::platform::screen_watch;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM};
 use windows::Win32::System::RemoteDesktop::{
@@ -16,14 +21,14 @@ use windows::Win32::System::RemoteDesktop::{
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyboardLayout, HKL, HOT_KEY_MODIFIERS, MAPVK_VK_TO_VSC_EX, MOD_ALT,
-    MOD_CONTROL, MOD_NOREPEAT, MapVirtualKeyW, RegisterHotKey, UnregisterHotKey, VK_CONTROL,
-    VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU,
-    VK_RSHIFT, VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, GetKeyboardLayout, HKL, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
 };
+#[cfg(test)]
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_MENU};
+#[cfg(test)]
+use windows::Win32::UI::Input::RAWKEYBOARD;
 use windows::Win32::UI::Input::{
-    GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RAWKEYBOARD, RID_INPUT,
-    RIDEV_DEVNOTIFY, RIDEV_INPUTSINK, RIDEV_REMOVE, RIM_TYPEKEYBOARD, RegisterRawInputDevices,
+    RAWINPUTDEVICE, RIDEV_DEVNOTIFY, RIDEV_INPUTSINK, RIDEV_REMOVE, RegisterRawInputDevices,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_SYSTEM_DESKTOPSWITCH, GIDC_REMOVAL, GetForegroundWindow, GetMessageTime, GetQueueStatus,
@@ -38,15 +43,8 @@ use crate::input::hold::{InputReason, InputStage};
 use crate::input::{Edge, Event, Key, PhysicalKey};
 use crate::platform::{Deliver, EventTime, Refusal};
 
-mod physical;
-use physical::Physical;
-
 /// The proxy's only timer: the gesture's next one-shot deadline.
 const DEADLINE_TIMER: usize = 1;
-/// Esc's make code.
-const ESCAPE_MAKE_CODE: u16 = 0x01;
-/// A keyboard overrun: keys were lost, so held state can't be trusted.
-const OVERRUN_MAKE_CODE: u16 = 0xFF;
 /// HID generic desktop page, keyboard usage.
 const KEYBOARD: (u16, u16) = (0x01, 0x06);
 /// Posted to the proxy when the input desktop changes.
@@ -57,7 +55,6 @@ const OVERDUE: Duration = Duration::from_millis(50);
 thread_local! {
     /// The proxy that hears desktop switches; the WinEvent callback has no context of its own.
     static PROXY: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
-    static NEXT_ESCAPE: Cell<i32> = const { Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -173,7 +170,7 @@ impl Keys {
                 self.physical.borrow_mut().reset();
                 Event::Escape
             }
-            _ if hotkey(message, wparam, self.escapes.talk.get()) => {
+            _ if hotkey::fired(message, wparam, self.escapes.talk.get()) => {
                 self.physical.borrow_mut().reset()
             }
             WM_INPUT => {
@@ -407,7 +404,7 @@ impl Keys {
     }
 
     pub(super) fn plain_escape(&self, message: u32, wparam: WPARAM) -> bool {
-        hotkey(message, wparam, self.escapes.plain.get())
+        hotkey::fired(message, wparam, self.escapes.plain.get())
     }
 
     pub(super) fn escape_trusted(&self) -> bool {
@@ -603,8 +600,7 @@ fn unregister_hotkey(hwnd: HWND, id: i32) -> bool {
     if hwnd.is_invalid() {
         return true;
     }
-    // SAFETY: this is the id registered on the proxy's owning thread.
-    unsafe { UnregisterHotKey(Some(hwnd), id) }.is_ok()
+    hotkey::unregister(hwnd, id)
 }
 
 impl std::fmt::Debug for EscapeHotkey {
@@ -644,12 +640,7 @@ impl EscapeHotkey {
         if !keys.escape_trusted() || slot.get() != 0 {
             return Err(PresenceError::EscapeLease);
         }
-        let id = NEXT_ESCAPE
-            .get()
-            .checked_add(1)
-            .filter(|id| *id <= 0xBFFF)
-            .ok_or(PresenceError::EscapeLease)?;
-        NEXT_ESCAPE.set(id);
+        let id = hotkey::next_id().ok_or(PresenceError::EscapeLease)?;
         #[cfg(test)]
         if hwnd.is_invalid() {
             if keys.refuse_talk_escape.get() {
@@ -658,16 +649,10 @@ impl EscapeHotkey {
             slot.set(id);
             return Ok(Self(hwnd, id, Rc::clone(&keys.escapes), kind));
         }
-        // SAFETY: `hwnd` is a live window on this thread; Drop releases the same id.
-        unsafe { RegisterHotKey(Some(hwnd), id, modifiers, u32::from(VK_ESCAPE.0)) }?;
+        hotkey::register(hwnd, id, modifiers)?;
         slot.set(id);
         Ok(Self(hwnd, id, Rc::clone(&keys.escapes), kind))
     }
-}
-
-/// Whether `message` is the proxy's hotkey `id` firing.
-fn hotkey(message: u32, wparam: WPARAM, id: i32) -> bool {
-    message == WM_HOTKEY && id != 0 && wparam.0 == usize::try_from(id).unwrap_or(0)
 }
 
 impl Drop for EscapeHotkey {
@@ -710,90 +695,6 @@ pub(in crate::platform) fn foreground_layout() -> Option<HKL> {
     (!layout.is_invalid()).then_some(layout)
 }
 
-type RawKey = (HANDLE, RAWKEYBOARD);
-
-/// A non-keyboard record has no effect. An unreadable record invalidates input authority.
-fn read_key(lparam: LPARAM) -> Result<Option<RawKey>, ()> {
-    let handle = HRAWINPUT(std::ptr::with_exposed_provenance_mut(
-        lparam.0.cast_unsigned(),
-    ));
-    let mut raw = RAWINPUT::default();
-    let mut size = struct_size::<RAWINPUT>();
-    // SAFETY: `raw` is writable for `size` bytes; the handle came with this WM_INPUT.
-    let read = unsafe {
-        GetRawInputData(
-            handle,
-            RID_INPUT,
-            Some((&raw mut raw).cast()),
-            &raw mut size,
-            struct_size::<RAWINPUTHEADER>(),
-        )
-    };
-    if read == u32::MAX || read < struct_size::<RAWINPUTHEADER>() || raw.header.dwSize != read {
-        tracing::warn!(stage = ?InputStage::Native, reason = ?InputReason::RawInputRead, "held speech input failed");
-        return Err(());
-    }
-    if raw.header.dwType != RIM_TYPEKEYBOARD.0 {
-        return Ok(None);
-    }
-    if read < struct_size::<RAWINPUTHEADER>() + struct_size::<RAWKEYBOARD>() {
-        return Err(());
-    }
-    // SAFETY: the header says this record is a keyboard one.
-    let keyboard = unsafe { raw.data.keyboard };
-    let keyboard = normalize_keyboard(keyboard, |vk| {
-        // SAFETY: a pure table lookup in the current layout.
-        unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_EX) }
-    })?;
-    Ok(Some((raw.header.hDevice, keyboard)))
-}
-
-fn normalize_keyboard(
-    mut keyboard: RAWKEYBOARD,
-    map: impl FnOnce(u16) -> u32,
-) -> Result<RAWKEYBOARD, ()> {
-    if keyboard.MakeCode != 0 {
-        return Ok(keyboard);
-    }
-    let vk = keyboard.VKey;
-    if [VK_CONTROL.0, VK_MENU.0, VK_SHIFT.0].contains(&vk) {
-        return Err(());
-    }
-    let scan = map(vk);
-    let prefix = match scan >> 8 {
-        0 => 0,
-        0xE0 => RI_KEY_E0,
-        0xE1 => RI_KEY_E1,
-        _ => return Err(()),
-    };
-    let flags = u32::from(keyboard.Flags);
-    let observed = flags & (RI_KEY_E0 | RI_KEY_E1);
-    if observed != 0 && observed != prefix {
-        return Err(());
-    }
-    let make = u16::try_from(scan & 0xFF).map_err(|_| ())?;
-    let sides = [
-        (VK_LCONTROL, 0x1D, 0),
-        (VK_RCONTROL, 0x1D, RI_KEY_E0),
-        (VK_LMENU, 0x38, 0),
-        (VK_RMENU, 0x38, RI_KEY_E0),
-        (VK_LSHIFT, 0x2A, 0),
-        (VK_RSHIFT, 0x36, 0),
-        (VK_LWIN, 0x5B, RI_KEY_E0),
-        (VK_RWIN, 0x5C, RI_KEY_E0),
-    ];
-    if make == 0
-        || sides
-            .into_iter()
-            .any(|(side, code, flags)| (vk == side.0) != (make == code && prefix == flags))
-    {
-        return Err(());
-    }
-    keyboard.MakeCode = make;
-    keyboard.Flags = u16::try_from(flags | prefix).map_err(|_| ())?;
-    Ok(keyboard)
-}
-
 fn read_chord(_: Instant) -> Result<Instant, Refusal> {
     // SAFETY: queries the current foreground window without touching it.
     let foreground = unsafe { GetForegroundWindow() };
@@ -811,54 +712,6 @@ fn read_chord(_: Instant) -> Result<Instant, Refusal> {
     Ok(Instant::now())
 }
 
-fn exact_chord(mut down: impl FnMut(u16) -> bool) -> bool {
-    let left = [VK_LCONTROL.0, VK_LMENU.0];
-    if !left.into_iter().all(&mut down) {
-        return false;
-    }
-    for key in std::iter::once(0x03).chain(0x08..=0xFE) {
-        if !left.contains(&key)
-            && key != VK_CONTROL.0
-            && key != VK_MENU.0
-            && !(0xC3..=0xDA).contains(&key)
-            && down(key)
-        {
-            return false;
-        }
-    }
-    left.into_iter().all(down)
-}
-
-/// Names a key by make code and E0 prefix. Only unprefixed 0x1D and 0x38 are the left keys,
-/// so `AltGr`'s E0 0x38 and right Ctrl's E0 0x1D are other keys and cancel. E1 (Pause) has no
-/// reliable key-up, so it resets rather than leaving a key held forever.
-fn key_event(make_code: u16, flags: u16) -> Event {
-    let flags = u32::from(flags);
-    if make_code == OVERRUN_MAKE_CODE || make_code > 0xFF || flags & RI_KEY_E1 != 0 {
-        return Event::Reset;
-    }
-    let e0 = flags & RI_KEY_E0 != 0;
-    let edge = if flags & RI_KEY_BREAK == 0 {
-        Edge::Down
-    } else {
-        Edge::Up
-    };
-    let key = match (make_code, e0) {
-        (0x1D, false) => Key::LeftControl,
-        (0x38, false) => Key::LeftAlt,
-        _ => {
-            let id = PhysicalKey::new(make_code | u16::from(e0) << 8)
-                .expect("validated make code and E0 fit a physical slot");
-            if make_code == ESCAPE_MAKE_CODE && !e0 {
-                Key::Escape(id)
-            } else {
-                Key::Other(id)
-            }
-        }
-    };
-    Event::Key { key, edge }
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -873,48 +726,10 @@ mod tests {
     };
     use windows::core::{PCWSTR, w};
 
-    use super::{EscapeHotkey, key_event};
+    use super::EscapeHotkey;
     use crate::escape::EscapeHold;
     use crate::input::{Edge, Event, Key, TalkHeld};
     use crate::platform::PresenceEvent;
-
-    const BREAK: u16 = 1;
-    const E0: u16 = 2;
-    const E1: u16 = 4;
-
-    #[test]
-    fn only_unprefixed_left_modifiers_qualify() {
-        let key = |key, edge| Event::Key { key, edge };
-        assert_eq!(key_event(0x1D, 0), key(Key::LeftControl, Edge::Down));
-        assert_eq!(key_event(0x38, BREAK), key(Key::LeftAlt, Edge::Up));
-        assert_eq!(
-            key_event(0x1D, E0),
-            key(
-                Key::Other(crate::input::PhysicalKey::new(0x11D).unwrap()),
-                Edge::Down
-            )
-        );
-        assert_eq!(
-            key_event(0x38, E0 | BREAK),
-            key(
-                Key::Other(crate::input::PhysicalKey::new(0x138).unwrap()),
-                Edge::Up
-            )
-        );
-        assert_eq!(
-            key_event(0x1E, 0),
-            key(
-                Key::Other(crate::input::PhysicalKey::new(0x1E).unwrap()),
-                Edge::Down
-            )
-        );
-    }
-
-    #[test]
-    fn pause_resets_instead_of_holding_a_key_forever() {
-        assert_eq!(key_event(0x1D, E1), Event::Reset);
-        assert_eq!(key_event(0x1D, E1 | BREAK), Event::Reset);
-    }
 
     struct TestWindow(HWND);
 
@@ -1883,70 +1698,6 @@ mod tests {
     }
 
     #[test]
-    fn os_read_uses_side_specific_keys_without_aliases_and_rechecks_the_pair() {
-        use super::{VK_LCONTROL, VK_LMENU, exact_chord};
-
-        let pair = [VK_LCONTROL.0, VK_LMENU.0];
-        let allowed = |key| pair.contains(&key) || matches!(key, 0x01 | 0x11 | 0x12);
-        assert!(
-            exact_chord(allowed),
-            "mouse and aggregate aliases aren't extras"
-        );
-        for extra in [0xA3, 0xA5, 0xA0, 0xA1, 0x1B, 0x4B] {
-            assert!(!exact_chord(|key| allowed(key) || key == extra));
-        }
-        assert!(!exact_chord(|key| matches!(key, 0xA3 | 0xA5 | 0x11 | 0x12)));
-        for released in pair {
-            let mut seen = false;
-            assert!(!exact_chord(|key| {
-                if key == released {
-                    !std::mem::replace(&mut seen, true)
-                } else {
-                    allowed(key)
-                }
-            }));
-        }
-    }
-
-    #[test]
-    fn zero_make_code_preserves_prefix_evidence_and_never_guesses_a_modifier_side() {
-        use super::{
-            RAWKEYBOARD, RI_KEY_BREAK, RI_KEY_E0, RI_KEY_E1, VK_CONTROL, VK_LCONTROL, VK_LMENU,
-            VK_MENU, VK_RCONTROL, VK_RMENU, normalize_keyboard,
-        };
-
-        for (generic, left, right, scan) in [
-            (VK_CONTROL, VK_LCONTROL, VK_RCONTROL, 0x1D),
-            (VK_MENU, VK_LMENU, VK_RMENU, 0x38),
-        ] {
-            let raw = |vk, flags| RAWKEYBOARD {
-                VKey: vk,
-                Flags: u16::try_from(flags).unwrap(),
-                ..Default::default()
-            };
-            for flags in [0, RI_KEY_E0, RI_KEY_E1] {
-                assert!(normalize_keyboard(raw(generic.0, flags), |_| u32::from(scan)).is_err());
-            }
-            assert!(normalize_keyboard(raw(left.0, RI_KEY_E0), |_| u32::from(scan)).is_err());
-            assert!(
-                normalize_keyboard(raw(right.0, RI_KEY_E1), |_| 0xE000 | u32::from(scan)).is_err()
-            );
-            assert!(normalize_keyboard(raw(right.0, 0), |_| u32::from(scan)).is_err());
-            assert!(normalize_keyboard(raw(right.0, 0), |_| 0x1E).is_err());
-            for (vk, prefix, code) in [
-                (left, 0, u32::from(scan)),
-                (right, RI_KEY_E0, 0xE000 | u32::from(scan)),
-            ] {
-                let key = normalize_keyboard(raw(vk.0, prefix | RI_KEY_BREAK), |_| code).unwrap();
-                assert_eq!(
-                    (key.MakeCode, u32::from(key.Flags)),
-                    (scan, prefix | RI_KEY_BREAK)
-                );
-            }
-        }
-    }
-
-    #[test]
     #[expect(
         clippy::too_many_lines,
         reason = "one recovery assertion matrix across native loss sources"
@@ -2172,12 +1923,6 @@ mod tests {
             keys.overdue(chord, at(1_400)),
             "the next gesture's deadline"
         );
-    }
-
-    #[test]
-    fn overruns_and_impossible_codes_reset() {
-        assert_eq!(key_event(0xFF, 0), Event::Reset);
-        assert_eq!(key_event(0x100, 0), Event::Reset);
     }
 
     #[test]
