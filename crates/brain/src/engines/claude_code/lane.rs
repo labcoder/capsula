@@ -437,7 +437,9 @@ impl Worker {
                     deadline: LOGIN_DEADLINE,
                     recheck: None,
                 };
-                match self.call(&program, &folders.paths, &EntryPoint::Login, login) {
+                let user = platform::user_folders().map_err(|_| Failure::Spawn)?;
+                let entry = EntryPoint::Login { user: &user };
+                match self.call(&program, &folders.paths, &entry, login) {
                     Err(Failure::Refused) => Err(Failure::Refused),
                     _ => Ok(Outcome::LoginEnded),
                 }
@@ -721,10 +723,11 @@ fn policy_of(version: ClaudeVersion) -> Result<LaunchPolicy, Failure> {
         .map_err(Failure::Unsupported)
 }
 
-/// Kumochi's Claude Code folder and the folders in it, each owner-only, made if missing and
-/// held, under `base` held from the volume root.
+/// Kumochi's Claude Code folder and the folders in it, each owner-only and private, made if
+/// missing and held, under `base` held from the volume root.
 fn owned_folders(base: &Path) -> Result<Folders, platform::Untrusted> {
     let mut held = platform::hold_chain(base)?;
+    let chain = held.len();
     let root = base.join(CLAUDE_CODE_DIR);
     held.push(platform::owner_only_dir(&root)?);
     let paths = OwnedFolders {
@@ -745,8 +748,10 @@ fn owned_folders(base: &Path) -> Result<Folders, platform::Untrusted> {
     ] {
         held.push(platform::owner_only_dir(dir)?);
     }
-    // shortcut: the whole folder is walked before every start; cache it if starts get slow.
-    platform::private_tree(&root)?;
+    // The seven folders only; files below may be a browser's, shared with its sandbox.
+    for folder in &held[chain..] {
+        platform::private_dir(folder)?;
+    }
     Ok(Folders { paths, held })
 }
 

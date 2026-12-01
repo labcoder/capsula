@@ -66,13 +66,14 @@ mod held {
         kumochi_storage::owner_only_dir(path).map_err(Untrusted::from)
     }
 
-    pub(crate) fn private_tree(path: &Path) -> Result<(), Untrusted> {
-        kumochi_storage::private_tree(path).map_err(Untrusted::from)
+    /// `owner_only_dir` already admits only mode 0700 with no ACL, which nothing inherits from.
+    pub(crate) fn private_dir(_: &File) -> Result<(), Untrusted> {
+        Ok(())
     }
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use held::{hold_chain, owner_only_dir, private_tree};
+pub(crate) use held::{hold_chain, owner_only_dir, private_dir};
 
 #[cfg(not(windows))]
 mod unsupported {
@@ -109,7 +110,7 @@ mod unsupported {
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub(crate) fn private_tree(_: &Path) -> Result<(), Untrusted> {
+    pub(crate) fn private_dir(_: &File) -> Result<(), Untrusted> {
         Err(Untrusted::Unsupported)
     }
 
@@ -189,7 +190,7 @@ mod unsupported {
             {
                 assert_eq!(hold_chain(root.path()).err(), Some(Untrusted::Unsupported));
                 assert_eq!(owner_only_dir(&absent).err(), Some(Untrusted::Unsupported));
-                assert_eq!(private_tree(root.path()), Err(Untrusted::Unsupported));
+                assert_eq!(private_dir(&file()), Err(Untrusted::Unsupported));
             }
             assert_eq!(marker(&absent).err(), Some(Untrusted::Unsupported));
             assert_eq!(open_model_write(&kept).err(), Some(Untrusted::Unsupported));
@@ -234,4 +235,4 @@ pub(crate) use unsupported::{
 #[cfg(target_os = "macos")]
 mod models;
 #[cfg(not(any(windows, target_os = "macos")))]
-pub(crate) use unsupported::{hold_chain, owner_only_dir, private_tree};
+pub(crate) use unsupported::{hold_chain, owner_only_dir, private_dir};

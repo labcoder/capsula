@@ -170,7 +170,15 @@ fn each_entry_point_gets_exactly_its_arguments() {
         strings(&args(EntryPoint::Status)),
         ["auth", "status", "--json"]
     );
-    assert_eq!(strings(&args(EntryPoint::Login)), ["auth", "login"]);
+    let user = UserFolders {
+        profile: PathBuf::from(r"C:\Users\someone"),
+        appdata: PathBuf::from(r"C:\Users\someone\AppData\Roaming"),
+        local_appdata: PathBuf::from(r"C:\Users\someone\AppData\Local"),
+    };
+    assert_eq!(
+        strings(&args(EntryPoint::Login { user: &user })),
+        ["auth", "login"]
+    );
     assert_eq!(strings(&args(EntryPoint::Logout)), ["auth", "logout"]);
 
     let none = BTreeSet::new();
@@ -267,14 +275,15 @@ fn a_one_turn_question_permits_no_tool() {
     assert!(!stock.contains(&"--permission-mode"));
 }
 
-#[test]
-fn every_entry_point_gets_the_same_exact_environment() {
-    let expected: Vec<(&str, &str)> = vec![
+/// The exact environment a launch gets, with `profile`, `appdata` and `local` as its user's
+/// folders.
+fn environment<'a>(profile: &'a str, appdata: &'a str, local: &'a str) -> Vec<(&'a str, &'a str)> {
+    vec![
         ("CLAUDE_CONFIG_DIR", r"C:\k\claude-code\config"),
-        ("USERPROFILE", r"C:\k\claude-code\profile"),
+        ("USERPROFILE", profile),
         ("HOME", r"C:\k\claude-code\profile"),
-        ("APPDATA", r"C:\k\claude-code\appdata"),
-        ("LOCALAPPDATA", r"C:\k\claude-code\local"),
+        ("APPDATA", appdata),
+        ("LOCALAPPDATA", local),
         ("TEMP", r"C:\k\claude-code\tmp"),
         ("TMP", r"C:\k\claude-code\tmp"),
         ("CLAUDE_CODE_TMPDIR", r"C:\k\claude-code\tmp"),
@@ -290,13 +299,40 @@ fn every_entry_point_gets_the_same_exact_environment() {
         ("SystemRoot", r"C:\Windows"),
         ("SystemDrive", "C:"),
         ("PATH", r"C:\Windows\System32;C:\Windows"),
-    ];
+    ]
+}
+
+fn env_of(entry: &EntryPoint<'_>) -> Vec<(String, String)> {
+    launch_data(&folders(), &system(), entry)
+        .env
+        .into_iter()
+        .map(|(name, value)| {
+            (
+                name.into_string().expect("ascii"),
+                value.into_string().expect("ascii"),
+            )
+        })
+        .collect()
+}
+
+fn owned(env: Vec<(&str, &str)>) -> Vec<(String, String)> {
+    env.into_iter()
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect()
+}
+
+#[test]
+fn every_entry_point_but_sign_in_gets_only_kumochis_folders() {
+    let expected = owned(environment(
+        r"C:\k\claude-code\profile",
+        r"C:\k\claude-code\appdata",
+        r"C:\k\claude-code\local",
+    ));
     let tools = BTreeSet::new();
     let mcp = PathBuf::from("mcp.json");
     for entry in [
         EntryPoint::Version,
         EntryPoint::Status,
-        EntryPoint::Login,
         EntryPoint::Logout,
         EntryPoint::Question {
             mcp_config: &mcp,
@@ -306,18 +342,25 @@ fn every_entry_point_gets_the_same_exact_environment() {
             max_turns: MAX_NATIVE_TURNS,
         },
     ] {
-        let env = launch_data(&folders(), &system(), &entry).env;
-        let env: Vec<(&str, &str)> = env
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.to_str().expect("ascii"),
-                    value.to_str().expect("ascii"),
-                )
-            })
-            .collect();
-        assert_eq!(env, expected, "{entry:?}");
+        assert_eq!(env_of(&entry), expected, "{entry:?}");
     }
+}
+
+#[test]
+fn sign_in_gets_the_users_own_folders_and_kumochis_config() {
+    let user = UserFolders {
+        profile: PathBuf::from(r"C:\Users\someone"),
+        appdata: PathBuf::from(r"C:\Users\someone\AppData\Roaming"),
+        local_appdata: PathBuf::from(r"D:\Local"),
+    };
+    assert_eq!(
+        env_of(&EntryPoint::Login { user: &user }),
+        owned(environment(
+            r"C:\Users\someone",
+            r"C:\Users\someone\AppData\Roaming",
+            r"D:\Local",
+        ))
+    );
 }
 
 #[cfg(windows)]
