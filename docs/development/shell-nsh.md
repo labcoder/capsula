@@ -194,6 +194,34 @@ A reconnect repeats the credential read and the brain launch that the start limi
 the link's own attempt deadline can't interrupt them, so with no flag `Reconnecting` arms the
 attempt limit again until the next open `Connected`.
 
+### The drawing owner's port
+
+`drawing.rs` is shell-core's drawing owner (`presenter::owner`) over this shell, built ahead of the
+switch: nothing constructs it yet, `Shell` still holds the `Refuser`, and `main.rs` declares it
+under `expect(dead_code)`. `Drawings` holds the presenter, its frame loop, the scene watchdog's
+deadline with the session it was armed in, the queued preparations (`Work`, each run off the engine
+thread with a text measure), the last synced sample, whether the host's receipts say it is shown,
+and whether a cut is owed. `Driver` borrows the reducer's link, session and settings, the
+`Drawings` and the root's acts, and implements `owner::Port`:
+
+- **Intake.** `connected` starts the presenter on the session's generation. `described` passes the
+  connection's `ScenesV1`, or an empty list for a legacy `Scenes`. `scene` passes every scene
+  frame as a live run's (`Presenter::data`), stale ones included, so the presenter drops them and
+  the session earns only what it credits. `ended` forgets the session and its drawings without
+  ending it (`owner::forget_scene_connection`).
+- **Controls.** `send_control` sends on the open session. `send_stop` sends through `Sent::send`:
+  a control the mailbox refuses on an open session seals it (`Session::close`) and asks the root
+  for one `Act::End`, and the owner then forgets the session. No speaker plays here, so a run's
+  stop counts as told. Credit is granted only when it's more than zero.
+- **Cuts.** The owner cuts once for a batch that cleared, stopped or failed a scene, and again when
+  it forgets a connection. A `ConsumptionReady` re-enters the batch, so one dispatch can cut twice.
+  `cut` sets a flag and `take_cut` takes it, so any number of cuts before the painter takes one owe
+  one.
+- **Not wired yet.** `place` does nothing until the dock's geometry reaches the engine, `arm_frame`
+  asks for no frame callback until the painter's ticks do, and `counted` is false until the host's
+  receipts say it is shown. Narration, the plain escape, line repaints, activity and run changes
+  do nothing: this shell asks for plain narration and has no run state to update.
+
 ## The hidden window's binding
 
 Before `run_app`, `platform::run` fixes the roles' `Report`
