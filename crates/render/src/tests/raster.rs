@@ -105,6 +105,12 @@ fn only(sheet: &Sheet) -> [u16; 4] {
 }
 
 #[test]
+fn a_fresh_raster_s_page_is_clear() {
+    let page = raster().read().expect("the page");
+    assert!(page.iter().all(|byte| *byte == 0));
+}
+
+#[test]
 fn a_cell_is_the_public_measure_and_a_one_pixel_margin() {
     let content = "a\tb c\rd ef";
     let [width, height] = Measure::new(FAMILY)

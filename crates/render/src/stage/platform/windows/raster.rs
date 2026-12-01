@@ -99,7 +99,7 @@ impl Raster {
         let white = OPAQUE;
         // SAFETY: a colour that outlives the call; no brush properties.
         let brush = unsafe { target.CreateSolidColorBrush(&raw const white, None) }.ok()?;
-        Some(Self {
+        let mut raster = Self {
             target,
             brush,
             page,
@@ -109,7 +109,10 @@ impl Raster {
             #[cfg(test)]
             refuse_end: false,
             _apartment: apartment,
-        })
+        };
+        // WIC doesn't document what a new bitmap holds, so the page is cleared before any label.
+        raster.wipe();
+        Some(raster)
     }
 
     /// Places and draws the labels of `part`, which the mesh has just taken, in one pass that is
