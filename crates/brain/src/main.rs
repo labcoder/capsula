@@ -5,7 +5,8 @@ use std::{ffi::OsString, process::ExitCode};
 
 use kumochi_brain::platform::{Mode, admits_parent_bound, supports};
 use kumochi_brain::{
-    BrainError, MCP_BRIDGE, PARENT_BOUND, ParentBoundError, SCREEN_WORKER, SPEECH_WORKER, logging,
+    BrainError, MCP_BRIDGE, PARENT_BOUND, ParentBoundError, SCREEN_WORKER, SPEECH_WORKER,
+    VOICE_WORKER, logging,
 };
 use kumochi_protocol::constants::{self, BRAIN_EXIT_BUSY, ProductIdentity};
 
@@ -28,6 +29,7 @@ enum Route {
     Bridge(String),
     Screen,
     Speech,
+    Voice,
     Diagnostic(DevCheck),
 }
 
@@ -56,6 +58,7 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
         ),
         Some(arg) if arg == SCREEN_WORKER => Route::Screen,
         Some(arg) if arg == SPEECH_WORKER => Route::Speech,
+        Some(arg) if arg == VOICE_WORKER => Route::Voice,
         Some(arg) if arg == constants::IMAGE_CHECK_ARG => Route::Diagnostic(DevCheck::Image),
         Some(arg) if arg == constants::IMAGE_DIAGNOSTIC_ARG => {
             Route::Diagnostic(DevCheck::ImageDiagnostic)
@@ -104,6 +107,16 @@ fn main() -> ExitCode {
             }
             if kumochi_brain::speech::serve().is_err() {
                 tracing::error!(code = 1, "speech transport failed");
+                return ExitCode::FAILURE;
+            }
+            ExitCode::SUCCESS
+        }
+        Route::Voice => {
+            if logging::init(constants::VOICE_LOG).is_err() {
+                return ExitCode::FAILURE;
+            }
+            if kumochi_brain::voice_gpu::serve().is_err() {
+                tracing::error!(code = 1, "voice transport failed");
                 return ExitCode::FAILURE;
             }
             ExitCode::SUCCESS

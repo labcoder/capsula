@@ -672,6 +672,57 @@ These tests use no models or audio. This standalone lock is upstream's snapshot,
 product lock, so its results do not replace validation of the brain's production dependency
 graph. Keep test artifacts in a separate target directory.
 
+## The GPU voice worker
+
+LFM3-Audio runs only in `kumochid --voice`, a third worker kind under the shared supervisor (see
+[processes.md](processes.md)). Nothing starts it yet: spoken replies still use the CPU voice. It
+runs on Windows x64 only. Elsewhere its entry refuses before dispatching, and on Windows for
+another processor a load gets `Unsupported`. The worker and the brain share the request, reply
+and content-free error types in `platform::voice_wire`.
+
+```mermaid
+flowchart LR
+  Handle["GpuVoiceHandle"] -->|"Load / Unload, absolute deadline"| Sup["supervisor task"]
+  Sup -->|"frames, stdin"| Worker
+  Worker -->|"reply frames, stdout"| Sup
+  subgraph Limit["job with a one-process limit, nested in the brain job"]
+    Worker["kumochid --voice"]
+  end
+```
+
+- **The job.** The supervisor starts the worker in its own job with an active-process limit of 1,
+  nested in the brain job. `mtmd.dll` imports `CreateProcessW`; with the limit, nothing it starts
+  can run. Closing that job ends the worker too.
+- **`Load { dir }`** takes the part folder, which holds the natives and both weight files. In
+  order, it stops at the first refusal:
+  1. The natives, through [the loader](voice-natives.md#the-loader), once per process. Later loads
+     reuse them.
+  2. Both weight files, held as the natives are and checked through their handles for size and
+     SHA-256. The backbone's handle is rewound and handed to the C runtime as a `FILE*`, so llama
+     reads the bytes that were hashed. mtmd opens the projector by name, which the hold keeps
+     pinned: writers, deleters and renames are refused while the voice is loaded.
+  3. Admission: the first discrete GPU must have `GPU_VOICE_BYTES` (2 GiB) plus 256 MiB free, or
+     the reply is `NoRoom { free, total }`.
+  4. The backbone with every layer on the GPU, the projector (it must report LFM3-Audio with one
+     channel), a context of 1,536 tokens with 512-token batches and embeddings on, and the
+     `female` voice.
+  5. The spill check: if free memory fell by less than `SPILL_FLOOR` (1,389 MiB), the driver put
+     part of the model in shared memory. The voice is freed and the reply is `Failed(Spilled)`.
+
+  Both values come from Rez: on an RTX 3090 with the pinned Vulkan natives, two loads in one
+  worker lowered free memory by about 1,852 and 1,849 MiB, and the second load after an unload
+  found the same free memory as the first. `GPU_VOICE_BYTES` rounds the larger up; `SPILL_FLOOR`
+  is three quarters of it. The ignored `measure_real_voice` test (`tests/voice_gpu.rs`) repeats
+  the measurement from `VOICE_GPU_NATIVES` and `VOICE_GPU_WEIGHTS`.
+
+  `Ready { rate, used, free, total }` gives the output rate and the memory the load took and left.
+  A load while loaded frees the old voice first.
+- **`Unload`** frees the voice and the context, then the projector and the backbone, then the
+  `FILE*` and the holds. The natives stay loaded until the worker exits.
+- **A failure stays failed.** A native failure uses the worker up: every later load gets
+  `Failed(Spent)` without reaching the natives. `NoRoom`, a weight refusal and a spill don't,
+  because no native call failed. Replies carry kinds and numbers only.
+
 ## Speech input
 
 `platform::sherpa` runs Parakeet through sherpa-onnx's C API, loaded at run time. Everything it

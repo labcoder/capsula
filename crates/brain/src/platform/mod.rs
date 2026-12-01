@@ -260,6 +260,7 @@ mod tls_control;
 mod trust_roots;
 #[cfg(unix)]
 mod unix;
+pub(crate) mod voice_wire;
 
 pub(crate) use model_files::ModelFiles;
 pub(crate) use shell_process::ShellProcess;

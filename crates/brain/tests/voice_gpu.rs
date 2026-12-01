@@ -1,0 +1,58 @@
+//! Rez only: the real GPU voice worker on copies of the pinned natives and weights. It loads,
+//! reports the GPU memory the load took at the worker's context, unloads, and does it again.
+#![cfg(all(windows, target_arch = "x86_64"))]
+
+#[cfg(test)]
+#[path = "../../../tests/support/scratch.rs"]
+#[expect(
+    dead_code,
+    reason = "the weights must sit under local app data, not the temp folder"
+)]
+mod scratch;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use kumochi_brain::platform::Job;
+use kumochi_brain::voice_gpu::GpuVoiceSupervisor;
+use kumochi_protocol::voice::{GPU_NATIVE_FILES, VoicePart};
+use windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData;
+
+const WORKER: &str = env!("CARGO_BIN_EXE_kumochid");
+
+/// `VOICE_GPU_NATIVES` and `VOICE_GPU_WEIGHTS` name the folders holding the pinned files. Don't
+/// run it while measuring.
+#[tokio::test]
+#[ignore = "Rez only: loads LFM3-Audio on the GPU"]
+async fn measure_real_voice() {
+    let source = |name| {
+        PathBuf::from(std::env::var_os(name).expect("set VOICE_GPU_NATIVES and VOICE_GPU_WEIGHTS"))
+    };
+    let (natives, weights) = (source("VOICE_GPU_NATIVES"), source("VOICE_GPU_WEIGHTS"));
+    let local = kumochi_storage::known_folder(FOLDERID_LocalAppData).expect("local app data");
+    let part = scratch::Scratch::under(&local, "voice-real");
+    for pin in GPU_NATIVE_FILES {
+        std::fs::copy(natives.join(pin.name), part.join(pin.name)).expect("a native copied");
+    }
+    for file in VoicePart::SpokenRepliesGpu.files() {
+        std::fs::copy(weights.join(file.name), part.join(file.name)).expect("a weight copied");
+    }
+    let job = Arc::new(Job::new().expect("job"));
+    let voice = GpuVoiceSupervisor::start(PathBuf::from(WORKER), Arc::clone(&job))
+        .expect("the worker starts");
+    for round in 0..2 {
+        let started = Instant::now();
+        let ready = voice
+            .load(part.to_path_buf())
+            .await
+            .expect("the voice loads");
+        println!("load {round}: {ready:?} in {:?}", started.elapsed());
+        assert_eq!(ready.rate, 24_000);
+        assert!(0 < ready.free && ready.free < ready.total, "{ready:?}");
+        voice.unload().await.expect("the voice unloads");
+    }
+    drop(voice);
+    job.terminate()
+        .expect("the worker exits before its folder goes");
+}
