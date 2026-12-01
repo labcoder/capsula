@@ -9,6 +9,7 @@ pub(super) use kumochi_shell_core::platform::presence::proxy_proc;
 use kumochi_shell_core::platform::presence::{
     Messages, Proxy, TrayIcon, TrayMenu, TrayMessage, TrayPick,
 };
+use kumochi_shell_core::platform::screen_watch;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -19,7 +20,7 @@ use super::super::keyboard::{self, EscapeHotkey, Keys};
 #[cfg(any(test, feature = "gate-recorder"))]
 use super::super::observer;
 use super::super::observer::ProxyHandle;
-use super::super::{screen_watch, taskbar};
+use super::super::taskbar;
 use super::capture::Affinity;
 use super::window::Hover;
 use super::{PresenceError, PresenceEvent, PresenceLabels, performance_counter, send};

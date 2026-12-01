@@ -4,6 +4,7 @@ use std::rc::Rc;
 use async_channel::Sender;
 use gpui_kit::{Bounds, Pixels};
 use kumochi_shell_core::platform::presence::place;
+use kumochi_shell_core::platform::screen_watch;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -25,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, XBUTTON1, XBUTTON2,
 };
 
-use super::super::{overlay_input, screen_watch};
+use super::super::overlay_input;
 use super::{
     PresenceError, PresenceEvent, PresenceSurface, performance_counter, send, struct_size,
 };
