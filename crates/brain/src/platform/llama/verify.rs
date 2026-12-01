@@ -86,7 +86,7 @@ pub(crate) fn verify_weights(dir: &Path) -> Result<Weights, LlamaError> {
 }
 
 fn hold(dir: &Path, names: &[&str]) -> Result<ModelFiles, LlamaError> {
-    ModelFiles::open(dir, names).map_err(|error| match error {
+    ModelFiles::open_inside(dir, names).map_err(|error| match error {
         Untrusted::Missing => LlamaError::Missing,
         Untrusted::Reparse | Untrusted::Unsafe => LlamaError::Path,
         Untrusted::Io => LlamaError::Io,
