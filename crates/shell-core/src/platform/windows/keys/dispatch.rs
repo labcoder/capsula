@@ -84,7 +84,6 @@ pub enum KeysError {
 }
 
 /// The proxy's keyboard state. Only the UI thread touches it.
-#[derive(Default)]
 pub struct Keys {
     deliver: OnceCell<Deliver>,
     covered_after: Cell<Option<u64>>,
@@ -98,12 +97,20 @@ pub struct Keys {
     layout: Cell<Option<HKL>>,
     escapes: Rc<Escapes>,
     /// Whether a panel is in front, so a plain Esc is the panel's.
-    owns_escape: Option<fn() -> bool>,
+    owns_escape: fn() -> bool,
     /// Where a left make that skips a re-arm is noted.
     note: Option<fn(&'static str)>,
     /// Refuses the next Esc lease taken for a null window.
     #[cfg(any(test, feature = "test-support"))]
     pub refuse_talk_escape: Cell<bool>,
+}
+
+// No panel owns a plain Esc and no re-arm is noted: production always says both, through `new`.
+#[cfg(any(test, feature = "test-support"))]
+impl Default for Keys {
+    fn default() -> Self {
+        Self::new(|| false, None)
+    }
 }
 
 // Shows nothing: held keys and the layout are typing state.
@@ -118,9 +125,19 @@ impl Keys {
     /// `note`, when there is one, which left makes skip a re-arm.
     pub fn new(owns_escape: fn() -> bool, note: Option<fn(&'static str)>) -> Self {
         Self {
-            owns_escape: Some(owns_escape),
+            deliver: OnceCell::new(),
+            covered_after: Cell::new(None),
+            deadline: Cell::new(None),
+            overdue: Cell::new(None),
+            sessions: Cell::new(false),
+            desktop: Cell::new(None),
+            physical: RefCell::default(),
+            layout: Cell::new(None),
+            escapes: Rc::default(),
+            owns_escape,
             note,
-            ..Self::default()
+            #[cfg(any(test, feature = "test-support"))]
+            refuse_talk_escape: Cell::new(false),
         }
     }
 
@@ -135,7 +152,7 @@ impl Keys {
         let mut id = None;
         let event = match message {
             _ if self.plain_escape(message, wparam) => {
-                if !hwnd.is_invalid() && self.owns_escape.is_some_and(|owns| owns()) {
+                if !hwnd.is_invalid() && (self.owns_escape)() {
                     at.speech_escape_owner = crate::escape::SpeechEscapeOwner::Panel;
                 }
                 self.physical.borrow_mut().reset();
@@ -456,10 +473,14 @@ impl Keys {
 /// go. Without the session and desktop watchers a key held across a lock would stay held, so
 /// arming fails closed and undoes what it registered.
 ///
+/// One `Keys` per UI thread can be armed: Raw Input, the session watch and the desktop hook
+/// are the thread's and the process's, not the `Keys`'.
+///
 /// # Errors
-/// Fails when it was already armed or Windows refuses Raw Input or a watcher.
+/// Fails when it or another `Keys` on this thread is already armed, or Windows refuses Raw Input
+/// or a watcher.
 pub fn arm(hwnd: HWND, keys: &Keys, deliver: Deliver) -> Result<(), KeysError> {
-    if keys.deliver.get().is_some() {
+    if keys.deliver.get().is_some() || !PROXY.get().is_invalid() {
         tracing::warn!(stage = ?InputStage::Native, reason = ?InputReason::AlreadyArmed, "held speech input failed");
         return Err(KeysError::Armed);
     }
@@ -697,7 +718,7 @@ mod tests {
 
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WM_HOTKEY, WM_INPUT, WS_POPUP,
+        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WM_HOTKEY, WS_POPUP,
     };
     use windows::core::{PCWSTR, w};
 
@@ -706,10 +727,10 @@ mod tests {
     use crate::escape::EscapeHold;
     use crate::input::{Edge, Event, Key};
 
-    struct TestWindow(HWND);
+    pub(super) struct TestWindow(pub(super) HWND);
 
     impl TestWindow {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             // SAFETY: STATIC is a built-in class; a hidden popup with no parent or data.
             let hwnd = unsafe {
                 CreateWindowExW(
@@ -739,7 +760,7 @@ mod tests {
     }
 
     /// Holds Esc system-wide for milliseconds, so it runs only in an approved desktop session:
-    /// `cargo test -p kumochi-shell -- --ignored escape_hold`.
+    /// `cargo test -p kumochi-shell-core --lib -- --ignored escape_hold`.
     #[test]
     #[ignore = "holds the desktop's Esc briefly; run only in an approved session"]
     fn escape_hold_registers_shows_stop_when_taken_and_releases() {
@@ -762,7 +783,7 @@ mod tests {
     }
 
     /// Holds the desktop's Ctrl+Alt+Esc and Esc for milliseconds, so it runs only in an
-    /// approved desktop session: `cargo test -p kumochi-shell -- --ignored talk_keys_escape`.
+    /// approved desktop session: `cargo test -p kumochi-shell-core --lib -- --ignored talk_keys_escape`.
     #[test]
     #[ignore = "holds the desktop's Ctrl+Alt+Esc and Esc briefly; run only in an approved session"]
     fn talk_keys_escape_registers_beside_plain_esc_is_refused_when_taken_and_releases_only_itself()
@@ -892,7 +913,7 @@ mod tests {
         ));
     }
 
-    fn raw(
+    pub(super) fn raw(
         keys: &super::Keys,
         device: usize,
         make: u16,
@@ -1860,31 +1881,8 @@ mod tests {
             "the next gesture's deadline"
         );
     }
-
-    #[test]
-    fn wm_input_always_goes_on_to_def_window_proc() {
-        let keys = super::Keys::default();
-        let proxy = || keys.on_message(HWND::default(), WM_INPUT, WPARAM(0), LPARAM(0));
-        assert!(!proxy(), "unarmed");
-        assert!(keys.deliver.set(Box::new(|_, _| None)).is_ok());
-        assert!(!proxy(), "armed");
-    }
-
-    #[test]
-    fn an_uncertain_escape_release_stays_refused_after_a_clean_pair() {
-        let keys = super::Keys::default();
-        let lease = EscapeHotkey::register_with_talk_keys(HWND::default(), &keys).unwrap();
-        let id = usize::try_from(lease.1).unwrap();
-        keys.escapes.retire(lease.3, lease.1, || false);
-        let up = super::RI_KEY_BREAK;
-        for (make, flags) in [(0x1D, 0), (0x38, 0), (0x1D, up), (0x38, up)] {
-            raw(&keys, 1, make, flags);
-        }
-        assert!(!keys.escape_trusted());
-        assert!(!keys.on_message(HWND::default(), WM_HOTKEY, WPARAM(id), LPARAM(0)));
-        assert!(matches!(
-            EscapeHotkey::register_with_talk_keys(HWND::default(), &keys),
-            Err(super::KeysError::EscapeLease)
-        ));
-    }
 }
+
+#[cfg(test)]
+#[path = "dispatch_tests.rs"]
+mod dispatch_tests;
