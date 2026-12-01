@@ -1,20 +1,43 @@
-//! DirectWrite's layout of one label, for the measure: a family checked to exist, its line
-//! height, and a text format per weight at the last size asked. Every layout is let go before
-//! the call that made it answers, since it keeps the label's text.
+//! DirectWrite's layout of one label, for the measure and the label raster: a family checked to
+//! exist, its line height, and a text format per weight at the last size asked. A layout keeps
+//! the label's text, so the measure lets every one go before it answers, and `shaped`'s caller
+//! lets the one it keeps go once it has drawn it.
 
 use windows::{
     Win32::Graphics::DirectWrite::{
         DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_METRICS, DWRITE_FONT_STRETCH_NORMAL,
         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD,
-        DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP,
-        DWriteCreateFactory, IDWriteFactory, IDWriteFactory2, IDWriteFontCollection,
-        IDWriteFontFamily, IDWriteTextAnalysisSource, IDWriteTextFormat,
+        DWRITE_FONT_WEIGHT_NORMAL, DWRITE_LINE_SPACING_METHOD_UNIFORM, DWRITE_TEXT_METRICS,
+        DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFactory2,
+        IDWriteFontCollection, IDWriteFontFamily, IDWriteTextAnalysisSource, IDWriteTextFormat,
+        IDWriteTextLayout,
     },
     core::{BOOL, Interface, PCWSTR, w},
 };
 
 use super::source::Source;
 use crate::stage::Weight;
+
+/// The one locale every format and text source names.
+pub(super) const LOCALE: PCWSTR = w!("en-us");
+
+/// One label laid out as it was measured. The layout keeps the label's text.
+pub(crate) struct Shaped {
+    /// Wrapped where the measure wraps, each line spaced at the face's line.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the label raster draws it, which comes next")
+    )]
+    pub(crate) layout: IDWriteTextLayout,
+    /// The measure's size.
+    pub(crate) size: [f32; 2],
+    /// The face's ascent at this size: where each line's baseline sits below its top.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the label raster places by it, which comes next")
+    )]
+    pub(crate) ascent: f32,
+}
 
 /// One family's shaping for the measure, on this thread.
 pub(crate) struct Shaper {
@@ -72,8 +95,26 @@ impl Shaper {
         weight: Weight,
         wrap: Option<f32>,
     ) -> Option<[f32; 2]> {
+        self.shaped(text, size, weight, wrap)
+            .map(|shaped| shaped.size)
+    }
+
+    /// `text` laid out as `measure` sizes it. The unwrapped layout gives the width and is let go
+    /// before the kept one is made, so only one holds the text at a time. The kept one spaces
+    /// every line at the face's line with its baseline at the face's ascent, as the measure
+    /// counts, so a line that falls back to a taller font doesn't push the next one down.
+    pub(crate) fn shaped(
+        &mut self,
+        text: &[u16],
+        size: f32,
+        weight: Weight,
+        wrap: Option<f32>,
+    ) -> Option<Shaped> {
         let at = index(weight);
         let line = self.line(weight, size);
+        if !(line.is_finite() && line > 0.0) {
+            return None;
+        }
         let format = match &self.formats[at] {
             Some((bits, format)) if *bits == size.to_bits() => format.clone(),
             _ => {
@@ -88,7 +129,7 @@ impl Shaper {
                         DWRITE_FONT_STYLE_NORMAL,
                         DWRITE_FONT_STRETCH_NORMAL,
                         size,
-                        w!("en-us"),
+                        LOCALE,
                     )
                 };
                 let format = made.ok()?;
@@ -97,14 +138,26 @@ impl Shaper {
             }
         };
         let unwrapped = self.laid(text, &format, None)?;
-        let lines = match wrap {
-            Some(width) => self.laid(text, &format, Some(width))?.lineCount,
-            None => unwrapped.lineCount,
+        let width = metrics(&unwrapped)?.widthIncludingTrailingWhitespace;
+        let layout = match wrap {
+            Some(wrap) => {
+                drop(unwrapped);
+                self.laid(text, &format, Some(wrap))?
+            }
+            None => unwrapped,
         };
-        let width = unwrapped.widthIncludingTrailingWhitespace;
-        let height = line * f32::from(u16::try_from(lines).ok()?);
-        (line.is_finite() && line > 0.0)
-            .then(|| [wrap.map_or(width, |wrap| wrap.min(width)), height])
+        let ascent = self.faces[at][0] * size;
+        // SAFETY: plain values.
+        unsafe { layout.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, line, ascent) }.ok()?;
+        let lines = metrics(&layout)?.lineCount;
+        Some(Shaped {
+            size: [
+                wrap.map_or(width, |wrap| wrap.min(width)),
+                line * f32::from(u16::try_from(lines).ok()?),
+            ],
+            layout,
+            ascent,
+        })
     }
 
     /// One line's height at `size` logical pixels: the face's ascent plus descent.
@@ -157,13 +210,13 @@ impl Shaper {
         length > 0
     }
 
-    /// One layout's metrics, wrapped at `wrap` or not at all.
+    /// One layout, wrapped at `wrap` or not at all.
     fn laid(
         &self,
         text: &[u16],
         format: &IDWriteTextFormat,
         wrap: Option<f32>,
-    ) -> Option<DWRITE_TEXT_METRICS> {
+    ) -> Option<IDWriteTextLayout> {
         // SAFETY: the text and the format outlive the call; the layout copies the text.
         let layout = unsafe {
             self.factory
@@ -175,11 +228,32 @@ impl Shaper {
             // can't fit a line.
             unsafe { layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP) }.ok()?;
         }
-        let mut metrics = DWRITE_TEXT_METRICS::default();
-        // SAFETY: a writable record.
-        unsafe { layout.GetMetrics(&raw mut metrics) }.ok()?;
-        Some(metrics)
+        Some(layout)
     }
+}
+
+#[cfg(test)]
+impl Shaped {
+    /// The kept layout's own height and its first line's baseline, as DirectWrite lays them.
+    pub(crate) fn spacing(&self) -> Option<[f32; 2]> {
+        let metrics = metrics(&self.layout)?;
+        let mut lines = vec![
+            windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS::default();
+            usize::try_from(metrics.lineCount).ok()?
+        ];
+        let mut count = 0;
+        // SAFETY: room for every line the metrics counted, and a writable count.
+        unsafe { self.layout.GetLineMetrics(Some(&mut lines), &raw mut count) }.ok()?;
+        Some([metrics.height, lines.first()?.baseline])
+    }
+}
+
+/// A layout's metrics.
+fn metrics(layout: &IDWriteTextLayout) -> Option<DWRITE_TEXT_METRICS> {
+    let mut metrics = DWRITE_TEXT_METRICS::default();
+    // SAFETY: a writable record.
+    unsafe { layout.GetMetrics(&raw mut metrics) }.ok()?;
+    Some(metrics)
 }
 
 /// DirectWrite's weight for each of ours, in `index` order.

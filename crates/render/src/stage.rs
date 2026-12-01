@@ -105,3 +105,17 @@ fn push<T>(buffer: &mut Vec<T>, cap: usize, value: T) -> Result<(), Failure> {
 pub(crate) fn index(value: usize) -> Result<u32, Failure> {
     u32::try_from(value).map_err(|_| Failure::Build)
 }
+
+/// Copies `text` into `text16` as the measure and the label raster lay it out. DirectWrite
+/// breaks a line at CR, VT, FF, NEL, U+2028 and U+2029 where the brain and GPUI break only at
+/// `\n`, and takes a tab to its next stop, past the brain's charge, so each is a space here.
+/// `text16` is cleared and grown while empty, never mid-copy, so no unzeroed label is freed: a
+/// byte of UTF-8 is at most one UTF-16 unit. The caller zeroes it after use.
+pub(crate) fn units(text: &str, text16: &mut Vec<u16>) {
+    text16.clear();
+    text16.reserve(text.len());
+    text16.extend(text.encode_utf16().map(|unit| match unit {
+        0x09 | 0x0B | 0x0C | 0x0D | 0x85 | 0x2028 | 0x2029 => 0x20,
+        unit => unit,
+    }));
+}

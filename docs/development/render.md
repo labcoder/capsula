@@ -504,12 +504,23 @@ so no COM object crosses a thread. Its shaping is `Shaper` in
   `MAX_COORD` is refused, and so is a result past it.
 - **Breaks.** Only `\n` breaks a line, as in the brain's measure and GPUI. CR, VT, FF, NEL,
   U+2028 and U+2029, where DirectWrite would break, and the tab, which it would take to a stop
-  past the brain's charge, are measured as spaces.
+  past the brain's charge, are measured as spaces. The map is `stage::units`, the one copy the
+  label raster uses too, so both lay out the same text. The coverage check in the text profile
+  copies the text as written instead, since it asks about the real characters.
 - **Label text.** The UTF-16 copy is reserved before it holds a label, so it never moves with
   text in it, and zeroed after each call; the layouts, which keep the text, are let go before
   the call answers. `Debug` prints only the copy's room, and the error is the content-free
   `MeasureError`.
-- **Formats.** One text format per weight is kept, at the last size asked.
+- **Formats.** One text format per weight is kept, at the last size asked. Every format and
+  the text source name one locale, `LOCALE` in `text.rs`.
+- **One layout rule.** `Shaper::shaped` lays a label out as the measure sizes it and keeps the
+  layout, for the label raster; the measure is its size. The unwrapped layout gives the width
+  and goes before the wrapped one is made, so one layout holds the text at a time. The kept
+  layout spaces every line uniformly at the face's line, with its baseline at the face's
+  ascent, so a line that falls back to a taller font (an emoji in Segoe UI Emoji) is drawn in
+  the box the measure counted instead of pushing the next line down. That costs the measure one
+  `SetLineSpacing` call a label; the measure isn't on a live path yet, and the
+  `measure_text_engine` hold measures it.
 - **The text profile.** `Measure` is also shell-core's `text_profile::Shaper`, so a shell
   samples its profile with `text_profile::sample(&mut measure, deadline)`, at the caller's
   deadline. A shaped line is this measure's, unwrapped, so the profile bounds exactly what it
