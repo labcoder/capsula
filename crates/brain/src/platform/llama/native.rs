@@ -17,7 +17,7 @@ use crate::platform::windows::{Library, RawExport, missing_dependency, modules, 
 const DEVICE_GPU: c_int = 1;
 /// Bytes past each mirror that a default's call must leave alone.
 const SLACK: usize = 64;
-const FILL: u8 = 0xA5;
+pub(super) const FILL: u8 = 0xA5;
 
 macro_rules! opaque {
     ($($name:ident),*) => { $(
@@ -564,13 +564,26 @@ pub(crate) fn checked_return<T: Copy>(
         .iter()
         .flat_map(|word| word.to_ne_bytes())
         .collect::<Vec<_>>();
+    check_layout(&bytes, size, last, bools)?;
+    // SAFETY: the DLL wrote a whole `T` at the start of `buffer`, aligned for eight bytes, and
+    // every bool in it holds 0 or 1.
+    Ok(unsafe { start.cast::<T>().read() })
+}
+
+/// Refuses `bytes`, a buffer that started as [`FILL`], unless a structure of `size` bytes was
+/// written into its start and nothing past it: the field at `last` must have changed, every byte
+/// past `size` must not, and each `bools` offset must hold 0 or 1.
+pub(super) fn check_layout(
+    bytes: &[u8],
+    size: usize,
+    last: usize,
+    bools: &[usize],
+) -> Result<(), LlamaError> {
     if bytes[size..].iter().any(|&byte| byte != FILL)
         || bytes[last..size].iter().all(|&byte| byte == FILL)
         || bools.iter().any(|&at| bytes[at] > 1)
     {
         return Err(LlamaError::Layout);
     }
-    // SAFETY: the DLL wrote a whole `T` at the start of `buffer`, aligned for eight bytes, and
-    // every bool in it holds 0 or 1.
-    Ok(unsafe { start.cast::<T>().read() })
+    Ok(())
 }

@@ -68,7 +68,7 @@ mod windows {
     use kumochi_protocol::voice::NativeFile;
     use sha2::{Digest as _, Sha256};
 
-    use super::super::native::{check_loaded, pick};
+    use super::super::native::{FILL, check_layout, check_loaded, pick};
     use super::super::{LlamaError, load_once, verify};
     use super::names;
     use crate::test_support::Scratch;
@@ -196,6 +196,22 @@ mod windows {
         );
         let system = crate::platform::windows::system_dir().expect("system folder");
         assert_eq!(check_loaded(&system, &pins), Ok(()));
+    }
+
+    #[test]
+    fn a_returned_structure_must_fill_exactly_its_mirror() {
+        let mut written = [FILL; 16];
+        written[..8].copy_from_slice(&[1, 0, 0, 0, 7, 0, 0, 0]);
+        assert_eq!(check_layout(&written, 8, 4, &[0]), Ok(()));
+        let mut past = written;
+        past[8] = 0;
+        assert_eq!(check_layout(&past, 8, 4, &[0]), Err(LlamaError::Layout));
+        let mut short = [FILL; 16];
+        short[..4].copy_from_slice(&[1, 0, 0, 0]);
+        assert_eq!(check_layout(&short, 8, 4, &[0]), Err(LlamaError::Layout));
+        let mut flag = written;
+        flag[0] = 2;
+        assert_eq!(check_layout(&flag, 8, 4, &[0]), Err(LlamaError::Layout));
     }
 
     /// Rez only: copies the real twenty from `VOICE_GPU_NATIVES`, loads them, binds every symbol and
