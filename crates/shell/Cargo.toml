@@ -67,6 +67,7 @@ gate-draw-replay = ["gate-recorder"]
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.10", features = ["test-support"] }
 kumochi-brain = { path = "../brain", features = ["test-support"] }
+kumochi-render = { path = "../render" }
 kumochi-shell-core = { path = "../shell-core", features = ["test-support"] }
 tracing-subscriber.workspace = true
 

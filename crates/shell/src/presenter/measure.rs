@@ -252,6 +252,282 @@ mod tests {
         }
     }
 
+    /// The body of each step record in a recorded response, found by matching its braces outside
+    /// strings.
+    #[cfg(windows)]
+    fn steps(response: &str) -> Vec<String> {
+        let mut steps = Vec::new();
+        let mut rest = response;
+        while let Some(at) = rest.find(r#"{"step":"#) {
+            let body = &rest[at + r#"{"step":"#.len()..];
+            let (mut depth, mut quoted, mut escaped) = (0, false, false);
+            let end = body
+                .char_indices()
+                .find_map(|(at, character)| {
+                    match (quoted, escaped, character) {
+                        (true, true, _) => escaped = false,
+                        (true, false, '\\') => escaped = true,
+                        (true, false, '"') => quoted = false,
+                        (false, _, '"') => quoted = true,
+                        (false, _, '{') => depth += 1,
+                        (false, _, '}') => {
+                            depth -= 1;
+                            if depth == 0 {
+                                return Some(at + 1);
+                            }
+                        }
+                        _ => {}
+                    }
+                    None
+                })
+                .expect("a closed step");
+            steps.push(body[..end].to_owned());
+            rest = &body[end..];
+        }
+        steps
+    }
+
+    /// The drawings the engines are compared on: the recorded responses, the scene crate's
+    /// producer fixtures and 44 labels of the longest text.
+    #[cfg(windows)]
+    fn corpus() -> Vec<(&'static str, Vec<String>)> {
+        let mut drawings: Vec<_> = [
+            (
+                "water_cycle",
+                include_str!("../../../brain/fixtures/responses/draw_water_cycle.json"),
+            ),
+            (
+                "y_squared_1",
+                include_str!("../../../brain/fixtures/responses/draw_y_squared_1.json"),
+            ),
+            (
+                "y_squared_2",
+                include_str!("../../../brain/fixtures/responses/draw_y_squared_2.json"),
+            ),
+            (
+                "canvas_graph",
+                include_str!("../../../scene/tests/fixtures/canvas-graph.json"),
+            ),
+        ]
+        .into_iter()
+        .map(|(name, response)| (name, steps(response)))
+        .collect();
+        for (name, source) in [
+            (
+                "mermaid_branching",
+                include_str!("../../../scene/tests/fixtures/mermaid/gates/branching.mmd"),
+            ),
+            (
+                "mermaid_labelled_edges",
+                include_str!("../../../scene/tests/fixtures/mermaid/gates/labelled-edges.mmd"),
+            ),
+            (
+                "mermaid_long_label_cycle",
+                include_str!("../../../scene/tests/fixtures/mermaid/gates/long-label-cycle.mmd"),
+            ),
+            (
+                "mermaid_nested_cross_group",
+                include_str!("../../../scene/tests/fixtures/mermaid/gates/nested-cross-group.mmd"),
+            ),
+            (
+                "mermaid_orientations",
+                include_str!("../../../scene/tests/fixtures/mermaid/gates/orientations.mmd"),
+            ),
+            (
+                "mermaid_self_loop",
+                include_str!("../../../scene/tests/fixtures/mermaid/gates/self-loop.mmd"),
+            ),
+            (
+                "mermaid_two_way",
+                include_str!("../../../scene/tests/fixtures/mermaid/gates/two-way.mmd"),
+            ),
+        ] {
+            let source = source
+                .replace('\r', "")
+                .replace('\\', r"\\")
+                .replace('"', r#"\""#)
+                .replace('\n', r"\n");
+            let mermaid = format!(r#"{{"mermaid":{{"in":"target","src":"{source}"}}}}"#);
+            let put = format!(r#"{{"diagram":{{"id":"target"}}}},{mermaid}"#);
+            let graph = format!(r#"{{"id":"graph","put":[{put}]}}"#);
+            drawings.push((name, vec![graph]));
+        }
+        let text = "x".repeat(kumochi_scene::limits::MAX_TEXT_CHARS);
+        let labels: Vec<String> = (0..44)
+            .map(|n| format!(r#"{{"text":{{"id":"t{n}","at":[0,0],"text":"{text}"}}}}"#))
+            .collect();
+        drawings.push((
+            "at_limit",
+            vec![format!(r#"{{"id":"labels","put":[{}]}}"#, labels.join(","))],
+        ));
+        drawings
+    }
+
+    /// A measure that keeps each distinct request layout makes of it.
+    #[cfg(windows)]
+    struct Kept<'a, M> {
+        measure: &'a mut M,
+        asked: Vec<(String, TextStyle, Option<f32>)>,
+    }
+
+    #[cfg(windows)]
+    impl<M: TextMeasure> TextMeasure for Kept<'_, M> {
+        fn measure(
+            &mut self,
+            text: &str,
+            style: TextStyle,
+            max_width: Option<f32>,
+        ) -> Result<[f32; 2], MeasureError> {
+            let ask = (text.to_owned(), style, max_width);
+            if !self.asked.contains(&ask) {
+                self.asked.push(ask);
+            }
+            self.measure.measure(text, style, max_width)
+        }
+    }
+
+    /// The size of the union of every object's bounds once `steps` are laid out with
+    /// `measure` in an overlay scene.
+    #[cfg(windows)]
+    fn laid_out(steps: &[String], measure: &mut impl TextMeasure) -> [f32; 2] {
+        use std::sync::atomic::AtomicBool;
+
+        use kumochi_scene::{
+            Admission, Frame, GlobalBudget, Record, SceneState, SceneView,
+            display::PaintWork,
+            layout::{LayoutState, PrepareInput, SurfaceGeometry, prepare},
+            motion::synthetic_duration_ms,
+            parse_record,
+            theme::Theme,
+        };
+
+        let begin = br#"{"begin":{"v":1,"scene":"drawing","surface":"overlay","alt":""}}"#;
+        let Ok(Record::Begin(begin)) = parse_record(begin) else {
+            panic!("begin fixture");
+        };
+        let mut budget = GlobalBudget::default();
+        let mut scene = SceneState::begin(begin).expect("fixture scene");
+        let mut view = SceneView::new(&LayoutState::new(&scene), 0);
+        for body in steps {
+            let Ok(Record::Step(step)) = parse_record(format!(r#"{{"step":{body}}}"#).as_bytes())
+            else {
+                panic!("step fixture");
+            };
+            let Admission::New(candidate) = scene.admit(&step, &budget).expect("admitted step")
+            else {
+                panic!("new fixture step");
+            };
+            let committed = scene
+                .commit(candidate, &mut budget)
+                .expect("committed step");
+            let input = PrepareInput::new(
+                committed.preparation,
+                view.layout().clone(),
+                SurfaceGeometry::default(),
+                Arc::new(Theme::default()),
+            )
+            .expect("consecutive preparation")
+            .with_paint_cap(Some(PaintWork::LIMITS));
+            let prepared = prepare(input, measure, &AtomicBool::new(false)).expect("prepared");
+            let segment = synthetic_duration_ms(prepared.step().say.as_ref());
+            view.activate(prepared, 0, segment, &mut Frame::new())
+                .expect("fresh activation");
+        }
+        let (mut low, mut high) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for item in view.layout().items() {
+            let rect = item.bounds;
+            low = [low[0].min(rect.origin.x), low[1].min(rect.origin.y)];
+            high = [
+                high[0].max(rect.origin.x + rect.size.x),
+                high[1].max(rect.origin.y + rect.size.y),
+            ];
+        }
+        [high[0] - low[0], high[1] - low[1]]
+    }
+
+    /// Every label of the corpus through GPUI's measure and DirectWrite's, and DirectWrite's lines
+    /// against the profile sampled on it. It prints numbers only, never a label's text.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "manual quiet-Rez real-font text engine measurement, no window or input"]
+    fn measure_text_engine() {
+        use std::time::{Duration, Instant};
+
+        use kumochi_scene::display::ProfileMeasure;
+        use kumochi_shell_core::presenter::text_profile;
+
+        const DIRECTWRITE: &str = "Segoe UI";
+        let start = Instant::now();
+        let mut fresh = kumochi_render::Measure::new(DIRECTWRITE).expect("Windows ships Segoe UI");
+        let made = start.elapsed();
+        let start = Instant::now();
+        let profile = text_profile::sample(&mut fresh, start + Duration::from_secs(5));
+        let sampled = start.elapsed();
+        println!(
+            "text_engine profile measure_new_ns={} sample_ms={:.3} \
+            budget_ms=250 within={} sampled={}",
+            made.as_nanos(),
+            sampled.as_secs_f64() * 1e3,
+            sampled <= Duration::from_millis(250),
+            profile.is_some()
+        );
+        let mut profiled = ProfileMeasure::new(profile);
+        let mut direct = kumochi_render::Measure::new(DIRECTWRITE).expect("Windows ships Segoe UI");
+        let app = gpui_kit::application();
+        let family = gpui_kit::component::Theme::default().font_family;
+        println!("text_engine fonts gpui={family} directwrite={DIRECTWRITE}");
+        let mut gpui = Measure::new(app.text_system(), family);
+        let (mut over_total, mut size_total, mut lines_total) = (0, 0, 0);
+        for (name, steps) in corpus() {
+            let mut kept = Kept {
+                measure: &mut direct,
+                asked: Vec::new(),
+            };
+            let size = [laid_out(&steps, &mut kept), laid_out(&steps, &mut gpui)];
+            let asked = kept.asked;
+            let (mut over, mut lines_over, mut failed, mut worst) = (0, 0, 0, [0.0_f32; 2]);
+            for (text, style, width) in &asked {
+                let line = |measure: &mut dyn TextMeasure| measure.measure("", *style, None);
+                match (
+                    direct.measure(text, *style, *width),
+                    gpui.measure(text, *style, *width),
+                    profiled.measure(text, *style, *width),
+                    line(&mut direct),
+                    line(&mut profiled),
+                ) {
+                    (Ok(dw), Ok(gp), Ok(pr), Ok(dw_line), Ok(pr_line)) => {
+                        let gap = [(dw[0] - gp[0]).abs(), (dw[1] - gp[1]).abs()];
+                        worst = [worst[0].max(gap[0]), worst[1].max(gap[1])];
+                        over += usize::from(gap[0] > 1.0 || gap[1] > 1.0);
+                        let lines = [dw[1] / dw_line[1], pr[1] / pr_line[1]].map(f32::round);
+                        lines_over += usize::from(lines[0] > lines[1]);
+                    }
+                    _ => failed += 1,
+                }
+            }
+            let pct =
+                [0, 1].map(|axis| (size[0][axis] - size[1][axis]).abs() / size[1][axis] * 100.0);
+            println!(
+                "text_engine agreement drawing={name} measures={} failed={failed} max_dw_px={:.3} \
+                max_dh_px={:.3} over_1px={over} size_dw_pct={:.3} \
+                size_dh_pct={:.3} dw_lines_over_profile={lines_over}",
+                asked.len(),
+                worst[0],
+                worst[1],
+                pct[0],
+                pct[1]
+            );
+            over_total += over;
+            size_total += usize::from(pct[0] > 0.5 || pct[1] > 0.5);
+            lines_total += lines_over;
+        }
+        println!(
+            "text_engine verdict over_1px={over_total} drawings_over_half_pct={size_total} \
+            dw_lines_over_profile={lines_total} stop={}",
+            lines_total > 0
+        );
+    }
+
     #[gpui::test]
     fn the_conformance_font_is_the_one_drawings_measure_with(cx: &mut gpui_kit::TestAppContext) {
         use gpui_kit::component::ActiveTheme as _;
