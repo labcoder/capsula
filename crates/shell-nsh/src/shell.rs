@@ -9,7 +9,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, RecvError, Sender};
-use kumochi_protocol::message::{AudioSession, ControlToBrain, DockPosition, Narration};
+use kumochi_protocol::message::{AudioSession, ControlToBrain, DockPosition, GestureId, Narration};
 use kumochi_shell_core::chat_notice::Source;
 use kumochi_shell_core::link::{
     self, DrawingText, LinkEvent, LinkHandle, LinkState, Session, batch, scene_naming,
@@ -17,7 +17,7 @@ use kumochi_shell_core::link::{
 use kumochi_shell_core::presence::dock::{Dock, Shown};
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::geometry::Position;
-use kumochi_shell_core::presence::role::Report;
+use kumochi_shell_core::presence::role::{Capability, Report, Role};
 use kumochi_shell_core::presence::surface::{
     Binding, Failure, Op, Outcome, Receipt, Request, SurfaceId,
 };
@@ -93,6 +93,32 @@ pub(crate) enum NativeEvent {
     OpenTyping,
     /// The typing panel reported on one of its openings.
     Typing(TypingEvent),
+    /// The dock's keys, from the dispatcher armed `stamp`th.
+    Keys { stamp: u64, effect: KeyEffect },
+    /// The dock's keys couldn't be armed.
+    KeysLost,
+}
+
+/// What the dock's keys tell the pump: no key, layout or content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeyEffect {
+    /// A double tap: the typing panel opens.
+    OpenInput,
+    /// A hold took its chord Esc; with no microphone here, it collects nothing.
+    Recognized(GestureId),
+    /// A hold ended, released or cancelled.
+    Ended(GestureId),
+}
+
+/// The dock's keys as the pump follows them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct KeysRole {
+    /// The newest dispatcher heard from; an older one's effects are stale.
+    stamp: u64,
+    /// Its hold whose keys are down.
+    current: Option<GestureId>,
+    /// Not wired, or couldn't be armed: final.
+    failed: bool,
 }
 
 /// What the typing panel reports, each for the opening it served, so one for an older opening
@@ -211,6 +237,7 @@ pub(crate) struct Shell {
     offers: u64,
     typing: Typing,
     panel: Panel,
+    keys: KeysRole,
     owed: Vec<Owed>,
 }
 
@@ -232,13 +259,16 @@ impl Shell {
             offers: 0,
             typing: Typing::default(),
             panel: Panel::Closed,
+            keys: KeysRole::default(),
             owed: Vec::new(),
         }
     }
 
     /// Asks the UI thread to bind the hidden main window as the dock's surface, if `report` has
-    /// a backend for its role; otherwise nothing is asked, ever.
+    /// a backend for its role; otherwise nothing is asked, ever. Keys `report` has no backend for
+    /// are failed.
     pub(crate) fn start(&mut self, report: Report, now: Instant) -> Option<Post> {
+        self.keys.failed = report.get(Role::Keys) != Capability::Available;
         let request = self.dock.bind(report, now.checked_add(ANSWER)?).ok()?;
         self.asked = Some(now);
         Some(self.post(request))
@@ -325,6 +355,14 @@ impl Shell {
                 self.typed(event);
                 None
             }
+            NativeEvent::Keys { stamp, effect } => {
+                self.keyed(stamp, effect);
+                None
+            }
+            NativeEvent::KeysLost => {
+                self.keys.failed = true;
+                None
+            }
         };
         if decides
             && let (Some(due), Some(asked)) = (out, self.asked)
@@ -377,8 +415,8 @@ impl Shell {
         }
     }
 
-    /// The one explicit open: the panel opens against the placed dock, once until it closes, and
-    /// never after the quit.
+    /// An explicit open, the Gate opener's or a double tap's: the panel opens against the placed
+    /// dock, once until it closes, and never after the quit.
     fn open_typing(&mut self) {
         let Shown::At(position) = self.placing.shown() else {
             return;
@@ -390,6 +428,28 @@ impl Shell {
         self.panel = Panel::Asked(opening);
         let open = TypingAsk::Open { opening, position };
         self.owed.push(Owed::Next(Next::Typing(open)));
+    }
+
+    /// An effect from the dispatcher armed `stamp`th: a newer one starts over, and an older one's
+    /// is dropped. Nothing reaches the brain: a recognized hold collects nothing here.
+    fn keyed(&mut self, stamp: u64, effect: KeyEffect) {
+        if self.keys.failed || stamp < self.keys.stamp {
+            return;
+        }
+        if stamp > self.keys.stamp {
+            self.keys = KeysRole {
+                stamp,
+                ..KeysRole::default()
+            };
+        }
+        match effect {
+            KeyEffect::OpenInput => self.open_typing(),
+            KeyEffect::Recognized(gesture) => self.keys.current = Some(gesture),
+            KeyEffect::Ended(gesture) if self.keys.current == Some(gesture) => {
+                self.keys.current = None;
+            }
+            KeyEffect::Ended(_) => {}
+        }
     }
 
     /// The panel's report on the current opening: a dismissal hides it and gives the foreground

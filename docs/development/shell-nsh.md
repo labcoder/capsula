@@ -238,9 +238,10 @@ and whether a cut is owed. `Driver` borrows the reducer's link, session and sett
 ## The hidden window's binding
 
 Before `run_app`, `platform::run` fixes the roles' `Report`
-([presence.md](presence.md#roles-and-surface-bindings)): `Surfaces` is available, since the
-binding below is its backend, and `Pointer`, `Dock`, `Tray` and `Keys` report
-`Unavailable(NoBackend)`. It registers one native component on `AppOptions::components`, the
+([presence.md](presence.md#roles-and-surface-bindings)): `Surfaces` and `Keys` are available,
+with the binding below and [the dock's keys](#the-docks-keys) as their backends, and `Pointer`,
+`Dock` and `Tray` report `Unavailable(NoBackend)`. It registers one native component on
+`AppOptions::components`, the
 marker, and the root mounts it at 0x0: a disabled, untitled window of its own class that
 NativeShell makes a child of the root's window, the hidden main window, as it mounts the root.
 The pin shows a component's window only when its view has a non-empty visible rectangle, so the
@@ -381,9 +382,10 @@ out; the next failure asks a new offer. A refused re-add while waiting quits, so
 
 ## The typing panel
 
-The typing panel is the one window of this shell that takes the foreground. Only the explicit
-request to type opens it (`NativeEvent::OpenTyping`, from the Gate opener for now); placements,
-the tray, the link and the settings never reach it. The pump's `Shell` owns core's
+The typing panel is the one window of this shell that takes the foreground. Only an explicit
+request to type opens it: a double tap of the hold keys ([the dock's keys](#the-docks-keys)) or the
+Gate opener (`NativeEvent::OpenTyping`); placements, the tray, the link and the settings never
+reach it. The pump's `Shell` owns core's
 `presence::typing::Typing` and the panel's state, `Closed`, `Asked(opening)`, `Shown(opening)`
 or `Ended` after the quit, where `opening` is `Typing::opening`. It opens only against a placed
 dock, and an `OpenTyping` before the dock is placed is dropped, not deferred; it asks the root
@@ -406,7 +408,8 @@ sequenceDiagram
 ```
 
 The root makes the window with `open_window` at the first open, never at start, as a `Panel`
-(floating, off the taskbar, `activate: false`), owned by the hidden main window, and with
+(floating, off the taskbar, `activate: false`), owned by the hidden main window
+(`parent: "main"`), and with
 `closable: false`, so Escape, losing the focus and the quit are its only closes. It has no frame
 (`frame: None`, so no caption or title shows) and can't be resized or moved, so its rect is its
 content's. It opens at its frame with `default_position` and `default_size`, so the pin's first
@@ -446,6 +449,56 @@ and no model send exists yet.
 
 Capture exclusion has no caller in this shell yet. The first one inherits this rule: refuse a
 capture while any typing open is `Asked`, and cover the panel before it is eligible.
+
+## The dock's keys
+
+The dock's proxy also carries the hold keys (`Role::Keys`) through core's dispatcher
+(`platform::keys::dispatch`), the GPUI shell's. `platform/windows/keys.rs` owns them on the UI
+thread:
+
+- `KeysUi`, one per dock, is made before the dock's proxy and reads its messages before the tray
+  does. The placement that makes the proxy arms Raw Input on it (`dispatch::arm`), after the dock
+  it replaced has dropped. The dock's `Drop` stops the keys, then the tray icon, then the proxy:
+  the keys deliver a `Reset`, which ends the hold and gives its Esc back, then `dispatch::disarm`
+  runs while the proxy's window lives. Raw Input, the session watch and the desktop hook are the
+  process's, so one armed dispatcher per process is this shell's own invariant: one dock per UI
+  thread, armed only after the last one dropped. An arm that still fails tells the pump
+  `KeysLost`.
+- The hold the keys feed (core's `Fence`, `Gesture` and `HoldPresses`, and the talk Esc's
+  `TalkEscape`) lives on the UI thread for the process's life, so a rebuilt dock's gestures stay
+  newer than any the link's collection gate has seen. A hold is admitted as in the GPUI shell: on
+  the link's generation, when `can_start_voice_gesture` allows it, and with both presses queued
+  after the link's voice was ready.
+- A recognized hold tries once for Ctrl+Alt+Esc (`EscapeHotkey::register_with_talk_keys`). Core's
+  dispatcher gives that back natively before it delivers a release, a reset, an Esc or another
+  key. This shell has no microphone yet, so the hold's collection generation is retired at once,
+  taken or refused, and nothing reaches the wire: no `track_input_on`, no cancel and no
+  microphone. Only a taken hold is told to the pump. After an Esc release that may have failed,
+  core trusts no later Esc lease, so every later hold is refused.
+- No plain Esc is registered, since nothing here owns one (no drawing, speech or run). `owns_escape`
+  answers only whether the typing panel is in front, and a bare Esc reaches the app in front.
+- Each effect goes to the pump as `NativeEvent::Keys { stamp, effect }` (`KeyEffect::OpenInput`,
+  `Recognized(gesture)` or `Ended(gesture)`, with nothing of the keys or the layout), over a send
+  of its own that sees failure. A failed send gives the talk Esc back, and the hold delivers
+  nothing more. `stamp` counts the dispatchers armed: the pump's `KeysRole` drops an older
+  dispatcher's effects, and an end for any hold but its current one. `KeysLost`, or a `Report`
+  without `Keys`, fails the role for good.
+- A double tap (`Effect::OpenInput`) opens the typing panel, as the Gate opener does.
+
+```mermaid
+sequenceDiagram
+    participant W as Windows
+    participant U as UI thread (KeysUi)
+    participant P as pump (Shell)
+    W->>U: WM_INPUT: left Ctrl, left Alt held
+    U->>U: Fence recognizes the hold, the gate arms
+    U->>W: RegisterHotKey Ctrl+Alt+Esc
+    U->>U: the generation retires
+    U->>P: Keys(stamp, Recognized(g))
+    W->>U: WM_INPUT: a key up
+    U->>W: UnregisterHotKey (core, before delivery)
+    U->>P: Keys(stamp, Ended(g))
+```
 
 ## Quit
 
@@ -547,11 +600,15 @@ machine stretches them.
   activation, opening checks and dock-turn waits through a scripted activation on hidden windows of
   their own; no test takes the foreground. Nothing drives the root's `Panel` (its open, reuse and
   answer), which needs the NativeShell runtime: a reopen over a visible panel, the answer's
-  recheck and the frameless rect are native rows, and the reopen test is owed with the first
-  repeatable opener (6.11). No unit test reaches the foreground's restore either: a scripted
+  recheck and the frameless rect are native rows. The pump's reopen after a dismissal is tested
+  through the double tap. No unit test reaches the foreground's restore either: a scripted
   activation never yields a `Foreground`, so Q-18's native row owes it.
 - No unit test reaches the pin's mount order or its first frame's move, so only the native
   typing-set rows show the panel's marker is under the panel at its first state.
+- The keys are unproved in the app. No test registers Raw Input, the session watch, the desktop
+  hook or a hotkey: the tests drive the hold's delivery with no window, an uncertain Esc release
+  on a hidden window of their own, and the pump's `KeysRole`. This shell's `Legacy` link is
+  voice-ready once it connects, so a hold is recognized in the app; only the native rows show it.
 - A placement that shows the dock is native only: the tests show no window, so they drive the
   dock's machine, the shell's wiring and the failure paths on hidden windows of their own.
 - The line follows no scale change after the root mounts, and the proxy's mask is sized at the
