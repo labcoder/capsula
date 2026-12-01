@@ -4,8 +4,8 @@
 drawings with, in place of the GPUI overlay's painter. It builds each view's geometry into a
 mesh once and writes each frame as a list of small records, so a frame that animates uploads
 records and never tessellates. It draws those records with wgpu on Direct3D 12 into an image or
-presents them to a compositor surface; it has no window or thread yet, and rasters label text
-into a page no frame draws yet. Later units add them. No shell uses it, and nothing ships it.
+presents them to a compositor surface from its own stage thread and host window, and rasters
+label text into a page no frame draws yet. No shell uses it, and nothing ships it.
 
 ## Two sides
 
@@ -519,8 +519,9 @@ so no COM object crosses a thread. Its shaping is `Shaper` in
   layout spaces every line uniformly at the face's line, with its baseline at the face's
   ascent, as the measure counts lines. On the fonts checked, emoji and Devanagari fallback in
   Segoe UI at 14 px, a fallback line is no taller than the face's anyway, so the call guards a
-  fallback font whose line is taller. It costs the measure one `SetLineSpacing` call a label
-  and, with no wrap, a second `GetMetrics`; the measure isn't on a live path yet. The kept
+  fallback font whose line is taller. It costs the measure a `SetLineSpacing` and a
+  `SetTextAlignment` call a label and, with no wrap, a `SetMaxWidth` and a second
+  `GetMetrics`; the measure isn't on a live path yet. The kept
   layout's box is the wrap, or the text's own width when nothing wraps it, and the label's
   alignment moves its lines inside that box, as the scene defines it; `left` is where its
   leftmost ink starts in the box.
@@ -874,7 +875,8 @@ Windows there is no raster, so every label fails the same way.
   anything was drawn on it since its last clear: after every upload, success or failure, when a
   build is cancelled (a host's end, a barrier, a failed part) and when a build begins. So the
   page is clear whenever a build starts, and a build a frame stopped listing keeps its ink only
-  until the next one begins. 3d uploads the page before the wipe that follows an upload.
+  until the next one begins. A label texture's upload, when one exists, reads the page before
+  the wipe that follows the mesh's upload.
   Dropping the raster clears the page once more.
 
 Not checked: where the drawn ink falls against GPUI's text for the same label.

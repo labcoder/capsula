@@ -42,10 +42,13 @@ use crate::stage::{BuildInput, Failure, Label, Part, Shape, Sheet, Weight, colou
 pub(crate) struct Raster {
     target: ID2D1RenderTarget,
     brush: ID2D1SolidColorBrush,
-    /// What the target draws into, which 3d's upload reads in place.
+    /// What the target draws into, the pixels a label texture's upload will read in place.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "3d's upload reads it; tests read it now")
+        expect(
+            dead_code,
+            reason = "the label texture's upload will read it; tests read it now"
+        )
     )]
     page: IWICBitmap,
     shaper: Shaper,

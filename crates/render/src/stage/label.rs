@@ -17,7 +17,7 @@ pub struct Label {
     /// the shape's origin moved by its alignment in the wrapping width and down by its ascent. A
     /// consumer rounds this and subtracts `baseline` to find where the cell's top goes.
     pub anchor: [f32; 2],
-    /// Its colour, rastered in.
+    /// Its colour. The RGB is rastered in at full alpha; the opacity is the consumer's to apply.
     pub color: Color,
     /// Whether a record's colour override recolours it: false for a label with colour glyphs.
     pub recolour: bool,
