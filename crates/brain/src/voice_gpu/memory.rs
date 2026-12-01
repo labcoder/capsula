@@ -6,14 +6,16 @@
 /// the pinned Vulkan natives, the worker's 1,536-token context) took 1,941,745,664 and
 /// 1,938,292,736 [measured].
 const MEASURED: u64 = 1_941_745_664;
-/// The GPU memory the loaded voice takes while idle, in bytes: [`MEASURED`] rounded up to 2 GiB.
-/// It's the idle load: generation's own buffers aren't in it, and the speaking worker measures
-/// that peak. Until then the headroom covers them [guess].
+/// The GPU memory the voice takes while speaking, in bytes: the worker's dedicated video memory
+/// (the per-process WDDM counter, sampled each second) peaked at 1,956,282,368 speaking a short
+/// English sentence on the same GPU, 7,352,320 above its 1,948,930,048 after the load [measured],
+/// rounded up to 2 GiB.
 pub(crate) const GPU_VOICE_BYTES: u64 = 2 << 30;
 /// Free memory a load leaves for everything else, in bytes [guess].
 pub(crate) const GPU_VOICE_HEADROOM: u64 = 256 << 20;
 /// The least a load lowers free memory by when it lands on the GPU, in bytes: three quarters of
-/// [`MEASURED`] [guess for the fraction]. A load that never reached the device's own memory, a
+/// the load's [`MEASURED`] drop, which the per-process counter's 1,948,930,048 after the load
+/// agrees with [guess for the fraction]. A load that never reached the device's own memory, a
 /// split across devices, or a driver that reports no budget lowers it by less.
 pub(crate) const SPILL_FLOOR: u64 = MEASURED / 4 * 3;
 /// The least free memory a load may leave, in bytes: below it this process is at its budget, where

@@ -6,8 +6,10 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::platform::Job;
-use crate::platform::voice_wire::{GpuVoiceError, Ready, VoiceReply, VoiceRequest};
-use crate::supervise::{self, Assembly, Generation, Handle, Kind};
+use crate::platform::voice_wire::{
+    End, GpuVoiceError, Lang, MAX_PCM_BYTES, Ready, VoiceReply, VoiceRequest, check_text,
+};
+use crate::supervise::{self, Generation, Handle, Kind, ReplyStream, Zeroed};
 
 /// The GPU voice worker's kind for the shared supervisor.
 pub(crate) struct GpuVoice;
@@ -15,15 +17,25 @@ pub(crate) struct GpuVoice;
 impl Kind for GpuVoice {
     const ARG: &'static str = crate::VOICE_WORKER;
     const NAME: &'static str = "voice";
-    /// A part folder's path and its encoding.
+    /// A part folder's path or a Speak's text, and the encoding.
     const MAX_REQUEST: usize = 8 * 1024;
-    /// `Ready`, the largest reply, and its encoding.
-    const MAX_REPLY: usize = 1024;
+    /// `Pcm` at [`MAX_PCM_BYTES`], the largest reply, and its encoding.
+    const MAX_REPLY: usize = 100 * 1024;
+    /// About 2.5 s of 80 ms windows.
+    const STREAM_QUEUE: usize = 32;
+    /// 30 s of 80 ms windows is 375, and the end.
+    const MAX_MESSAGES: usize = 400;
+    /// 30 s at 48 kHz of 16-bit samples, 2.88 MB, and each message's encoding.
+    const MAX_STREAM_BYTES: usize = 3 * 1024 * 1024;
     /// The worker alone: mtmd.dll imports `CreateProcessW`, and nothing it starts may run.
     const PROCESS_LIMIT: Option<u32> = Some(1);
     type Request = VoiceRequest;
     type Reply = VoiceReply;
-    type Assembly = Assembly;
+    type Assembly = Zeroed;
+
+    fn is_terminal(reply: &VoiceReply) -> bool {
+        !matches!(reply, VoiceReply::Pcm { .. })
+    }
 }
 
 /// Each request's absolute budget, from the call through queueing, a respawn and the native work.
@@ -33,13 +45,22 @@ pub struct Deadlines {
     pub load: Duration,
     /// Freeing the voice.
     pub unload: Duration,
+    /// One Speak, from the call to its end.
+    pub speak: Duration,
+    /// Answering a Cancel.
+    pub cancel: Duration,
 }
 
 /// Load 60 s: on an RTX 3090 (24 GiB) a worker's first load, natives included, took 7.5 s and its
 /// second 6.6 s [measured]; the rest is room for a slower disk or GPU [guess]. Unload 10 s [guess].
+/// Speak 120 s: a worker's first Speak of a 4.2 s sentence took 7.5 s, its first PCM after 6.7 s,
+/// and a later 3.8 s one 0.75 s [measured], so 30 s of speech takes about 6 s warm; the rest is
+/// room for a slower GPU [guess]. Cancel 10 s [guess].
 pub const DEADLINES: Deadlines = Deadlines {
     load: Duration::from_secs(60),
     unload: Duration::from_secs(10),
+    speak: Duration::from_secs(120),
+    cancel: Duration::from_secs(10),
 };
 
 /// The GPU voice worker's lifecycle owner.
@@ -91,7 +112,7 @@ impl GpuVoiceHandle {
             (VoiceReply::Ready(ready), _) => Ok(ready),
             (VoiceReply::NoRoom { free, total }, _) => Err(GpuVoiceError::NoRoom { free, total }),
             (VoiceReply::Failed(failure), _) => Err(failure.into()),
-            (VoiceReply::Unloaded, from) => Err(self.lose(from)),
+            (_, from) => Err(self.lose(from)),
         }
     }
 
@@ -105,9 +126,41 @@ impl GpuVoiceHandle {
             .await?
         {
             (VoiceReply::Unloaded, _) => Ok(()),
-            (VoiceReply::Ready(_) | VoiceReply::NoRoom { .. } | VoiceReply::Failed(_), from) => {
-                Err(self.lose(from))
-            }
+            (_, from) => Err(self.lose(from)),
+        }
+    }
+
+    /// Speaks `text` as `seq`, which must be above every earlier Speak's. A newer request ends
+    /// it, and so does [`GpuVoiceHandle::cancel`].
+    ///
+    /// # Errors
+    /// Returns `Speak(Text)` for text a Speak can't carry, `WorkerLost` when the queue is full,
+    /// or `ExitUnconfirmed`.
+    pub fn speak(&self, seq: u64, lang: Lang, text: String) -> Result<Speech, GpuVoiceError> {
+        check_text(&text)?;
+        let until = Instant::now() + self.deadlines.speak;
+        Ok(Speech {
+            stream: self
+                .inner
+                .request_stream(VoiceRequest::Speak { seq, lang, text }, until)?,
+            voice: self.clone(),
+            seq,
+            done: false,
+        })
+    }
+
+    /// Ends Speak `seq` if it's still speaking, and says whether it was; that Speak ends
+    /// `Cancelled`.
+    ///
+    /// # Errors
+    /// Returns `WorkerLost` or `ExitUnconfirmed`.
+    pub async fn cancel(&self, seq: u64) -> Result<bool, GpuVoiceError> {
+        match self
+            .send(VoiceRequest::Cancel { seq }, self.deadlines.cancel)
+            .await?
+        {
+            (VoiceReply::Cancelled { found }, _) => Ok(found),
+            (_, from) => Err(self.lose(from)),
         }
     }
 
@@ -130,15 +183,77 @@ impl GpuVoiceHandle {
     }
 }
 
+/// What a Speak sends: PCM in order, then how it ended.
+#[derive(PartialEq, Eq)]
+pub enum Spoken {
+    /// Mono 16-bit samples at the loaded voice's rate.
+    Pcm(Vec<i16>),
+    /// The end; nothing follows.
+    Done(End),
+}
+
+impl std::fmt::Debug for Spoken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Pcm(samples) => f
+                .debug_struct("Pcm")
+                .field("samples", &samples.len())
+                .finish(),
+            Self::Done(end) => f.debug_tuple("Done").field(end).finish(),
+        }
+    }
+}
+
+/// One Speak's replies. Debug prints no audio.
+#[derive(Debug)]
+pub struct Speech {
+    voice: GpuVoiceHandle,
+    stream: ReplyStream<GpuVoice>,
+    seq: u64,
+    done: bool,
+}
+
+impl Speech {
+    /// The next PCM or the end, then `None`. A reply for another Speak, or PCM that's empty,
+    /// odd or over [`MAX_PCM_BYTES`], loses the worker.
+    pub async fn next(&mut self) -> Option<Result<Spoken, GpuVoiceError>> {
+        if self.done {
+            return None;
+        }
+        let next = match self.stream.next().await? {
+            Ok((VoiceReply::Pcm { seq, pcm }, _))
+                if seq == self.seq
+                    && !pcm.is_empty()
+                    && pcm.len() <= MAX_PCM_BYTES
+                    && pcm.len() % 2 == 0 =>
+            {
+                let samples = pcm.as_chunks::<2>().0;
+                return Some(Ok(Spoken::Pcm(
+                    samples
+                        .iter()
+                        .map(|pair| i16::from_le_bytes(*pair))
+                        .collect(),
+                )));
+            }
+            Ok((VoiceReply::Done { seq, end }, _)) if seq == self.seq => Ok(Spoken::Done(end)),
+            Ok((VoiceReply::Refused(failure), _)) => Err(failure.into()),
+            Ok((_, from)) => Err(self.voice.lose(from)),
+            Err(lost) => Err(lost.into()),
+        };
+        self.done = true;
+        Some(next)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
-    use super::{DEADLINES, GpuVoice, GpuVoiceHandle};
+    use super::{DEADLINES, GpuVoice, GpuVoiceHandle, Spoken};
     use crate::platform::voice_wire::{
-        GpuVoiceError, LoadFailure, Ready, VoiceReply, VoiceRequest,
+        End, GpuVoiceError, Lang, LoadFailure, MAX_PCM_BYTES, Ready, VoiceReply, VoiceRequest,
     };
     use crate::supervise::{self, Generation, Kind as _, fixture};
 
@@ -197,6 +312,59 @@ mod tests {
             let (unloaded, ()) = tokio::join!(voice.unload(), worker);
             assert_eq!(unloaded, expected);
         }
+    }
+
+    /// PCM at the cap reaches the caller as samples, then the end; PCM one sample over it is a
+    /// lost worker.
+    #[tokio::test]
+    async fn speech_takes_pcm_up_to_its_cap_then_its_end() {
+        let mut rig = fixture::start::<GpuVoice>();
+        let voice = GpuVoiceHandle {
+            inner: rig.handle.clone(),
+            deadlines: DEADLINES,
+        };
+        let mut speech = voice
+            .speak(7, Lang::English, "hi".to_owned())
+            .expect("sent");
+        let (id, request) = rig.next().await;
+        assert!(matches!(request, VoiceRequest::Speak { seq: 7, .. }));
+        let pcm = [0x01, 0x80].repeat(MAX_PCM_BYTES / 2);
+        rig.reply(id, &VoiceReply::Pcm { seq: 7, pcm }).await;
+        rig.reply(
+            id,
+            &VoiceReply::Done {
+                seq: 7,
+                end: End::Spoken,
+            },
+        )
+        .await;
+        assert_eq!(
+            speech.next().await,
+            Some(Ok(Spoken::Pcm(vec![-32_767; MAX_PCM_BYTES / 2])))
+        );
+        assert_eq!(speech.next().await, Some(Ok(Spoken::Done(End::Spoken))));
+        assert_eq!(speech.next().await, None);
+
+        let mut speech = voice
+            .speak(8, Lang::English, "hi".to_owned())
+            .expect("sent");
+        let (id, _) = rig.next().await;
+        let pcm = vec![0; MAX_PCM_BYTES + 2];
+        rig.reply(id, &VoiceReply::Pcm { seq: 8, pcm }).await;
+        assert_eq!(speech.next().await, Some(Err(GpuVoiceError::WorkerLost)));
+        assert_eq!(speech.next().await, None);
+        rig.actor.abort();
+    }
+
+    /// The marker is planted in the samples; it shows neither as text nor as bytes.
+    #[test]
+    fn spoken_debug_shows_no_audio() {
+        const MARKER: i16 = 12_345;
+        let shown = format!("{:?}", Spoken::Pcm(vec![MARKER; 3]));
+        assert_eq!(shown, "Pcm { samples: 3 }");
+        assert!(!shown.contains("12345"), "{shown}");
+        let bytes = format!("{:?}", MARKER.to_le_bytes());
+        assert!(!shown.contains(&bytes[1..bytes.len() - 1]), "{shown}");
     }
 
     #[tokio::test]
