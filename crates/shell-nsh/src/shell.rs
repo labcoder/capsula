@@ -28,7 +28,7 @@ use kumochi_shell_core::presenter::{Naming, Refuser};
 use kumochi_shell_core::settings::{Save, Settings, Update};
 
 use super::backstop::{Backstop, Order};
-use super::capture::{Answer, Ask, Capture, Held, Refusal};
+use super::capture::{Answer, Ask, Capture, Held, Refusal, Reply};
 
 /// How long a request that asks the UI thread for something new, a bind or a place, waits for its
 /// answer, and how long a quit waits for the binding's retire; an undo, a hide or a retire, has no
@@ -391,7 +391,14 @@ impl Shell {
                 self.keys.failed = true;
                 None
             }
-            NativeEvent::Exclusion(answer) => {
+            NativeEvent::Exclusion(mut answer) => {
+                // A shown panel the UI thread can't find would stay uncovered: the lease fails.
+                if matches!(self.panel, Panel::Shown(_))
+                    && answer.ask.slot == Slot::Text
+                    && answer.reply == Reply::Read(None)
+                {
+                    answer.reply = Reply::Failed;
+                }
                 self.capture.answered(answer, now);
                 None
             }
@@ -566,8 +573,8 @@ impl Shell {
     }
 
     /// Begins the capture exclusion's lease for `input`, refused first unless its hold was
-    /// `admitted` as a screen hold, and asks the UI thread for its snapshots. A typing panel only
-    /// asked to open refuses it; a shown one is covered with the rest.
+    /// `admitted` as a screen hold, and asks the UI thread for its snapshots. The quit refuses it,
+    /// and so does a typing panel only asked to open; a shown one is covered with the rest.
     fn request_capture(
         &mut self,
         input: CaptureFor,
@@ -576,6 +583,9 @@ impl Shell {
     ) -> Result<(), Refusal> {
         if admitted != Admission::Screen {
             return Err(Refusal::NoAdmission);
+        }
+        if self.quit || self.panel == Panel::Ended {
+            return Err(Refusal::Quitting);
         }
         if matches!(self.panel, Panel::Asked(_)) {
             return Err(Refusal::TypingAsked);

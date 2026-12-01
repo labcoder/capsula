@@ -103,7 +103,8 @@ impl Drop for DockUi {
             keys.disarm(self.proxy.hwnd());
         }
         self.tray.forget();
-        PROXY.set(None);
+        // Only its own: a dock rebuilt for another surface names its new proxy before this drops.
+        PROXY.with_borrow_mut(|proxy| proxy.take_if(|(hwnd, _)| *hwnd == self.proxy.hwnd()));
     }
 }
 
@@ -523,6 +524,18 @@ pub(super) mod tests {
                 (1, KeyEffect::Ended(GestureId(1)))
             ]
         );
+    }
+
+    #[test]
+    fn a_rebuilt_dock_leaves_capture_its_new_proxy() {
+        let _turn = turn();
+        let first = DockUi::new(DOCK_SURFACE, 1.0).expect("a hidden proxy");
+        let second = DockUi::new(DOCK_SURFACE, 1.0).expect("a hidden proxy");
+        drop(first);
+        let named = PROXY.with_borrow(|proxy| proxy.as_ref().map(|(hwnd, _)| *hwnd));
+        assert_eq!(named, Some(second.proxy.hwnd()));
+        drop(second);
+        assert!(PROXY.with_borrow(Option::is_none));
     }
 
     #[test]

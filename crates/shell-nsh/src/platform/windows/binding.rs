@@ -455,6 +455,11 @@ pub(super) mod tests {
         adopted_as(Kind::Panel, parent)
     }
 
+    /// The dock's marker, adopted under `parent` as the pin mounts it.
+    pub(in crate::platform::windows) fn dock_under(parent: HWND) -> impl Drop {
+        adopted(parent)
+    }
+
     /// The marker of `kind`, adopted under `parent` as the pin mounts it.
     fn adopted_as(kind: Kind, parent: HWND) -> Marker {
         let mut marker = Marker::new(kind);

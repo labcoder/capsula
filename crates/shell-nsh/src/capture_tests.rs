@@ -37,16 +37,22 @@ fn connected(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
     (shell, heard)
 }
 
-/// The asks the pump owes the UI thread, in order; its wakes and anything else are dropped.
+/// The asks the pump owes the UI thread, in order, and the instants it must wake at; anything
+/// else is dropped.
+fn owed(shell: &mut Shell) -> (Vec<Out>, Vec<Instant>) {
+    let (mut asks, mut wakes) = (Vec::new(), Vec::new());
+    for owed in shell.owed.drain(..) {
+        match owed {
+            Owed::Next(Next::Exclusion(ask, held)) => asks.push((ask, held)),
+            Owed::Next(Next::Wake(at)) => wakes.push(at),
+            _ => {}
+        }
+    }
+    (asks, wakes)
+}
+
 fn asks(shell: &mut Shell) -> Vec<Out> {
-    shell
-        .owed
-        .drain(..)
-        .filter_map(|owed| match owed {
-            Owed::Next(Next::Exclusion(ask, held)) => Some((ask, held)),
-            _ => None,
-        })
-        .collect()
+    owed(shell).0
 }
 
 fn ops(asks: &[Out]) -> Vec<(Op, Slot)> {
@@ -362,5 +368,124 @@ fn a_published_lease_tells_its_lapse_once_and_its_capture_s_end_tells_nothing() 
             .is_some()
     );
     assert_eq!(shell.capture.stand(), Stand::Restoring, "a lost connection");
+    assert!(sent(&heard).is_empty());
+}
+
+#[test]
+fn the_pump_wakes_once_at_the_bound_then_at_the_deadline_and_again_after_an_early_tick() {
+    let now = Instant::now();
+    let (mut shell, heard) = connected(now);
+    assert_eq!(shell.request_capture(HOLD, Admission::Screen, now), Ok(()));
+    let (snapshots, wakes) = owed(&mut shell);
+    assert_eq!(wakes, [now + BOUND]);
+    read(&mut shell, snapshots, 0, now);
+    let (excludes, wakes) = owed(&mut shell);
+    assert!(wakes.is_empty(), "each instant once");
+    land(&mut shell, excludes, now);
+    assert_eq!(owed(&mut shell), (vec![], vec![now + LIFETIME]));
+    let early = (now + LIFETIME)
+        .checked_sub(Duration::from_nanos(1))
+        .expect("the instant before the deadline");
+    tick(&mut shell, early);
+    assert_eq!(shell.capture.stand(), Stand::Granted);
+    assert_eq!(
+        owed(&mut shell),
+        (vec![], vec![now + LIFETIME]),
+        "an early tick is woken again"
+    );
+    let other = CaptureFor::Gesture(GestureId(8));
+    assert!(shell.apply(done(1, other)).is_none());
+    assert_eq!(owed(&mut shell), (vec![], vec![]), "and only once");
+    tick(&mut shell, now + LIFETIME);
+    assert_eq!(shell.capture.stand(), Stand::Restoring);
+    let (restores, wakes) = owed(&mut shell);
+    assert_eq!(ops(&restores), each(Op::Restore, &COVERED));
+    assert!(wakes.is_empty());
+    assert!(sent(&heard).is_empty());
+}
+
+#[test]
+fn a_quit_revokes_an_acquire_or_a_grant_and_refuses_every_later_request() {
+    let now = Instant::now();
+    for grant in [false, true] {
+        let (mut shell, heard) = connected(now);
+        let excludes = excluding(&mut shell, 0, now);
+        if grant {
+            land(&mut shell, excludes, now);
+        }
+        let (told, _wait) = async_channel::bounded(1);
+        assert!(
+            shell.native(NativeEvent::Quitting(told), now).is_some(),
+            "the retire"
+        );
+        assert_eq!(shell.capture.stand(), Stand::Restoring);
+        assert_eq!(ops(&asks(&mut shell)), each(Op::Restore, &COVERED));
+        assert_eq!(
+            shell.request_capture(HOLD, Admission::Screen, now),
+            Err(Refusal::Quitting)
+        );
+        assert!(sent(&heard).is_empty());
+    }
+}
+
+#[test]
+fn a_failed_snapshot_or_a_shown_panel_s_missing_window_grants_nothing() {
+    let now = Instant::now();
+    let (mut shell, heard) = connected(now);
+    assert!(shell.native(NativeEvent::OpenTyping, now).is_none());
+    let shown = NativeEvent::Typing(TypingEvent::Shown(1));
+    assert!(shell.native(shown, now).is_none());
+    for (slot, failure) in [(Slot::Dock, Reply::Failed), (Slot::Text, Reply::Read(None))] {
+        assert_eq!(shell.request_capture(HOLD, Admission::Screen, now), Ok(()));
+        let mut snapshots = asks(&mut shell);
+        let at = snapshots
+            .iter()
+            .position(|(ask, _)| ask.slot == slot)
+            .expect("its snapshot");
+        reply(&mut shell, snapshots.remove(at), failure, now);
+        assert_eq!(shell.capture.stand(), Stand::Idle);
+        read(&mut shell, snapshots, 0, now);
+        assert!(asks(&mut shell).is_empty(), "no exclude");
+        assert_eq!(shell.capture.stand(), Stand::Idle);
+    }
+    assert!(sent(&heard).is_empty());
+}
+
+#[test]
+fn a_lost_answer_to_a_stale_ask_revokes_a_granted_lease_once() {
+    let now = Instant::now();
+    let (mut shell, heard) = connected(now);
+    let excludes = excluding(&mut shell, 0, now);
+    let dock = excludes[0];
+    land(&mut shell, excludes, now);
+    reply(&mut shell, dock, Reply::Lost, now);
+    assert_eq!(shell.capture.stand(), Stand::Restoring);
+    let mut restores = asks(&mut shell);
+    assert_eq!(ops(&restores), each(Op::Restore, &COVERED));
+    reply(&mut shell, restores.remove(0), Reply::Lost, now);
+    land(&mut shell, restores, now);
+    assert_eq!(shell.capture.stand(), Stand::Debt);
+    assert!(
+        asks(&mut shell).is_empty(),
+        "a lost restore isn't asked again"
+    );
+    assert!(sent(&heard).is_empty());
+}
+
+#[test]
+fn a_lapse_the_link_won_t_take_ends_the_connection() {
+    let now = Instant::now();
+    let (mut shell, heard) = connected(now);
+    granted(&mut shell, 0, now);
+    shell.capture.publish(LeaseGeneration(1));
+    shell.session.as_ref().expect("connected").close();
+    tick(&mut shell, now + LIFETIME);
+    assert!(shell.session.is_none(), "its connection ends");
+    assert!(
+        shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Act(Act::End(..))))
+    );
     assert!(sent(&heard).is_empty());
 }

@@ -6,11 +6,12 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use kumochi_shell_core::platform::presence::Affinity;
+use kumochi_shell_core::presence::exclusion::machine::Slot;
 use windows::Win32::Foundation::HWND;
 
 use super::binding::{self, Kind};
 use super::dock::PROXY;
-use crate::platform::capture::{Held, Op, Reply, Slot};
+use crate::platform::capture::{Held, Op, Reply};
 
 /// The slots with windows here, in the order `HELD` keeps their receipts.
 const SLOTS: [Slot; 3] = [Slot::Dock, Slot::Proxy, Slot::Text];
@@ -86,7 +87,7 @@ mod tests {
         GetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
     };
 
-    use super::super::binding::tests::{Window, panel_under};
+    use super::super::binding::tests::{Window, dock_under, panel_under};
     use super::*;
 
     /// `window`'s display affinity as Windows reads it back.
@@ -144,5 +145,16 @@ mod tests {
             Reply::Failed,
             "a gone receipt is let go"
         );
+    }
+
+    #[test]
+    fn a_dock_destroyed_with_its_window_is_gone_for_its_own_receipt() {
+        let parent = Window::top_level();
+        let _marker = dock_under(parent.0);
+        let Reply::Read(Some(held)) = answer(Slot::Dock, Op::Snapshot, None) else {
+            panic!("the dock's receipt");
+        };
+        drop(parent);
+        assert_eq!(answer(Slot::Dock, Op::Restore, Some(held)), Reply::Gone);
     }
 }

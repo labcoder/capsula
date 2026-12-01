@@ -6,7 +6,7 @@ use std::fmt;
 use std::time::Instant;
 
 use kumochi_protocol::message::{CaptureFor, LeaseGeneration};
-pub(crate) use kumochi_shell_core::presence::exclusion::machine::{Ask, Op, Slot, Stand};
+pub(crate) use kumochi_shell_core::presence::exclusion::machine::{Ask, Op, Stand};
 use kumochi_shell_core::presence::exclusion::machine::{Error, Exclusion, Key};
 
 /// A receipt as the engine holds it: the serial the UI thread keeps the window's affinity under,
@@ -27,7 +27,7 @@ pub(crate) enum Reply {
     Failed,
     /// The receipt's window is destroyed.
     Gone,
-    /// The UI thread never answered.
+    /// The UI thread dropped the ask without answering it.
     Lost,
 }
 
@@ -50,6 +50,8 @@ pub(crate) enum Refusal {
     RouteLost,
     /// No open connection.
     NoSession,
+    /// The shell is quitting: final.
+    Quitting,
     /// A lease or its restoration debt is still held, or the generations ran out.
     Busy,
 }
@@ -107,10 +109,9 @@ impl Capture {
 
     /// The UI thread's `answer` at `now`. A failure revokes the lease and a failed restore stays
     /// as debt; a destruction counts only for the receipt its slot holds now. A lost route is
-    /// final.
+    /// final and revokes any lease, granted or not.
     pub(crate) fn answered(&mut self, answer: Answer, now: Instant) {
         let Answer { ask, held, reply } = answer;
-        self.lost |= reply == Reply::Lost;
         let done = if reply == Reply::Done {
             Ok(())
         } else {
@@ -126,15 +127,21 @@ impl Capture {
             (Op::Exclude, _) => self.exclusion.excluded(ask.id, done, now),
             (Op::Restore, _) => self.exclusion.restored(ask.id, done),
         }
+        // Once: a stale ask's loss ends a granted lease too, and a restore asked again can't loop.
+        if reply == Reply::Lost && !std::mem::replace(&mut self.lost, true) {
+            self.exclusion.revoke();
+        }
     }
 
     /// The acquire's bound and the lease's lifetime at `now`: what is still out at the bound has
-    /// failed, and a lease at its deadline is revoked, its failed restores asked again.
+    /// failed, and a lease at its deadline is revoked, its failed restores asked again. A tick
+    /// before the instant it was woken for leaves that instant to be asked for again.
     pub(crate) fn tick(&mut self, now: Instant) {
         self.exclusion.overdue(now);
         if let Some(key) = self.key {
             self.exclusion.lapse(key, now);
         }
+        self.woken = self.woken.filter(|at| *at <= now);
     }
 
     /// When the pump must next tick, once for each instant: the acquire's bound while it is out,

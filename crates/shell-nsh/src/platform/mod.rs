@@ -12,7 +12,7 @@
 #[path = "../backstop.rs"]
 pub(crate) mod backstop;
 #[cfg_attr(
-    not(windows),
+    all(not(windows), not(test)),
     expect(dead_code, reason = "only the Windows app follows the link yet")
 )]
 #[path = "../capture.rs"]

@@ -459,13 +459,20 @@ Each is read at every ask with its destruction witness, so an exclude or restore
 receipt its slot holds now, and a destroyed window answers `Gone`, which settles only that
 receipt. Every other slot answers that it has no window.
 
-- A typing open that is only `Asked` refuses a capture; a shown panel is covered with the rest.
+- A typing open that is only `Asked` refuses a capture; a shown panel is covered with the rest,
+  and a shown panel the UI thread can't find fails the lease. The quit refuses every capture.
 - A window that opens under a lease would show before it is covered, so a typing open, or a
   placement, which can make the proxy, revokes the lease first.
 - A failed snapshot or exclude, one still out at the 250 ms acquire bound, a lost UI route, the
   link's failure or reconnect, the quit and the lease's 3 s deadline each revoke it. Its restores
-  are asked; a failed one stays as debt, which refuses the next lease until the deadline asks it
-  again and it lands. A lost route is final.
+  are asked; a failed one stays as debt, which refuses the next lease until the deadline, or a
+  later revoke, asks it again and it lands. Debt made at or after the deadline, the deadline's own
+  failed restores included, waits for a later revoke: a link state, a placement, a typing open or
+  the quit. A lost route is final: an ask the UI thread drops unanswered revokes any lease, granted
+  or not. An ask the UI thread never gets to isn't lost; the bound fails a snapshot or exclude, and
+  a restore waits.
+- The pump wakes once for each instant, the bound and then the deadline, and again for one whose
+  tick came early.
 - `CaptureDone` or `CaptureFailed` for the lease's own connection and input releases it.
   `ExclusionLapsed` goes to the brain once, only for a lease a `ScreenRelease` named that stopped
   protecting capture before its capture ended.
