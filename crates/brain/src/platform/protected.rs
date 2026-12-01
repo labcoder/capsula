@@ -67,6 +67,10 @@ mod held {
     }
 
     /// `owner_only_dir` already admits only mode 0700 with no ACL, which nothing inherits from.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "keeps the fallible signature the Windows arm needs"
+    )]
     pub(crate) fn private_dir(_: &File) -> Result<(), Untrusted> {
         Ok(())
     }

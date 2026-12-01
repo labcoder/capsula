@@ -1,6 +1,6 @@
 //! The label sheet without a raster: cells in rows inside the page, the list's reservation, the
-//! mesh's primitive numbers across parts, nothing kept past a cancel, and no place or colour in
-//! debug output.
+//! mesh's primitive numbers across parts, nothing kept past a cancel or into the next geometry,
+//! and no place or colour in debug output.
 
 use super::{cache, empty_rect, label};
 use crate::{
@@ -220,4 +220,40 @@ fn a_sheet_and_its_labels_show_no_place_or_colour_in_debug() {
     ] {
         assert!(!shown.contains(planted), "{planted} is in {shown}");
     }
+}
+
+#[test]
+fn a_second_geometry_starts_on_an_empty_sheet_after_a_finished_one() {
+    let first = cache(5, 1, &[empty_rect(), label("a"), label("b")]);
+    let second = cache(6, 1, &[label("c")]);
+    let (mut input, mut sheet) = (BuildInput::new(), Sheet::new());
+    for labels in [&first, &second] {
+        input.wipe();
+        assert_eq!(input.add(labels, Cursor::START), Ok(None));
+        let part = input.part(labels.id()).expect("its part");
+        sheet.begin(labels.id());
+        assert_eq!(
+            sheet.geometry(),
+            None,
+            "nothing is finished while it builds"
+        );
+        sheet
+            .extend(&input, part, |sheet: &mut Sheet, prim: u32, _: Shape| {
+                sheet.place(prim, [100, 10], ink()).map(drop)
+            })
+            .expect("every label fits");
+        sheet.finish();
+    }
+    input.wipe();
+    assert_eq!(sheet.geometry(), Some(second.id()));
+    let placed: Vec<(u32, [u16; 4])> = sheet
+        .placed()
+        .iter()
+        .map(|placed| (placed.prim, placed.cell))
+        .collect();
+    assert_eq!(
+        placed,
+        [(0, [0, 0, 100, 10])],
+        "only the second geometry's label, numbered and placed from the start"
+    );
 }
