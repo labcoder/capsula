@@ -322,7 +322,8 @@ fn a_reused_slot_keeps_none_of_the_last_geometry_s_labels() {
     gpu.release_built(first).expect("its own geometry");
     let placed = [sprite(0, 2, [9.0, 4.0])];
     let built = labelled(&mut gpu, &mut mesh, (48, 1, &prims), &placed, &pixels);
-    let records = [posed(0, 0, 2, [0.0, 0.0]), posed(0, 2, 1, [0.0, 0.0])];
+    // The first record sits lower, so a label it drew by mistake would show apart.
+    let records = [posed(0, 0, 2, [0.0, 4.0]), posed(0, 2, 1, [0.0, 0.0])];
     let (_, image) = draw(&mut gpu, &built, &records, [16, 8]);
     assert_eq!(
         inked(&image, 16),
