@@ -290,6 +290,40 @@ fn text_last(prims: &[Prim]) -> bool {
     prims.iter().skip_while(|prim| !text(prim)).all(text)
 }
 
+/// The body of each step record in a recorded response, found by matching its braces outside
+/// strings.
+fn steps(response: &str) -> Vec<String> {
+    let mut steps = Vec::new();
+    let mut rest = response;
+    while let Some(at) = rest.find(r#"{"step":"#) {
+        let body = &rest[at + r#"{"step":"#.len()..];
+        let (mut depth, mut quoted, mut escaped) = (0, false, false);
+        let end = body
+            .char_indices()
+            .find_map(|(at, character)| {
+                match (quoted, escaped, character) {
+                    (true, true, _) => escaped = false,
+                    (true, false, '\\') => escaped = true,
+                    (true, false, '"') => quoted = false,
+                    (false, _, '"') => quoted = true,
+                    (false, _, '{') => depth += 1,
+                    (false, _, '}') => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(at + 1);
+                        }
+                    }
+                    _ => {}
+                }
+                None
+            })
+            .expect("a closed step");
+        steps.push(body[..end].to_owned());
+        rest = &body[end..];
+    }
+    steps
+}
+
 #[test]
 fn every_paint_item_of_the_recorded_drawings_ends_with_its_text() {
     assert!(
@@ -304,13 +338,7 @@ fn every_paint_item_of_the_recorded_drawings_ends_with_its_text() {
     ];
     let mut budget = GlobalBudget::default();
     for (n, drawing) in drawings.iter().enumerate() {
-        let records: serde_json::Value = serde_json::from_str(drawing).expect("a recorded drawing");
-        let steps: Vec<String> = records["records"]
-            .as_array()
-            .expect("its records")
-            .iter()
-            .filter_map(|record| record.get("step").map(ToString::to_string))
-            .collect();
+        let steps = steps(drawing);
         let frame = fixture::sample(&fixture::view(&format!("d{n}"), &steps, &mut budget));
         let items: Vec<_> = frame.paint_items().collect();
         assert!(

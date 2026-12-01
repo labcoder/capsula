@@ -49,8 +49,6 @@ windows-numerics = { version = "0.3.1", default-features = false }
 [dev-dependencies]
 # The presenter fixtures the painter's tests drive.
 kumochi-shell-core = { workspace = true, features = ["test-support"] }
-# The recorded drawings the label order test reads.
-serde_json = "1"
 
 # The measurement test reads thread cycles; nothing shipped calls it.
 [target.'cfg(windows)'.dev-dependencies]
