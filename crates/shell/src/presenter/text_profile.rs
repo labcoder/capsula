@@ -113,12 +113,12 @@ fn sample(
     family: &SharedString,
     deadline: Instant,
 ) -> Option<TextMetricsV1> {
-    let shaper = Pair {
+    let mut shaper = Pair {
         shaper: WindowTextSystem::new(text),
         backend,
         family,
     };
-    text_profile::sample(&shaper, deadline)
+    text_profile::sample(&mut shaper, deadline)
 }
 
 /// The paired font's family on GPUI's shaper, as the shared sample measures it.
@@ -131,7 +131,7 @@ struct Pair<'a> {
 impl Shaper for Pair<'_> {
     type Font = (Font, FontId);
 
-    fn font(&self, weight: Weight) -> Option<Self::Font> {
+    fn font(&mut self, weight: Weight) -> Option<Self::Font> {
         let weight = match weight {
             Weight::Normal => FontWeight::NORMAL,
             Weight::Bold => FontWeight::BOLD,
@@ -141,12 +141,12 @@ impl Shaper for Pair<'_> {
         Some((font, id))
     }
 
-    fn line(&self, (_, id): &Self::Font, size: f32) -> f32 {
+    fn line(&mut self, (_, id): &Self::Font, size: f32) -> f32 {
         let size_px = px(size);
         f32::from(self.shaper.ascent(*id, size_px).abs() + self.shaper.descent(*id, size_px).abs())
     }
 
-    fn shape(&self, (font, _): &Self::Font, text: &str, size: f32) -> Option<(f32, f32)> {
+    fn shape(&mut self, (font, _): &Self::Font, text: &str, size: f32) -> Option<(f32, f32)> {
         let runs = [TextRun {
             len: text.len(),
             font: font.clone(),
