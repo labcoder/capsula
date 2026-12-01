@@ -616,11 +616,12 @@ on:
 
 | Line | Maps to |
 |---|---|
-| `stream_event` `content_block_delta` with `text_delta` | `TextDelta`; text comes only from here, so without `--include-partial-messages` an answer is empty. No `TextClosed` is emitted, so a preamble before an MCP draw waits for a say, more text or the run's end |
+| `stream_event` `content_block_delta` with `text_delta` | `TextDelta`; text comes only from here, so without `--include-partial-messages` an answer is empty. No `TextClosed` is emitted, so a preamble before an MCP draw waits for a say, more text or the run's end. Text that opens a records envelope (`{"records"`, after an optional ```` ``` ```` or ```` ```json ```` fence) is never passed on: the text before it goes out, and the question ends with `Claude(ClaudeCodeDrawAsText)` on the next line, or at once when nothing came before it. While a delta's tail could still become an opener, at most `MAX_HELD_TEXT` (26 bytes) waits |
+| `stream_event` `content_block_stop` | the held tail of a text block that never opened an envelope |
 | `assistant`, `user`, `system:status`, `system:api_retry` | ignored; `assistant` repeats streamed text. After a pictured seed, a structured `user` image echo fails the stream without returning its payload |
 | `stream_event` `message_start` | one native request; the first one's usage is kept for the prompt-cache decision. A 9th fails the question with `TurnCap` and marks the version's turn cap broken |
 | `result` | `Usage { whole, first_request }`, then `Completed`, `Failed(TurnCap)` for `error_max_turns` (the cap working, not broken), or `Failed(Provider)`; anything after it is ignored |
-| EOF before a result | `Truncated` |
+| EOF before a result | `Truncated`, or `Claude(ClaudeCodeDrawAsText)` after an opener's text went out |
 
 Claude Code retries a cut request itself (`system:api_retry`, up to 10 times in 2.1.306) and
 streams only the attempt that finished, so a retry doesn't count as a second native request. No

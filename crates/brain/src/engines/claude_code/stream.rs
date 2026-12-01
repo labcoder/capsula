@@ -3,10 +3,13 @@
 //!
 //! Text comes only from `stream_event` deltas, which Claude Code sends only with
 //! `--include-partial-messages`; without that flag a question maps to an empty answer.
-//! `assistant` messages repeat the streamed text and are ignored.
+//! `assistant` messages repeat the streamed text and are ignored. Text that opens a records
+//! envelope ends the question before the envelope is passed on: a model that writes a drawing out
+//! instead of calling `draw` never shows or speaks it.
 
 use std::fmt;
 
+use kumochi_protocol::message::ErrorKey;
 use serde::de::{self, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use zeroize::{Zeroize, Zeroizing};
@@ -23,6 +26,15 @@ pub(crate) const MAX_NATIVE_TURNS: u8 = 8;
 
 /// Where the framer stops doubling: a partial line of [`MAX_LINE`] and one [`CHUNK`] read.
 const MAX_HELD: usize = MAX_LINE + CHUNK;
+
+/// Whitespace a written-records opener may have after its fence: a line break.
+const FENCE_SPACE: usize = 2;
+/// Whitespace it may have after its brace: a line break and pretty-printing's indent.
+const BRACE_SPACE: usize = 8;
+/// The most reply text held back, in bytes: the longest opener prefix that isn't one yet, a fence
+/// with `json` and its whitespace, the brace and its whitespace, and `"records` without its quote.
+pub(crate) const MAX_HELD_TEXT: usize =
+    "```json".len() + FENCE_SPACE + "{".len() + BRACE_SPACE + "\"records".len();
 
 /// Splits stdout into lines, charging every byte to [`MAX_STDOUT`] before it's framed.
 ///
@@ -232,6 +244,127 @@ pub(crate) struct StreamMapper {
     policy_broken: bool,
     pictured: bool,
     unknown: u32,
+    held: HeldText,
+}
+
+/// Reply text that could still open a records envelope, never more than [`MAX_HELD_TEXT`].
+#[derive(Default)]
+struct HeldText {
+    text: String,
+    /// The text before a written-records opener went out: the next line ends the question.
+    written: bool,
+}
+
+impl fmt::Debug for HeldText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HeldText")
+            .field("len", &self.text.len())
+            .field("written", &self.written)
+            .finish()
+    }
+}
+
+/// What a text delta let through.
+enum Sorted {
+    /// Text to pass on now; the rest stays held.
+    Text(String),
+    /// The text before a written-records opener; the opener and everything after it are dropped.
+    Written(String),
+}
+
+impl HeldText {
+    fn push(&mut self, delta: String) -> Sorted {
+        let opener = |byte: &u8| matches!(byte, b'`' | b'{');
+        if self.text.is_empty() && !delta.as_bytes().iter().any(opener) {
+            return Sorted::Text(delta);
+        }
+        self.text.push_str(&delta);
+        let bytes = self.text.as_bytes();
+        let found = (0..bytes.len())
+            .filter(|&at| opener(&bytes[at]))
+            .find_map(|at| match opens(&bytes[at..]) {
+                Opens::No => None,
+                opens => Some((at, opens)),
+            });
+        match found {
+            Some((at, Opens::Yes)) => {
+                self.text.truncate(at);
+                Sorted::Written(std::mem::take(&mut self.text))
+            }
+            Some((at, _)) => {
+                let held = self.text.split_off(at);
+                Sorted::Text(std::mem::replace(&mut self.text, held))
+            }
+            None => Sorted::Text(std::mem::take(&mut self.text)),
+        }
+    }
+}
+
+enum Opens {
+    Yes,
+    /// `rest` ended while it could still become an opener.
+    Maybe,
+    No,
+}
+
+/// Whether `rest` starts with a records envelope written as text: `{"records"`, after an optional
+/// fence of three backticks with or without `json`, with a little whitespace between the parts.
+fn opens(rest: &[u8]) -> Opens {
+    let mut at = 0;
+    let literal = |at: &mut usize, word: &[u8]| {
+        let left = &rest[*at..];
+        if left.len() < word.len() {
+            return Err(if word.starts_with(left) {
+                Opens::Maybe
+            } else {
+                Opens::No
+            });
+        }
+        if !left.starts_with(word) {
+            return Err(Opens::No);
+        }
+        *at += word.len();
+        Ok(())
+    };
+    let space = |at: &mut usize, most: usize| {
+        let run = rest[*at..]
+            .iter()
+            .take(most + 1)
+            .take_while(|byte| byte.is_ascii_whitespace())
+            .count();
+        *at += run;
+        if run > most {
+            Err(Opens::No)
+        } else if *at == rest.len() {
+            Err(Opens::Maybe)
+        } else {
+            Ok(())
+        }
+    };
+    let mut read = || {
+        if rest[0] == b'`' {
+            literal(&mut at, b"```")?;
+            let left = &rest[at..];
+            if left.starts_with(b"json") {
+                at += 4;
+            } else if !left.is_empty() && b"json".starts_with(left) {
+                return Err(Opens::Maybe);
+            }
+            space(&mut at, FENCE_SPACE)?;
+        }
+        literal(&mut at, b"{")?;
+        space(&mut at, BRACE_SPACE)?;
+        literal(&mut at, b"\"records\"")
+    };
+    match read() {
+        Ok(()) => Opens::Yes,
+        Err(opens) => opens,
+    }
+}
+
+/// How a question ends when the model wrote records out instead of calling `draw`.
+fn written_out() -> Finish {
+    Finish::Failed(EngineFailure::Claude(ErrorKey::ClaudeCodeDrawAsText.into()))
 }
 
 impl StreamMapper {
@@ -247,6 +380,13 @@ impl StreamMapper {
     pub(crate) fn line(&mut self, line: &[u8]) -> Result<Mapped, ClaudeStreamFailure> {
         if self.ended || line.is_empty() {
             return Ok(Mapped::Ignored);
+        }
+        if self.held.written {
+            self.ended = true;
+            return Ok(Mapped::End {
+                usage: None,
+                finish: written_out(),
+            });
         }
         // Checked whole, since serde skips the strings of fields it ignores without checking them.
         let line = std::str::from_utf8(line).map_err(|_| ClaudeStreamFailure::NotJson)?;
@@ -271,10 +411,16 @@ impl StreamMapper {
         })
     }
 
-    /// At EOF: `Finished(Truncated)` unless a result already ended the question.
+    /// At EOF: `Finished(Truncated)`, or the written-records failure once its opener came, unless
+    /// a result already ended the question. Text still held is dropped with the cut stream.
     pub(crate) fn finish(&mut self) -> Option<TurnEvent> {
-        (!std::mem::replace(&mut self.ended, true))
-            .then_some(TurnEvent::Finished(Finish::Truncated))
+        (!std::mem::replace(&mut self.ended, true)).then(|| {
+            TurnEvent::Finished(if self.held.written {
+                written_out()
+            } else {
+                Finish::Truncated
+            })
+        })
     }
 
     /// Whether a 9th native request appeared, which means the version's turn cap didn't hold.
@@ -312,10 +458,29 @@ impl StreamMapper {
             }
             StreamEvent::ContentBlockDelta {
                 delta: Delta::Text { text },
-            } => Mapped::Event(TurnEvent::TextDelta(text)),
+            } => match self.held.push(text) {
+                Sorted::Text(text) if text.is_empty() => Mapped::Ignored,
+                Sorted::Text(text) => Mapped::Event(TurnEvent::TextDelta(text)),
+                Sorted::Written(before) if before.is_empty() => {
+                    self.ended = true;
+                    Mapped::End {
+                        usage: None,
+                        finish: written_out(),
+                    }
+                }
+                Sorted::Written(before) => {
+                    self.held.written = true;
+                    Mapped::Event(TurnEvent::TextDelta(before))
+                }
+            },
+            // A text block that ended on a held prefix never opened an envelope.
+            StreamEvent::ContentBlockStop if !self.held.text.is_empty() => {
+                Mapped::Event(TurnEvent::TextDelta(std::mem::take(&mut self.held.text)))
+            }
             StreamEvent::ContentBlockDelta {
                 delta: Delta::Other,
             }
+            | StreamEvent::ContentBlockStop
             | StreamEvent::Other => Mapped::Ignored,
         }
     }
@@ -425,6 +590,7 @@ enum StreamEvent {
     ContentBlockDelta {
         delta: Delta,
     },
+    ContentBlockStop,
     #[serde(other)]
     Other,
 }

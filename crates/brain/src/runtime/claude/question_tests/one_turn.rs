@@ -11,9 +11,9 @@ use super::*;
 
 /// Asks one Kumo build that offers both tools and checks what the supervisor gave the fake
 /// child, then asks again and checks the second seed is refused. `argv` (after the launch's own
-/// config path, which the base's space puts inside the recorded line), `seeded` and `binds` are
-/// what the first launch must show.
-async fn ask_twice(script: &Script, argv: &str, seeded: &[&str], binds: usize) {
+/// config path, which the base's space puts inside the recorded line) and `binds` are what the
+/// first launch must show.
+async fn ask_twice(script: &Script, argv: &str, binds: usize) {
     let mut rig = Rig::new("one turn", script).await;
     let mut request = choosing("haiku", Effort::Low, ConnectionKind::ClaudeCode);
     request.request.tools = crate::context::tools(Origin::Kumo);
@@ -40,7 +40,7 @@ async fn ask_twice(script: &Script, argv: &str, seeded: &[&str], binds: usize) {
         config.display()
     );
     assert!(rig.argv(1) == expected, "the first launch's argv");
-    assert_tool_seed(&rig.seed(1), seeded);
+    assert_seed_lists_no_tools(&rig.seed(1));
     assert_eq!(rig.binds.len(), binds, "binds before the seed");
 
     let question = rig.claude.question(&request).expect("admitted");
@@ -73,7 +73,6 @@ async fn with_the_one_turn_flag() {
          --no-session-persistence --permission-mode dontAsk --input-format stream-json \
          --output-format stream-json --verbose --include-partial-messages --max-turns 1 \
          --exclude-dynamic-system-prompt-sections --model haiku --effort low",
-        &[],
         0,
     )
     .await;
@@ -93,7 +92,6 @@ async fn without_the_one_turn_flag() {
              --verbose --include-partial-messages --max-turns 8 \
              --exclude-dynamic-system-prompt-sections --model haiku --effort low"
         ),
-        BOTH_TOOLS,
         1,
     )
     .await;

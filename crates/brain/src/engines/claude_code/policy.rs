@@ -180,7 +180,7 @@ impl fmt::Debug for LaunchData {
 
 /// The documented switches every entry point gets, with their values. Kumochi's server is the only
 /// one Claude Code may offer, so a claude.ai sign-in's connectors are never fetched.
-const SWITCHES: [(&str, &str); 9] = [
+const SWITCHES: [(&str, &str); 10] = [
     ("DISABLE_AUTOUPDATER", "1"),
     ("DISABLE_TELEMETRY", "1"),
     ("DISABLE_ERROR_REPORTING", "1"),
@@ -192,6 +192,9 @@ const SWITCHES: [(&str, &str); 9] = [
     // launch lives, and no idle check: a call waiting on the store sends no progress.
     ("MCP_TOOL_TIMEOUT", "300000"),
     ("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "0"),
+    // Above every MCP tool's description, which the seed no longer repeats (v2.1.280 and later;
+    // the default cuts at 4096).
+    ("CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH", "16384"),
 ];
 
 /// The arguments and environment for `entry`. `system` is `platform::system_env()` and a

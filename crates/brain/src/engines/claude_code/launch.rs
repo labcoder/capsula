@@ -564,16 +564,7 @@ impl Question<'_> {
             report.report(Outcome::Launch);
             return Some(Finish::Failed(EngineFailure::Provider));
         }
-        match queue_seed(
-            &mut writer,
-            &mut mapper,
-            request,
-            attempt.snapshot.offer.schemas(),
-            picture,
-            until,
-        )
-        .await
-        {
+        match queue_seed(&mut writer, &mut mapper, request, picture, until).await {
             Ok(()) => {}
             Err(StdinRefused::Deadline) => return Some(expired(launch, report)),
             Err(_) => {
@@ -737,13 +728,11 @@ async fn queue_seed(
     writer: &mut StdinWriter,
     mapper: &mut StreamMapper,
     request: &RunRequest,
-    tools: &[ToolSchema],
     picture: Option<SendKey>,
     until: Instant,
 ) -> Result<(), StdinRefused> {
     if matches!(picture, Some(SendKey::Build(_))) {
-        let seed =
-            seed::pictured::attached(&request.request, tools).map_err(|_| StdinRefused::Revoked)?;
+        let seed = seed::pictured::attached(&request.request).map_err(|_| StdinRefused::Revoked)?;
         mapper.refuse_picture_echo();
         return writer.picture(&seed, until).await;
     }
@@ -756,7 +745,7 @@ async fn queue_seed(
     {
         return Err(StdinRefused::Revoked);
     }
-    let seed = seed::encode(&request.request, tools);
+    let seed = seed::encode(&request.request);
     writer.seed(&seed, until).await
 }
 

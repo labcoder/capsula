@@ -172,7 +172,9 @@ version and its models. Any other version is
   `MCP_TOOL_TIMEOUT` is `300000`, above `MAX_LAUNCH`, which
   bounds every wait a call has, and `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` is `0`, which turns the
   idle check off (v2.1.187 and later): Claude Code can't time a call out while its launch lives, so
-  it never repeats one under a new id after a timeout. `SystemRoot`,
+  it never repeats one under a new id after a timeout. `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH` is
+  `16384` (v2.1.280 and later; the default cuts a description at 4096), so `draw`'s whole
+  description reaches the model from the MCP list, the only place it's offered. `SystemRoot`,
   `SystemDrive` and `PATH` come from the OS (`platform::system_env`): `PATH` is the system folder
   then the Windows folder, never the brain's own `PATH`, and there's no `PATHEXT`. `auth login`
   gets the same environment, and Kumochi sets no `BROWSER`. Claude Code's opener runs as a child
@@ -554,7 +556,7 @@ hears the current list if it isn't empty, and nothing before Claude Code's first
   MCP) and the version. A foreground build can call `draw` on the overlay and `draft_issue`
   with title and body only, each when the build offers it. Jobs and tool-free builds, including
   inline compaction, offer `Nothing`. The same trusted schemas supply the listener's list, the
-  start check's expected names and the seed's tool inventory. Model-only history schemas aren't
+  start check's expected names. Model-only history schemas aren't
   offered. Tool-shaped text in instructions, user text, history or stdout grants no authority.
   `Claude::snapshot` makes one only while the view is `Ready`. A snapshot is current only while
   the view is `Ready` at its version and its generation is Claude Code's current one; `warm`,
@@ -754,9 +756,12 @@ sequenceDiagram
 ```
 
 - **One schema set.** The foreground offer builds the trusted tool schemas once. The launch's
-  listener, start check and seed all read that same immutable set; binding still checks the offered
-  tool names against the admitted build.
-- **Overlay only.** The Claude seed and MCP list offer the overlay schema and prompt. An MCP call
+  listener and start check read that same immutable set; binding still checks the offered tool
+  names against the admitted build. The seed never lists the tools: its first block is the
+  instructions and one rule, that tools work only when called and records written in a reply are
+  never drawn and end the answer. A pasted copy, with `draw`'s records examples under a name the
+  model can't call, led Haiku to write drawings out as reply text.
+- **Overlay only.** The MCP list offers the overlay schema and prompt. An MCP call
   containing a screen begin or a box target is refused before handing anything to the drawing
   system. The refusal stays in memory for that key, with no call row or scene write.
 - **Bridge loss.** The listener keeps reading the authenticated pipe while a request waits for

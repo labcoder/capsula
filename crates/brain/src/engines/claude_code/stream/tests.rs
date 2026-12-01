@@ -760,7 +760,7 @@ fn the_recorded_fixtures_hold_no_absolute_path_or_real_uuid() {
             );
         }
     }
-    assert_eq!(files, 4);
+    assert_eq!(files, 5);
 }
 
 /// The recorded text answer with its two text deltas repeated until the stream passes 1 MiB.
@@ -818,4 +818,138 @@ fn measure_claude_stream() {
         times[times.len() / 2],
         times[times.len() * 95 / 100]
     );
+}
+
+const RECORDS_AS_TEXT: &[u8] =
+    include_bytes!("../../../../fixtures/claude-code/records-as-text.jsonl");
+
+/// How a question that wrote records out ends.
+fn written_out() -> Mapped {
+    Mapped::End {
+        usage: None,
+        finish: Finish::Failed(EngineFailure::Claude(ErrorKey::ClaudeCodeDrawAsText.into())),
+    }
+}
+
+/// [`RECORDS_AS_TEXT`] with its text deltas replaced by one delta per text.
+fn with_texts(texts: &[&str]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut replaced = false;
+    for line in RECORDS_AS_TEXT.split(|&byte| byte == b'\n') {
+        let delta = serde_json::from_slice::<Value>(line)
+            .is_ok_and(|value| value["event"]["delta"]["type"] == "text_delta");
+        if !delta {
+            out.extend_from_slice(line);
+            out.push(b'\n');
+        } else if !std::mem::replace(&mut replaced, true) {
+            for text in texts {
+                out.extend_from_slice(&delta_line(text));
+                out.push(b'\n');
+            }
+        }
+    }
+    out
+}
+
+fn delta_line(text: &str) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "type": "stream_event",
+        "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}},
+    }))
+    .expect("JSON")
+}
+
+const BLOCK_STOP: &[u8] =
+    br#"{"type":"stream_event","event":{"type":"content_block_stop","index":0}}"#;
+
+#[test]
+fn records_written_as_text_end_the_question_before_any_of_them_is_passed_on() {
+    let whole = vec![text("I'll draw the sunset.\n\n"), written_out()];
+    let (out, mapper) = map(&[RECORDS_AS_TEXT]);
+    assert_eq!(after_init(out.expect("maps")), whole);
+    assert!(!mapper.policy_broken());
+    for at in 0..=RECORDS_AS_TEXT.len() {
+        let (out, _) = map(&[&RECORDS_AS_TEXT[..at], &RECORDS_AS_TEXT[at..]]);
+        assert_eq!(after_init(out.expect("maps")), whole, "split at {at}");
+    }
+}
+
+#[test]
+fn a_fenced_envelope_is_caught_with_or_without_json() {
+    let cases: [(&[&str], &str); 3] = [
+        (
+            &[
+                "Here it is:\n```js",
+                "on\n{\"records\":[{\"begin\":{}}]}\n```",
+                " Done.",
+            ],
+            "Here it is:\n",
+        ),
+        (&["Sure.\n```\n{\"records\":[]}\n```"], "Sure.\n"),
+        (&["Sure. ``` {", "\n    \"records\": []}"], "Sure. "),
+    ];
+    for (texts, shown) in cases {
+        let (out, _) = map(&[&with_texts(texts)]);
+        assert_eq!(
+            after_init(out.expect("maps")),
+            [text(shown), written_out()],
+            "{texts:?}"
+        );
+    }
+}
+
+#[test]
+fn a_reply_that_mentions_records_passes_through_whole() {
+    let texts = [
+        "The records show three {items}. Use ",
+        "`code` and ```rust\nfn x() {}\n```",
+        " plus {\"recorded\": true}, { \"name\": 1 } and\n```",
+    ];
+    let (out, _) = map(&[&with_texts(&texts)]);
+    assert_eq!(
+        after_init(out.expect("maps")),
+        [
+            text(texts[0]),
+            text("`code` and ```rust\nfn x() {}\n"),
+            text("``` plus {\"recorded\": true}, { \"name\": 1 } and\n"),
+            text("```"),
+            Mapped::End {
+                usage: Some(Usage {
+                    whole: ANSWER,
+                    first_request: Some(ANSWER),
+                }),
+                finish: Finish::Completed,
+            },
+        ]
+    );
+}
+
+#[test]
+fn at_most_the_longest_opener_prefix_is_held_and_a_stop_stays_final() {
+    assert_eq!(MAX_HELD_TEXT, 26);
+    let longest = "```json\n\n{        \"records";
+    assert_eq!(longest.len(), MAX_HELD_TEXT);
+    let mut mapper = StreamMapper::default();
+    assert_eq!(mapper.line(&delta_line(longest)), Ok(Mapped::Ignored));
+    assert_eq!(mapper.line(BLOCK_STOP), Ok(text(longest)));
+    assert_eq!(mapper.line(BLOCK_STOP), Ok(Mapped::Ignored));
+    let wider = "{         \"records\"";
+    assert_eq!(mapper.line(&delta_line(wider)), Ok(text(wider)));
+    assert_eq!(mapper.line(&delta_line("{\"records\"")), Ok(written_out()));
+    assert_eq!(mapper.line(&delta_line("more")), Ok(Mapped::Ignored));
+    assert_eq!(mapper.finish(), None);
+}
+
+#[test]
+fn eof_after_the_text_before_an_opener_still_names_the_stop() {
+    let mut mapper = StreamMapper::default();
+    assert_eq!(
+        mapper.line(&delta_line("Sure.\n{\"records\":[")),
+        Ok(text("Sure.\n"))
+    );
+    let Mapped::End { finish, .. } = written_out() else {
+        unreachable!("an end")
+    };
+    assert_eq!(mapper.finish(), Some(TurnEvent::Finished(finish)));
+    assert_eq!(mapper.finish(), None);
 }
