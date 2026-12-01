@@ -24,6 +24,8 @@ mod measure;
 mod painter;
 #[cfg(windows)]
 mod profile;
+#[cfg(windows)]
+mod shape;
 mod show;
 mod stack;
 mod transport;
