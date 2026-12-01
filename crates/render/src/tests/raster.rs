@@ -289,8 +289,10 @@ fn a_line_past_the_largest_coordinate_fails_without_a_panic() {
 #[test]
 fn a_line_taller_than_the_page_is_kept_and_clipped() {
     let mut measure = Measure::new(FAMILY).expect("Windows ships Segoe UI");
-    let size = measure.measure("x", style(300.0), None).expect("one line");
-    assert_eq!(size[1], 318.0);
+    assert_eq!(
+        measure.measure("x", style(300.0), None).map(|size| size[1]),
+        Ok(318.0)
+    );
     let mut page = raster();
     let (sheet, drawn) = rastered(&mut page, &[sized("x", 300.0, None, Align::Left)]);
     assert_eq!(drawn, Ok(()));
