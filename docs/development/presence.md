@@ -647,6 +647,12 @@ other that waits. `overdue` asks `Port::host_overdue`, which retires a host past
 deadlines, and then refuses every drawing as failed. A shell asks it on a tick and at the painter's
 next deadline, never from the frame step.
 
+`presenter/text_profile.rs` in shell-core holds the drawing font's startup sample, with no GPUI
+import: the corpus, the weights and sizes it is measured at, the floors and the padding, behind a
+`Shaper` the shell supplies ([the brain's count](scene.md#the-brains-count) says what it
+measures). The GPUI shell's shaper and the cache that reuses a sample per family are in its own
+`presenter/text_profile.rs`.
+
 ## A screen hold's pointer line
 
 While a screen hold's keys are down, the shell draws where the pointer goes, in the drawing
