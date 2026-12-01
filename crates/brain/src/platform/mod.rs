@@ -428,7 +428,7 @@ pub(crate) fn spawn_lock_until(
 pub(crate) mod sherpa;
 
 #[cfg_attr(
-    not(test),
+    any(not(test), not(all(windows, target_arch = "x86_64"))),
     expect(
         dead_code,
         reason = "the GPU voice worker is the loader's first caller"
