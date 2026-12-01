@@ -30,7 +30,6 @@ use crate::engines::{
 use crate::platform::Job;
 use crate::test_support::{Captured, Scratch, assert_no_preview};
 
-mod one_turn;
 mod pictures;
 
 const FACTS: &str = include_str!("../../../fixtures/claude-code/facts.jsonl");
@@ -1002,12 +1001,12 @@ async fn a_question_takes_only_a_listed_alias_its_effort_word_and_no_tool() {
 #[tokio::test]
 async fn a_question_refuses_an_effort_listed_only_for_another_alias() {
     let models = [
-        ReviewedModel {
+        ClaudeModel {
             alias: "haiku",
             name: "Haiku",
             efforts: &[Effort::Low],
         },
-        ReviewedModel {
+        ClaudeModel {
             alias: "opus",
             name: "Opus",
             efforts: &[Effort::Low, Effort::High],
@@ -1036,16 +1035,13 @@ async fn a_question_refuses_an_effort_listed_only_for_another_alias() {
     rig.close().await;
 }
 
-/// Test 13's own half: the row names its default, haiku at Low, though its list starts with
-/// sonnet. It replaces only an unset choice or a Claude Code alias the row doesn't list, and
-/// only while a launch would be admitted.
+/// Test 13's own half: the default is named, haiku at Low, though the list starts with sonnet.
+/// It replaces only an unset choice or a Claude Code alias the list doesn't hold, and only while
+/// a launch would be admitted.
 #[tokio::test]
-async fn claude_codes_default_is_the_rows_own_and_moves_only_an_unset_or_unlisted_choice() {
+async fn claude_codes_default_is_its_own_and_moves_only_an_unset_or_unlisted_choice() {
     let mut rig = Rig::new("question-default", &synthetic_signed_in()).await;
-    assert_eq!(
-        policy::reviewed(V).expect("reviewed").models[0].alias,
-        "sonnet"
-    );
+    assert_eq!(policy::MODELS[0].alias, "sonnet");
     let choice = |model: &str, effort, connection| ModelChoice {
         model: ModelSlug::new(model).expect("valid"),
         effort,
@@ -1925,7 +1921,7 @@ fn tag(availability: &Availability) -> ConnectionTag {
     ready.connection
 }
 
-const UNREVIEWED: ClaudeCodeView = ClaudeCodeView::Ready {
+const ANOTHER_VERSION: ClaudeCodeView = ClaudeCodeView::Ready {
     version: ClaudeVersion {
         major: 2,
         minor: 1,
@@ -2006,7 +2002,7 @@ async fn availability_and_launch_agree_on_every_condition() {
     assert!(!ready.trusted_draw);
     drop(rig.claude.take(&rig.snapshot()).expect("admitted"));
 
-    let conditions: [Condition; 4] = [
+    let conditions: [Condition; 3] = [
         (
             "a pending Disconnect",
             |c| c.cleaning = true,
@@ -2017,11 +2013,6 @@ async fn availability_and_launch_agree_on_every_condition() {
             "an undecided sign-in store",
             |c| c.sign_in = SignInStore::Undecided,
             |c| c.sign_in = SignInStore::FileWithDacl,
-        ),
-        (
-            "an unreviewed version",
-            |c| c.view = UNREVIEWED,
-            |c| c.view = READY,
         ),
     ];
     for (what, set, undo) in conditions {
@@ -2040,7 +2031,7 @@ async fn availability_and_launch_agree_on_every_condition() {
 }
 
 /// A Find while ready keeps the tag, so a run bound to it goes on; a sign-out ends it and the
-/// next ready state draws a new one, as an unreviewed version in between does.
+/// next ready state draws a new one, as another version does.
 #[tokio::test]
 async fn the_tag_survives_a_find_and_never_outlives_a_sign_out() {
     let mut rig = Rig::new("question-epoch", &synthetic_signed_in()).await;
@@ -2067,17 +2058,11 @@ async fn the_tag_survives_a_find_and_never_outlives_a_sign_out() {
         "a later sign-in never answers a run bound before"
     );
 
-    rig.claude.view = UNREVIEWED;
-    assert_eq!(
-        rig.claude.availability(),
-        unavailable(ErrorKey::ClaudeCodeUnsupported)
-    );
+    rig.claude.view = ANOTHER_VERSION;
+    let third = tag(&rig.claude.availability());
+    assert_ne!(third, second, "nor across a version");
     rig.claude.view = READY;
-    assert_ne!(
-        tag(&rig.claude.availability()),
-        second,
-        "nor across a version"
-    );
+    assert_ne!(tag(&rig.claude.availability()), third, "nor back");
     rig.close().await;
 }
 

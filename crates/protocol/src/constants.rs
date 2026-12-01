@@ -398,10 +398,6 @@ pub const DRAW_NARRATED_ENV: &str = "KUMOCHI_DRAW_NARRATED";
 /// as one: a run's question, a compaction inside a run, and each title and compaction job. A value
 /// that isn't a count allows none.
 pub const CLAUDE_QUESTIONS_ENV: &str = "KUMOCHI_CLAUDE_QUESTIONS";
-/// Dev builds only: when set, to any value, every Claude Code launch, title jobs included, passes
-/// `--max-turns 1` to request one native turn, with `--permission-mode dontAsk` and no Kumochi
-/// tool, for the desk's picture check. It doesn't bound provider requests. Release builds ignore it.
-pub const CLAUDE_ONE_TURN_ENV: &str = "KUMOCHI_CLAUDE_ONE_TURN";
 
 /// Dev builds only: presence denies issue filing and recovery before either can start a job.
 #[cfg(debug_assertions)]
