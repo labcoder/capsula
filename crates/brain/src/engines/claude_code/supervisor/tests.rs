@@ -31,7 +31,7 @@ use crate::engines::claude_code::lane::LANE_QUEUE;
 #[cfg(windows)]
 use crate::engines::claude_code::lane::tests::{Base, host, locked, soon};
 #[cfg(windows)]
-use crate::engines::claude_code::lane::{Failure, Lane, Outcome, PIPE_GRACE, Work};
+use crate::engines::claude_code::lane::{Failure, Lane, Outcome, PIPE_GRACE, TEST_VERSION, Work};
 #[cfg(windows)]
 use crate::engines::{self, Asks, Engine, Finish, Round, RunRequest, SendGate, TurnEvent};
 #[cfg(windows)]
@@ -1311,8 +1311,9 @@ async fn a_swept_folder_that_is_a_junction_is_never_followed() {
         set_junction(&link, &outside).expect("a junction out of the folder");
         let (host, _switches) = host(&base, "out");
         let mut lane = Lane::start(host).expect("lane");
-        assert!(
-            matches!(version(&mut lane).await, Ok(Outcome::Version(_))),
+        assert_eq!(
+            version(&mut lane).await,
+            Ok(Outcome::Version(TEST_VERSION)),
             "{name}"
         );
         assert!(lane.close(soon()).await);

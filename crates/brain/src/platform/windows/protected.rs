@@ -24,13 +24,14 @@ use windows_sys::Win32::Foundation::{
     ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO,
-    FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_FULL_DIR_INFO, FILE_GENERIC_WRITE, FILE_ID_INFO, FILE_LIST_DIRECTORY,
-    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_READ_EA, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FileDispositionInfo, FileDispositionInfoEx, FileFullDirectoryInfo,
-    FileFullDirectoryRestartInfo, FileIdInfo, GetFileInformationByHandle,
+    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD, FILE_DISPOSITION_FLAG_DELETE,
+    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO,
+    FILE_GENERIC_WRITE, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA,
+    FILE_READ_EA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
+    FILE_WRITE_DATA, FILE_WRITE_EA, FileDispositionInfo, FileDispositionInfoEx,
+    FileFullDirectoryInfo, FileFullDirectoryRestartInfo, FileIdInfo, GetFileInformationByHandle,
     GetFileInformationByHandleEx, READ_CONTROL, SetFileInformationByHandle, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::UI::Shell::{
@@ -79,13 +80,21 @@ pub(crate) fn hold_file(path: &Path) -> Result<File, Untrusted> {
 }
 
 /// Checks the folder `held` is open on, which [`owner_only_dir`] checked: no one but this user
-/// and SYSTEM may read it, and through an inheritable entry no one untrusted may read or change
-/// the security of what's made in it. What's already in it isn't looked at, so files a browser
+/// and SYSTEM may read it, and through an inheritable entry no one untrusted may read, change,
+/// delete or change the security of what's made in it. What's already in it isn't looked at, so files a browser
 /// shared with its sandbox there don't matter. Nothing is re-secured.
 pub(crate) fn private_dir(held: &File) -> Result<(), Untrusted> {
     let security = Security::read(held)?;
-    if security.others_may(WRITE_DAC | WRITE_OWNER, &Trusted::new()?, Aces::Inheritable)?
+    let trusted = Trusted::new()?;
+    let changes = DELETE
+        | FILE_WRITE_DATA
+        | FILE_APPEND_DATA
+        | FILE_WRITE_EA
+        | FILE_WRITE_ATTRIBUTES
+        | FILE_DELETE_CHILD;
+    if security.others_may(WRITE_DAC | WRITE_OWNER, &trusted, Aces::Inheritable)?
         || security.others_may(READS, &Trusted::readers()?, Aces::Inheritable)?
+        || security.others_may(changes, &trusted, Aces::Inheritable)?
     {
         return Err(Untrusted::Unsafe);
     }
@@ -479,6 +488,27 @@ mod tests {
         });
         super::remove_tree(&root).expect("deleted");
         assert!(!root.exists(), "the tree is gone");
+    }
+
+    /// A folder made a junction between two entries' deletes takes the walk outside the tree; the
+    /// final-path check refuses what the junction reaches.
+    #[test]
+    fn an_entry_reached_through_a_junction_is_refused_and_kept() {
+        let (scratch, root) = scratch("delete-through-junction");
+        let outside = scratch.join("outside");
+        fs::create_dir(&outside).expect("outside");
+        fs::write(outside.join("kept.txt"), b"kept").expect("a file outside");
+        let link = root.join("link");
+        fs::create_dir(&link).expect("an empty folder");
+        crate::platform::sherpa::tests::set_junction(&link, &outside).expect("a junction");
+        assert_eq!(
+            super::remove_tree(&link.join("kept.txt")),
+            Err(Untrusted::Reparse)
+        );
+        assert_eq!(
+            fs::read(outside.join("kept.txt")).expect("still there"),
+            b"kept"
+        );
     }
 
     /// Outside model storage, a delete stays unfinished while anyone still holds a file.

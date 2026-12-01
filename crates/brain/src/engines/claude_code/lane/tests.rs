@@ -1079,6 +1079,15 @@ async fn a_reused_config_folder_whose_new_files_another_account_may_take_is_refu
 }
 
 #[tokio::test]
+async fn a_reused_config_folder_whose_new_files_another_account_may_write_is_refused() {
+    assert_config_refused_unchanged(
+        "config-inherits-write-data",
+        "(A;OICIIO;0x2;;;S-1-5-21-1-2-3-1002)",
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn a_sign_in_the_fake_writes_gets_only_this_users_access() {
     let base = Base::new("sign-in-private");
     let (host, _switches) = host(&base, "out");
@@ -1089,6 +1098,28 @@ async fn a_sign_in_the_fake_writes_gets_only_this_users_access() {
     );
     assert_eq!(call(&mut lane, Work::Login).await, Ok(Outcome::LoginEnded));
     assert!(lane.close(soon()).await);
+    let starts = base.starts();
+    let login = starts
+        .iter()
+        .find_map(|start| start.strip_prefix("auth login\t"))
+        .expect("the sign-in started");
+    let value = |name: &str| {
+        login
+            .split('\u{1f}')
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| PathBuf::from(value))
+    };
+    assert_eq!(
+        value("USERPROFILE"),
+        std::env::var_os("USERPROFILE").map(PathBuf::from),
+        "the browser it opens gets the user's own profile"
+    );
+    assert_eq!(value("HOME"), Some(base.owned().join("profile")));
+    assert_eq!(
+        value("CLAUDE_CONFIG_DIR"),
+        Some(base.owned().join("config"))
+    );
     let config = base.owned().join("config");
     assert_eq!(
         entries(&config),

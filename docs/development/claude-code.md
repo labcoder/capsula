@@ -263,8 +263,8 @@ sequenceDiagram
   row's `may_launch` runs again. Kumochi's folders under `claude-code` are made owner-only and
   held from the volume root. Each of those seven folders, and only those, must pass the held-path
   checks (a trusted owner, and no one untrusted may change it or its security), no one but the
-  user and SYSTEM may read it, and through an inheritable entry no one untrusted may read or
-  change the security of what's made in it. One that fails is refused, never re-secured. What's
+  user and SYSTEM may read it, and through an inheritable entry no one untrusted may read,
+  write, delete or change the security of what's made in it. One that fails is refused, never re-secured. What's
   inside isn't walked: Claude Code's sign-in file is private because its folder makes it so by
   inheritance, and a browser that sign-in opened may leave files that grant its sandbox (an
   AppContainer capability) access, which must not stop Claude Code. A refusal starts nothing; a
