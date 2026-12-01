@@ -163,7 +163,7 @@ fn overreach(raster: &Raster, placed: Placed, bounds: [f32; 4]) -> Option<f32> {
 
 /// Each of `labels` rastered alone with its shape scaled by `scale`, against its layout box
 /// scaled alike: how many the raster refused, how many have no ink, how many reach past the box
-/// by more than a pixel and the farthest reach. Each raster's time goes into `spent`.
+/// by more than a pixel and the farthest reach. Each drawn label's raster time goes into `spent`.
 fn inked(
     raster: &mut Raster,
     measure: &mut Measure,
@@ -213,7 +213,9 @@ fn inked(
         let part = input.part(one.id()).expect("its part");
         let start = Instant::now();
         let drew = raster.extend(&mut sheet, &input, part);
-        spent.push(start.elapsed());
+        if drew.is_ok() {
+            spent.push(start.elapsed());
+        }
         input.wipe();
         if drew.is_err() {
             refused += 1;
