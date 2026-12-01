@@ -32,7 +32,9 @@ fn segoe_ui_samples_a_valid_profile_with_its_line() {
 fn a_character_no_font_maps_ends_the_shape() {
     let mut measure = segoe();
     assert!(measure.shape(&Weight::Normal, "a", 15.0).is_some());
+    assert_eq!(measure.scratch(), [0; 1], "the covered copy is zeroed");
     assert_eq!(measure.shape(&Weight::Normal, "a\u{378}", 15.0), None);
+    assert_eq!(measure.scratch(), [0; 2], "the uncovered copy is zeroed");
 }
 
 #[test]
