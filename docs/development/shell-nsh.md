@@ -535,60 +535,6 @@ sequenceDiagram
     U->>W: UnregisterHotKey (core, right after delivery)
 ```
 
-## The dock's keys
-
-The dock's proxy also carries the hold keys (`Role::Keys`) through core's dispatcher
-(`platform::keys::dispatch`), the GPUI shell's. `platform/windows/keys.rs` owns them on the UI
-thread:
-
-- `KeysUi`, one per dock, is made before the dock's proxy and reads its messages before the tray
-  does. The placement that makes the proxy arms Raw Input on it (`dispatch::arm`), after the dock
-  it replaced has dropped. The dock's `Drop` stops the keys, then the tray icon, then the proxy:
-  the keys deliver a `Reset`, which ends the hold and gives its Esc back, then `dispatch::disarm`
-  runs while the proxy's window lives. Raw Input, the session watch and the desktop hook are the
-  process's, so one armed dispatcher per process is this shell's own invariant: one dock per UI
-  thread, armed only after the last one dropped. An arm that still fails tells the pump
-  `KeysLost` and loses the hold (below), so no later dock arms either.
-- The hold the keys feed (core's `Fence`, `Gesture` and `HoldPresses`, and the talk Esc's
-  `TalkEscape`) lives on the UI thread for the process's life, so a rebuilt dock's gestures stay
-  newer than any the link's collection gate has seen. A hold is admitted as in the GPUI shell: on
-  the link's generation, when `can_start_voice_gesture` allows it, and with both presses queued
-  after the link's voice was ready.
-- A recognized hold tries once for Ctrl+Alt+Esc (`EscapeHotkey::register_with_talk_keys`). On a
-  release, a reset, an Esc or another key, core's dispatcher retires that lease before it delivers
-  the event and unregisters it right after. This shell has no microphone yet, so the hold's
-  collection generation is retired at once, taken or refused, and nothing reaches the wire: no
-  `track_input_on`, no cancel and no microphone. Only a taken hold is told `Recognized`.
-  `Ended` also comes for a refused hold, and again on every later reset, since the fence ends
-  its last hold on each one; the pump ignores an end that isn't its current hold's. After an Esc
-  release that may have failed, that dispatcher trusts no later Esc lease and decodes every later
-  key as a reset, so it refuses later holds and double taps until a rebuilt dock brings new keys.
-- No plain Esc is registered, since nothing here owns one (no drawing, speech or run). `owns_escape`
-  answers only whether the typing panel is in front, and a bare Esc reaches the app in front.
-- Each effect goes to the pump as `NativeEvent::Keys { stamp, effect }` (`KeyEffect::OpenInput`,
-  `Recognized(gesture)` or `Ended(gesture)`, with nothing of the keys or the layout), over a send
-  of its own that sees failure. A failed send loses the hold: it gives the talk Esc back, delivers
-  nothing more, and no later dock gets keys. `stamp` counts the `KeysUi` made on the UI thread,
-  armed or not: the pump's `KeysRole` drops an older one's effects, and an end for any hold but
-  its current one. `KeysLost`, or a `Report`
-  without `Keys`, fails the role for good.
-- A double tap (`Effect::OpenInput`) opens the typing panel, as the Gate opener does.
-
-```mermaid
-sequenceDiagram
-    participant W as Windows
-    participant U as UI thread (KeysUi)
-    participant P as pump (Shell)
-    W->>U: WM_INPUT: left Ctrl, left Alt held
-    U->>U: Fence recognizes the hold, the gate arms
-    U->>W: RegisterHotKey Ctrl+Alt+Esc
-    U->>U: the generation retires
-    U->>P: Keys(stamp, Recognized(g))
-    W->>U: WM_INPUT: a key up
-    U->>P: Keys(stamp, Ended(g))
-    U->>W: UnregisterHotKey (core, right after delivery)
-```
-
 ## Quit
 
 There is one quit, owned by the root. Every way out asks it: the main window's close press (the
