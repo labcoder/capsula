@@ -203,20 +203,9 @@ paths and markers all refuse there. macOS has the holding and checking half, in 
 `hold_chain` holds the base from `/`. `owner_only_dir` makes or admits a folder owned by the
 user at mode 0700 with no ACL at all: the folder's filesec must show no entries, and its
 attribute query must leave the ACL out, which rules out an empty ACL too. A folder it made that a
-umask or an inherited ACL left unprivate is refused and stays. `private_tree`, which the brain no
-longer calls, walks Kumochi's
-`claude-code` folder without following anything. Every folder in it must be private in that
-way, and every file owned by the user at mode 0600, with one link and no ACL at all, by the same
-two checks. Nothing else may be there, and a dataless entry (one whose contents a file provider
-holds) already at the look refuses before anything opens it. So does a file with a second name.
-A file is opened read-only, without following it, for its metadata only, and then closed; it is
-never read. That read-capable descriptor is the owner's choice: the approved ACL check needs a
-descriptor, and Windows' handle, by contrast, has no read access at all. `O_NONBLOCK` keeps a
-FIFO swapped in after the look from waiting for a writer. A test detects a content read on its
-fixture: across the walk a file's access time stays put, while one byte read on the same file
-moves it. A Mac fd holds the object, not
-its name, so the walk is a sample taken under the lane's lock with cooperating writers. It
-refuses past 32 levels or 65,536 entries. The real Application Support base isn't admitted yet.
+umask or an inherited ACL left unprivate is refused and stays. kumochi-storage's macOS
+`private_tree` walk is no longer called by the brain. `user_folders` is `Unsupported` on macOS,
+so a sign-in can't start there yet. The real Application Support base isn't admitted yet.
 Markers and deletion (`mark`, `marker`, `remove_tree`) still refuse, so Disconnect can't finish
 there. The Mac checks are stricter than the Windows ones on exact owner, mode and ACL, and macOS
 has nothing like integrity labels. Modes don't inherit the way a DACL does, so before Claude Code
@@ -336,7 +325,9 @@ stateDiagram-v2
   environment, so the browser it opens uses the user's real profile instead of making one in
   Kumochi's folder. `CLAUDE_CONFIG_DIR`, the switches and the temporary folders stay Kumochi's, so
   the sign-in still lands in Kumochi's `config`. If a Known Folder can't be read, nothing starts
-  and the call fails as a spawn failure. The Accounts screen shows the managed-policy notice and manual paste-code guidance
+  and the call fails as a spawn failure. So during sign-in Claude Code may leave its own logs or
+  cache in the user's folders (for example under `%LOCALAPPDATA%`), and Disconnect removes only
+  Kumochi's Claude Code folder, not those. The Accounts screen shows the managed-policy notice and manual paste-code guidance
   before the command is admitted. Discovery publishes `Finding` only after a Version round is
   admitted and never replaces `Ready`; a missing lane stays `NotFound`. The shell disables Connect
   during Finding, and the brain independently refuses it while work is outstanding.
@@ -368,12 +359,14 @@ stateDiagram-v2
   way finishes the deletion before its first discovery. A Find while it's pending retries the
   deletion alone. With the off switch, only that deletion runs.
 - **The deletion** holds the chain from the volume root, then opens each entry in Kumochi's folder
-  without following it, checks through that handle that it's no reparse point and is the object
-  its path names, and deletes it through that handle. Who else may change an entry isn't checked:
-  deleting it reaches nothing outside the tree, so a browser's sandboxed files go too. Each folder
-  stays open while its entries are listed through a second handle shown to be the same folder, so
-  its name can't be rebound mid-walk. A reparse point stops the deletion, leaving its target alone
-  and the marker down.
+  without following it, checks through that handle that it's the object its path names, and
+  deletes it through that handle. Who else may change an entry isn't checked: deleting it reaches
+  nothing outside the tree, so a browser's sandboxed files go too. A reparse point (a junction, a
+  symbolic link or a placeholder) is deleted as the link itself, never listed or followed, so its
+  target stays and Disconnect still finishes. Each folder stays open while its entries are listed
+  through a second handle shown to be the same folder, so its name can't be rebound mid-walk. An
+  entry whose path now resolves elsewhere, because a folder above it became a junction, stops the
+  deletion, leaving the marker down.
 - **What each open asks for.** The deletion opens every entry, file or folder, for read-control,
   read-attributes and DELETE only: enough for the reparse and final path checks, and never the
   read-data bit, so no handle to Claude Code's sign-in file could read it. Only once an entry is

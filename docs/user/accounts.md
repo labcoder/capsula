@@ -100,7 +100,10 @@ choose **Claude account with subscription**, not the Anthropic Console API optio
 browser doesn't open, open the link shown in that window yourself, sign in and authorize access.
 Copy the code from the page,
 paste it into the Claude Code window, and press Enter. This paste-code fallback is the expected
-path for now (OSC-244); Kumochi never reads or relays the link or code.
+path for now (OSC-244); Kumochi never reads or relays the link or code. During sign-in, Claude
+Code runs with your own Windows profile folders so it can open your browser, so it may leave its
+own logs or cache there, for example under `%LOCALAPPDATA%`. Disconnect removes only Kumochi's
+Claude Code folder.
 
 Sign-in stops after five minutes. **Cancel** stops it sooner; if a sign-in was already saved,
 Cancel does not sign it out. **Disconnect Claude Code** asks for confirmation, signs Claude Code

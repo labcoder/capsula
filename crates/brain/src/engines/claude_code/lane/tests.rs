@@ -870,24 +870,29 @@ async fn while_the_marked_folder_cant_be_deleted_nothing_starts() {
 }
 
 #[tokio::test]
-async fn a_reparse_point_in_the_folder_is_refused_and_its_target_kept() {
-    let base = Base::new("marked-reparse");
-    marked(&base);
+async fn a_junction_in_the_folder_is_deleted_as_a_link_and_disconnect_finishes() {
+    let base = Base::new("disconnect-junction");
     let outside = base.0.join("outside");
     fs::create_dir(&outside).expect("outside");
     let kept = outside.join("kept.txt");
     fs::write(&kept, b"kept").expect("a file outside");
-    let link = base.owned().join("config").join("link");
-    fs::create_dir(&link).expect("an empty folder");
-    set_junction(&link, &outside).expect("a junction out of the folder");
     let (host, _switches) = host(&base, "out");
     let mut lane = Lane::start(host).expect("lane");
-    assert_eq!(call(&mut lane, Work::Version).await, Err(Failure::Cleanup));
+    assert_eq!(
+        call(&mut lane, Work::Version).await,
+        Ok(Outcome::Version(V))
+    );
+    let link = base.owned().join("config").join("sub").join("link");
+    fs::create_dir_all(&link).expect("an empty folder");
+    set_junction(&link, &outside).expect("a junction out of the folder");
+    assert_eq!(
+        call(&mut lane, Work::Disconnect { logout: true }).await,
+        Ok(Outcome::Removed)
+    );
     assert!(lane.close(soon()).await);
     assert_eq!(fs::read(&kept).expect("still there"), b"kept");
-    assert!(link.exists(), "refused, not removed");
-    assert!(base.marker().exists());
-    assert_eq!(base.calls(), Vec::<String>::new());
+    assert!(!base.owned().exists(), "the folder is gone");
+    assert!(!base.marker().exists(), "the marker cleared");
 }
 
 /// What a scratch file outside Kumochi's folder holds.
@@ -933,15 +938,25 @@ async fn a_folder_swapped_for_a_junction_once_checked_is_never_followed() {
     );
     let (host, _switches) = host(&base, "out");
     let mut lane = Lane::start(host).expect("lane");
-    assert_eq!(call(&mut lane, Work::Version).await, Err(Failure::Cleanup));
+    assert_eq!(
+        call(&mut lane, Work::Version).await,
+        Ok(Outcome::Version(V))
+    );
     assert!(lane.close(soon()).await);
     assert_eq!(fs::read(&kept).expect("still there"), KEPT);
     assert!(
         !renamed.load(Ordering::SeqCst),
         "the checked folder kept its name"
     );
-    assert!(base.marker().exists(), "the deletion waits");
-    assert_eq!(base.calls(), Vec::<String>::new());
+    assert_eq!(
+        fs::read_dir(base.owned().join("config"))
+            .expect("made again")
+            .count(),
+        0,
+        "the old folder and the junction went"
+    );
+    assert!(!base.marker().exists());
+    assert_eq!(base.calls(), ["--version"]);
 }
 
 #[tokio::test]
@@ -1085,6 +1100,33 @@ async fn a_reused_config_folder_whose_new_files_another_account_may_write_is_ref
         "(A;OICIIO;0x2;;;S-1-5-21-1-2-3-1002)",
     )
     .await;
+}
+
+#[tokio::test]
+async fn a_reused_config_folder_whose_new_files_another_account_may_delete_is_refused() {
+    assert_config_refused_unchanged(
+        "config-inherits-delete",
+        "(A;OICIIO;0x10000;;;S-1-5-21-1-2-3-1002)",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_reused_local_folder_everyone_may_read_is_refused() {
+    let base = Base::new("local-readable");
+    let local = base.owned().join("local");
+    fs::create_dir_all(&local).expect("the folders");
+    set_dacl(&base.owned(), |user| {
+        format!("D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)")
+    });
+    set_dacl(&local, |user| {
+        format!("D:P(A;OICI;FA;;;{user})(A;OICI;0x1200a9;;;WD)")
+    });
+    let (host, _switches) = host(&base, "out");
+    let mut lane = Lane::start(host).expect("lane");
+    assert_eq!(call(&mut lane, Work::Version).await, Err(Failure::Folders));
+    assert!(lane.close(soon()).await);
+    assert_eq!(base.starts(), Vec::<String>::new());
 }
 
 #[tokio::test]

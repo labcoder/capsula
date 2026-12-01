@@ -163,11 +163,13 @@ fn check_marker(marker: &File, path: &Path) -> Result<(), Untrusted> {
 }
 
 /// Deletes `path` and everything in it, a missing one included. Each entry is opened without
-/// following a reparse point, must be no reparse point and the object its path names, and is
-/// deleted through that handle; who else may change it doesn't matter, as deleting it reaches
-/// nothing outside the tree. A folder stays open, so no one can rename it, while what's in it is
-/// listed through a second handle shown to be the same folder, and deleted. A reparse point stops
-/// the deletion. Its parent must be held.
+/// following a reparse point, must be the object its path names, and is deleted through that
+/// handle; who else may change it doesn't matter, as deleting it reaches nothing outside the tree.
+/// A reparse point (a junction, a symbolic link or a placeholder) is deleted as the link itself and
+/// never followed. A folder stays open, so no one can rename it, while what's in it is listed
+/// through a second handle shown to be the same folder, and deleted. An entry whose path now
+/// resolves elsewhere, because a folder above it became a junction, stops the deletion. Its parent
+/// must be held.
 pub(crate) fn remove_tree(path: &Path) -> Result<(), Untrusted> {
     match remove_entry(path) {
         Err(Untrusted::Missing) => Ok(()),
@@ -180,13 +182,12 @@ fn remove_entry(path: &Path) -> Result<(), Untrusted> {
     #[cfg(test)]
     opened(path, &entry);
     let attributes = attributes(&entry)?;
-    if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err(Untrusted::Reparse);
-    }
     if !same_final_path(&entry, path)? {
         return Err(Untrusted::Reparse);
     }
-    if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+    // A reparse point is deleted as the link itself, through this handle; its target is never listed.
+    if attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 && attributes & FILE_ATTRIBUTE_DIRECTORY != 0
+    {
         #[cfg(test)]
         paused(path);
         // It shares delete with `entry` alone, which shares it with no one.
@@ -488,6 +489,23 @@ mod tests {
         });
         super::remove_tree(&root).expect("deleted");
         assert!(!root.exists(), "the tree is gone");
+    }
+
+    #[test]
+    fn a_link_in_the_tree_is_deleted_and_its_target_kept() {
+        let (scratch, root) = scratch("delete-link");
+        let outside = scratch.join("outside");
+        fs::create_dir(&outside).expect("outside");
+        fs::write(outside.join("kept.txt"), b"kept").expect("a file outside");
+        let link = root.join("folder").join("link");
+        fs::create_dir(&link).expect("an empty folder");
+        crate::platform::sherpa::tests::set_junction(&link, &outside).expect("a junction");
+        super::remove_tree(&root).expect("deleted");
+        assert!(!root.exists(), "the tree is gone");
+        assert_eq!(
+            fs::read(outside.join("kept.txt")).expect("still there"),
+            b"kept"
+        );
     }
 
     /// A folder made a junction between two entries' deletes takes the walk outside the tree; the
