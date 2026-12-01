@@ -77,6 +77,7 @@ pub(crate) struct DetachedInputs {
 #[cfg(test)]
 impl DetachedInputs {
     pub(crate) fn new() -> Self {
+        kumochi_shell_core::platform::delivery::detached_layout(Self::active);
         let cursor = DETACHED_CURSOR.with_borrow_mut(|slot| {
             slot.upgrade().unwrap_or_else(|| {
                 let cursor = Rc::new(Cell::new(Some(DEFAULT_CURSOR)));

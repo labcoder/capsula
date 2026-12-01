@@ -9,6 +9,7 @@ mod child;
 pub mod clipboard;
 mod connect;
 pub mod credential;
+pub mod delivery;
 pub mod host;
 pub mod input;
 #[cfg(target_os = "macos")]

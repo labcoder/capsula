@@ -13,7 +13,9 @@ use kumochi_shell_core::platform::keys::escape as hotkey;
 use kumochi_shell_core::platform::keys::physical::Physical;
 #[cfg(test)]
 use kumochi_shell_core::platform::keys::raw::normalize_keyboard;
-use kumochi_shell_core::platform::keys::raw::{RawKey, exact_chord, key_event, read_key};
+use kumochi_shell_core::platform::keys::raw::{
+    RawKey, exact_chord, foreground_layout, key_event, read_key,
+};
 use kumochi_shell_core::platform::screen_watch;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM};
 use windows::Win32::System::RemoteDesktop::{
@@ -21,7 +23,7 @@ use windows::Win32::System::RemoteDesktop::{
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyboardLayout, HKL, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+    GetAsyncKeyState, HKL, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
 };
 #[cfg(test)]
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_MENU};
@@ -32,10 +34,10 @@ use windows::Win32::UI::Input::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_SYSTEM_DESKTOPSWITCH, GIDC_REMOVAL, GetForegroundWindow, GetMessageTime, GetQueueStatus,
-    GetWindowThreadProcessId, KillTimer, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, PostMessageW,
-    QS_ALLINPUT, RI_KEY_BREAK, RI_KEY_E0, RI_KEY_E1, SetTimer, WINEVENT_OUTOFCONTEXT, WM_APP,
-    WM_HOTKEY, WM_INPUT, WM_INPUT_DEVICE_CHANGE, WM_INPUTLANGCHANGE, WM_NCDESTROY,
-    WM_POWERBROADCAST, WM_TIMER, WM_WTSSESSION_CHANGE,
+    KillTimer, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, PostMessageW, QS_ALLINPUT, RI_KEY_BREAK,
+    RI_KEY_E0, RI_KEY_E1, SetTimer, WINEVENT_OUTOFCONTEXT, WM_APP, WM_HOTKEY, WM_INPUT,
+    WM_INPUT_DEVICE_CHANGE, WM_INPUTLANGCHANGE, WM_NCDESTROY, WM_POWERBROADCAST, WM_TIMER,
+    WM_WTSSESSION_CHANGE,
 };
 
 use super::presence::{PresenceError, struct_size};
@@ -680,19 +682,6 @@ unsafe extern "system" fn desktop_switched(
     {
         tracing::warn!(%error, "can't reset the gesture after a desktop switch");
     }
-}
-
-pub(in crate::platform) fn foreground_layout() -> Option<HKL> {
-    // SAFETY: a read-only query of the current foreground.
-    let window = unsafe { GetForegroundWindow() };
-    // SAFETY: no output pointer; an invalid window returns zero.
-    let thread = unsafe { GetWindowThreadProcessId(window, None) };
-    if thread == 0 {
-        return None;
-    }
-    // SAFETY: looks up a layout by thread ID without writing to either process.
-    let layout = unsafe { GetKeyboardLayout(thread) };
-    (!layout.is_invalid()).then_some(layout)
 }
 
 fn read_chord(_: Instant) -> Result<Instant, Refusal> {

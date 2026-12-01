@@ -16,15 +16,16 @@ pub(crate) use kumochi_shell::presence_platform::{
 };
 
 mod connected_events;
-mod connected_keyboard;
+#[cfg(any(test, feature = "gate-recorder"))]
+mod rearm;
 pub(crate) use connected_events::{MaskUpdate, PresenceEvent, PresenceLabels, PresenceSurface};
 #[cfg(any(test, feature = "gate-recorder"))]
 pub(crate) use connected_events::{Observe, ProxyNote};
 #[cfg(any(windows, test, feature = "gate-recorder"))]
-pub(crate) use connected_keyboard::Refusal;
-pub(crate) use connected_keyboard::{Deliver, EventTime};
+pub(crate) use kumochi_shell_core::platform::delivery::Refusal;
+pub(crate) use kumochi_shell_core::platform::delivery::{Deliver, EventTime};
 #[cfg(any(test, feature = "gate-recorder"))]
-pub(crate) use connected_keyboard::{listen_rearm, rearm_note};
+pub(crate) use rearm::{listen_rearm, rearm_note};
 #[cfg(not(windows))]
 mod connected_desktop;
 #[cfg(not(windows))]
