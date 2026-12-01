@@ -38,6 +38,7 @@ fn woken(wakes: &AtomicUsize) -> usize {
 const OPENED: Result<Opened, OpenFailure> = Ok(Opened {
     scale: 1.0,
     size: [8, 8],
+    excluded: None,
 });
 
 /// A failed open that left no window.
@@ -79,6 +80,8 @@ fn kind(control: &Control) -> &'static str {
         Control::Open { .. } => "open",
         Control::Restack { .. } => "restack",
         Control::Retire { .. } => "retire",
+        Control::Exclude { .. } => "exclude",
+        Control::Restore { .. } => "restore",
         Control::Tick => "tick",
     }
 }
