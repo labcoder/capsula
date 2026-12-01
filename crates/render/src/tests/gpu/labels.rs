@@ -213,6 +213,43 @@ fn opacity_and_an_override_scale_the_premultiplied_texel_once_and_colour_glyphs_
 }
 
 #[test]
+fn a_label_s_own_opacity_scales_it_with_the_record_s_and_the_override_s() {
+    let mut gpu = shared();
+    let mut mesh = Mesh::new();
+    let texel = [200, 100, 50, 200];
+    let pixels = page(&[[texel, texel]]);
+    let mut placed = [sprite(0, 0, [1.0, 4.0]), sprite(0, 1, [5.0, 4.0])];
+    for label in &mut placed {
+        label.label.color.opacity = 0.5;
+    }
+    let built = labelled(
+        &mut gpu,
+        &mut mesh,
+        (51, 2, &[label("a")]),
+        &placed,
+        &pixels,
+    );
+    let green = Record {
+        color: Some(Color {
+            rgb: 0x00_FF_00,
+            opacity: 0.5,
+        }),
+        ..posed(1, 0, 1, [0.0, 0.0])
+    };
+    let (_, image) = draw(
+        &mut gpu,
+        &built,
+        &[posed(0, 0, 1, [0.0, 0.0]), green],
+        [8, 8],
+    );
+    // 0.5 of the texel: 100, 50, 25 and alpha 100.
+    assert_eq!(pixel(&image, 8, [2, 2]), [100, 50, 25, 100]);
+    // Green under coverage 200, times 0.5 × 0.5: 255 × 200 / 255 × 0.25 = 50, alpha 50.
+    assert_eq!(pixel(&image, 8, [6, 2]), [0, 50, 0, 50]);
+    gpu.release_built(built).expect("its own geometry");
+}
+
+#[test]
 fn a_turned_or_mirrored_pose_moves_a_label_upright_and_its_area_scales_it() {
     let mut gpu = shared();
     let mut mesh = Mesh::new();
