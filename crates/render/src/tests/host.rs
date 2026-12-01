@@ -53,7 +53,11 @@ fn a_host_opens_hidden_over_the_primary_monitor_with_all_six_styles() {
             false,
             [true; 6],
             [0, 0, width, height],
-            Opened { scale, size },
+            Opened {
+                scale,
+                size,
+                excluded: None
+            },
             false,
             (true, true)
         )

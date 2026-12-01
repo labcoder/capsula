@@ -561,6 +561,7 @@ pub(super) fn elsewhere(rig: &mut Rig) {
     window.pretend(Opened {
         scale: opened.scale * 2.0,
         size: opened.size,
+        excluded: None,
     });
 }
 
@@ -975,6 +976,7 @@ fn a_host_less_hand_over_allocates_and_frees_nothing_once_warm() {
     let result = Ok(Opened {
         scale: 1.0,
         size: [8, 8],
+        excluded: None,
     });
     let opened = Event::report(
         &inbox,

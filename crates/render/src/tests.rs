@@ -14,6 +14,8 @@ mod fixture;
 #[cfg(windows)]
 mod bench;
 #[cfg(windows)]
+mod cover;
+#[cfg(windows)]
 mod gpu;
 #[cfg(windows)]
 mod host;
