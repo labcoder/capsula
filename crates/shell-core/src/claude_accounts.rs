@@ -54,8 +54,7 @@ impl ClaudeAccounts {
                     | ClaudeCodeView::NotFound
                     | ClaudeCodeView::SignedOut { .. }
                     | ClaudeCodeView::Unsupported(_)
-                    | ClaudeCodeView::AuditFailed(_)
-                    | ClaudeCodeView::PolicyFailed(_)
+                    | ClaudeCodeView::Failed
                     | ClaudeCodeView::InUse
                     | ClaudeCodeView::Busy,
                 ),
@@ -92,7 +91,7 @@ impl ClaudeAccounts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kumochi_protocol::message::{AuditFailed, ClaudeVersion, PolicyFailed, Unsupported};
+    use kumochi_protocol::message::{ClaudeVersion, Unsupported};
 
     const VERSION: ClaudeVersion = ClaudeVersion {
         major: 2,
@@ -136,10 +135,7 @@ mod tests {
                 vec![ConnectionOp::CancelClaudeSignIn],
             ),
             (
-                ClaudeCodeView::Ready {
-                    version: VERSION,
-                    analytics_on: true,
-                },
+                ClaudeCodeView::Ready { version: VERSION },
                 vec![ConnectionOp::DisconnectClaudeCode],
             ),
             (
@@ -154,14 +150,7 @@ mod tests {
                 ClaudeCodeView::Unsupported(Unsupported::Shim),
                 vec![ConnectionOp::FindClaudeCode],
             ),
-            (
-                ClaudeCodeView::AuditFailed(AuditFailed::Malformed),
-                vec![ConnectionOp::FindClaudeCode],
-            ),
-            (
-                ClaudeCodeView::PolicyFailed(PolicyFailed::ManagedPolicy),
-                vec![ConnectionOp::FindClaudeCode],
-            ),
+            (ClaudeCodeView::Failed, vec![ConnectionOp::FindClaudeCode]),
         ] {
             let mut state = ClaudeAccounts::default();
             assert!(state.receive(Some(8), 8, view));

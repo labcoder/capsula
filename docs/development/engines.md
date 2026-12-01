@@ -591,10 +591,8 @@ isn't needed:
 
 Saved history uses the Responses error code or HTTP 401, and the Anthropic Messages
 authentication and billing categories, instead of deriving a cause from the notice text.
-The Messages 401 keeps the post's exact send key as it retires the credential. Claude Code
-distinguishes a signed-out audit before the seed from a confirmed Status result after the seed.
-The runtime checks the audit's launch, build and generation whether the audit report or the
-engine's finish arrives first. A stale audit can keep its existing notice, but not its proof.
+The Messages 401 keeps the post's exact send key as it retires the credential. Claude Code's
+sign-out is only a confirmed Status result after the seed.
 
 A dev build caps its requests with `KUMOCHI_LIVE_BUDGET` (`Budget::from_env`); a release build
 has no cap. Each round is one start; the coordinator's tool loop starts the next, unless a clean
@@ -604,7 +602,7 @@ draw-only round ended the run (runs.md, "The tool loop").
 
 Claude Code is driven through its public CLI with `--output-format stream-json --verbose
 --include-partial-messages`. `engines/claude_code/stream.rs` reads its stdout in two steps, both
-sync and one line at a time, so the launch can audit `system:init` before it passes the next line
+sync and one line at a time, so the launch can check `system:init` before it passes the next line
 on:
 
 - **`LineFramer`** charges every byte to a 16 MiB budget [guess] before framing, ignored lines
@@ -612,8 +610,9 @@ on:
   past the bound fails at once. When more bytes arrive, newline search resumes at the first
   unsearched byte, even after compacting away earlier complete lines.
 - **`StreamMapper::line`** maps one line to `Event` (a text delta), `End` (the question's usage
-  and how it ended), `Control` (a `control_response`, for the audit before input), `Init` (the
-  facts for the audit after it) or `Ignored`. Unknown types are counted and ignored.
+  and how it ended), `Control` (a `control_response`, for the server wait before the seed), `Init`
+  (the tools and MCP servers for the start check) or `Ignored`. Unknown types are counted and
+  ignored.
 
 | Line | Maps to |
 |---|---|
@@ -627,8 +626,7 @@ Claude Code retries a cut request itself (`system:api_retry`, up to 10 times in 
 streams only the attempt that finished, so a retry doesn't count as a second native request. No
 line's content is ever logged, and every type here prints only kinds, lengths and counts in `Debug`.
 
-`Init` keeps `analytics_disabled` as reported (`None` when it's missing or not a boolean) for the
-connection to show; it's never a reason to refuse the route. The recordings in
+The recordings in
 `fixtures/claude-code/` are checked by a normal test: no decoded string may hold a drive, UNC or
 `/`-rooted path, `Users\`, or a UUID other than the all-zero placeholder.
 

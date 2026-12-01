@@ -1109,6 +1109,8 @@ character alone and four times over, a few wide characters per range, the floors
 up by a tenth. It measures through a `Shaper`, the font resolved at a weight, its line height
 and a shaped line's width and height. The GPUI shell's `presenter/text_profile.rs` is that
 shaper on GPUI's text system, and keeps the 250 ms budget and the per-family cache. The
+renderer's DirectWrite `Measure` is another, for the NativeShell shell
+([render.md](render.md#the-text-measure)). The
 estimate uses that pair's regular/bold advance and height bounds; an absent or invalid profile
 uses the complete built-in `WideMeasure` table. The shell's paint guard stays. The estimate
 bounds a shell layout that keeps three promises (the numbers below are the built-in fallback):

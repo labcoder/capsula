@@ -26,7 +26,7 @@ async fn ask_twice(script: &Script, argv: &str, seeded: &[&str], binds: usize) {
     assert_eq!(
         rig.reported(id).await,
         [launch::Outcome::Clean],
-        "both audits"
+        "the server wait and the start check"
     );
     let config = rig
         .base
@@ -62,8 +62,8 @@ async fn ask_twice(script: &Script, argv: &str, seeded: &[&str], binds: usize) {
     rig.close().await;
 }
 
-/// With the flag: `--max-turns 1`, `dontAsk` and no allow list, an empty offer that both
-/// audits and the seed expect, no bind, and one question.
+/// With the flag: `--max-turns 1`, `dontAsk` and no allow list, an empty offer that the start
+/// check and the seed expect, no bind, and one question.
 #[tokio::test]
 #[ignore = "run in a child process by the_one_turn_flag_reaches_only_its_own_child_process"]
 async fn with_the_one_turn_flag() {
@@ -85,9 +85,7 @@ async fn with_the_one_turn_flag() {
 #[ignore = "run in a child process by the_one_turn_flag_reaches_only_its_own_child_process"]
 async fn without_the_one_turn_flag() {
     ask_twice(
-        &synthetic_signed_in()
-            .pre_tools(BOTH_TOOLS)
-            .post_tools(BOTH_TOOLS),
+        &synthetic_signed_in().post_tools(BOTH_TOOLS),
         &format!(
             "--disable-slash-commands --tools  \
              --no-session-persistence --allowedTools mcp__{MCP_SERVER_NAME}__draft_issue \

@@ -510,6 +510,15 @@ so no COM object crosses a thread. Its shaping is `Shaper` in
   the call answers. `Debug` prints only the copy's room, and the error is the content-free
   `MeasureError`.
 - **Formats.** One text format per weight is kept, at the last size asked.
+- **The text profile.** `Measure` is also shell-core's `text_profile::Shaper`, so a shell
+  samples its profile with `text_profile::sample(&mut measure, deadline)`, at the caller's
+  deadline. A shaped line is this measure's, unwrapped, so the profile bounds exactly what it
+  answers: a line is the family's ascent plus descent, where GPUI's also counts taller fallback
+  faces. A glyph is missing, and the sample ends with none, where the system's fallback maps no
+  font to a character (`IDWriteFontFallback::MapCharacters`): the check that stands for GPUI's
+  glyph id 0. Its COM text source (`stage/platform/windows/source.rs`) holds its own copy of the
+  text, every pointer it answers borrows that copy, and the copy is zeroed when it goes. Nothing
+  samples with it yet, and its duration against the GPUI shell's 250 ms budget isn't measured.
 
 Not checked: agreement with GPUI's widths on real labels, which the measurement reads.
 
@@ -716,11 +725,11 @@ in.
     about 2 s. A window that isn't gone stays held, so no second one opens beside it. A retire
     for a host the stage holds no window for touches nothing and answers `gone: true`.
   - A barrier answers every queued frame `Dropped` before its receipt, drops any unfinished
-    mesh, cuts the shown list to what its keep-list and swap name (the rule a frame's unlisting
-    uses) and presents the cut, an empty one too. `cleared` is true only when that present
-    returned with nothing caught and no loss seen after it. With no host to draw to nothing is
-    presented, so it is false: nothing of ours is on screen to cut, and false is the safe
-    answer.
+    mesh and label sheet, cuts the shown list to what its keep-list and swap name (the rule a
+    frame's unlisting uses) and presents the cut, an empty one too. `cleared` is true only when
+    that present returned with nothing caught and no loss seen after it. With no host to draw to
+    nothing is presented, so it is false: nothing of ours is on screen to cut, and false is the
+    safe answer.
   - `Tick` wants a tick at the compositor's next refresh, or a sixtieth of a second on.
 - **A frame.** For the host it can draw to, the shown list is cut to what the frame lists (the
   swap's frozen pictures stay until its deadline), and when something left and a batch rides, the
@@ -740,9 +749,9 @@ in.
   configured then fails closed at the retire: the release forgets the surface and poisons.
 - **Geometries go back.** After a barrier, an expiry, a redraw and a frame, every `Built` that
   neither list names is released, so a cut picture holds none of the five slots. A host's end
-  and a retire give every one back, empty both lists and drop the unfinished mesh. A frame that
-  unlists a scene leaves its unfinished mesh in place: the mesh is fixed scratch, so it holds
-  nothing more, and the next geometry's first part replaces it.
+  and a retire give every one back, empty both lists and drop the unfinished mesh and label
+  sheet. A frame that unlists a scene leaves its unfinished mesh in place: the mesh is fixed
+  scratch, so it holds nothing more, and the next geometry's first part replaces it.
 - **Allocations.** Once warm, a frame through the stage allocates exactly what part a's direct
   `Gpu::present` of the same list on the same surface does (74 allocations and 43 frees a frame
   on the software adapter with wgpu 29.0.4; recount on each wgpu upgrade), and a host-less
@@ -789,6 +798,37 @@ so the diff always applies.
 Upgrading wgpu means vendoring the matching wgpu-core again and carrying the change over, or
 dropping the copy once upstream returns the error.
 
+## The label sheet
+
+`stage/label.rs` places one geometry's labels on the label page, `limits::PAGE`, 2,048 by 320
+pixels. A `Sheet` mirrors the `Mesh`: `begin` starts a geometry in place of the last one,
+`extend` takes a part, `finish` ends the build and `cancel` drops an unfinished build and the
+labels it placed, keeping a finished one. The mesh's results drive it: a part reaches the sheet
+only after the mesh took that part, so the sheet numbers every shape as the mesh does (a rect
+takes a number too, and a continued part keeps counting) and never answers `Order` itself.
+`Sheet::finish` follows `Mesh::finish` and can't fail.
+
+Cells pack in rows, left to right. A cell that doesn't fit its row starts the next one, below
+that row's tallest cell. A cell wider or taller than the page, one past the bottom, or a label
+past `limits::MAX_LABELS` (4,096) answers `Failure::Label`, and nothing is placed. 4,096 is
+the list's reservation, not the usual capacity: the page fills first. A 14 px label takes a
+cell of about 100 by 19 pixels, so the page holds on the order of 300.
+
+Each `Placed` keeps its primitive's number, its cell with a pixel of margin on every side, its
+baseline's row in the cell, its anchor and colour, and whether a record's colour override
+recolours it. The anchor is where the first line's baseline starts in primitive space,
+unrounded: the shape's origin moved by its alignment in the wrapping width and down by its
+ascent. A consumer rounds it and subtracts the baseline row to find where the cell's top goes.
+`Debug` on the sheet and on `Placed` prints no place and no colour.
+
+The painter takes `Failed(Label)` as it takes every failure but a stale `Budget`: the picture
+fails and isn't retried, since labels are shaped at their logical size and a new pose fails the
+same way.
+
+Nothing places labels yet: placing starts with the label raster. The stage thread already
+holds the sheet and cancels it with the mesh, through one helper, at a host's end, at a barrier
+and when a part fails.
+
 ## What is charged and what is fixed
 
 A `RenderCache` is charged with its scene like any paint cache: its `bytes()`, fixed when it
@@ -806,9 +846,13 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 | One `Mesh` | 165,120 28-byte vertices, 376,896 indices, 47,602 16-byte pieces | 7,008,928 |
 | Five geometry slots' range tables | 27,450 primitive starts and 1,500 object starts each | 5 × 115,848 |
 | lyon's working memory | an allowance, main's 2 MiB for the same tessellators | 2,097,152 |
-| Total | | 13,069,116 |
+| One label `Sheet` | 4,096 32-byte placements | 131,144 |
+| The label page | 2,048 by 320 pixels, premultiplied BGRA | 2,621,440 |
+| The label raster's copy of one label | 1,600 UTF-16 units, its longest UTF-8 length | 3,200 |
+| Total | | 15,824,900 |
 
-The range tables are reserved when a `Gpu` opens. What the GPU's buffers and textures request is
+The range tables are reserved when a `Gpu` opens. The page and the label's copy are charged
+ahead of the label raster that reserves them. What the GPU's buffers and textures request is
 charged to that device's budget instead, and wgpu's own allocations, such as the staged copies of
 a mesh or a frame's records, are the framework's. The handle's two queues allocate their slots,
 three frames and four control requests, once when it is linked; that heap is outside the sum.
@@ -830,8 +874,10 @@ its picture. lyon's tessellators grow their own working memory, which the mesh c
 `record_allocations` test measures what they keep after builds at the fill cap against the
 allowance.
 
-The whole is held under a 16 MiB ceiling, a proposal until the label raster's scratch is sized
-(`limits::FIXED_CEILING_BYTES`, checked when the crate compiles).
+The whole is held under a 16 MiB ceiling (`limits::FIXED_CEILING_BYTES`, a proposal, checked
+when the crate compiles), which leaves 952,316 bytes. The label page is its largest single
+term, and a second CPU copy of it doesn't fit, so the GPU upload reads the page where it is
+rastered. The label list's 4,096 is a reservation, not a capacity: the page fills first.
 
 ## Measuring
 

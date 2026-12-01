@@ -6,6 +6,7 @@ mod event;
 mod frame;
 mod gpu;
 mod input;
+mod label;
 mod mesh;
 mod platform;
 mod show;
@@ -21,6 +22,7 @@ pub(crate) use event::{Control, Inbox, Submission, fresh, queues};
 pub use frame::{FrameBuf, Picture, Record, Swap};
 pub use gpu::{Built, Drawn, Gpu, GpuFailure, Released, Surface, Target, View};
 pub use input::{Align, BuildInput, Object, Part, Shape, Span};
+pub use label::{Label, Placed, Sheet};
 #[cfg(test)]
 pub(crate) use mesh::earliest;
 pub use mesh::{Mesh, Piece, Vertex};
@@ -28,7 +30,7 @@ pub use mesh::{Mesh, Piece, Vertex};
 pub(crate) use platform::Timer;
 pub(crate) use platform::{Shaper, Signal, Weight};
 #[cfg(all(test, windows))]
-pub(crate) use platform::{Visual, Window, Woke, dispatch, probe, refresh, wait};
+pub(crate) use platform::{Visual, Window, Woke, dispatch, probe, read_source, refresh, wait};
 #[cfg(test)]
 pub(crate) use show::Geometry;
 pub use show::Outcome;
@@ -90,6 +92,10 @@ pub enum Failure {
     /// builds it only from its first primitive again.
     #[error("a drawing's geometry passes the GPU budget")]
     Budget,
+    /// The geometry has more labels than its sheet reserves, or a label the page can't hold.
+    /// Labels are shaped at their logical size, so a later pose fails the same way.
+    #[error("a drawing's labels don't fit its sheet")]
+    Label,
 }
 
 /// Appends `value` while `buffer` holds fewer than `cap`, so a reserved buffer never grows.

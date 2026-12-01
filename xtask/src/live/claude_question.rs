@@ -39,7 +39,7 @@ const CAP: u32 = 3;
 /// the cleanup [guess].
 pub(super) const RUN_LIMIT: Duration = Duration::from_mins(12);
 /// How long a question may take from its turn to its end: the brain's 120 s from the bind, plus
-/// the launch and its audit [guess].
+/// the launch [guess].
 const QUESTION: Duration = Duration::from_secs(150);
 /// How long the title may take from the question's end: the job's read, a launch and a question
 /// [guess].
@@ -559,20 +559,13 @@ fn question(
         answer.tools,
         start.elapsed().as_millis()
     )?;
-    let audit = answer.error == Some(ErrorKey::ClaudeCodeAuditFailed);
-    if audit_view_due(&answer, session.claude) {
-        session.next(VIEW, |frame| {
-            matches!(frame, Frame::Control(ControlToShell::Connections(view))
-                if matches!(view.claude_code, ClaudeCodeView::AuditFailed(_)))
-            .then_some(())
-        })?;
-    }
+    let failed = answer.error == Some(ErrorKey::ClaudeCodeFailed);
     ensure!(
         answer.phase == Some(Phase::Done),
         "the question ended {}{}",
         ended(&answer),
-        if audit {
-            ", its phase in the brain's log"
+        if failed {
+            ", the start check's warning in the brain's log"
         } else {
             ""
         }
@@ -581,16 +574,9 @@ fn question(
     ensure!(answer.tools == 0, "the question sent tool frames");
     writeln!(
         out,
-        "claude code took --effort, and a launch with no tools passed its audit: yes"
+        "claude code took --effort, and a launch with no tools passed its start check: yes"
     )?;
     Ok(made)
-}
-
-/// Whether the `AuditFailed` view that names the failed check is still due: the brain sends it
-/// after the run's failure, so a failure line built at once would show the view before it.
-fn audit_view_due(answer: &Answer, claude: Option<ClaudeCodeView>) -> bool {
-    answer.error == Some(ErrorKey::ClaudeCodeAuditFailed)
-        && !matches!(claude, Some(ClaudeCodeView::AuditFailed(_)))
 }
 
 /// The title job request 1's `Done` started. It passes when the brain commits a title, which it
@@ -1093,41 +1079,16 @@ mod tests {
     use std::time::Instant;
 
     use kumochi_protocol::message::{
-        AuditFailed, ClaudeCodeView, ConnectionKind, ControlToShell, DataToShell, Effort, ErrorKey,
-        ModelChoice, ModelSlug, Phase, RunId, RunOrigin, ThreadId,
+        ConnectionKind, ControlToShell, DataToShell, Effort, ModelChoice, ModelSlug, Phase, RunId,
+        RunOrigin, ThreadId,
     };
 
     use super::{
-        Answer, CAP, KINDS, PLAN, RESTORE, REVIEWED, Step, audit_view_due, budget, changes,
-        claude_left, count, format_choice, parse_choice, report, taken, verdict,
+        CAP, KINDS, PLAN, RESTORE, Step, budget, changes, claude_left, count, format_choice,
+        parse_choice, report, taken, verdict,
     };
     use crate::slice2::client::{Frame, Seen};
     use crate::{platform, scratch};
-
-    #[test]
-    fn a_question_the_audit_failed_waits_for_the_view_that_names_the_check() {
-        let failed = |error| Answer {
-            phase: Some(Phase::Failed),
-            error: Some(error),
-            ..Answer::default()
-        };
-        let ready = ClaudeCodeView::Ready {
-            version: REVIEWED,
-            analytics_on: false,
-        };
-        let audit = failed(ErrorKey::ClaudeCodeAuditFailed);
-        assert!(audit_view_due(&audit, Some(ready)));
-        assert!(audit_view_due(&audit, None));
-        assert!(!audit_view_due(
-            &audit,
-            Some(ClaudeCodeView::AuditFailed(AuditFailed::McpServer))
-        ));
-        assert!(!audit_view_due(
-            &failed(ErrorKey::ClaudeCodeSignedOut),
-            Some(ready)
-        ));
-        assert!(!audit_view_due(&Answer::default(), Some(ready)));
-    }
 
     #[test]
     fn text_that_comes_before_the_runs_name_counts_toward_its_answer() {

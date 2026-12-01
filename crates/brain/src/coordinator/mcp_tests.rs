@@ -1014,7 +1014,7 @@ fn current_build(core: &Coordinator) -> Option<(BuildKey, bool)> {
 
 #[test]
 fn a_launch_that_loses_its_authority_with_its_build_current_issues_no_further_step() {
-    for case in ["failed its audit", "expired"] {
+    for case in ["failed its start check", "expired"] {
         let scratch = Scratch::new(&format!("mcp-lost-{}", case.len()));
         let mut store = store(&scratch);
         let (mut core, build) = offering(drawing());

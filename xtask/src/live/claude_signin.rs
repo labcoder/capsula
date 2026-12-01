@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail, ensure};
 use kumochi_protocol::message::{
-    ClaudeCodeView, ConnectionOp, ControlToBrain, ControlToShell, PolicyFailed, Unsupported,
+    ClaudeCodeView, ConnectionOp, ControlToBrain, ControlToShell, Unsupported,
 };
 
 use super::signin::{VIEW, Wire, harness};
@@ -235,24 +235,8 @@ pub(super) fn state(view: ClaudeCodeView) -> String {
         }
         ClaudeCodeView::SignedOut { version: _ } => "signed out".to_owned(),
         ClaudeCodeView::SigningIn => "signing in".to_owned(),
-        ClaudeCodeView::Ready {
-            version: _,
-            analytics_on,
-        } => if analytics_on {
-            "ready, analytics on"
-        } else {
-            "ready"
-        }
-        .to_owned(),
-        // Its checks carry no value, only which one failed.
-        ClaudeCodeView::AuditFailed(check) => format!("audit failed: {check:?}"),
-        ClaudeCodeView::PolicyFailed(policy) => format!(
-            "policy failed: {}",
-            match policy {
-                PolicyFailed::ManagedPolicy => "managed policy",
-                PolicyFailed::TurnCap => "turn cap",
-            }
-        ),
+        ClaudeCodeView::Ready { version: _ } => "ready".to_owned(),
+        ClaudeCodeView::Failed => "failed".to_owned(),
         ClaudeCodeView::CleanupPending => "cleanup pending".to_owned(),
         ClaudeCodeView::InUse => "in use".to_owned(),
         ClaudeCodeView::Unavailable => "unavailable".to_owned(),
@@ -268,9 +252,8 @@ mod tests {
 
     use anyhow::{Result, anyhow, bail};
     use kumochi_protocol::message::{
-        AccountEmail, AccountView, AuditFailed, ClaudeCodeView, ClaudeVersion, ConnectionOp,
-        ConnectionsView, ControlToBrain, ControlToShell, DataToShell, KeyView, PlanState,
-        PolicyFailed, RunId, Unsupported,
+        AccountEmail, AccountView, ClaudeCodeView, ClaudeVersion, ConnectionOp, ConnectionsView,
+        ControlToBrain, ControlToShell, DataToShell, KeyView, PlanState, RunId, Unsupported,
     };
 
     use super::{Ask, CLEANUP, FIND, SIGNIN, VIEW, Wire, drive, state};
@@ -414,10 +397,7 @@ mod tests {
     }
 
     fn ready() -> ClaudeCodeView {
-        ClaudeCodeView::Ready {
-            version: VERSION,
-            analytics_on: false,
-        }
+        ClaudeCodeView::Ready { version: VERSION }
     }
 
     struct TerminalFixture {
@@ -532,14 +512,7 @@ mod tests {
             (ClaudeCodeView::Unavailable, "unavailable"),
             (ClaudeCodeView::InUse, "in use"),
             (ClaudeCodeView::CleanupPending, "cleanup pending"),
-            (
-                ClaudeCodeView::AuditFailed(AuditFailed::TokenSource),
-                "audit failed: TokenSource",
-            ),
-            (
-                ClaudeCodeView::PolicyFailed(PolicyFailed::ManagedPolicy),
-                "policy failed: managed policy",
-            ),
+            (ClaudeCodeView::Failed, "failed"),
         ];
         for (found, words) in cases {
             // Today's main ships `Undecided`: discovery ends at the first case.
@@ -577,10 +550,7 @@ mod tests {
     fn a_sign_in_that_ends_anywhere_but_ready_fails() {
         for (end, words) in [
             (signed_out(), "signed out"),
-            (
-                ClaudeCodeView::AuditFailed(AuditFailed::Deadline),
-                "audit failed: Deadline",
-            ),
+            (ClaudeCodeView::Failed, "failed"),
             (ClaudeCodeView::Unavailable, "unavailable"),
         ] {
             let mut brain = fixture(vec![
@@ -868,17 +838,7 @@ mod tests {
                 "unsupported: unreviewed version",
             ),
             (signed_out(), "signed out"),
-            (
-                ClaudeCodeView::Ready {
-                    version: VERSION,
-                    analytics_on: true,
-                },
-                "ready, analytics on",
-            ),
-            (
-                ClaudeCodeView::PolicyFailed(PolicyFailed::TurnCap),
-                "policy failed: turn cap",
-            ),
+            (ready(), "ready"),
         ] {
             assert_eq!(state(view), words);
         }

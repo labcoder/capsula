@@ -530,7 +530,7 @@ claude -p --restricted --strict-mcp-config --mcp-config <owned>
        --disable-slash-commands --tools "" --no-session-persistence ...
 ```
 
-It runs with an allowlisted environment, telemetry opt-outs, and a working folder and temp folder that Kumochi owns. Before any real input, an audit of its startup facts, checked against a schema for that exact Claude Code version, must show only Kumochi's tool and the reviewed built-in plugins, no skills or commands, and the user's own plan. Anything else fails closed. Claude Code doesn't report hooks or memory, so those rest on restricted mode and launch settings rather than the audit. Kumochi never reads Claude Code's credentials.
+It runs with an allowlisted environment, telemetry opt-outs, and a working folder and temp folder that Kumochi owns. Its first `system:init` must list Kumochi's MCP server as connected with every tool the launch allows before any Kumochi tool can run; otherwise the question fails with one plain error. Everything else Claude Code reports may change between versions. Hooks, memory, skills and plugins rest on restricted mode and launch settings, not on that check. Kumochi never reads Claude Code's credentials.
 
 ## Rules that protect you
 
