@@ -129,7 +129,13 @@ mod tests {
     use crate::platform::voice_wire::{
         GpuVoiceError, LoadFailure, Ready, VoiceReply, VoiceRequest,
     };
-    use crate::supervise::{self, Generation};
+    use crate::supervise::{self, Generation, Kind as _};
+
+    /// The kind's limit is the one place the worker's one-process job is asked for.
+    #[test]
+    fn the_worker_runs_alone_in_its_job() {
+        assert_eq!(GpuVoice::PROCESS_LIMIT, Some(1));
+    }
 
     #[tokio::test]
     async fn each_reply_maps_to_its_answer_and_a_mismatch_is_a_loss() {

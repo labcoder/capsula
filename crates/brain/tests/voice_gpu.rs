@@ -1,5 +1,6 @@
 //! Rez only: the real GPU voice worker on copies of the pinned natives and weights. It loads,
-//! reports the GPU memory the load took at the worker's context, unloads, and does it again.
+//! reports the GPU memory the load took at the worker's context, finds both weights held against
+//! writers and deleters, unloads, and does it again; once the worker exits, the holds are gone.
 #![cfg(all(windows, target_arch = "x86_64"))]
 
 #[cfg(test)]
@@ -10,7 +11,9 @@
 )]
 mod scratch;
 
-use std::path::PathBuf;
+use std::fs::OpenOptions;
+use std::os::windows::fs::OpenOptionsExt as _;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -20,6 +23,19 @@ use kumochi_protocol::voice::{GPU_NATIVE_FILES, VoicePart};
 use windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_kumochid");
+/// `ERROR_SHARING_VIOLATION`.
+const SHARED: i32 = 32;
+/// The `DELETE` access right.
+const DELETE: u32 = 0x0001_0000;
+
+/// Opening `path` for writing, then for deletion: each `Ok` or its OS error.
+fn opens(path: &Path) -> [Result<(), Option<i32>>; 2] {
+    [
+        OpenOptions::new().write(true).open(path),
+        OpenOptions::new().access_mode(DELETE).open(path),
+    ]
+    .map(|opened| opened.map(drop).map_err(|error| error.raw_os_error()))
+}
 
 /// `VOICE_GPU_NATIVES` and `VOICE_GPU_WEIGHTS` name the folders holding the pinned files. Don't
 /// run it while measuring.
@@ -50,9 +66,25 @@ async fn measure_real_voice() {
         println!("load {round}: {ready:?} in {:?}", started.elapsed());
         assert_eq!(ready.rate, 24_000);
         assert!(0 < ready.free && ready.free < ready.total, "{ready:?}");
+        for file in VoicePart::SpokenRepliesGpu.files() {
+            assert_eq!(
+                opens(&part.join(file.name)),
+                [Err(Some(SHARED)); 2],
+                "{} while loaded",
+                file.name
+            );
+        }
         voice.unload().await.expect("the voice unloads");
     }
     drop(voice);
     job.terminate()
         .expect("the worker exits before its folder goes");
+    for file in VoicePart::SpokenRepliesGpu.files() {
+        assert_eq!(
+            opens(&part.join(file.name)),
+            [Ok(()); 2],
+            "{} after the exit",
+            file.name
+        );
+    }
 }
