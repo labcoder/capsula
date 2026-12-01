@@ -1,20 +1,23 @@
-//! The pinned llama.cpp natives, loaded by explicit path, and ggml's device API.
+//! The pinned llama.cpp natives, loaded by explicit path, and the C API the voice worker calls.
 //!
 //! Every library and the registry in ggml.dll that points into them stays loaded until the
 //! process exits, which is how the worker unloads: nothing here is freed but the CPU variants that
-//! lost the score. Signatures are copied by hand from the b12774 headers.
+//! lost the score. Signatures and structures are copied by hand from the b12774 headers.
 
-use std::ffi::{c_char, c_int, c_void};
-use std::mem;
+use std::ffi::{CStr, c_char, c_int, c_void};
+use std::mem::{self, offset_of};
 use std::path::Path;
 
 use kumochi_protocol::voice::NativeFile;
 
 use super::{LlamaError, Verified};
-use crate::platform::windows::{Library, RawExport, missing_dependency, modules};
+use crate::platform::windows::{Library, RawExport, missing_dependency, modules, system_dir};
 
 /// ggml's `GGML_BACKEND_DEVICE_TYPE_GPU`: a discrete device with its own memory.
 const DEVICE_GPU: c_int = 1;
+/// Bytes past each mirror that a default's call must leave alone.
+const SLACK: usize = 64;
+const FILL: u8 = 0xA5;
 
 macro_rules! opaque {
     ($($name:ident),*) => { $(
@@ -22,10 +25,166 @@ macro_rules! opaque {
         pub(crate) enum $name {}
     )* };
 }
-opaque!(RawDevice, RawReg);
+opaque!(
+    RawModel, RawContext, RawSampler, RawMtmd, RawBitmap, RawGen, RawDevice, RawReg, CFile
+);
 
 /// `ggml_log_callback`.
 pub(crate) type LogCallback = unsafe extern "C-unwind" fn(c_int, *const c_char, *mut c_void);
+
+/// `struct llama_model_params`.
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub(crate) struct ModelParams {
+    pub(crate) devices: *mut *mut RawDevice,
+    pub(crate) tensor_buft_overrides: *const c_void,
+    pub(crate) n_gpu_layers: i32,
+    pub(crate) split_mode: c_int,
+    pub(crate) load_mode: c_int,
+    pub(crate) lazy_mode: c_int,
+    pub(crate) main_gpu: i32,
+    pub(crate) tensor_split: *const f32,
+    pub(crate) progress_callback: *const c_void,
+    pub(crate) progress_callback_user_data: *mut c_void,
+    pub(crate) kv_overrides: *const c_void,
+    pub(crate) vocab_only: bool,
+    pub(crate) check_tensors: bool,
+    pub(crate) use_extra_bufts: bool,
+    pub(crate) no_host: bool,
+    pub(crate) no_alloc: bool,
+    pub(crate) load_mtp: bool,
+}
+const _: () = assert!(
+    size_of::<ModelParams>() == 80 && align_of::<ModelParams>() == 8,
+    "llama_model_params on x64 is 80 bytes, aligned to 8"
+);
+
+/// `struct llama_context_params`.
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub(crate) struct ContextParams {
+    pub(crate) n_ctx: u32,
+    pub(crate) n_batch: u32,
+    pub(crate) n_ubatch: u32,
+    pub(crate) n_seq_max: u32,
+    pub(crate) n_rs_seq: u32,
+    pub(crate) n_outputs_max: u32,
+    pub(crate) n_outputs_max_per_seq: u32,
+    pub(crate) n_threads: i32,
+    pub(crate) n_threads_batch: i32,
+    pub(crate) ctx_type: c_int,
+    pub(crate) rope_scaling_type: c_int,
+    pub(crate) pooling_type: c_int,
+    pub(crate) attention_type: c_int,
+    pub(crate) flash_attn_type: c_int,
+    pub(crate) rope_freq_base: f32,
+    pub(crate) rope_freq_scale: f32,
+    pub(crate) yarn_ext_factor: f32,
+    pub(crate) yarn_attn_factor: f32,
+    pub(crate) yarn_beta_fast: f32,
+    pub(crate) yarn_beta_slow: f32,
+    pub(crate) yarn_orig_ctx: u32,
+    pub(crate) cb_eval: *const c_void,
+    pub(crate) cb_eval_user_data: *mut c_void,
+    pub(crate) type_k: c_int,
+    pub(crate) type_v: c_int,
+    pub(crate) moe_cache_size: usize,
+    pub(crate) moe_cache_cpu_share: f32,
+    pub(crate) abort_callback: *const c_void,
+    pub(crate) abort_callback_data: *mut c_void,
+    pub(crate) embeddings: bool,
+    pub(crate) offload_kqv: bool,
+    pub(crate) no_perf: bool,
+    pub(crate) op_offload: bool,
+    pub(crate) swa_full: bool,
+    pub(crate) kv_unified: bool,
+    pub(crate) samplers: *mut c_void,
+    pub(crate) n_samplers: usize,
+    pub(crate) ctx_other: *mut RawContext,
+}
+const _: () = assert!(
+    size_of::<ContextParams>() == 176 && align_of::<ContextParams>() == 8,
+    "llama_context_params on x64 is 176 bytes, aligned to 8"
+);
+
+/// `struct llama_sampler_chain_params`, returned in a register.
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub(crate) struct ChainParams {
+    pub(crate) no_perf: bool,
+}
+const _: () = assert!(
+    size_of::<ChainParams>() == 1 && align_of::<ChainParams>() == 1,
+    "llama_sampler_chain_params on x64 is 1 bytes, aligned to 1"
+);
+
+/// `struct mtmd_context_params`.
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub(crate) struct MtmdParams {
+    pub(crate) use_gpu: bool,
+    pub(crate) device: *mut RawDevice,
+    pub(crate) print_timings: bool,
+    pub(crate) n_threads: c_int,
+    pub(crate) image_marker: *const c_char,
+    pub(crate) media_marker: *const c_char,
+    pub(crate) flash_attn_type: c_int,
+    pub(crate) warmup: bool,
+    pub(crate) image_min_tokens: c_int,
+    pub(crate) image_max_tokens: c_int,
+    pub(crate) cb_eval: *const c_void,
+    pub(crate) cb_eval_user_data: *mut c_void,
+    pub(crate) batch_max_tokens: i32,
+    pub(crate) progress_callback: *const c_void,
+    pub(crate) progress_callback_user_data: *mut c_void,
+}
+const _: () = assert!(
+    size_of::<MtmdParams>() == 96 && align_of::<MtmdParams>() == 8,
+    "mtmd_context_params on x64 is 96 bytes, aligned to 8"
+);
+
+/// `struct mtmd_helper_gen_audio_inp`.
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub(crate) struct GenAudioInp {
+    pub(crate) stream: bool,
+    pub(crate) seq_id: i32,
+    pub(crate) prompt: *const c_char,
+    pub(crate) prompt_len: usize,
+    pub(crate) n_past: i32,
+    pub(crate) out_mode: c_int,
+    pub(crate) speaker_ref: *mut RawBitmap,
+    pub(crate) speaker_ref_text: *const c_char,
+    pub(crate) lang: *const c_char,
+    pub(crate) top_k: i32,
+    pub(crate) top_p: f32,
+    pub(crate) temp: f32,
+    pub(crate) seed: u32,
+    pub(crate) speed: f32,
+    pub(crate) loudness: f32,
+    pub(crate) cfg_scale: f32,
+    pub(crate) flow_steps: i32,
+    pub(crate) out_type: c_int,
+}
+const _: () = assert!(
+    size_of::<GenAudioInp>() == 96 && align_of::<GenAudioInp>() == 8,
+    "mtmd_helper_gen_audio_inp on x64 is 96 bytes, aligned to 8"
+);
+
+/// `struct mtmd_gen_audio_info`, read through [`checked_return`] since it's returned by value.
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub(crate) struct GenAudioInfo {
+    pub(crate) kind: c_int,
+    pub(crate) sample_rate: i32,
+    pub(crate) n_channels: i32,
+    pub(crate) model_variant: *const c_char,
+    pub(crate) n_voices: i32,
+}
+const _: () = assert!(
+    size_of::<GenAudioInfo>() == 32 && align_of::<GenAudioInfo>() == 8,
+    "mtmd_gen_audio_info on x64 is 32 bytes, aligned to 8"
+);
 
 /// The libraries whose exports [`Fns`] takes.
 struct Libraries {
@@ -33,12 +192,14 @@ struct Libraries {
     base: Library,
     llama: Library,
     mtmd: Library,
+    ucrt: Library,
 }
 
 macro_rules! table {
     ($($field:ident: $library:ident $symbol:literal fn($($arg:ty),*) $(-> $ret:ty)?;)*) => {
         /// The closed table of the C functions the worker calls, each the declaration of the export
         /// named beside it.
+        #[expect(dead_code, reason = "the voice worker in PR 5 calls these")]
         pub(crate) struct Fns {
             $(pub(crate) $field: unsafe extern "C-unwind" fn($($arg),*) $(-> $ret)?,)*
         }
@@ -64,9 +225,54 @@ table! {
     dev_type: base c"ggml_backend_dev_type" fn(*mut RawDevice) -> c_int;
     dev_memory: base c"ggml_backend_dev_memory" fn(*mut RawDevice, *mut usize, *mut usize);
     backend_init: llama c"llama_backend_init" fn();
+    backend_free: llama c"llama_backend_free" fn();
     log_set: llama c"llama_log_set" fn(Option<LogCallback>, *mut c_void);
+    model_load: llama c"llama_model_load_from_file_ptr" fn(*mut CFile, ModelParams) -> *mut RawModel;
+    model_free: llama c"llama_model_free" fn(*mut RawModel);
+    context_init: llama c"llama_init_from_model" fn(*mut RawModel, ContextParams) -> *mut RawContext;
+    context_free: llama c"llama_free" fn(*mut RawContext);
+    n_batch: llama c"llama_n_batch" fn(*const RawContext) -> u32;
+    embeddings_ith: llama c"llama_get_embeddings_ith" fn(*mut RawContext, i32) -> *mut f32;
+    chain_init: llama c"llama_sampler_chain_init" fn(ChainParams) -> *mut RawSampler;
+    chain_add: llama c"llama_sampler_chain_add" fn(*mut RawSampler, *mut RawSampler);
+    top_k: llama c"llama_sampler_init_top_k" fn(i32) -> *mut RawSampler;
+    top_p: llama c"llama_sampler_init_top_p" fn(f32, usize) -> *mut RawSampler;
+    temp: llama c"llama_sampler_init_temp" fn(f32) -> *mut RawSampler;
+    dist: llama c"llama_sampler_init_dist" fn(u32) -> *mut RawSampler;
+    sample: llama c"llama_sampler_sample" fn(*mut RawSampler, *mut RawContext, i32) -> i32;
+    accept: llama c"llama_sampler_accept" fn(*mut RawSampler, i32);
+    sampler_free: llama c"llama_sampler_free" fn(*mut RawSampler);
     mtmd_log_set: mtmd c"mtmd_log_set" fn(Option<LogCallback>, *mut c_void);
     helper_log_set: mtmd c"mtmd_helper_log_set" fn(Option<LogCallback>, *mut c_void);
+    mtmd_init: mtmd c"mtmd_init_from_file" fn(*const c_char, *const RawModel, MtmdParams) -> *mut RawMtmd;
+    mtmd_free: mtmd c"mtmd_free" fn(*mut RawMtmd);
+    audio_info: mtmd c"mtmd_gen_audio_get_info" fn(*mut u8, *const RawMtmd) -> *mut u8;
+    voice_name: mtmd c"mtmd_gen_audio_voice_name" fn(*const RawMtmd, i32) -> *const c_char;
+    voice: mtmd c"mtmd_gen_audio_get_voice" fn(*const RawMtmd, *const c_char) -> *mut RawBitmap;
+    bitmap_free: mtmd c"mtmd_bitmap_free" fn(*mut RawBitmap);
+    gen_init: mtmd c"mtmd_helper_gen_audio_init" fn(*mut RawContext, *mut RawMtmd) -> *mut RawGen;
+    gen_free: mtmd c"mtmd_helper_gen_audio_free" fn(*mut RawGen);
+    gen_reset: mtmd c"mtmd_helper_gen_audio_reset" fn(*mut RawGen);
+    gen_max_frames: mtmd c"mtmd_helper_gen_audio_max_frames" fn(*const RawGen) -> i32;
+    gen_set_input: mtmd c"mtmd_helper_gen_audio_set_input" fn(*mut RawGen, *const GenAudioInp) -> i32;
+    gen_step_prompt: mtmd c"mtmd_helper_gen_audio_step_prompt" fn(*mut RawGen, i32) -> i32;
+    gen_step: mtmd c"mtmd_helper_gen_audio_step_gen" fn(*mut RawGen, i32, *const f32, *mut *const f32, *mut bool) -> i32;
+    gen_output: mtmd c"mtmd_helper_gen_audio_get_output" fn(*mut RawGen, *mut i32, *mut *const c_char, *mut usize, *mut i64) -> i32;
+    gen_flush: mtmd c"mtmd_helper_gen_audio_flush" fn(*mut RawGen) -> i32;
+    open_handle: ucrt c"_open_osfhandle" fn(isize, c_int) -> c_int;
+    fdopen: ucrt c"_fdopen" fn(c_int, *const c_char) -> *mut CFile;
+    fclose: ucrt c"fclose" fn(*mut CFile) -> c_int;
+}
+
+/// The checked defaults of each structure passed by value, as the loaded DLLs report them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Defaults {
+    pub(crate) model: ModelParams,
+    pub(crate) context: ContextParams,
+    #[cfg_attr(test, expect(dead_code, reason = "the voice worker in PR 5 reads it"))]
+    pub(crate) chain: ChainParams,
+    pub(crate) mtmd: MtmdParams,
+    pub(crate) gen_audio: GenAudioInp,
 }
 
 /// A device's memory in bytes, as ggml reports it.
@@ -81,6 +287,7 @@ pub(crate) struct Memory {
 /// thread.
 pub(crate) struct Natives {
     pub(crate) fns: Fns,
+    pub(crate) defaults: Defaults,
     _not_send: std::marker::PhantomData<*const ()>,
 }
 
@@ -118,8 +325,8 @@ extern "C-unwind" fn quiet(_: c_int, _: *const c_char, _: *mut c_void) {}
 
 /// Loads the natives `verified` holds in `dir`. Refuses if any pinned name is loaded from
 /// elsewhere, before or after; loads `mtmd.dll` so its closure resolves from `dir` and the system
-/// folder only; chooses the CPU variant; then, with the files released, silences logging and
-/// registers ggml-vulkan and the variant.
+/// folder only; chooses the CPU variant; then, with the files released, checks every structure
+/// passed by value, silences logging and registers ggml-vulkan and the variant.
 pub(super) fn load(
     dir: &Path,
     pins: &[NativeFile],
@@ -141,6 +348,9 @@ pub(super) fn load(
         ggml: open("ggml.dll")?,
         base: open("ggml-base.dll")?,
         mtmd,
+        ucrt: system_dir()
+            .and_then(|system| Library::load(&system.join("ucrtbase.dll")))
+            .map_err(|_| LlamaError::Dependency)?,
     };
     let vulkan = open("ggml-vulkan.dll")?;
     let cpu = best_cpu(pins, open)?;
@@ -153,6 +363,7 @@ pub(super) fn load(
     unsafe { (fns.mtmd_log_set)(Some(quiet), std::ptr::null_mut()) };
     // SAFETY: as above, for `mtmd_helper_log_set`.
     unsafe { (fns.helper_log_set)(Some(quiet), std::ptr::null_mut()) };
+    let defaults = defaults(&libraries)?;
     for backend in [&vulkan, &cpu] {
         let init = backend
             .export(c"ggml_backend_init")
@@ -176,12 +387,14 @@ pub(super) fn load(
         base,
         llama,
         mtmd,
+        ucrt,
     } = libraries;
-    for library in [mtmd, llama, ggml, base, vulkan, cpu] {
+    for library in [mtmd, llama, ggml, base, ucrt, vulkan, cpu] {
         mem::forget(library);
     }
     Ok(Natives {
         fns,
+        defaults,
         _not_send: std::marker::PhantomData,
     })
 }
@@ -229,4 +442,110 @@ fn best_cpu(
         }
     }
     best.map(|(_, library)| library).ok_or(LlamaError::NoCpu)
+}
+
+/// Each by-value structure's defaults, read through [`checked_return`], and the documented ones
+/// compared.
+fn defaults(libraries: &Libraries) -> Result<Defaults, LlamaError> {
+    let hidden = |library: &Library, symbol: &CStr| {
+        let raw = library.export(symbol).ok_or(LlamaError::Symbol)?;
+        // SAFETY: on x64 Windows a function returning a structure wider than eight bytes takes the
+        // caller's buffer as a hidden first argument and returns it; these take no others.
+        Ok(unsafe {
+            mem::transmute::<RawExport, unsafe extern "C-unwind" fn(*mut u8) -> *mut u8>(raw)
+        })
+    };
+    let call = |f: unsafe extern "C-unwind" fn(*mut u8) -> *mut u8| {
+        // SAFETY: `buffer` is writable for the mirror's size plus [`SLACK`].
+        move |buffer: *mut u8| unsafe { f(buffer) }
+    };
+    let model: ModelParams = checked_return(
+        offset_of!(ModelParams, load_mtp),
+        &(offset_of!(ModelParams, vocab_only)..=offset_of!(ModelParams, load_mtp))
+            .collect::<Vec<_>>(),
+        call(hidden(&libraries.llama, c"llama_model_default_params")?),
+    )?;
+    let context: ContextParams = checked_return(
+        offset_of!(ContextParams, ctx_other),
+        &(offset_of!(ContextParams, embeddings)..=offset_of!(ContextParams, kv_unified))
+            .collect::<Vec<_>>(),
+        call(hidden(&libraries.llama, c"llama_context_default_params")?),
+    )?;
+    let mtmd: MtmdParams = checked_return(
+        offset_of!(MtmdParams, progress_callback_user_data),
+        &[
+            offset_of!(MtmdParams, use_gpu),
+            offset_of!(MtmdParams, print_timings),
+            offset_of!(MtmdParams, warmup),
+        ],
+        call(hidden(&libraries.mtmd, c"mtmd_context_params_default")?),
+    )?;
+    let gen_audio: GenAudioInp = checked_return(
+        offset_of!(GenAudioInp, out_type),
+        &[offset_of!(GenAudioInp, stream)],
+        call(hidden(
+            &libraries.mtmd,
+            c"mtmd_helper_gen_audio_inp_default",
+        )?),
+    )?;
+    let chain = libraries
+        .llama
+        .export(c"llama_sampler_chain_default_params")
+        .ok_or(LlamaError::Symbol)?;
+    // SAFETY: a one-byte structure comes back in a register; it's read as its byte.
+    let chain = unsafe { mem::transmute::<RawExport, unsafe extern "C-unwind" fn() -> u8>(chain) };
+    // SAFETY: takes nothing.
+    let chain = match unsafe { chain() } {
+        0 => ChainParams { no_perf: false },
+        1 => ChainParams { no_perf: true },
+        _ => return Err(LlamaError::Layout),
+    };
+    let documented = mtmd.batch_max_tokens == 1024
+        && gen_audio.seed == u32::MAX
+        && gen_audio.speed.to_bits() == 1.0_f32.to_bits()
+        && gen_audio.loudness.to_bits() == 0
+        && gen_audio.cfg_scale.to_bits() == 0
+        && gen_audio.flow_steps == 0
+        && gen_audio.speaker_ref.is_null();
+    if !documented {
+        return Err(LlamaError::Layout);
+    }
+    Ok(Defaults {
+        model,
+        context,
+        chain,
+        mtmd,
+        gen_audio,
+    })
+}
+
+/// Reads a structure the DLL returns by value through `call`, which passes the buffer as the
+/// hidden return pointer. The buffer starts filled with [`FILL`] and is [`SLACK`] bytes longer
+/// than `T`. The DLL's structure is taken to be exactly `T` only when the call returns the buffer,
+/// leaves every byte past `T` alone and writes `T`'s last field, which starts at `last`; each
+/// `bools` offset must hold 0 or 1.
+pub(crate) fn checked_return<T: Copy>(
+    last: usize,
+    bools: &[usize],
+    call: impl FnOnce(*mut u8) -> *mut u8,
+) -> Result<T, LlamaError> {
+    let size = size_of::<T>();
+    let mut buffer = vec![u64::from_ne_bytes([FILL; 8]); (size + SLACK).div_ceil(8)];
+    let start = buffer.as_mut_ptr().cast::<u8>();
+    if call(start) != start {
+        return Err(LlamaError::Layout);
+    }
+    let bytes = buffer
+        .iter()
+        .flat_map(|word| word.to_ne_bytes())
+        .collect::<Vec<_>>();
+    if bytes[size..].iter().any(|&byte| byte != FILL)
+        || bytes[last..size].iter().all(|&byte| byte == FILL)
+        || bools.iter().any(|&at| bytes[at] > 1)
+    {
+        return Err(LlamaError::Layout);
+    }
+    // SAFETY: the DLL wrote a whole `T` at the start of `buffer`, aligned for eight bytes, and
+    // every bool in it holds 0 or 1.
+    Ok(unsafe { start.cast::<T>().read() })
 }

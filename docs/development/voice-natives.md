@@ -154,10 +154,12 @@ refused.
    `ggml_backend_load_best` does, without the folder scan. It never calls `ggml_backend_load`,
    `ggml_backend_load_all` or `ggml_backend_load_best`. Instead it registers ggml-vulkan and the
    chosen variant through each one's own `ggml_backend_init` and `ggml_backend_register`.
-5. **Exports.** It binds a closed table of exports, written by hand from the b12774 headers, with
-   no bindgen: ggml's device and registry calls, `llama_backend_init` and the three log setters.
-   Logging from llama, ggml, mtmd and the mtmd helper goes to a callback that drops it. The first
-   discrete GPU's free and total memory are read through ggml's device API.
+5. **ABI.** It binds a closed table of exports, written by hand from the b12774 headers, with no
+   bindgen. Every structure passed by value has a mirror with a const size and alignment check. Each
+   default is first read through the x64 hidden return pointer, into a marked buffer 64 bytes longer
+   than the mirror. The call must return the buffer, leave every byte past the mirror alone and write
+   the mirror's last field. Every bool must be 0 or 1, and the defaults the headers document must
+   match. Logging from llama, ggml, mtmd and the mtmd helper goes to a callback that drops it.
 
 Nothing is freed afterwards. ggml's registry points into the libraries, so they stay loaded until
 the worker exits. Errors name a kind only.

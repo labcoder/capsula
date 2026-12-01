@@ -163,8 +163,8 @@ mod windows {
         assert_eq!(check_loaded(&system, &pins), Ok(()));
     }
 
-    /// Rez only: copies the real twenty from `VOICE_GPU_NATIVES`, loads them and reads the GPU's
-    /// memory. Don't run it while measuring.
+    /// Rez only: copies the real twenty from `VOICE_GPU_NATIVES`, loads them, binds every symbol and
+    /// reads the GPU's memory. Don't run it while measuring.
     #[test]
     #[ignore = "Rez only: loads the pinned llama.cpp natives into this process"]
     fn measure_real_natives() {
@@ -178,7 +178,26 @@ mod windows {
         }
         let natives = super::super::load(&dir).expect("the pinned natives load");
         let memory = natives.gpu_memory();
+        let defaults = natives.defaults;
         println!("gpu memory: {memory:?}");
+        println!(
+            "model: n_gpu_layers {} split {} load {}; context: n_ctx {} n_batch {} embeddings {}",
+            defaults.model.n_gpu_layers,
+            defaults.model.split_mode,
+            defaults.model.load_mode,
+            defaults.context.n_ctx,
+            defaults.context.n_batch,
+            defaults.context.embeddings,
+        );
+        println!(
+            "mtmd: use_gpu {} batch_max_tokens {}; gen: top_k {} top_p {} temp {} seed {}",
+            defaults.mtmd.use_gpu,
+            defaults.mtmd.batch_max_tokens,
+            defaults.gen_audio.top_k,
+            defaults.gen_audio.top_p,
+            defaults.gen_audio.temp,
+            defaults.gen_audio.seed,
+        );
         assert_eq!(super::super::load(&dir).err(), Some(LlamaError::Again));
         // shortcut: the natives stay mapped until the process exits, so their copy stays in local app
         // data as `*-llama-real-*`; delete it by hand after a run.
