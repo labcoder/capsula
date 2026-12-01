@@ -154,11 +154,15 @@ async fn speak(voice: &GpuVoiceHandle, seq: u64, rate: u32) -> (End, Duration, D
     )
 }
 
-/// The supervisor's worker runs alone in its job, so it gets past that check to the natives, which
-/// an empty folder lacks.
+/// The supervisor's worker runs alone in its job, so it gets past that check to the natives, which a
+/// folder of empty weights, enough for the brain's path check, lacks.
 #[tokio::test]
 async fn a_supervised_worker_is_confined_and_needs_its_natives() {
-    let part = scratch::Scratch::under(&std::env::temp_dir(), "voice-empty");
+    let local = kumochi_storage::known_folder(FOLDERID_LocalAppData).expect("local app data");
+    let part = scratch::Scratch::under(&local, "voice-empty");
+    for file in VoicePart::SpokenRepliesGpu.files() {
+        std::fs::write(part.to_path_buf().join(file.name), b"").expect("an empty weight");
+    }
     let profile = Profile::new("confined");
     let job = Arc::new(Job::new().expect("job"));
     let voice = profile.start(&job);

@@ -721,8 +721,8 @@ flowchart LR
   first Speak after the part is installed is slow once.
 - **`Load { dir }`** takes the part folder, which holds the natives and both weight files. The
   worker can't open the folders above it from its container, so the brain checks the path first:
-  `GpuVoiceHandle::load` validates it, holds every folder on it from the drive root and every
-  native and weight file in it (`ModelChain`), grants the container the part folder, sends the
+  `GpuVoiceHandle::load` validates it, holds every folder on it from the drive root and both weight
+  files in it (`ModelFiles::open`), grants the container the part folder, sends the
   Load, and drops those handles only after the Load's terminal reply. **The brain's handles are
   what keep each folder on the path, the part folder included, from being renamed or replaced
   between its check and the worker's opens**: Windows refuses to rename a folder with a handle

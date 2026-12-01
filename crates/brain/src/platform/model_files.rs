@@ -30,40 +30,34 @@ use std::path::Path;
 
 use super::{Untrusted, hold_model_chain, model_file, validate_model_path};
 
-/// Files in a part folder, each held against writers, deleters and renames. The folders above it
-/// aren't held here: the GPU voice's worker can't open them from its container, so the brain holds
-/// them in a [`ModelChain`] for the whole Load.
+/// Files in a part folder, each held against writers, deleters and renames, after the folder's
+/// path is checked and every folder on it from the root is held open. On Windows a folder with an
+/// open handle below it can't be renamed or replaced, so the path stays put while this lives.
 pub(crate) struct ModelFiles {
     pub(crate) files: Vec<File>,
+    _parents: Vec<File>,
 }
 
 impl ModelFiles {
     pub(crate) fn open(dir: &Path, names: &[&str]) -> Result<Self, Untrusted> {
+        validate_model_path(dir)?;
+        let parents = hold_model_chain(dir)?;
+        Ok(Self {
+            _parents: parents,
+            ..Self::open_inside(dir, names)?
+        })
+    }
+
+    /// The files alone, for the GPU voice's worker: it can't open the folders above its part from
+    /// its container, so the brain checks and holds them with [`ModelFiles::open`] for the Load.
+    pub(crate) fn open_inside(dir: &Path, names: &[&str]) -> Result<Self, Untrusted> {
         let files = names
             .iter()
             .map(|name| model_file(&dir.join(name)))
             .collect::<Result<_, _>>()?;
-        Ok(Self { files })
-    }
-}
-
-/// A part folder's path, checked; every folder on it from the root, checked and held open; and
-/// the files `names` in it, held as [`ModelFiles`] holds them. On Windows these handles are what
-/// keep the path fixed while this lives: a folder with an open handle below it can't be renamed
-/// or replaced, the part folder included, and a held file can't be written, deleted or renamed.
-#[derive(Debug)]
-pub(crate) struct ModelChain {
-    _folders: Vec<File>,
-    _files: Vec<File>,
-}
-
-impl ModelChain {
-    pub(crate) fn hold(dir: &Path, names: &[&str]) -> Result<Self, Untrusted> {
-        validate_model_path(dir)?;
-        let folders = hold_model_chain(dir)?;
         Ok(Self {
-            _folders: folders,
-            _files: ModelFiles::open(dir, names)?.files,
+            files,
+            _parents: Vec::new(),
         })
     }
 }

@@ -4,14 +4,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kumochi_protocol::constants::VOICE_CONTAINER;
-use kumochi_protocol::voice::{GPU_NATIVE_FILES, VoicePart};
+use kumochi_protocol::voice::VoicePart;
 use tokio::time::Instant;
 
 use crate::platform::voice_wire::{
     End, GpuVoiceError, Lang, LoadFailure, MAX_PCM_BYTES, Ready, VoiceReply, VoiceRequest,
     check_text,
 };
-use crate::platform::{Container, Job, ModelChain};
+use crate::platform::{Container, Job, ModelFiles};
 use crate::supervise::{self, Generation, Handle, Kind, ReplyStream, Zeroed};
 
 /// The GPU voice worker's kind for the shared supervisor.
@@ -115,8 +115,8 @@ pub struct GpuVoiceHandle {
 
 impl GpuVoiceHandle {
     /// Loads the voice from the part folder `dir`, replacing any voice. In order: the brain checks
-    /// `dir`'s path, holds every folder on it and every native and weight file in it, grants the
-    /// container read and run on `dir`, sends the Load, and releases its handles only once the
+    /// `dir`'s path, holds every folder on it and both weight files in it, grants the container
+    /// read and run on `dir`, sends the Load, and releases its handles only once the
     /// Load has ended. The worker can't open the folders above its part from its container, so
     /// the brain's handles are what keep each folder, the part's own included, from being renamed
     /// or replaced between this check and the worker's opens.
@@ -125,12 +125,11 @@ impl GpuVoiceHandle {
     /// Returns `Load(WeightPath)` for a path or folder that fails the check, without asking the
     /// worker; `Grant`, `NoRoom`, the worker's `Load` refusal, `WorkerLost` or `ExitUnconfirmed`.
     pub async fn load(&self, dir: PathBuf) -> Result<Ready, GpuVoiceError> {
-        let names: Vec<_> = GPU_NATIVE_FILES
-            .iter()
-            .map(|native| native.name)
-            .chain(VoicePart::SpokenRepliesGpu.files().map(|file| file.name))
+        let names: Vec<_> = VoicePart::SpokenRepliesGpu
+            .files()
+            .map(|file| file.name)
             .collect();
-        let chain = ModelChain::hold(&dir, &names)
+        let chain = ModelFiles::open(&dir, &names)
             .map_err(|_| GpuVoiceError::Load(LoadFailure::WeightPath))?;
         if let Some(container) = &self.container {
             container.grant(&dir).map_err(|_| GpuVoiceError::Grant)?;
@@ -412,12 +411,11 @@ mod tests {
         rig.actor.abort();
     }
 
-    /// A part folder at `dir` holding an empty file for each native and weight.
+    /// A part folder at `dir` holding an empty file for each weight.
     fn part_in(dir: &std::path::Path) -> PathBuf {
         std::fs::create_dir_all(dir).expect("a part folder");
-        let natives = GPU_NATIVE_FILES.iter().map(|native| native.name);
-        for name in natives.chain(VoicePart::SpokenRepliesGpu.files().map(|file| file.name)) {
-            std::fs::write(dir.join(name), b"").expect("a file");
+        for file in VoicePart::SpokenRepliesGpu.files() {
+            std::fs::write(dir.join(file.name), b"").expect("a file");
         }
         dir.to_path_buf()
     }
@@ -628,7 +626,11 @@ mod tests {
         let voice = voice_on(&rig);
         let scratch = Scratch::trusted("voice-load-refused");
         let short = part_in(&scratch.dir().join("short"));
-        std::fs::remove_file(short.join(GPU_NATIVE_FILES[0].name)).expect("one fewer");
+        let weight = VoicePart::SpokenRepliesGpu
+            .files()
+            .next()
+            .expect("a weight");
+        std::fs::remove_file(short.join(weight.name)).expect("one fewer");
         for dir in [PathBuf::from("part"), scratch.dir().join("missing"), short] {
             assert_eq!(
                 voice.load(dir).await,

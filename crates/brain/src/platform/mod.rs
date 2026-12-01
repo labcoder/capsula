@@ -264,7 +264,7 @@ pub(crate) mod voice_wire;
 #[cfg(windows)]
 mod voice_worker;
 
-pub(crate) use model_files::{ModelChain, ModelFiles};
+pub(crate) use model_files::ModelFiles;
 pub(crate) use shell_process::ShellProcess;
 
 #[cfg(all(target_os = "macos", not(test)))]
