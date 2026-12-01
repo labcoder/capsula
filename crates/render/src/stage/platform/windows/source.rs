@@ -11,9 +11,11 @@ use windows::{
             IDWriteNumberSubstitution, IDWriteTextAnalysisSource, IDWriteTextAnalysisSource_Impl,
         },
     },
-    core::{OutRef, Result, w},
+    core::{OutRef, Result},
 };
 use windows_core::implement;
+
+use super::text::LOCALE;
 
 /// The text `covers` asks the fallback about, as DirectWrite reads it. Each pointer it hands out
 /// borrows its own copy, which lives as long as DirectWrite holds the source; the copy is zeroed
@@ -65,7 +67,7 @@ impl IDWriteTextAnalysisSource_Impl for Source_Impl {
             .and_then(|at| self.0.get(at..));
         count(rest.unwrap_or_default(), length)?;
         // SAFETY: a non-null slot DirectWrite gave; the locale is a static string.
-        unsafe { locale.write(w!("en-us").as_ptr().cast_mut()) };
+        unsafe { locale.write(LOCALE.as_ptr().cast_mut()) };
         Ok(())
     }
 

@@ -6,6 +6,7 @@ mod event;
 mod frame;
 mod gpu;
 mod input;
+mod label;
 mod mesh;
 mod platform;
 mod show;
@@ -21,6 +22,7 @@ pub(crate) use event::{Control, Inbox, Submission, fresh, queues};
 pub use frame::{FrameBuf, Picture, Record, Swap};
 pub use gpu::{Built, Drawn, Gpu, GpuFailure, Released, Surface, Target, View};
 pub use input::{Align, BuildInput, Object, Part, Shape, Span};
+pub use label::{Label, Placed, Sheet};
 #[cfg(test)]
 pub(crate) use mesh::earliest;
 pub use mesh::{Mesh, Piece, Vertex};
@@ -90,6 +92,10 @@ pub enum Failure {
     /// builds it only from its first primitive again.
     #[error("a drawing's geometry passes the GPU budget")]
     Budget,
+    /// The geometry has more labels than its sheet reserves, or a label the page can't hold.
+    /// Labels are shaped at their logical size, so a later pose fails the same way.
+    #[error("a drawing's labels don't fit its sheet")]
+    Label,
 }
 
 /// Appends `value` while `buffer` holds fewer than `cap`, so a reserved buffer never grows.
@@ -104,4 +110,18 @@ fn push<T>(buffer: &mut Vec<T>, cap: usize, value: T) -> Result<(), Failure> {
 /// A buffer position as the `u32` the stage side stores.
 pub(crate) fn index(value: usize) -> Result<u32, Failure> {
     u32::try_from(value).map_err(|_| Failure::Build)
+}
+
+/// Copies `text` into `text16` as the measure and the label raster lay it out. DirectWrite
+/// breaks a line at CR, VT, FF, NEL, U+2028 and U+2029 where the brain and GPUI break only at
+/// `\n`, and takes a tab to its next stop, past the brain's charge, so each is a space here.
+/// `text16` is cleared and grown while empty, never mid-copy, so no unzeroed label is freed: a
+/// byte of UTF-8 is at most one UTF-16 unit. The caller zeroes it after use.
+pub(crate) fn units(text: &str, text16: &mut Vec<u16>) {
+    text16.clear();
+    text16.reserve(text.len());
+    text16.extend(text.encode_utf16().map(|unit| match unit {
+        0x09 | 0x0B | 0x0C | 0x0D | 0x85 | 0x2028 | 0x2029 => 0x20,
+        unit => unit,
+    }));
 }

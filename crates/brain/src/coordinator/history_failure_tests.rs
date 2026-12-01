@@ -5,7 +5,7 @@ use super::{
     started,
 };
 use crate::connections::model::error::{Failure as Responses, ProviderError, RejectionOrigin};
-use crate::engines::{ClaudeSignOutStage, EngineFailure, Finish};
+use crate::engines::{EngineFailure, Finish};
 
 const INVALID_USER: &[u8] =
     include_bytes!("../../fixtures/responses/subscription_sharing_invalid_user.json");
@@ -79,10 +79,6 @@ fn a_provider_error_after_answer_text_keeps_the_partial_answer() {
 #[test]
 fn ambiguous_delivery_after_a_grant_never_becomes_not_sent() {
     let session_ended = EngineFailure::Access(Some(ErrorKey::SessionEnded.into()));
-    let claude_sign_out = |stage| EngineFailure::ClaudeSignedOut {
-        stage,
-        notice: ErrorKey::ClaudeCodeSignedOut.into(),
-    };
     for refusal in [
         EngineFailure::Stream(Responses::Transport),
         EngineFailure::Stream(Responses::Provider(ProviderError::answered(
@@ -93,7 +89,9 @@ fn ambiguous_delivery_after_a_grant_never_becomes_not_sent() {
             200,
             USAGE_LIMIT,
         ))),
-        claude_sign_out(ClaudeSignOutStage::AFTER_SEED),
+        EngineFailure::ClaudeSignedOut {
+            notice: ErrorKey::ClaudeCodeSignedOut.into(),
+        },
         session_ended.clone(),
     ] {
         let mut core = started();

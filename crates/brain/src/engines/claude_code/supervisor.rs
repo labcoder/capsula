@@ -537,7 +537,7 @@ impl Launch {
     }
 
     /// The pipes once it runs, or why it never did; `None` after the first answer. The future
-    /// borrows nothing, so the audit task can own it.
+    /// borrows nothing, so the start task can own it.
     pub(crate) fn started(
         &mut self,
     ) -> impl Future<Output = Option<Result<Pipes, LaunchFailed>>> + Send + 'static {

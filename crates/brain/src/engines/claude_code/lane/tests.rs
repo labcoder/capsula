@@ -16,7 +16,6 @@ use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use kumochi_protocol::constants::{CLAUDE_CODE_DELETING, CLAUDE_CODE_DIR, CLAUDE_CODE_LOCK};
-use kumochi_protocol::message::PolicyFailed;
 use windows_sys::Win32::Security::{CONTAINER_INHERIT_ACE, OBJECT_INHERIT_ACE};
 use windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
 
@@ -29,8 +28,8 @@ use crate::engines::claude_code::install::FindError;
 use crate::platform::Stdio;
 use crate::platform::sherpa::tests::{icacls, set_junction};
 use crate::platform::{
-    DaclEntry, FAKE_CLAUDE, Job, ManagedPresence, Presence, SessionLock, dacl_entries, dacl_sddl,
-    local_app_data, pause_after_check, set_dacl, this_user,
+    DaclEntry, FAKE_CLAUDE, Job, SessionLock, dacl_entries, dacl_sddl, local_app_data,
+    pause_after_check, set_dacl, this_user,
 };
 use crate::scratch::Scratch;
 
@@ -431,10 +430,9 @@ impl Base {
 /// What a test flips under a running lane.
 pub(crate) struct Switches {
     pub(crate) vault_held: Arc<AtomicBool>,
-    pub(crate) managed: Arc<AtomicBool>,
 }
 
-/// A host whose install is the fake in `mode`, with the vault held and no managed policy.
+/// A host whose install is the fake in `mode`, with the vault held.
 pub(crate) fn host(base: &Base, mode: &str) -> (Host, Switches) {
     let mode = mode.to_owned();
     host_finding(
@@ -454,22 +452,11 @@ pub(crate) fn host_finding(
 ) -> (Host, Switches) {
     let switches = Switches {
         vault_held: Arc::new(AtomicBool::new(true)),
-        managed: Arc::new(AtomicBool::new(false)),
     };
-    let managed = Arc::clone(&switches.managed);
     let host = Host {
         find,
         base: base.0.path().to_path_buf(),
         vault_held: Arc::clone(&switches.vault_held),
-        managed: Box::new(move || ManagedPresence {
-            files: [Presence::Absent; 3],
-            machine: Presence::Absent,
-            user: if managed.load(Ordering::SeqCst) {
-                Presence::Present
-            } else {
-                Presence::Absent
-            },
-        }),
         brain_job: Arc::new(Job::new().expect("brain job")),
         console: Stdio::Null,
         terminate: Job::terminate,
@@ -614,43 +601,6 @@ async fn the_child_sees_only_kumochis_folders_and_the_system_environment() {
             );
         }
     }
-}
-
-#[tokio::test]
-async fn managed_policy_before_version_starts_nothing() {
-    let base = Base::new("managed-first");
-    let (host, switches) = host(&base, "out");
-    switches.managed.store(true, Ordering::SeqCst);
-    let mut lane = Lane::start(host).expect("lane");
-    assert_eq!(
-        call(&mut lane, Work::Version).await,
-        Err(Failure::Policy(PolicyFailed::ManagedPolicy))
-    );
-    assert_eq!(
-        call(&mut lane, Work::Status).await,
-        Err(Failure::Find(FindError::NotFound)),
-        "no status without a version found"
-    );
-    assert!(lane.close(soon()).await);
-    assert_eq!(base.starts(), Vec::<String>::new());
-}
-
-#[tokio::test]
-async fn managed_policy_appearing_before_status_starts_nothing_more() {
-    let base = Base::new("managed-later");
-    let (host, switches) = host(&base, "out");
-    let mut lane = Lane::start(host).expect("lane");
-    assert_eq!(
-        call(&mut lane, Work::Version).await,
-        Ok(Outcome::Version(V))
-    );
-    switches.managed.store(true, Ordering::SeqCst);
-    assert_eq!(
-        call(&mut lane, Work::Status).await,
-        Err(Failure::Policy(PolicyFailed::ManagedPolicy))
-    );
-    assert!(lane.close(soon()).await);
-    assert_eq!(base.calls(), ["--version"]);
 }
 
 #[tokio::test]

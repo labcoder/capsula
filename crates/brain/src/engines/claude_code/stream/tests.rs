@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use serde_json::json;
+use serde_json::Value;
 
 use super::*;
 
@@ -28,7 +28,6 @@ fn a_pictured_seed_echo_fails_closed_and_oversized_output_stays_bounded() {
 const TEXT: &[u8] = include_bytes!("../../../../fixtures/claude-code/text.jsonl");
 const RETRY: &[u8] = include_bytes!("../../../../fixtures/claude-code/retry.jsonl");
 const TURNS: &[u8] = include_bytes!("../../../../fixtures/claude-code/turns.jsonl");
-const FACTS: &[u8] = include_bytes!("../../../../fixtures/claude-code/facts.jsonl");
 
 /// Feeds `chunks` through one framer and one mapper, keeping everything but `Ignored`.
 fn map(chunks: &[&[u8]]) -> (Result<Vec<Mapped>, ClaudeStreamFailure>, StreamMapper) {
@@ -154,7 +153,7 @@ fn eight_turns_end_at_the_cap_without_breaking_the_policy() {
 }
 
 #[test]
-fn init_carries_the_audited_facts() {
+fn init_carries_the_start_check_facts() {
     let (out, _) = map(&[TURNS]);
     let Some(Mapped::Init(init)) = out.expect("maps").into_iter().next() else {
         panic!("init first");
@@ -162,116 +161,16 @@ fn init_carries_the_audited_facts() {
     assert_eq!(
         init,
         InitFacts {
-            claude_code_version: "2.1.306".to_owned(),
             tools: vec!["mcp__kumochi__ping".to_owned()],
             mcp_servers: vec![McpServer {
                 name: "kumochi".to_owned(),
                 status: "connected".to_owned()
             }],
-            plugins: vec![
-                Plugin {
-                    name: "cc-plugin-agents-md".to_owned(),
-                    path: "builtin".to_owned()
-                },
-                Plugin {
-                    name: "cc-plugin-plugin-authoring".to_owned(),
-                    path: "builtin".to_owned()
-                },
-            ],
-            skills: vec![],
-            slash_commands: vec![],
-            api_key_source: "ANTHROPIC_API_KEY".to_owned(),
-            agents: [
-                "claude",
-                "Explore",
-                "general-purpose",
-                "Plan",
-                "statusline-setup"
-            ]
-            .map(str::to_owned)
-            .to_vec(),
-            analytics_disabled: Some(true),
         }
-    );
-}
-
-#[test]
-fn analytics_disabled_is_kept_as_reported_and_never_fails_init() {
-    let init = |field: &str| {
-        let line = format!(
-            r#"{{"type":"system","subtype":"init","claude_code_version":"2.1.306","tools":[],"mcp_servers":[],"plugins":[],"skills":[],"slash_commands":[],"apiKeySource":"none","agents":[]{field}}}"#
-        );
-        match StreamMapper::default().line(line.as_bytes()) {
-            Ok(Mapped::Init(facts)) => facts.analytics_disabled,
-            other => panic!("{field}: {other:?}"),
-        }
-    };
-    assert_eq!(init(r#","analytics_disabled":true"#), Some(true));
-    assert_eq!(init(r#","analytics_disabled":false"#), Some(false));
-    assert_eq!(init(""), None);
-    assert_eq!(init(r#","analytics_disabled":"yes""#), None);
-    assert_eq!(init(r#","analytics_disabled":null"#), None);
-}
-
-/// One initialize answer whose `account` is `account`, raw.
-fn initialize_line(account: &str) -> String {
-    format!(
-        r#"{{"type":"control_response","response":{{"subtype":"success","request_id":"k-initialize","response":{{"claude_code_version":"2.1.306","account":{account}}}}}}}"#
-    )
-}
-
-#[test]
-fn the_initialize_account_keeps_no_email_or_organization() {
-    let email = "zqx-sample@example.invalid";
-    let organization = "Jkv Org K7Q";
-    let line = initialize_line(&format!(
-        r#"{{"email":"{email}","organization":"{organization}","subscriptionType":"max","apiProvider":"firstParty"}}"#
-    ));
-    let mapped = StreamMapper::default().line(line.as_bytes()).expect("maps");
-    let Mapped::Control(response) = &mapped else {
-        panic!("a control response");
-    };
-    assert_eq!(
-        response.response.account,
-        Some(Account {
-            api_provider: Field::Text("firstParty".to_owned()),
-            subscription_type: Field::Text("max".to_owned()),
-            ..Account::default()
-        })
-    );
-    assert_eq!(
-        response.response.rest,
-        json!({"claude_code_version": "2.1.306"})
-    );
-    let printed = format!("{mapped:?}");
-    for marker in [email, organization] {
-        crate::test_support::assert_no_preview(&printed, marker);
-    }
-}
-
-#[test]
-fn an_account_that_isnt_one_object_is_mistyped() {
-    for account in [r#""someone""#, "[]", "7"] {
-        assert_eq!(
-            StreamMapper::default().line(initialize_line(account).as_bytes()),
-            Err(ClaudeStreamFailure::Mistyped),
-            "{account}"
-        );
-    }
-    let twice =
-        initialize_line(r#"{"apiProvider":"firstParty"},"account":{"apiProvider":"firstParty"}"#);
-    assert_eq!(
-        StreamMapper::default().line(twice.as_bytes()),
-        Err(ClaudeStreamFailure::Mistyped),
-        "two accounts"
     );
 }
 
 const MARKER: &str = "pictured-payload-marker";
-
-fn control_line(response: &str) -> String {
-    format!(r#"{{"type":"control_response","response":{response}}}"#)
-}
 
 fn user_line(content: &str) -> String {
     format!(r#"{{"type":"user","message":{{"content":{content}}}}}"#)
@@ -280,27 +179,6 @@ fn user_line(content: &str) -> String {
 #[test]
 fn a_string_in_a_selected_outer_place_is_mistyped_without_its_text_in_the_error() {
     let text = format!("\"{MARKER}\"");
-    let body =
-        |body: &str| format!(r#"{{"subtype":"success","request_id":"r","response":{body}}}"#);
-    for line in [
-        control_line(&text),
-        control_line(&body(&text)),
-        control_line(&format!(r#"["success","r",{text}]"#)),
-        control_line(&body(&format!(r#"{{"account":{text}}}"#))),
-    ] {
-        let Err(error) = serde_json::from_str::<ControlLine>(&line) else {
-            panic!("a wrong-shaped control was taken");
-        };
-        assert_eq!(error.classify(), serde_json::error::Category::Data);
-        assert!(
-            !error.to_string().contains(MARKER),
-            "the string reached a control's error"
-        );
-        assert_eq!(
-            StreamMapper::default().line(line.as_bytes()),
-            Err(ClaudeStreamFailure::Mistyped)
-        );
-    }
     let line = user_line(&text);
     let Err(error) = serde_json::from_str::<UserLine>(&line) else {
         panic!("a string content was taken");
@@ -316,82 +194,6 @@ fn a_string_in_a_selected_outer_place_is_mistyped_without_its_text_in_the_error(
         mapper.line(line.as_bytes()),
         Err(ClaudeStreamFailure::Mistyped)
     );
-}
-
-#[test]
-fn control_responses_keep_their_accepted_shapes_and_error_classes() {
-    let control = |rest: Value, account: Option<Account>| {
-        Ok(Mapped::Control(ControlResponse {
-            subtype: "success".into(),
-            request_id: "r".into(),
-            response: ControlBody { account, rest },
-        }))
-    };
-    let body =
-        |body: &str| format!(r#"{{"subtype":"success","request_id":"r","response":{body}}}"#);
-    let mistyped = || -> Result<Mapped, ClaudeStreamFailure> { Err(ClaudeStreamFailure::Mistyped) };
-    let not_json = || -> Result<Mapped, ClaudeStreamFailure> { Err(ClaudeStreamFailure::NotJson) };
-    let rows = [
-        (
-            r#"{"subtype":"success","request_id":"r"}"#.to_owned(),
-            control(Value::Null, None),
-        ),
-        (body("{}"), control(json!({}), None)),
-        (r#"["success","r"]"#.to_owned(), control(Value::Null, None)),
-        (
-            r#"["success","r",{"a":1}]"#.to_owned(),
-            control(json!({"a": 1}), None),
-        ),
-        (body(r#"{"a":1,"a":2}"#), control(json!({"a": 2}), None)),
-        (
-            body(r#"{"account":{}}"#),
-            control(json!({}), Some(Account::default())),
-        ),
-        (
-            body(r#"{"x":{"$serde_json::private::RawValue":"[1]"}}"#),
-            control(json!({"x": [1]}), None),
-        ),
-        (
-            body(r#"{"x":{"$serde_json::private::RawValue":"[1"}}"#),
-            mistyped(),
-        ),
-        (r#"["success"]"#.to_owned(), mistyped()),
-        ("[]".to_owned(), mistyped()),
-        ("5".to_owned(), mistyped()),
-        ("null".to_owned(), mistyped()),
-        (r#"{"subtype":5,"request_id":"r"}"#.to_owned(), mistyped()),
-        (r#"{"subtype":"success"}"#.to_owned(), mistyped()),
-        (
-            r#"{"subtype":"success","subtype":"success","request_id":"r"}"#.to_owned(),
-            mistyped(),
-        ),
-        (body("null"), mistyped()),
-        (body("[]"), mistyped()),
-        (body(r#"[{"a":1}]"#), mistyped()),
-        (body("7"), mistyped()),
-        (body(r#"{"account":null}"#), mistyped()),
-        (body(r#"{"account":[]}"#), mistyped()),
-        (body("1e400"), not_json()),
-        (body(r#""\x""#), not_json()),
-        (body(r#""\ud800""#), not_json()),
-        (r#""\ud800""#.to_owned(), not_json()),
-        (body(r#"{"x":"\ud800"}"#), not_json()),
-        (body(r#""unterminated"#), not_json()),
-    ];
-    for (response, expected) in rows {
-        let line = control_line(&response);
-        for pictured in [false, true] {
-            let mut mapper = StreamMapper::default();
-            if pictured {
-                mapper.refuse_picture_echo();
-            }
-            assert_eq!(
-                mapper.line(line.as_bytes()),
-                expected,
-                "{response} {pictured}"
-            );
-        }
-    }
 }
 
 #[test]
@@ -446,87 +248,21 @@ fn a_pictured_user_message_reads_every_block_before_it_judges_an_image() {
 }
 
 #[test]
-fn control_responses_before_input_come_back_in_order() {
-    let (out, _) = map(&[FACTS]);
-    let out = out.expect("maps");
-    let [Mapped::Control(init), Mapped::Control(mcp)] = out.as_slice() else {
-        panic!("two control responses");
-    };
-    assert_eq!(
-        (init.subtype.as_str(), init.request_id.as_str()),
-        ("success", "p0-init")
-    );
-    assert_eq!(
-        init.response.account,
-        Some(Account {
-            api_provider: Field::Text("firstParty".to_owned()),
-            token_source: Field::Text("none".to_owned()),
-            ..Account::default()
-        })
-    );
-    let body = &init.response.rest;
-    assert_eq!(body["account"], Value::Null, "account isn't kept as sent");
-    assert_eq!(body["claude_code_version"], "2.1.306");
-    assert_eq!(body["analytics_disabled"], true);
-    assert_eq!(body["commands"], json!([]));
-    let agents: Vec<&Value> = body["agents"]
-        .as_array()
-        .expect("agents")
-        .iter()
-        .map(|agent| &agent["name"])
-        .collect();
-    assert_eq!(
-        agents,
-        [
-            "claude",
-            "Explore",
-            "general-purpose",
-            "Plan",
-            "statusline-setup"
-        ]
-        .map(Value::from)
-        .iter()
-        .collect::<Vec<_>>()
-    );
-    assert_eq!(
-        (mcp.subtype.as_str(), mcp.request_id.as_str()),
-        ("success", "p0-mcp")
-    );
-    assert_eq!(mcp.response.account, None);
-    assert_eq!(
-        mcp.response.rest,
-        json!({"mcpServers": [{
-            "name": "kumochi",
-            "status": "connected",
-            "serverInfo": {"name": "kumochi", "version": "0.0.0"},
-            "config": {"type": "stdio", "command": "<path>", "args": ["<path>"]},
-            "scope": "dynamic",
-            "source": "dynamic",
-            "tools": [{"name": "ping", "annotations": {}}]
-        }]})
-    );
-}
-
-#[test]
 fn debug_shows_shapes_and_counts_never_stream_content() {
     const SENTINEL: &str = "zqxsentinel";
     let mut framer = LineFramer::default();
     framer
         .push(format!("{{\"type\":\"user\",\"x\":\"{SENTINEL}\"}}").as_bytes())
         .expect("push");
-    let control = format!(
-        r#"{{"type":"control_response","response":{{"subtype":"{SENTINEL}","request_id":"{SENTINEL}","response":{{"nested":{{"deep":["{SENTINEL}"]}}}}}}}}"#
-    );
     let init = format!(
         r#"{{"type":"system","subtype":"init","claude_code_version":"{SENTINEL}","tools":["{SENTINEL}"],"mcp_servers":[{{"name":"{SENTINEL}","status":"{SENTINEL}"}}],"plugins":[{{"name":"{SENTINEL}","path":"{SENTINEL}"}}],"skills":["{SENTINEL}"],"slash_commands":["{SENTINEL}"],"apiKeySource":"{SENTINEL}","agents":["{SENTINEL}"],"analytics_disabled":false}}"#
     );
     let mut mapper = StreamMapper::default();
-    let control = mapper.line(control.as_bytes()).expect("control");
     let init = mapper.line(init.as_bytes()).expect("init");
     let text = mapper
         .line(format!(r#"{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"{SENTINEL}"}}}}}}"#).as_bytes())
         .expect("text");
-    let output = format!("{framer:?} {control:?} {init:?} {text:?} {mapper:?}");
+    let output = format!("{framer:?} {init:?} {text:?} {mapper:?}");
     let bytes: Vec<String> = SENTINEL.bytes().map(|byte| byte.to_string()).collect();
     crate::test_support::assert_no_preview(&output, SENTINEL);
     assert!(!output.contains(&bytes.join(", ")), "{output}");
@@ -535,12 +271,8 @@ fn debug_shows_shapes_and_counts_never_stream_content() {
         "LineFramer { unread: 33, charged: 33, .. }"
     );
     assert_eq!(
-        format!("{control:?}"),
-        "Control(ControlResponse { subtype: len=11, request_id: len=11, account: None, response: object(len=1) })"
-    );
-    assert_eq!(
         format!("{init:?}"),
-        "Init(InitFacts { claude_code_version: len=11, tools: 1, mcp_servers: [McpServer { name: len=11, status: len=11 }], plugins: [Plugin { name: len=11, path: len=11 }], skills: 1, slash_commands: 1, api_key_source: len=11, agents: 1, analytics_disabled: Some(false) })"
+        "Init(InitFacts { tools: 1, mcp_servers: [McpServer { name: len=11, status: len=11 }] })"
     );
 }
 
@@ -699,8 +431,16 @@ fn bad_lines_fail_and_odd_ones_are_ignored() {
         Err(ClaudeStreamFailure::Mistyped)
     );
     assert_eq!(
-        mapper.line(br#"{"type":"system","subtype":"init","tools":[]}"#),
+        mapper.line(br#"{"type":"system","subtype":"init","tools":"draw"}"#),
         Err(ClaudeStreamFailure::Mistyped)
+    );
+    assert_eq!(
+        mapper.line(br#"{"type":"system","subtype":"init","tools":[]}"#),
+        Ok(Mapped::Init(InitFacts {
+            tools: Vec::new(),
+            mcp_servers: Vec::new(),
+        })),
+        "a missing field is the start check's to refuse"
     );
 }
 

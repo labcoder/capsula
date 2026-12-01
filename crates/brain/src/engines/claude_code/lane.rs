@@ -1,5 +1,5 @@
 //! The one place `claude` starts. One process at a time, each in its own job nested in the brain
-//! job, under this brain's Claude Code lock, after the launch policy's checks; a job admitted
+//! job, under this brain's Claude Code lock, after its folder and version checks; a job admitted
 //! under an older generation does nothing, and a newer generation ends the call running. While a
 //! Disconnect's marker stands, the folder is deleted before anything starts, or nothing does.
 //! Questions run here too, one at a time like every other call ([`supervisor`](super::supervisor)).
@@ -13,11 +13,10 @@ use std::sync::{Arc, mpsc as std_mpsc};
 use std::time::Duration;
 use std::time::Instant;
 
-use kumochi_protocol::constants::CLAUDE_CODE_QUARANTINE;
 use kumochi_protocol::constants::{
     CLAUDE_CODE_DELETING, CLAUDE_CODE_DIR, CLAUDE_CODE_LOCK, ENGINE_DIR,
 };
-use kumochi_protocol::message::{ClaudeVersion, PolicyFailed, Unsupported};
+use kumochi_protocol::message::{ClaudeVersion, Unsupported};
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use super::auth;
@@ -25,19 +24,12 @@ use super::auth::StatusFailure;
 use super::install;
 use super::install::FindError;
 use super::launch::Clock;
-use super::policy::{self, EntryPoint, LaunchPolicy, OwnedFolders};
+use super::policy::{self, EntryPoint, OwnedFolders};
 use super::supervisor::Start;
 use super::supervisor::{self, Ready, Teardown};
 use crate::platform;
-use crate::platform::{Job, Launch, ManagedPresence, Presence, SessionLock, Stdio};
+use crate::platform::{Job, Launch, SessionLock, Stdio};
 use crate::recall::{Error as ControlError, control::Control};
-
-/// Writes `version`'s quarantine marker in `base`, durably; one already there is kept.
-pub(crate) fn mark_quarantined(base: &Path, version: ClaudeVersion) -> Result<(), Failure> {
-    let _base = platform::hold_chain(base).map_err(|_| Failure::Quarantine)?;
-    platform::mark(&base.join(format!("{CLAUDE_CODE_QUARANTINE}{version}")))
-        .map_err(|_| Failure::Quarantine)
-}
 
 /// Jobs the lane holds before it refuses more; the core keeps one discovery out at a time.
 pub(crate) const LANE_QUEUE: usize = 4;
@@ -73,8 +65,6 @@ pub(crate) struct Host {
     pub(crate) base: PathBuf,
     /// Whether this brain holds the vault's session lock.
     pub(crate) vault_held: Arc<AtomicBool>,
-    /// Claude Code's managed-policy sources.
-    pub(crate) managed: Box<dyn Fn() -> ManagedPresence + Send>,
     /// Every call's job nests in this one.
     pub(crate) brain_job: Arc<Job>,
     /// How `auth login` starts: the brain's opens a console the user answers.
@@ -90,11 +80,8 @@ pub(crate) struct Host {
 /// A call the core asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Work {
-    /// Find the install and read its version. A version a quarantine marker names is refused;
-    /// no find clears a marker.
+    /// Find the install and read its version.
     Version,
-    /// Write the quarantine marker for a version whose audit failed, then do a `Version`.
-    Quarantine(ClaudeVersion),
     /// Ask the version found last whether it's signed in.
     Status,
     /// Claude Code's own sign-in, for up to [`LOGIN_DEADLINE`].
@@ -132,7 +119,6 @@ pub(crate) enum Failure {
     Busy,
     Find(FindError),
     Unsupported(Unsupported),
-    Policy(PolicyFailed),
     /// Kumochi's folders couldn't be made or trusted.
     Folders,
     /// Kumochi's folder is marked for deletion and isn't deleted yet.
@@ -148,11 +134,6 @@ pub(crate) enum Failure {
     /// `--version` failed or printed no version.
     Version,
     Status(StatusFailure),
-    /// A quarantine marker couldn't be written, listed, trusted or cleared: every version is
-    /// refused.
-    Quarantine,
-    /// A quarantine marker names the version found.
-    Quarantined(ClaudeVersion),
 }
 
 /// A call's result, for the generation it was admitted under.
@@ -188,8 +169,6 @@ enum Queued {
 
 /// The lane's handle on the core loop.
 pub(crate) struct Lane {
-    /// The host's base, where quarantine markers go.
-    base: PathBuf,
     jobs: Option<std_mpsc::SyncSender<Queued>>,
     current: Arc<AtomicU64>,
     closing: Arc<AtomicBool>,
@@ -210,7 +189,6 @@ impl Lane {
         let (ended_tx, ended) = oneshot::channel();
         let current = Arc::new(AtomicU64::new(0));
         let closing = Arc::new(AtomicBool::new(false));
-        let base = host.base.clone();
         let room = Arc::new(Notify::new());
         let taken = Arc::clone(&room);
         let mut worker = Worker {
@@ -268,7 +246,6 @@ impl Lane {
                 ended_tx.send(emptied).ok();
             })?;
         Ok(Self {
-            base,
             jobs: Some(jobs),
             current,
             closing,
@@ -276,11 +253,6 @@ impl Lane {
             room,
             ended: Some(ended),
         })
-    }
-
-    /// Where quarantine markers go.
-    pub(crate) fn base(&self) -> &Path {
-        &self.base
     }
 
     /// What wakes once the worker takes a job, so a caller the full queue refused can try again.
@@ -384,19 +356,11 @@ impl Worker {
             recheck,
         };
         match work {
-            Work::Quarantine(version) => {
-                self.found = None;
-                let _base =
-                    platform::hold_chain(&self.host.base).map_err(|_| Failure::Quarantine)?;
-                self.hold()?;
-                mark_quarantined(&self.host.base, version)?;
-                self.run(generation, Work::Version, None)
-            }
             Work::Version => {
                 self.found = None;
                 self.settle()?;
                 let program = (self.host.find)().map_err(Failure::Find)?;
-                let folders = self.preflight(None)?;
+                let folders = self.preflight()?;
                 let (exit, stdout) = self.call(
                     &program,
                     &folders.paths,
@@ -407,7 +371,6 @@ impl Worker {
                     .then(|| install::parse_version(&stdout))
                     .flatten()
                     .ok_or(Failure::Version)?;
-                self.quarantined(version)?;
                 policy::reviewed(version).map_err(Failure::Unsupported)?;
                 self.found = Some((program, version));
                 Ok(Outcome::Version(version))
@@ -415,7 +378,8 @@ impl Worker {
             Work::Status => {
                 self.settle()?;
                 let (program, version) = self.found()?;
-                let folders = self.preflight(Some(policy_of(version)?))?;
+                reviewed(version)?;
+                let folders = self.preflight()?;
                 let (exit, stdout) = self.call(
                     &program,
                     &folders.paths,
@@ -429,7 +393,8 @@ impl Worker {
             Work::Login => {
                 self.settle()?;
                 let (program, version) = self.found()?;
-                let folders = self.preflight(Some(policy_of(version)?))?;
+                reviewed(version)?;
+                let folders = self.preflight()?;
                 let login = Call {
                     generation,
                     stdio: self.host.console,
@@ -450,8 +415,7 @@ impl Worker {
                 platform::mark(&self.host.base.join(CLAUDE_CODE_DELETING))
                     .map_err(|_| Failure::Cleanup)?;
                 if logout && let Ok((program, version)) = self.found() {
-                    let folders =
-                        policy_of(version).and_then(|policy| self.preflight(Some(policy)));
+                    let folders = reviewed(version).and_then(|()| self.preflight());
                     if let Ok(folders) = folders {
                         let logout = piped(STATUS_CAP);
                         // How the sign-out went changes nothing: the folder goes either way.
@@ -488,39 +452,9 @@ impl Worker {
     fn ready(&mut self) -> Result<Ready, Failure> {
         self.settle()?;
         let (program, version) = self.found()?;
-        let folders = self.preflight(Some(policy_of(version)?))?;
+        reviewed(version)?;
+        let folders = self.preflight()?;
         Ok(Ready { program, folders })
-    }
-
-    /// Refuses `version` while a marker names it. Markers naming other versions stay, so going
-    /// back to a version refused before refuses it again. A name with the prefix that isn't a
-    /// marker for a version refuses every version.
-    fn quarantined(&self, version: ClaudeVersion) -> Result<(), Failure> {
-        let _base = platform::hold_chain(&self.host.base).map_err(|_| Failure::Quarantine)?;
-        for entry in std::fs::read_dir(&self.host.base).map_err(|_| Failure::Quarantine)? {
-            let entry = entry.map_err(|_| Failure::Quarantine)?;
-            let name = entry.file_name();
-            if !name.to_string_lossy().starts_with(CLAUDE_CODE_QUARANTINE) {
-                continue;
-            }
-            // Only the exact form Display writes, so no two names mean one version.
-            let named = name
-                .to_str()
-                .and_then(|name| name.strip_prefix(CLAUDE_CODE_QUARANTINE))
-                .and_then(|suffix| {
-                    let named: ClaudeVersion = suffix.parse().ok()?;
-                    (named.to_string() == suffix).then_some(named)
-                })
-                .ok_or(Failure::Quarantine)?;
-            platform::marker(&entry.path())
-                .ok()
-                .flatten()
-                .ok_or(Failure::Quarantine)?;
-            if named == version {
-                return Err(Failure::Quarantined(version));
-            }
-        }
-        Ok(())
     }
 
     fn found(&self) -> Result<(Program, ClaudeVersion), Failure> {
@@ -588,22 +522,9 @@ impl Worker {
     }
 
     /// Everything that must hold before a start: the lane open and not stuck, this brain's
-    /// lock, the managed-policy sources (all absent before the version is known, then the
-    /// reviewed row's policy), and Kumochi's folders made and held.
-    fn preflight(&mut self, policy: Option<LaunchPolicy>) -> Result<Folders, Failure> {
+    /// lock, and Kumochi's folders made and held.
+    fn preflight(&mut self) -> Result<Folders, Failure> {
         self.hold()?;
-        let managed = (self.host.managed)();
-        match policy {
-            Some(policy) => policy::may_launch(policy, managed).map_err(Failure::Policy)?,
-            None if managed
-                .all()
-                .iter()
-                .any(|source| *source != Presence::Absent) =>
-            {
-                return Err(Failure::Policy(PolicyFailed::ManagedPolicy));
-            }
-            None => {}
-        }
         owned_folders(&self.host.base).map_err(|_| Failure::Folders)
     }
 
@@ -716,10 +637,10 @@ struct Call<'a> {
     recheck: Option<&'a Recheck>,
 }
 
-/// The reviewed row's policy for `version`, which every call after `--version` needs.
-fn policy_of(version: ClaudeVersion) -> Result<LaunchPolicy, Failure> {
+/// Whether `version` has a reviewed row, which every call after `--version` needs.
+fn reviewed(version: ClaudeVersion) -> Result<(), Failure> {
     policy::reviewed(version)
-        .map(|reviewed| reviewed.policy)
+        .map(|_| ())
         .map_err(Failure::Unsupported)
 }
 
@@ -826,16 +747,6 @@ pub(crate) const TEST_VERSION: ClaudeVersion = ClaudeVersion {
 
 #[cfg(test)]
 mod drain_tests;
-#[cfg(all(test, not(windows)))]
-#[test]
-fn quarantine_refuses_without_creating_a_marker_on_an_unsupported_host() {
-    let scratch = crate::scratch::dir("unsupported-quarantine");
-    assert_eq!(
-        mark_quarantined(scratch.path(), TEST_VERSION),
-        Err(Failure::Quarantine)
-    );
-    assert_eq!(scratch.read_dir().unwrap().count(), 0);
-}
 
 #[cfg(test)]
 pub(crate) mod tests;

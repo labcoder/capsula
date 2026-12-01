@@ -100,10 +100,7 @@ impl State {
             let view = match self {
                 Self::ClaudeSigning => ClaudeCodeView::SigningIn,
                 Self::ClaudeCleanup => ClaudeCodeView::CleanupPending,
-                Self::ClaudeReady => ClaudeCodeView::Ready {
-                    version,
-                    analytics_on: true,
-                },
+                Self::ClaudeReady => ClaudeCodeView::Ready { version },
                 _ => ClaudeCodeView::SignedOut { version },
             };
             model.claude.receive(Some(1), 1, view);

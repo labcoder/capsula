@@ -10,7 +10,7 @@ use kumochi_scene::{
 };
 use kumochi_shell_core::presenter::text_profile;
 
-use crate::stage::{Shaper, Weight};
+use crate::stage::{Shaper, Weight, units};
 
 /// Measures labels with DirectWrite on the thread that made it. A label is user content: its
 /// UTF-16 copy is zeroed after each call, and `Debug` prints only the copy's room.
@@ -55,17 +55,7 @@ impl TextMeasure for Measure {
         } else {
             Weight::Regular
         };
-        self.text16.clear();
-        // Grown while empty, never mid-copy, so no unzeroed label is freed: a byte of UTF-8 is at
-        // most one UTF-16 unit.
-        self.text16.reserve(text.len());
-        // DirectWrite breaks a line at these where the brain and GPUI break only at `\n`, and
-        // takes a tab to its next stop, past the brain's charge: each is measured as a space.
-        self.text16
-            .extend(text.encode_utf16().map(|unit| match unit {
-                0x09 | 0x0B | 0x0C | 0x0D | 0x85 | 0x2028 | 0x2029 => 0x20,
-                unit => unit,
-            }));
+        units(text, &mut self.text16);
         let measured = self
             .shaper
             .measure(&self.text16, style.size, weight, max_width);

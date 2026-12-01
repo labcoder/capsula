@@ -1,6 +1,7 @@
 //! One Claude Code question on one launch (docs/development/claude-code.md, "A question"). The
-//! core admits an [`Attempt`] and its audit task runs the audit before input; the round of the
-//! [`ClaudeQuestion`] that takes it binds the run, asks to send, seeds and reads the answer.
+//! core admits an [`Attempt`] and its start task waits for the process and for Kumochi's MCP
+//! server to connect; the round of the [`ClaudeQuestion`] that takes it binds the run, asks to
+//! send, seeds, runs the start check and reads the answer.
 //! Each attempt sends the core exactly one [`Outcome`], through its one [`Report`].
 
 use std::collections::BTreeSet;
@@ -10,15 +11,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::constants::MCP_SERVER_NAME;
-use kumochi_protocol::message::{
-    Action, AuditFailed, ClaudeVersion, ErrorKey, ThreadId, UserError,
-};
+use kumochi_protocol::message::{Action, ClaudeVersion, ErrorKey, ThreadId, UserError};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 
-use super::audit::{self, PostSeedAudit, PreInputAudit, Progress};
+use super::audit::{self, ASK_AGAIN, SERVER_WAIT, ServerWait, Waiting};
 use super::lane::Failure;
-use super::policy::Reviewed;
 use super::seed;
 use super::stream::{LineFramer, Mapped, StreamMapper};
 use super::supervisor::{
@@ -29,17 +27,12 @@ use crate::connections::model::budget::Budget;
 use crate::context::{InputItem, Origin, ToolSchema};
 use crate::coordinator::{BuildKey, Input as CoordinatorInput, SendKey};
 use crate::engines::{
-    Answer, ClaudeSignOutStage, ClaudeStreamFailure, Engine, EngineFailure, Finish, PictureReceipt,
-    Round, RunRequest, SendGate, ToolName, TurnEvent,
+    Answer, ClaudeStreamFailure, Engine, EngineFailure, Finish, PictureReceipt, Round, RunRequest,
+    SendGate, ToolName, TurnEvent,
 };
 
 /// How long a warm launch waits for its question [guess, the design's 30 s].
 pub(crate) const WARM: Duration = Duration::from_secs(30);
-/// How long the audit before input may take once the control lines are queued (C3).
-pub(crate) const AUDIT: Duration = Duration::from_secs(3);
-/// How long the audit waits to ask `mcp_status` again while Kumochi's server is `pending`. At most
-/// 30 asks fit in [`AUDIT`]: with the first two lines, about 3 KiB, under `MAX_CONTROL`'s 4 KiB.
-pub(crate) const ASK_AGAIN: Duration = Duration::from_millis(100);
 /// How long a question may take from its bind.
 pub(crate) const QUESTION: Duration = Duration::from_secs(120);
 
@@ -65,8 +58,8 @@ impl fmt::Debug for Clock {
     }
 }
 
-/// The tools a launch offers, frozen with it: the launch's allow list, its audit's expected set
-/// and its seed all read this one value.
+/// The tools a launch offers, frozen with it: the launch's allow list, its start check's expected
+/// set and its seed all read this one value.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Offer {
     /// No tools: a text answer.
@@ -150,10 +143,8 @@ impl fmt::Debug for LaunchSnapshot {
 pub(crate) enum Outcome {
     /// The question ended normally, was cancelled, or was never asked.
     Clean,
-    /// An audit failed: the version is quarantined.
-    Audit(AuditFailed),
-    /// Claude Code isn't signed in.
-    SignedOut,
+    /// Kumochi's server didn't connect, the start check failed, or Claude Code answered before it.
+    Start,
     /// A deadline passed.
     Deadline,
     /// stdout ended first.
@@ -180,8 +171,6 @@ pub(crate) enum Note {
         until: Instant,
         signed_out: oneshot::Sender<()>,
     },
-    /// A seeded launch's analytics, once its init passed.
-    Analytics { id: LaunchId, on: bool },
     /// A round whose warm attempt expired before bind wants a fresh one.
     Refresh(Refresh),
     /// A round's launch would seed a build that may call tools; the core authorizes it first.
@@ -260,25 +249,22 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// What the audit task hands over once the audit before input passed. The framer keeps every
+/// What the start task hands over once Kumochi's server is connected. The framer keeps every
 /// byte read so far, the lines after the last control answer included.
 struct Warmed {
     pipes: Pipes,
     writer: StdinWriter,
     framer: LineFramer,
     mapper: StreamMapper,
-    post: PostSeedAudit,
-    /// initialize's `analytics_disabled`.
-    analytics: Option<bool>,
     report: Report,
 }
 
 /// One launch from admission until a round or a teardown ends it. Dropping it revokes the
-/// launch and aborts its audit task.
+/// launch and aborts its start task.
 pub(crate) struct Attempt {
     snapshot: LaunchSnapshot,
     expires: Option<Instant>,
-    _audit: AbortOnDrop,
+    _start: AbortOnDrop,
     ready: oneshot::Receiver<Result<Warmed, Outcome>>,
     launch: Launch,
 }
@@ -293,30 +279,19 @@ impl fmt::Debug for Attempt {
 }
 
 impl Attempt {
-    /// Starts the audit task of `launch`, admitted for `snapshot`; `expires` is a warm's.
+    /// Starts the start task of `launch`, admitted for `snapshot`; `expires` is a warm's.
     pub(crate) fn new(
         snapshot: LaunchSnapshot,
         mut launch: Launch,
-        reviewed: &'static Reviewed,
         report: Report,
         expires: Option<Instant>,
     ) -> Self {
-        let tools = tool_names(&snapshot.offer);
-        let pre = PreInputAudit::new(reviewed, tools.clone());
-        let post = PostSeedAudit::new(reviewed, tools);
         let (done, ready) = oneshot::channel();
-        let task = tokio::spawn(warm_up(
-            launch.started(),
-            launch.deadline(),
-            pre,
-            post,
-            report,
-            done,
-        ));
+        let task = tokio::spawn(spawned(launch.started(), launch.deadline(), report, done));
         Self {
             snapshot,
             expires,
-            _audit: AbortOnDrop(task.abort_handle()),
+            _start: AbortOnDrop(task.abort_handle()),
             ready,
             launch,
         }
@@ -338,7 +313,7 @@ impl Attempt {
         (&mut self.ready).await.unwrap_or(Err(Outcome::Launch))
     }
 
-    /// The audit before input's hand-over, kept opaque.
+    /// The start task's hand-over, kept opaque.
     #[cfg(test)]
     #[cfg(windows)]
     pub(crate) async fn warmed(&mut self) -> Result<impl Sized, Outcome> {
@@ -355,46 +330,42 @@ fn tool_names(offer: &Offer) -> BTreeSet<String> {
         .collect()
 }
 
-/// The audit task: it reports every failure itself, and on a pass hands its report on.
-async fn warm_up(
+/// The start task: it reports its own failures, and once Kumochi's server is connected hands its
+/// report on.
+async fn spawned(
     started: impl Future<Output = Option<Result<Pipes, LaunchFailed>>>,
     deadline: Instant,
-    mut pre: PreInputAudit,
-    post: PostSeedAudit,
     report: Report,
     done: oneshot::Sender<Result<Warmed, Outcome>>,
 ) {
-    match audited(started, deadline, &mut pre).await {
+    match connected(started, deadline).await {
         Ok((pipes, writer, framer, mapper)) => {
-            let warmed = Warmed {
+            // Nobody to take it: its report drops as Clean.
+            done.send(Ok(Warmed {
                 pipes,
                 writer,
                 framer,
                 mapper,
-                post,
-                analytics: pre.analytics(),
                 report,
-            };
-            // Nobody to take it: its report drops as Clean.
-            done.send(Ok(warmed)).ok();
+            }))
+            .ok();
         }
         Err(outcome) => {
-            let audit = match outcome {
-                Outcome::Deadline => Outcome::Audit(AuditFailed::Deadline),
-                other => other,
-            };
-            logged(audit, "before stdin");
+            if outcome == Outcome::Start {
+                tracing::warn!("claude code's mcp server didn't connect");
+            }
             report.report(outcome);
             done.send(Err(outcome)).ok();
         }
     }
 }
 
-/// Writes the two control lines and reads stdout until the audit before input decides.
-async fn audited(
+/// Writes the two control lines and reads stdout until both are answered and Kumochi's server is
+/// `connected`, asking `mcp_status` again while it's `pending`, within [`SERVER_WAIT`] and the
+/// launch's deadline.
+async fn connected(
     started: impl Future<Output = Option<Result<Pipes, LaunchFailed>>>,
     deadline: Instant,
-    pre: &mut PreInputAudit,
 ) -> Result<(Pipes, StdinWriter, LineFramer, StreamMapper), Outcome> {
     let mut pipes = match started.await {
         Some(Ok(pipes)) => pipes,
@@ -408,29 +379,29 @@ async fn audited(
             .await
             .map_err(|_| Outcome::Launch)?;
     }
-    let until = deadline.min(Instant::now() + AUDIT);
+    let until = deadline.min(Instant::now() + SERVER_WAIT);
     let mut framer = LineFramer::default();
     let mut mapper = StreamMapper::default();
+    let mut wait = ServerWait::default();
     let read = async {
         loop {
             while let Some(line) = framer.next_line().map_err(Outcome::Stream)? {
                 match mapper.line(line).map_err(Outcome::Stream)? {
                     Mapped::Ignored => {}
-                    Mapped::Control(response) => match pre.control(&response) {
-                        Ok(Progress::Waiting) => {}
-                        Ok(Progress::Pending) => {
+                    Mapped::Control(response) => match wait.answer(&response) {
+                        Some(Waiting::Answer) => {}
+                        Some(Waiting::AskAgain(line)) => {
                             tokio::time::sleep(ASK_AGAIN).await;
                             writer
-                                .control(&pre.ask_again(), deadline)
+                                .control(&line, deadline)
                                 .await
                                 .map_err(|_| Outcome::Launch)?;
                         }
-                        Ok(Progress::Ready) => return Ok(()),
-                        Ok(Progress::SignedOut) => return Err(Outcome::SignedOut),
-                        Err(reason) => return Err(Outcome::Audit(reason)),
+                        Some(Waiting::Ready) => return Ok(()),
+                        None => return Err(Outcome::Start),
                     },
                     Mapped::Event(_) | Mapped::End { .. } | Mapped::Init(_) => {
-                        return Err(Outcome::Audit(AuditFailed::Malformed));
+                        return Err(Outcome::Start);
                     }
                 }
             }
@@ -539,7 +510,7 @@ impl Question<'_> {
     async fn play(&mut self, mut attempt: Attempt, request: &RunRequest) -> Option<Finish> {
         let mut warmed = match attempt.ready().await {
             Ok(warmed) => warmed,
-            Err(outcome) => return Some(failed(outcome, attempt.id())),
+            Err(outcome) => return Some(failed(outcome)),
         };
         if attempt
             .expires
@@ -552,7 +523,7 @@ impl Question<'_> {
             attempt = fresh;
             warmed = match attempt.ready().await {
                 Ok(warmed) => warmed,
-                Err(outcome) => return Some(failed(outcome, attempt.id())),
+                Err(outcome) => return Some(failed(outcome)),
             };
         }
         let Warmed {
@@ -560,8 +531,6 @@ impl Question<'_> {
             mut writer,
             mut framer,
             mut mapper,
-            mut post,
-            analytics,
             report,
         } = warmed;
         let launch = &attempt.launch;
@@ -616,9 +585,8 @@ impl Question<'_> {
             pipes: &mut pipes,
             framer: &mut framer,
             mapper: &mut mapper,
-            post: &mut post,
+            tools: &tool_names(&attempt.snapshot.offer),
             launch,
-            analytics,
         };
         let read = tokio::time::timeout_at(until.into(), self.answer(answer))
             .await
@@ -630,10 +598,12 @@ impl Question<'_> {
                     .await
             }
             Err(outcome) => {
-                logged(outcome, "after the seed");
+                if outcome == Outcome::Start {
+                    tracing::warn!("claude code didn't start correctly");
+                }
                 launch.lease().revoke();
                 report.report(outcome);
-                Some(failed(outcome, launch.id()))
+                Some(failed(outcome))
             }
         }
     }
@@ -676,7 +646,7 @@ impl Question<'_> {
                 tokio::time::timeout_at(until.into(), report.recheck(key, until)).await,
                 Ok(Ok(()))
             ) {
-                return Some(claude_signed_out(ClaudeSignOutStage::AFTER_SEED));
+                return Some(claude_signed_out());
             }
         }
         Some(finish)
@@ -714,35 +684,29 @@ impl Question<'_> {
         Some(bound.is_some())
     }
 
-    /// Reads the answer: every init through the one post-seed audit, then the text and the end.
+    /// Reads the answer: every init through the start check, which opens the gate, then the text
+    /// and the end.
     async fn answer(
         &self,
         Reading {
             pipes,
             framer,
             mapper,
-            post,
+            tools,
             launch,
-            analytics,
         }: Reading<'_>,
     ) -> Result<(Option<crate::engines::Usage>, Finish), Outcome> {
-        let mut audited = false;
+        let mut started = false;
         loop {
             while let Some(line) = framer.next_line().map_err(Outcome::Stream)? {
                 match mapper.line(line).map_err(Outcome::Stream)? {
-                    Mapped::Init(facts) => {
-                        let record = post.init(facts).map_err(Outcome::Audit)?;
-                        if !audited {
-                            audited = true;
-                            launch.gate().pass();
-                            let on = !record.analytics_disabled.or(analytics).unwrap_or(true);
-                            let id = launch.id();
-                            self.notes.send(Note::Analytics { id, on }).ok();
-                        }
+                    Mapped::Init(facts) if audit::started(&facts, tools) => {
+                        started = true;
+                        launch.gate().pass();
                     }
                     Mapped::Ignored => {}
-                    _ if !audited => return Err(Outcome::Audit(AuditFailed::Malformed)),
-                    Mapped::Control(_) => {}
+                    Mapped::Init(_) | Mapped::Control(_) => return Err(Outcome::Start),
+                    _ if !started => return Err(Outcome::Start),
                     Mapped::Event(event) => {
                         if self.events.send(event).await.is_err() {
                             return Err(Outcome::Clean);
@@ -764,9 +728,9 @@ struct Reading<'a> {
     pipes: &'a mut Pipes,
     framer: &'a mut LineFramer,
     mapper: &'a mut StreamMapper,
-    post: &'a mut PostSeedAudit,
+    /// The launch's frozen `mcp__kumochi__*` names.
+    tools: &'a BTreeSet<String>,
     launch: &'a Launch,
-    analytics: Option<bool>,
 }
 
 async fn queue_seed(
@@ -796,22 +760,12 @@ async fn queue_seed(
     writer.seed(&seed, until).await
 }
 
-/// Logs an audit failure's closed check and its phase, and nothing Claude Code sent. Before stdin a
-/// deadline is the audit's own, such as a server still `pending` at [`AUDIT`], so it's logged as
-/// the `Deadline` check; the outcome stays `Deadline`, with no quarantine.
-fn logged(outcome: Outcome, phase: &'static str) {
-    if let Outcome::Audit(check) = outcome {
-        tracing::warn!(?check, phase, "claude code's audit failed");
-    }
-}
-
 fn claude(key: ErrorKey) -> Finish {
     Finish::Failed(EngineFailure::Claude(key.into()))
 }
 
-fn claude_signed_out(stage: ClaudeSignOutStage) -> Finish {
+fn claude_signed_out() -> Finish {
     Finish::Failed(EngineFailure::ClaudeSignedOut {
-        stage,
         notice: ErrorKey::ClaudeCodeSignedOut.into(),
     })
 }
@@ -821,14 +775,13 @@ fn claude_signed_out(stage: ClaudeSignOutStage) -> Finish {
 fn expired(launch: &Launch, report: Report) -> Finish {
     launch.lease().revoke();
     report.report(Outcome::Deadline);
-    failed(Outcome::Deadline, launch.id())
+    failed(Outcome::Deadline)
 }
 
 /// How a round ends on `outcome`.
-fn failed(outcome: Outcome, launch: LaunchId) -> Finish {
+fn failed(outcome: Outcome) -> Finish {
     match outcome {
-        Outcome::Audit(_) => claude(ErrorKey::ClaudeCodeAuditFailed),
-        Outcome::SignedOut => claude_signed_out(ClaudeSignOutStage::before_seed(launch)),
+        Outcome::Start => claude(ErrorKey::ClaudeCodeFailed),
         // A stuck or closing lane: the reason the stuck view gives (Unavailable).
         Outcome::Refused => Finish::Failed(EngineFailure::Claude(
             UserError::new(
