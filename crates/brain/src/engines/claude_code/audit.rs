@@ -1,42 +1,48 @@
-//! The audit of a Claude Code launch against its reviewed facts, in two parts: before any stdin
-//! (`initialize` and `mcp_status`) and after the seed (`system:init`). It judges what C6's mapper
-//! parsed and returns a closed reason, never what it saw.
+//! Whether a Claude Code launch started correctly. Before the seed, Kumochi's MCP server must be
+//! `connected` by `mcp_status`, asked again while it's `pending`; after it, `system:init` must
+//! list that server as `connected` and exactly the tools the launch allows. No Kumochi tool runs
+//! before the start check passes. Everything else Claude Code reports may change from version to
+//! version.
 
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Duration;
 
 use kumochi_protocol::constants::MCP_SERVER_NAME;
-use kumochi_protocol::message::AuditFailed;
-use serde::Deserialize;
-use serde_json::Value;
 
-use super::policy::Reviewed;
-use super::stream::{ControlBody, ControlResponse, Field, InitFacts};
+use super::stream::{ControlResponse, InitFacts, McpServer};
 
-/// What a reviewed version reports when nothing but Kumochi's server is configured.
-#[derive(Debug)]
-pub(crate) struct AuditSchema {
-    /// Exactly these agents, in any order.
-    pub(crate) agents: &'static [&'static str],
-    /// Exactly these plugins, each with path `builtin`.
-    pub(crate) plugins: &'static [&'static str],
-    /// `apiKeySource` values Kumochi accepts.
-    pub(crate) api_key_sources: &'static [&'static str],
+/// How long Kumochi's server may take to connect once the control lines are queued: 2.1.306
+/// starts connecting it at start-up and reports `pending` until it has.
+pub(crate) const SERVER_WAIT: Duration = Duration::from_secs(3);
+/// How long to wait before asking `mcp_status` again while the server is `pending`. At most 30
+/// asks fit in [`SERVER_WAIT`]: with the first two lines, about 3 KiB, under `MAX_CONTROL`.
+pub(crate) const ASK_AGAIN: Duration = Duration::from_millis(100);
+
+const INITIALIZE_ID: &str = "k-initialize";
+const MCP_STATUS_ID: &str = "k-mcp-status";
+
+/// Whether `facts` list every server named exactly `kumochi` as `connected`, at least one, and
+/// exactly `tools`, the launch's frozen `mcp__kumochi__*` set: any other tool, built-in or from
+/// another server, fails it.
+pub(crate) fn started(facts: &InitFacts, tools: &BTreeSet<String>) -> bool {
+    kumochi_is(&facts.mcp_servers, "connected")
+        && facts.tools.iter().cloned().collect::<BTreeSet<_>>() == *tools
 }
 
-pub(crate) const INITIALIZE_ID: &str = "k-initialize";
-pub(crate) const MCP_STATUS_ID: &str = "k-mcp-status";
-/// `account.tokenSource` when Claude Code isn't signed in (P0, signed out).
-const SIGNED_OUT: &str = "none";
-/// `account.tokenSource` naming the stored Claude.ai sign-in; 2.1.306 omits it when that's the
-/// only source.
-const STORED_SIGN_IN: &str = "claude.ai";
-/// `account.apiProvider` when questions go to Anthropic, not a third-party provider.
-const FIRST_PARTY: &str = "firstParty";
+/// Whether `servers` name `kumochi` at least once, and every such entry has `status`.
+fn kumochi_is(servers: &[McpServer], status: &str) -> bool {
+    let mut kumochi = servers
+        .iter()
+        .filter(|server| server.name == MCP_SERVER_NAME)
+        .peekable();
+    kumochi.peek().is_some() && kumochi.all(|server| server.status == status)
+}
 
-/// The two `control_request` lines C5b writes to stdin right after spawn, before anything else.
+/// The two `control_request` lines a launch writes to stdin right after spawn, before anything
+/// else.
 pub(crate) fn control_requests() -> [&'static [u8]; 2] {
     [
         br#"{"type":"control_request","request_id":"k-initialize","request":{"subtype":"initialize"}}
@@ -46,304 +52,66 @@ pub(crate) fn control_requests() -> [&'static [u8]; 2] {
     ]
 }
 
-/// The `mcp_status` request asked again while the server is `pending`; the `n`th repeat's id is
-/// [`MCP_STATUS_ID`] with `-n` after it, so a late answer to an earlier ask can't pass for it.
-fn mcp_status_again(n: u32) -> Vec<u8> {
-    format!(
-        "{{\"type\":\"control_request\",\"request_id\":\"{MCP_STATUS_ID}-{n}\",\"request\":{{\"subtype\":\"mcp_status\"}}}}\n"
-    )
-    .into_bytes()
-}
-
-/// Where the audit before input stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Progress {
+/// Where the wait for Kumochi's server stands after one answer.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Waiting {
     /// An answer is still due.
-    Waiting,
-    /// Kumochi's server is still connecting: ask `mcp_status` again with [`mcp_status_again`].
-    Pending,
-    /// Both passed: the launch may be bound and seeded, but no tool may run yet.
+    Answer,
+    /// The server is still `pending`: write this line, `mcp_status` asked again, after
+    /// [`ASK_AGAIN`].
+    AskAgain(Vec<u8>),
+    /// Both answered and the server is `connected`: the launch may be seeded.
     Ready,
-    /// Claude Code isn't signed in: tear down before stdin and show `ClaudeCodeSignedOut`.
-    SignedOut,
 }
 
-/// The audit before input, one per launch.
-#[derive(Debug)]
-pub(crate) struct PreInputAudit {
-    reviewed: &'static Reviewed,
-    tools: BTreeSet<String>,
-    initialize: bool,
-    mcp: bool,
-    /// How many times `mcp_status` was asked again; the answer due is to the latest.
+/// The wait before the seed for both control answers and Kumochi's server to connect, one per
+/// launch. It judges nothing else an answer holds.
+#[derive(Debug, Default)]
+pub(crate) struct ServerWait {
+    initialized: bool,
+    connected: bool,
+    /// How many times `mcp_status` was asked again; only the latest ask's answer counts.
     asked_again: u32,
-    /// initialize's `analytics_disabled`, once initialize passed.
-    analytics: Option<bool>,
-    /// `SignedOut` or a failure, once given.
-    refused: Option<Result<Progress, AuditFailed>>,
 }
 
-impl PreInputAudit {
-    /// `tools` is C5b's frozen `mcp__kumochi__*` set for the launch, never derived from replies.
-    pub(crate) fn new(reviewed: &'static Reviewed, tools: BTreeSet<String>) -> Self {
-        Self {
-            reviewed,
-            tools,
-            initialize: false,
-            mcp: false,
-            asked_again: 0,
-            analytics: None,
-            refused: None,
-        }
-    }
-
-    /// The line that asks `mcp_status` again, after a `Pending`.
-    pub(crate) fn ask_again(&mut self) -> Vec<u8> {
-        self.asked_again += 1;
-        mcp_status_again(self.asked_again)
-    }
-
-    /// initialize's `analytics_disabled` once initialize passed: shown, never judged. `None`
-    /// before that, and when it's absent or not a bool.
-    pub(crate) fn analytics(&self) -> Option<bool> {
-        self.analytics
-    }
-
-    /// Judges one control response. A refusal is final: every later response gets it again.
-    ///
-    /// # Errors
-    /// The first check that failed. An error subtype, an unknown or repeated request id, or a
-    /// body of the wrong shape is `Malformed`.
-    pub(crate) fn control(&mut self, response: &ControlResponse) -> Result<Progress, AuditFailed> {
-        if let Some(refusal) = self.refused {
-            return refusal;
-        }
-        let verdict = self.judge(response);
-        if !matches!(
-            verdict,
-            Ok(Progress::Waiting | Progress::Pending | Progress::Ready)
-        ) {
-            self.refused = Some(verdict);
-        }
-        verdict
-    }
-
-    /// Marks a response done only once it passed.
-    fn judge(&mut self, response: &ControlResponse) -> Result<Progress, AuditFailed> {
+impl ServerWait {
+    /// Takes one control answer; `None` when the launch didn't start correctly: an error answer,
+    /// an unknown or repeated id, or Kumochi's server neither `connected` nor `pending`.
+    pub(crate) fn answer(&mut self, response: &ControlResponse) -> Option<Waiting> {
         if response.subtype != "success" {
-            return Err(AuditFailed::Malformed);
+            return None;
         }
         let mcp_id = match self.asked_again {
             0 => MCP_STATUS_ID.to_owned(),
             n => format!("{MCP_STATUS_ID}-{n}"),
         };
         match response.request_id.as_str() {
-            INITIALIZE_ID if !self.initialize => {
-                if !self.initialize_passes(&response.response)? {
-                    return Ok(Progress::SignedOut);
+            INITIALIZE_ID if !self.initialized => self.initialized = true,
+            id if id == mcp_id && !self.connected => {
+                let servers = &response.body.mcp_servers;
+                if kumochi_is(servers, "pending") {
+                    self.asked_again += 1;
+                    return Some(Waiting::AskAgain(
+                        format!(
+                            "{{\"type\":\"control_request\",\"request_id\":\"{MCP_STATUS_ID}-{}\",\"request\":{{\"subtype\":\"mcp_status\"}}}}\n",
+                            self.asked_again
+                        )
+                        .into_bytes(),
+                    ));
                 }
-                self.initialize = true;
-                self.analytics = response.response.rest["analytics_disabled"].as_bool();
-            }
-            id if id == mcp_id && !self.mcp => {
-                if !self.mcp_passes(&response.response.rest)? {
-                    return Ok(Progress::Pending);
+                if !kumochi_is(servers, "connected") {
+                    return None;
                 }
-                self.mcp = true;
+                self.connected = true;
             }
-            _ => return Err(AuditFailed::Malformed),
+            _ => return None,
         }
-        Ok(if self.initialize && self.mcp {
-            Progress::Ready
+        Some(if self.initialized && self.connected {
+            Waiting::Ready
         } else {
-            Progress::Waiting
+            Waiting::Answer
         })
     }
-
-    /// `Ok(false)` when every check passed but Claude Code is signed out.
-    fn initialize_passes(&self, whole: &ControlBody) -> Result<bool, AuditFailed> {
-        let body = Initialize::deserialize(&whole.rest).map_err(|_| AuditFailed::Malformed)?;
-        let schema = &self.reviewed.audit;
-        if body.claude_code_version.parse() != Ok(self.reviewed.version) {
-            return Err(AuditFailed::Version);
-        }
-        if !body.commands.is_empty() {
-            return Err(AuditFailed::Commands);
-        }
-        let agents = body.agents.iter().map(|agent| agent.name.as_str());
-        if !exactly(agents, schema.agents.iter().copied()) {
-            return Err(AuditFailed::Agents);
-        }
-        let account = whole.account.as_ref().ok_or(AuditFailed::Malformed)?;
-        let Field::Text(provider) = &account.api_provider else {
-            return Err(AuditFailed::Malformed);
-        };
-        let token = match &account.token_source {
-            Field::Absent => None,
-            Field::Text(token) => Some(token.as_str()),
-            Field::Null | Field::Other => return Err(AuditFailed::Malformed),
-        };
-        let subscribed = match account.subscription_type {
-            Field::Absent => false,
-            Field::Text(_) => true,
-            Field::Null | Field::Other => return Err(AuditFailed::Malformed),
-        };
-        if provider != FIRST_PARTY {
-            return Err(AuditFailed::TokenSource);
-        }
-        // Present at all, null included: a key source Kumochi didn't set.
-        if account.api_key_source != Field::Absent {
-            return Err(AuditFailed::KeySource);
-        }
-        match (token, subscribed) {
-            (Some(SIGNED_OUT), false) => Ok(false),
-            (None | Some(STORED_SIGN_IN), true) => Ok(true),
-            _ => Err(AuditFailed::TokenSource),
-        }
-    }
-
-    /// `Ok(false)` while Kumochi's one server is still `pending`, which Claude Code reports until
-    /// the server has connected (2.1.306 starts connecting it at start-up).
-    fn mcp_passes(&self, body: &Value) -> Result<bool, AuditFailed> {
-        let body = McpStatus::deserialize(body).map_err(|_| AuditFailed::Malformed)?;
-        let [server] = body.servers.as_slice() else {
-            return Err(AuditFailed::McpServer);
-        };
-        if server.name != MCP_SERVER_NAME {
-            return Err(AuditFailed::McpServer);
-        }
-        match server.status.as_str() {
-            "connected" => {}
-            "pending" => return Ok(false),
-            _ => return Err(AuditFailed::McpServer),
-        }
-        let tools = server.tools.as_ref().ok_or(AuditFailed::Malformed)?;
-        let prefix = format!("mcp__{MCP_SERVER_NAME}__");
-        let names: Vec<String> = tools
-            .iter()
-            .map(|tool| format!("{prefix}{}", tool.name))
-            .collect();
-        if !exactly(
-            names.iter().map(String::as_str),
-            self.tools.iter().map(String::as_str),
-        ) {
-            return Err(AuditFailed::Tools);
-        }
-        Ok(true)
-    }
-}
-
-/// The audit after the seed, one per launch.
-#[derive(Debug)]
-pub(crate) struct PostSeedAudit {
-    reviewed: &'static Reviewed,
-    tools: BTreeSet<String>,
-    seen: Option<InitFacts>,
-}
-
-/// What init reported that's shown and never judged.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct InitRecord {
-    pub(crate) analytics_disabled: Option<bool>,
-}
-
-impl PostSeedAudit {
-    /// `tools` is the same frozen set the audit before input judged.
-    pub(crate) fn new(reviewed: &'static Reviewed, tools: BTreeSet<String>) -> Self {
-        Self {
-            reviewed,
-            tools,
-            seen: None,
-        }
-    }
-
-    /// Judges a `system:init`. The first must match the reviewed facts; a later one must equal
-    /// the first.
-    ///
-    /// # Errors
-    /// The first check that failed; a later init that differs from the first is `Malformed`.
-    pub(crate) fn init(&mut self, facts: InitFacts) -> Result<InitRecord, AuditFailed> {
-        let record = InitRecord {
-            analytics_disabled: facts.analytics_disabled,
-        };
-        if let Some(first) = &self.seen {
-            return if *first == facts {
-                Ok(record)
-            } else {
-                Err(AuditFailed::Malformed)
-            };
-        }
-        let schema = &self.reviewed.audit;
-        if facts.claude_code_version.parse() != Ok(self.reviewed.version) {
-            return Err(AuditFailed::Version);
-        }
-        let tools = facts.tools.iter().map(String::as_str);
-        if !exactly(tools, self.tools.iter().map(String::as_str)) {
-            return Err(AuditFailed::Tools);
-        }
-        let [server] = facts.mcp_servers.as_slice() else {
-            return Err(AuditFailed::McpServer);
-        };
-        if server.name != MCP_SERVER_NAME || server.status != "connected" {
-            return Err(AuditFailed::McpServer);
-        }
-        let builtin = facts.plugins.iter().all(|plugin| plugin.path == "builtin");
-        let plugins = facts.plugins.iter().map(|plugin| plugin.name.as_str());
-        if !builtin || !exactly(plugins, schema.plugins.iter().copied()) {
-            return Err(AuditFailed::Plugins);
-        }
-        if !facts.skills.is_empty() || !facts.slash_commands.is_empty() {
-            return Err(AuditFailed::Skills);
-        }
-        let agents = facts.agents.iter().map(String::as_str);
-        if !exactly(agents, schema.agents.iter().copied()) {
-            return Err(AuditFailed::Agents);
-        }
-        if !schema
-            .api_key_sources
-            .contains(&facts.api_key_source.as_str())
-        {
-            return Err(AuditFailed::KeySource);
-        }
-        self.seen = Some(facts);
-        Ok(record)
-    }
-}
-
-/// The same names as `expected`, in any order, with no duplicates.
-fn exactly<'a>(
-    names: impl Iterator<Item = &'a str>,
-    expected: impl Iterator<Item = &'a str>,
-) -> bool {
-    let names: Vec<&str> = names.collect();
-    let set: BTreeSet<&str> = names.iter().copied().collect();
-    set.len() == names.len() && set == expected.collect()
-}
-
-#[derive(Deserialize)]
-struct Initialize {
-    claude_code_version: String,
-    commands: Vec<Value>,
-    agents: Vec<Named>,
-}
-
-#[derive(Deserialize)]
-struct McpStatus {
-    #[serde(rename = "mcpServers")]
-    servers: Vec<StatusServer>,
-}
-
-#[derive(Deserialize)]
-struct StatusServer {
-    name: String,
-    status: String,
-    /// Absent while the server is `pending`.
-    tools: Option<Vec<Named>>,
-}
-
-#[derive(Deserialize)]
-struct Named {
-    name: String,
 }
 
 const PENDING: u8 = 0;
@@ -365,7 +133,7 @@ struct Shared {
 /// A gate's state, from one read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Standing {
-    /// The post-seed audit hasn't passed yet.
+    /// The start check hasn't passed yet.
     Pending,
     Passed,
     /// Failed or revoked, for good.
@@ -380,7 +148,7 @@ impl AuditGate {
         }))
     }
 
-    /// Only after this launch's post-seed audit passed; nothing once failed.
+    /// Only after this launch's start check passed; nothing once failed.
     pub(crate) fn pass(&self) {
         self.0
             .state

@@ -169,17 +169,9 @@ pub(in crate::presence) fn claude_section(
     }
 }
 
-fn claude_details(state: &ClaudeAccounts, cx: &App) -> [Option<Div>; 3] {
+fn claude_details(state: &ClaudeAccounts, cx: &App) -> [Option<Div>; 2] {
     let strings = cx.global::<Strings>();
     [
-        matches!(
-            state.view,
-            Some(ClaudeCodeView::Ready {
-                analytics_on: true,
-                ..
-            })
-        )
-        .then(|| div().text_sm().child(strings.get(Text::ClaudeAnalytics))),
         connect_texts(state).map(|texts| {
             div()
                 .flex()

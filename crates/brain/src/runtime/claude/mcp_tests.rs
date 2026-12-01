@@ -20,7 +20,6 @@ use crate::context::{Built, ModelRequest, Origin, ToolSchema};
 use crate::coordinator::{BuildKey, ContextBuilt, Effect, Input, SendKey, StoreOp};
 use crate::dispatch::{Caller, Committed, Route, ToolError};
 use crate::engines::ToolName;
-use crate::engines::claude_code::lane::TEST_VERSION as V;
 use crate::engines::claude_code::launch::{Bind, Offer};
 use crate::engines::claude_code::supervisor::{self, Launch, Question, Start};
 use crate::runtime::Brain;
@@ -128,14 +127,14 @@ fn running(brain: &mut Brain) -> BuildKey {
     key
 }
 
-/// A launch the lane holds, live while both halves are, its audit passed.
+/// A launch the lane holds, live while both halves are, its start check passed.
 fn live(brain: &mut Brain) -> (Start, Launch) {
     let (start, launch) = seeded(brain);
     launch.gate().pass();
     (start, launch)
 }
 
-/// A launch the lane holds as a fresh one is: its post-seed audit still to pass.
+/// A launch the lane holds as a fresh one is: its start check still to pass.
 fn seeded(brain: &mut Brain) -> (Start, Launch) {
     let (start, launch) = supervisor::admit(Question {
         thread: THREAD,
@@ -151,7 +150,6 @@ fn seeded(brain: &mut Brain) -> (Start, Launch) {
         id: launch.id(),
         control: start.control(),
         generation: brain.claude.generation,
-        version: V,
         due: false,
         replaced: false,
         bound: false,
@@ -289,7 +287,7 @@ async fn arguments_over_the_cap_are_refused_by_size_and_stay_refused() {
 
 #[tokio::test]
 async fn a_call_held_across_withdrawal_or_expiry_starts_nothing_and_no_reply_follows() {
-    for case in ["withdrawn", "replaced", "expired", "failed its audit"] {
+    for case in ["withdrawn", "replaced", "expired", "failed its start check"] {
         let scratch = Scratch::new("mcp-held");
         let mut brain = crate::test_support::brain(&scratch, "");
         let build = running(&mut brain);
@@ -357,11 +355,11 @@ async fn a_call_nobody_waits_for_any_more_starts_nothing() {
     );
 }
 
-/// Production's order: bound while its audit is pending, the seed's send granted, then early
-/// calls refused at once and uncharged with the binding kept; once the audit passes the same key
+/// Production's order: bound while its start check is pending, the seed's send granted, then early
+/// calls refused at once and uncharged with the binding kept; once the check passes the same key
 /// runs fresh, and after a failure a late pass reopens nothing.
 #[tokio::test]
-async fn a_launch_bound_before_its_audit_takes_no_work_until_it_passes_and_a_failure_stays() {
+async fn a_launch_bound_before_its_start_check_takes_no_work_until_it_passes_and_a_failure_stays() {
     let scratch = Scratch::new("mcp-pending");
     let mut brain = crate::test_support::brain(&scratch, "");
     let build = running(&mut brain);
@@ -369,7 +367,7 @@ async fn a_launch_bound_before_its_audit_takes_no_work_until_it_passes_and_a_fai
     let id = launch.id();
     assert!(
         bind(&mut brain, build, id),
-        "bound while its audit is pending"
+        "bound while its start check is pending"
     );
     let granted = brain
         .coordinator

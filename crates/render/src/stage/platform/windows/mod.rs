@@ -3,6 +3,7 @@
 //! removal wgpu doesn't wrap.
 
 mod host;
+mod raster;
 #[expect(
     clippy::inline_always,
     clippy::ref_as_ptr,
@@ -27,6 +28,9 @@ use windows::{
 #[cfg(test)]
 pub(crate) use self::host::probe;
 pub(crate) use self::host::{Signal, Timer, Window, dispatch, refresh, wait};
+pub(crate) use self::raster::Raster;
+#[cfg(test)]
+pub(crate) use self::raster::{join, leave};
 #[cfg(test)]
 pub(crate) use self::source::read_source;
 pub(crate) use self::text::Shaper;

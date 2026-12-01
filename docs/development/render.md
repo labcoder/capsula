@@ -4,8 +4,8 @@
 drawings with, in place of the GPUI overlay's painter. It builds each view's geometry into a
 mesh once and writes each frame as a list of small records, so a frame that animates uploads
 records and never tessellates. It draws those records with wgpu on Direct3D 12 into an image or
-presents them to a compositor surface; it has no window or thread yet, and draws no label text.
-Later units add them. No shell uses it, and nothing ships it.
+presents them to a compositor surface from its own stage thread and host window, and rasters
+label text into a page no frame draws yet. No shell uses it, and nothing ships it.
 
 ## Two sides
 
@@ -420,7 +420,7 @@ stage thread that reads them is "The stage thread" below.
 ## The owner's handle
 
 `Renderer` (`handle.rs`) is the owner thread's end, and no call on it waits: every send is a
-`try_send`. `Renderer::new(sink)` makes the queues, the leases and the wake, and starts
+`try_send`. `Renderer::new(sink, family)` makes the queues, the leases and the wake, and starts
 nothing; each renderer gets its own sink, so a replaced renderer's late events reach a route
 nothing settles.
 
@@ -504,12 +504,27 @@ so no COM object crosses a thread. Its shaping is `Shaper` in
   `MAX_COORD` is refused, and so is a result past it.
 - **Breaks.** Only `\n` breaks a line, as in the brain's measure and GPUI. CR, VT, FF, NEL,
   U+2028 and U+2029, where DirectWrite would break, and the tab, which it would take to a stop
-  past the brain's charge, are measured as spaces.
+  past the brain's charge, are measured as spaces. The map is `stage::units`, the one copy the
+  label raster uses too, so both lay out the same text. The coverage check in the text profile
+  copies the text as written instead, since it asks about the real characters.
 - **Label text.** The UTF-16 copy is reserved before it holds a label, so it never moves with
   text in it, and zeroed after each call; the layouts, which keep the text, are let go before
   the call answers. `Debug` prints only the copy's room, and the error is the content-free
   `MeasureError`.
-- **Formats.** One text format per weight is kept, at the last size asked.
+- **Formats.** One text format per weight is kept, at the last size asked. Every format and
+  the text source name one locale, `LOCALE` in `text.rs`.
+- **One layout rule.** `Shaper::shaped` lays a label out as the measure sizes it and keeps the
+  layout, for the label raster; the measure is its size. The unwrapped layout gives the width
+  and goes before the wrapped one is made, so one layout holds the text at a time. The kept
+  layout spaces every line uniformly at the face's line, with its baseline at the face's
+  ascent, as the measure counts lines. On the fonts checked, emoji and Devanagari fallback in
+  Segoe UI at 14 px, a fallback line is no taller than the face's anyway, so the call guards a
+  fallback font whose line is taller. It costs the measure a `SetLineSpacing` and a
+  `SetTextAlignment` call a label and, with no wrap, a `SetMaxWidth` and a second
+  `GetMetrics`; the measure isn't on a live path yet. The kept
+  layout's box is the wrap, or the text's own width when nothing wraps it, and the label's
+  alignment moves its lines inside that box, as the scene defines it; `left` is where its
+  leftmost ink starts in the box.
 - **The text profile.** `Measure` is also shell-core's `text_profile::Shaper`, so a shell
   samples its profile with `text_profile::sample(&mut measure, deadline)`, at the caller's
   deadline. A shaped line is this measure's, unwrapped, so the profile bounds exactly what it
@@ -526,9 +541,10 @@ Not checked: agreement with GPUI's widths on real labels, which the measurement 
 
 `Painter` (`painter.rs`) is the owner's end of one renderer: it lists the presenter's frames for
 the stage thread and hands each answer back to the presenter only while it still stands. It holds
-ids, instants, tickets and counts, and no drawing. `Painter::new(sink)` takes its own sink, and
-the host shell delivers an event only to the painter whose sink posted it: an event settled on
-another renderer answers `Taken::report == None` and its leases are lost to their own.
+ids, instants, tickets and counts, and no drawing. `Painter::new(sink, family)` takes its own
+sink and the measure's family, and the host shell delivers an event only to the painter whose
+sink posted it: an event settled on another renderer answers `Taken::report == None` and its
+leases are lost to their own.
 
 - **The host.** `open` and `retire` call the handle and stamp a deadline. From the presence
   owner's receipts, `shown(host)` confirms the show, and only then is anything submitted; a
@@ -725,11 +741,11 @@ in.
     about 2 s. A window that isn't gone stays held, so no second one opens beside it. A retire
     for a host the stage holds no window for touches nothing and answers `gone: true`.
   - A barrier answers every queued frame `Dropped` before its receipt, drops any unfinished
-    mesh, cuts the shown list to what its keep-list and swap name (the rule a frame's unlisting
-    uses) and presents the cut, an empty one too. `cleared` is true only when that present
-    returned with nothing caught and no loss seen after it. With no host to draw to nothing is
-    presented, so it is false: nothing of ours is on screen to cut, and false is the safe
-    answer.
+    mesh and label sheet, cuts the shown list to what its keep-list and swap name (the rule a
+    frame's unlisting uses) and presents the cut, an empty one too. `cleared` is true only when
+    that present returned with nothing caught and no loss seen after it. With no host to draw to
+    nothing is presented, so it is false: nothing of ours is on screen to cut, and false is the
+    safe answer.
   - `Tick` wants a tick at the compositor's next refresh, or a sixtieth of a second on.
 - **A frame.** For the host it can draw to, the shown list is cut to what the frame lists (the
   swap's frozen pictures stay until its deadline), and when something left and a batch rides, the
@@ -749,9 +765,10 @@ in.
   configured then fails closed at the retire: the release forgets the surface and poisons.
 - **Geometries go back.** After a barrier, an expiry, a redraw and a frame, every `Built` that
   neither list names is released, so a cut picture holds none of the five slots. A host's end
-  and a retire give every one back, empty both lists and drop the unfinished mesh. A frame that
-  unlists a scene leaves its unfinished mesh in place: the mesh is fixed scratch, so it holds
-  nothing more, and the next geometry's first part replaces it.
+  and a retire give every one back, empty both lists and drop the unfinished mesh and label
+  sheet. A frame that unlists a scene leaves its unfinished mesh in place: the mesh is fixed
+  scratch, so it holds nothing more, and the next geometry's first part replaces it. Its labels
+  stay on the page until then too: a build's beginning wipes them.
 - **Allocations.** Once warm, a frame through the stage allocates exactly what part a's direct
   `Gpu::present` of the same list on the same surface does (74 allocations and 43 frees a frame
   on the software adapter with wgpu 29.0.4; recount on each wgpu upgrade), and a host-less
@@ -798,6 +815,72 @@ so the diff always applies.
 Upgrading wgpu means vendoring the matching wgpu-core again and carrying the change over, or
 dropping the copy once upstream returns the error.
 
+## The label sheet
+
+`stage/label.rs` places one geometry's labels on the label page, `limits::PAGE`, 2,048 by 320
+pixels. A `Sheet` mirrors the `Mesh`: `begin` starts a geometry in place of the last one,
+`extend` takes a part, `finish` ends the build and `cancel` drops an unfinished build and the
+labels it placed, keeping a finished one. The mesh's results drive it: a part reaches the sheet
+only after the mesh took that part, so the sheet numbers every shape as the mesh does (a rect
+takes a number too, and a continued part keeps counting) and never answers `Order` itself.
+`Sheet::finish` follows `Mesh::finish` and can't fail.
+
+Cells pack in rows, left to right. A cell that doesn't fit its row starts the next one, below
+that row's tallest cell. A cell wider or taller than the page, one past the bottom, or a label
+past `limits::MAX_LABELS` (4,096) answers `Failure::Label`, and nothing is placed. 4,096 is
+the list's reservation, not the usual capacity: the page fills first. A 14 px label takes a
+cell of about 100 by 19 pixels, so the page holds on the order of 300.
+
+Each `Placed` keeps its primitive's number, its cell with a pixel of margin on every side, its
+baseline's row in the cell, its anchor and colour, and whether a record's colour override
+recolours it. The anchor is where the leftmost ink, at the first line's baseline, sits in
+primitive space, unrounded: the shape's origin moved by its alignment in the wrapping width
+and down by its ascent. A consumer rounds it and subtracts the baseline row to find where the
+cell's top goes.
+`Debug` on the sheet and on `Placed` prints no place and no colour.
+
+The painter takes `Failed(Label)` as it takes every failure but a stale `Budget`: the picture
+fails and isn't retried, since labels are shaped at their logical size and a new pose fails the
+same way.
+
+## The label raster
+
+`stage/platform/windows/raster.rs` shapes and draws one geometry's labels into the label page, a
+premultiplied BGRA WIC bitmap of `limits::PAGE`, through a Direct2D render target on it. The
+stage thread makes it at the first label it meets, in the family `Renderer::new` was given, the
+measure's. A family the system lacks, or a system without WIC or Direct2D, is remembered: from
+then on every label fails its picture with `Failed(Label)` and no raster is tried again. Off
+Windows there is no raster, so every label fails the same way.
+
+- **COM.** The raster joins the thread's single-threaded apartment, as a thread that owns a
+  window should, and gives its count back when it goes. A thread already in the multithreaded
+  apartment keeps it; the raster owns no count there and still draws.
+- **A part.** The labels of each part the mesh took are drawn in one Direct2D pass, which is
+  closed however the part ends; a pass Direct2D won't close fails the picture with `Label`.
+  Each label is copied through `stage::units` into the raster's UTF-16 copy, shaped by
+  `Shaper::shaped`, placed and drawn, and the copy is zeroed on every path.
+- **A cell.** The measure's size rounded up, with a pixel of margin on every side; the baseline
+  row is the rounded ascent plus one. The layout is drawn so its leftmost ink starts one pixel
+  in and its first baseline falls on that row, clipped to the cell. A label the shaper, the page
+  or the sheet refuses answers `Label`.
+- **Colour.** Text is drawn in its own colour at full alpha; the record's opacity is the
+  consumer's. On a premultiplied target Direct2D draws text in grey coverage, never ClearType,
+  so a recolour can scale the colour by alpha alone; a test pins it. A label holding a
+  character a font draws in its own colours (`label::colour_glyphs`: Unicode's
+  `Emoji_Presentation` ranges below U+1F000, the Miscellaneous Symbols and Dingbats blocks,
+  U+1F000 to U+1FAFF and U+FE0F) is drawn in those colours and isn't recoloured. Symbols in
+  those blocks that a font draws in one colour, such as ✓ ★ ❤ without U+FE0F, are flagged too,
+  so a record's override misses them.
+- **Wipe.** The sheet's placements are overwritten and forgotten, and the page is cleared if
+  anything was drawn on it since its last clear: after every upload, success or failure, when a
+  build is cancelled (a host's end, a barrier, a failed part) and when a build begins. So the
+  page is clear whenever a build starts, and a build a frame stopped listing keeps its ink only
+  until the next one begins. A label texture's upload, when one exists, reads the page before
+  the wipe that follows the mesh's upload.
+  Dropping the raster clears the page once more.
+
+Not checked: where the drawn ink falls against GPUI's text for the same label.
+
 ## What is charged and what is fixed
 
 A `RenderCache` is charged with its scene like any paint cache: its `bytes()`, fixed when it
@@ -815,9 +898,13 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 | One `Mesh` | 165,120 28-byte vertices, 376,896 indices, 47,602 16-byte pieces | 7,008,928 |
 | Five geometry slots' range tables | 27,450 primitive starts and 1,500 object starts each | 5 × 115,848 |
 | lyon's working memory | an allowance, main's 2 MiB for the same tessellators | 2,097,152 |
-| Total | | 13,069,116 |
+| One label `Sheet` | 4,096 32-byte placements | 131,144 |
+| The label page | 2,048 by 320 pixels, premultiplied BGRA | 2,621,440 |
+| The label raster's copy of one label | 1,600 UTF-16 units, its longest UTF-8 length | 3,200 |
+| Total | | 15,824,900 |
 
-The range tables are reserved when a `Gpu` opens. What the GPU's buffers and textures request is
+The range tables are reserved when a `Gpu` opens. The page and the label's copy are charged
+ahead of the label raster that reserves them. What the GPU's buffers and textures request is
 charged to that device's budget instead, and wgpu's own allocations, such as the staged copies of
 a mesh or a frame's records, are the framework's. The handle's two queues allocate their slots,
 three frames and four control requests, once when it is linked; that heap is outside the sum.
@@ -839,8 +926,10 @@ its picture. lyon's tessellators grow their own working memory, which the mesh c
 `record_allocations` test measures what they keep after builds at the fill cap against the
 allowance.
 
-The whole is held under a 16 MiB ceiling, a proposal until the label raster's scratch is sized
-(`limits::FIXED_CEILING_BYTES`, checked when the crate compiles).
+The whole is held under a 16 MiB ceiling (`limits::FIXED_CEILING_BYTES`, a proposal, checked
+when the crate compiles), which leaves 952,316 bytes. The label page is its largest single
+term, and a second CPU copy of it doesn't fit, so the GPU upload reads the page where it is
+rastered. The label list's 4,096 is a reservation, not a capacity: the page fills first.
 
 ## Measuring
 

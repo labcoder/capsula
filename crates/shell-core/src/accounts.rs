@@ -120,9 +120,7 @@ impl Accounts {
             | ErrorKey::ClaudeCodeNotFound
             | ErrorKey::ClaudeCodeUnsupported
             | ErrorKey::ClaudeCodeSignedOut
-            | ErrorKey::ClaudeCodeAuditFailed
-            | ErrorKey::ClaudeCodePolicy
-            | ErrorKey::ClaudeCodeInputUnsupported
+            | ErrorKey::ClaudeCodeFailed
             | ErrorKey::ClaudeCodeBudget
             | ErrorKey::ClaudeCodeCleanupPending
             | ErrorKey::ClaudeCodeUnavailable

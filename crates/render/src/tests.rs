@@ -19,10 +19,15 @@ mod cover;
 mod gpu;
 #[cfg(windows)]
 mod host;
+mod label;
 mod measure;
 mod painter;
 #[cfg(windows)]
 mod profile;
+#[cfg(windows)]
+mod raster;
+#[cfg(windows)]
+mod shape;
 mod show;
 mod stack;
 mod transport;
@@ -42,14 +47,17 @@ use kumochi_scene::{
 use kumochi_shell_core::presenter::{SceneCache, Stage};
 
 use crate::{
-    BuildInput, Built, Cursor, Failure, FrameBuf, Mesh, Record, RenderCache, Shape, Stager,
+    BuildInput, Built, Cursor, Failure, FrameBuf, Mesh, Record, RenderCache, Shape, Sheet, Stager,
     limits::{
-        BATCH_TEXT_BYTES, INPUT_OBJECTS, INPUT_POINTS, INPUT_PRIMS, RECORDS, TESSELLATOR_BYTES,
-        UPLOADED,
+        BATCH_TEXT_BYTES, INPUT_OBJECTS, INPUT_POINTS, INPUT_PRIMS, LABEL_TEXT_UNITS, PAGE_BYTES,
+        RECORDS, TESSELLATOR_BYTES, UPLOADED,
     },
     record,
     stage::Show,
 };
+
+/// The family the stage thread shapes labels in, as the measure's tests make theirs.
+const FAMILY: &str = "Segoe UI";
 
 fn render(cache: &dyn SceneCache) -> &RenderCache {
     let cache: &dyn Any = cache;
@@ -213,11 +221,14 @@ fn sampled(mesh: &Mesh, piece: u32, at: [f32; 2]) -> Vec<[f64; 2]> {
 }
 
 #[test]
-fn fixed_bytes_is_what_the_buffers_reserve_and_lyons_allowance() {
+fn fixed_bytes_is_what_the_buffers_reserve_the_label_page_and_lyons_allowance() {
     let reserved = 3 * FrameBuf::new().reserved()
         + Show::new().reserved()
         + BuildInput::new().reserved()
         + Mesh::new().reserved()
+        + Sheet::new().reserved()
+        + PAGE_BYTES
+        + LABEL_TEXT_UNITS * size_of::<u16>()
         + UPLOADED * Built::reserved_tables();
     assert_eq!(
         Stager::new().fixed_bytes() - TESSELLATOR_BYTES,

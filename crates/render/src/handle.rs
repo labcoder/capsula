@@ -75,6 +75,7 @@ struct Start {
     inbox: Inbox,
     sink: Box<dyn EventSink>,
     signal: Arc<Signal>,
+    family: String,
 }
 
 /// A barrier that waits behind the one that is out.
@@ -142,10 +143,11 @@ impl Shutdown {
 }
 
 impl Renderer {
-    /// A handle whose stage thread posts every event to `sink`. It starts nothing: the first
-    /// [`Renderer::open`] starts the thread. Without a wake it comes back closed.
+    /// A handle whose stage thread posts every event to `sink` and shapes labels in `family`,
+    /// the measure's. It starts nothing: the first [`Renderer::open`] starts the thread. Without
+    /// a wake it comes back closed.
     #[must_use]
-    pub fn new(sink: Box<dyn EventSink>) -> Self {
+    pub fn new(sink: Box<dyn EventSink>, family: &str) -> Self {
         let Some(signal) = Signal::new().map(Arc::new) else {
             let (mut renderer, _) = Self::linked(|| {});
             renderer.queues = None;
@@ -157,6 +159,7 @@ impl Renderer {
             inbox,
             sink,
             signal,
+            family: family.to_owned(),
         });
         renderer
     }
@@ -188,11 +191,12 @@ impl Renderer {
             inbox,
             sink,
             signal,
+            family,
         }) = self.start.take()
         else {
             return true;
         };
-        self.thread = spawn(inbox, sink, signal).ok();
+        self.thread = spawn(inbox, sink, signal, family).ok();
         if self.thread.is_none() {
             self.queues = None;
         }
@@ -555,6 +559,7 @@ fn spawn(
     inbox: Inbox,
     sink: Box<dyn EventSink>,
     signal: Arc<Signal>,
+    family: String,
 ) -> io::Result<JoinHandle<()>> {
     #[cfg(test)]
     if REFUSE_SPAWN.get() {
@@ -562,7 +567,7 @@ fn spawn(
     }
     thread::Builder::new()
         .name(format!("{OBJECT_PREFIX}-stage"))
-        .spawn(move || run(inbox, sink, signal))
+        .spawn(move || run(inbox, sink, signal, family))
 }
 
 /// The queues close before the last wake, so the stage thread finds them closed.

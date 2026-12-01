@@ -50,7 +50,7 @@ pub use pipe::{
     PipeServer, client_image, client_process, create_owner_only, exit_code, has_exited,
     process_image, server_image, session_id,
 };
-pub use policy::{managed_presence, system_env};
+pub use policy::system_env;
 pub use process::{detached_command, launch_detached};
 #[cfg(test)]
 pub(super) use protected::final_path_matches;

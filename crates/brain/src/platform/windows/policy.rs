@@ -1,95 +1,13 @@
-//! Claude Code's managed-policy sources, checked by existence only, and the system values a
-//! child's environment needs, read from the OS rather than the brain's own environment.
+//! The system values a Claude Code child's environment needs, read from the OS rather than the
+//! brain's own environment.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io;
 use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
-use std::path::Path;
 
-use windows_sys::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, GetLastError,
-};
-use windows_sys::Win32::Storage::FileSystem::{GetFileAttributesW, INVALID_FILE_ATTRIBUTES};
-use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, RegCloseKey, RegOpenKeyExW,
-    RegQueryValueExW,
-};
 use windows_sys::Win32::System::SystemInformation::{
     GetSystemDirectoryW, GetSystemWindowsDirectoryW,
 };
-
-use crate::platform::{ManagedPresence, Presence};
-
-/// The documented endpoint-managed files (Claude Code's managed-settings page, read 2026-11-04).
-const FILES: [&str; 3] = [
-    r"C:\Program Files\ClaudeCode\managed-settings.json",
-    r"C:\Program Files\ClaudeCode\managed-settings.d",
-    r"C:\Program Files\ClaudeCode\managed-mcp.json",
-];
-const KEY: &str = r"SOFTWARE\Policies\ClaudeCode";
-const VALUE: &str = "Settings";
-
-/// Checks the three files and the `Settings` value under the machine's and the user's policy
-/// key. It never enumerates a folder or key and never reads a value's data.
-pub fn managed_presence() -> ManagedPresence {
-    ManagedPresence {
-        files: FILES.map(|path| file_presence(Path::new(path))),
-        machine: value_presence(HKEY_LOCAL_MACHINE, KEY, VALUE),
-        user: value_presence(HKEY_CURRENT_USER, KEY, VALUE),
-    }
-}
-
-fn missing_or_indeterminate(code: u32) -> Presence {
-    if code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND {
-        Presence::Absent
-    } else {
-        Presence::Indeterminate
-    }
-}
-
-fn wide(text: &OsStr) -> Vec<u16> {
-    text.encode_wide().chain(Some(0)).collect()
-}
-
-fn file_presence(path: &Path) -> Presence {
-    let path = wide(path.as_os_str());
-    // SAFETY: the path is NUL-terminated and outlives the call.
-    let attributes = unsafe { GetFileAttributesW(path.as_ptr()) };
-    if attributes != INVALID_FILE_ATTRIBUTES {
-        return Presence::Present;
-    }
-    // SAFETY: no preconditions; it reads this thread's last error, which the call above set.
-    missing_or_indeterminate(unsafe { GetLastError() })
-}
-
-fn value_presence(hive: HKEY, key: &str, value: &str) -> Presence {
-    let key = wide(OsStr::new(key));
-    let value = wide(OsStr::new(value));
-    let mut opened: HKEY = std::ptr::null_mut();
-    // SAFETY: the key name is NUL-terminated and outlives the call; `opened` is a valid out-pointer.
-    let status = unsafe { RegOpenKeyExW(hive, key.as_ptr(), 0, KEY_QUERY_VALUE, &raw mut opened) };
-    if status != ERROR_SUCCESS {
-        return missing_or_indeterminate(status);
-    }
-    // SAFETY: `opened` is open; the null type, data and size pointers ask for existence only.
-    let status = unsafe {
-        RegQueryValueExW(
-            opened,
-            value.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    };
-    // SAFETY: `opened` came from RegOpenKeyExW above and is closed once.
-    unsafe { RegCloseKey(opened) };
-    if status == ERROR_SUCCESS {
-        Presence::Present
-    } else {
-        missing_or_indeterminate(status)
-    }
-}
 
 /// `SystemRoot`, `SystemDrive` and `PATH` (the system folder, then the Windows folder), from the
 /// OS. Claude Code starts `where.exe` and `reg.exe`, which live there.
@@ -142,59 +60,5 @@ fn folder(read: impl Fn(*mut u16, u32) -> u32) -> io::Result<OsString> {
             return Ok(OsString::from_wide(&buf));
         }
         buf.resize(wrote, 0);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_a_proven_missing_file_or_folder_is_absent() {
-        let dir = crate::scratch::dir("managed-policy");
-        std::fs::create_dir(dir.join("managed-settings.d")).expect("scratch folder");
-        std::fs::write(dir.join("managed-settings.json"), b"").expect("scratch file");
-        let cases = [
-            (dir.join("managed-settings.json"), Presence::Present),
-            (dir.join("managed-settings.d"), Presence::Present),
-            (dir.join("managed-mcp.json"), Presence::Absent),
-            (
-                dir.join("missing").join("managed-mcp.json"),
-                Presence::Absent,
-            ),
-            (dir.join("bad<name"), Presence::Indeterminate),
-        ];
-        let seen: Vec<Presence> = cases.iter().map(|(path, _)| file_presence(path)).collect();
-        assert_eq!(
-            seen,
-            cases.map(|(_, presence)| presence),
-            "file, folder, missing, missing parent, bad name"
-        );
-    }
-
-    #[test]
-    fn only_a_proven_missing_key_or_value_is_absent() {
-        let present_key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
-        let missing_key = format!(
-            r"SOFTWARE\{}-test-missing",
-            kumochi_protocol::constants::OBJECT_PREFIX
-        );
-        assert_eq!(
-            value_presence(HKEY_LOCAL_MACHINE, present_key, "ProductName"),
-            Presence::Present
-        );
-        assert_eq!(
-            value_presence(HKEY_LOCAL_MACHINE, present_key, "kumochi-test-missing"),
-            Presence::Absent
-        );
-        assert_eq!(
-            value_presence(HKEY_CURRENT_USER, &missing_key, VALUE),
-            Presence::Absent
-        );
-        assert_eq!(
-            value_presence(std::ptr::null_mut(), KEY, VALUE),
-            Presence::Indeterminate,
-            "a bad hive"
-        );
     }
 }

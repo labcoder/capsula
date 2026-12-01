@@ -13,7 +13,8 @@ use kumochi_protocol::message::{LeaseGeneration, SceneId};
 use super::{
     BuildInput, Built, Control, Cursor, Event, EventSink, Failure, FrameBuf, GeometryId, Gpu,
     GpuFailure, HostEnd, HostFailure, HostId, Inbox, Mesh, Open, OpenFailure, Opened, Outcome,
-    Report, RequestId, Show, Stack, Submission, Surface, Swap, Tick, View,
+    Part, Raster, Report, RequestId, Shape, Sheet, Show, Stack, Submission, Surface, Swap, Tick,
+    View,
     platform::{Signal, Timer, Window, Woke, dispatch, refresh, wait},
     show::Geometry,
 };
@@ -61,6 +62,7 @@ struct Took {
 pub(crate) enum Step {
     Present,
     Upload,
+    Raster,
     Cover,
     Show,
     Hide,
@@ -91,6 +93,13 @@ fn step(step: Step) {
     });
 }
 
+/// The label raster: made on the first label, and once refused never made again.
+enum Labels {
+    Unmade,
+    Ready(Box<Raster>),
+    Refused,
+}
+
 /// Everything the stage thread owns. Fields drop in this order: the host and the geometries
 /// before the device, and the route and the queues last.
 pub(crate) struct Stage {
@@ -99,6 +108,10 @@ pub(crate) struct Stage {
     gpu: Option<Gpu>,
     show: Show,
     mesh: Mesh,
+    sheet: Sheet,
+    raster: Labels,
+    /// The family labels are shaped in, the measure's.
+    family: String,
     wanted: Option<Tick>,
     slept: bool,
     cut_short: bool,
@@ -110,7 +123,7 @@ pub(crate) struct Stage {
 
 /// The thread's body: turns until the owner is gone, the route fails or the wait does. Dropping
 /// the stage runs the guard.
-pub(crate) fn run(inbox: Inbox, sink: Box<dyn EventSink>, signal: Arc<Signal>) {
+pub(crate) fn run(inbox: Inbox, sink: Box<dyn EventSink>, signal: Arc<Signal>, family: String) {
     let Some(timer) = Timer::new() else {
         // With no timer nothing could be due on time, so the thread stops with nothing made; a
         // route that refuses this last event has nothing left to be told.
@@ -121,7 +134,7 @@ pub(crate) fn run(inbox: Inbox, sink: Box<dyn EventSink>, signal: Arc<Signal>) {
         drop(sink.post(Event::report(&inbox, stopped)));
         return;
     };
-    let mut stage = Stage::new(inbox, sink, signal, timer);
+    let mut stage = Stage::new(inbox, sink, signal, timer, family);
     loop {
         match stage.turn(&Instant::now) {
             Turn::Again => {}
@@ -141,6 +154,7 @@ impl Stage {
         sink: Box<dyn EventSink>,
         signal: Arc<Signal>,
         timer: Timer,
+        family: String,
     ) -> Self {
         Self {
             live: None,
@@ -148,6 +162,9 @@ impl Stage {
             gpu: None,
             show: Show::new(),
             mesh: Mesh::new(),
+            sheet: Sheet::new(),
+            raster: Labels::Unmade,
+            family,
             wanted: None,
             slept: false,
             cut_short: false,
@@ -486,17 +503,58 @@ impl Stage {
         self.post(Report::Ended { host, why });
     }
 
-    /// Every geometry goes back to the device, both lists empty and the unfinished mesh is
-    /// dropped.
+    /// Every geometry goes back to the device, both lists empty and the unfinished mesh and
+    /// label sheet are dropped.
     fn give_up(&mut self) {
         self.show.clear();
-        self.mesh.cancel();
+        self.cancel_build();
         self.release_unneeded();
     }
 
+    /// Drops the unfinished build, the mesh's and its labels together, so neither keeps a part
+    /// the other dropped: at a host's end, at a barrier and when a part fails.
+    fn cancel_build(&mut self) {
+        self.mesh.cancel();
+        self.sheet.cancel();
+        self.wipe_labels();
+    }
+
+    /// Forgets every placement and clears the page if a label may be on it. A raster not made
+    /// yet is left unmade.
+    fn wipe_labels(&mut self) {
+        self.sheet.wipe();
+        if let Labels::Ready(raster) = &mut self.raster {
+            raster.wipe();
+        }
+    }
+
+    /// Places and draws the labels of `part`, which the mesh has just taken, making the raster
+    /// at the first label. Without a raster every label answers `Label`.
+    fn labels(&mut self, batch: &BuildInput, part: Part<'_>) -> Result<(), Failure> {
+        let texts = part
+            .objects
+            .iter()
+            .filter_map(|object| batch.shapes(object))
+            .flatten()
+            .any(|shape| matches!(shape, Shape::Text { .. }));
+        if texts && matches!(self.raster, Labels::Unmade) {
+            #[cfg(test)]
+            step(Step::Raster);
+            self.raster = Raster::new(&self.family)
+                .map_or(Labels::Refused, |raster| Labels::Ready(Box::new(raster)));
+        }
+        match &mut self.raster {
+            Labels::Ready(raster) => raster.extend(&mut self.sheet, batch, part),
+            _ => self
+                .sheet
+                .extend(batch, part, |_, _, _| Err(Failure::Label)),
+        }
+    }
+
     /// Every queued frame is answered `Dropped` before the receipt, so none is drawn after it.
-    /// Then the unfinished mesh is dropped, the keep-list and the swap cut the shown list, and the
-    /// cut is presented. With no host to draw to nothing is presented, so `cleared` is false.
+    /// Then the unfinished mesh and label sheet are dropped, the keep-list and the swap cut the
+    /// shown list, and the cut is presented. With no host to draw to nothing is presented, so
+    /// `cleared` is false.
     fn barrier(
         &mut self,
         request: RequestId,
@@ -509,7 +567,7 @@ impl Stage {
         {
             self.drop_frame(submission, clock());
         }
-        self.mesh.cancel();
+        self.cancel_build();
         self.show.keep(keep, swap, clock());
         let shown = self.redraw();
         self.post(Report::Barrier {
@@ -691,19 +749,25 @@ impl Stage {
                 took.taken += 1;
                 continue;
             }
-            let Some(free) = self.slots.iter_mut().find(|slot| slot.is_none()) else {
+            let Some(free) = self.slots.iter().position(Option::is_none) else {
                 break;
             };
             if part.from == Cursor::START {
+                self.wipe_labels();
                 self.mesh.begin(id);
+                self.sheet.begin(id);
             }
-            let extended = self.mesh.extend(batch).and_then(|()| match part.to {
-                Some(_) => Ok(()),
-                None => self.mesh.finish(),
-            });
+            let extended = self
+                .mesh
+                .extend(batch)
+                .and_then(|()| self.labels(batch, part))
+                .and_then(|()| match part.to {
+                    Some(_) => Ok(()),
+                    None => self.mesh.finish().map(|()| self.sheet.finish()),
+                });
             if let Err(failure) = extended {
                 if failure != Failure::Order {
-                    self.mesh.cancel();
+                    self.cancel_build();
                     took.failed = Some((id, failure));
                 }
                 break;
@@ -711,8 +775,10 @@ impl Stage {
             if part.to.is_none() {
                 #[cfg(test)]
                 step(Step::Upload);
-                match self.gpu.as_mut().map(|gpu| gpu.upload(&self.mesh)) {
-                    Some(Ok(built)) => *free = Some(built),
+                let uploaded = self.gpu.as_mut().map(|gpu| gpu.upload(&self.mesh));
+                self.wipe_labels();
+                match uploaded {
+                    Some(Ok(built)) => self.slots[free] = Some(built),
                     Some(Err(GpuFailure::Budget)) => {
                         took.failed = Some((id, Failure::Budget));
                         break;
@@ -797,6 +863,15 @@ impl Stage {
     /// Puts in the device the stage opens hosts on, before its first open.
     pub(crate) fn lend(&mut self, gpu: Gpu) {
         self.gpu = Some(gpu);
+    }
+
+    /// The label sheet, and the page once the raster is made.
+    pub(crate) fn label_page(&self) -> (&Sheet, Option<Vec<u8>>) {
+        let page = match &self.raster {
+            Labels::Ready(raster) => raster.read(),
+            _ => None,
+        };
+        (&self.sheet, page)
     }
 
     /// The held host's window.
