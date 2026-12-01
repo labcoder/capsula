@@ -18,7 +18,7 @@ use kumochi_scene::{Frame, GlobalBudget};
 use kumochi_shell_core::presenter::{self, SceneCache, Stage as _, fixture::step};
 
 use super::{
-    allocation, fixture,
+    FAMILY, allocation, fixture,
     painter::{presenter_of, shown_host},
     render,
 };
@@ -119,6 +119,7 @@ fn the_hand_over_against_a_direct_present() {
         Box::new(Route(route)),
         signal,
         Timer::new().expect("a timer"),
+        FAMILY.to_owned(),
     );
     stage.lend(Gpu::open(GPU_BUDGET).expect("a Direct3D 12 device"));
     let host = HostId::next();
@@ -161,7 +162,7 @@ fn the_hand_over_against_a_direct_present() {
     };
 
     let (route, through) = sync_channel(9);
-    let mut renderer = Renderer::new(Box::new(Route(route)));
+    let mut renderer = Renderer::new(Box::new(Route(route)), FAMILY);
     let (thread_host, _) = renderer.open().expect("the thread starts");
     let opened = renderer.settle(through.recv().expect("the open's receipt"));
     let report = opened.map(|answer| answer.report);

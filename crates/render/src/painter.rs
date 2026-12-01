@@ -101,10 +101,11 @@ pub struct Painter {
 }
 
 impl Painter {
-    /// A painter whose stage thread posts every event to `sink`, which only this painter reads.
+    /// A painter whose stage thread posts every event to `sink`, which only this painter reads,
+    /// and shapes labels in `family`, the measure's.
     #[must_use]
-    pub fn new(sink: Box<dyn EventSink>) -> Self {
-        Self::with(Renderer::new(sink))
+    pub fn new(sink: Box<dyn EventSink>, family: &str) -> Self {
+        Self::with(Renderer::new(sink, family))
     }
 
     #[cfg(test)]

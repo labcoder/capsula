@@ -25,6 +25,8 @@ mod painter;
 #[cfg(windows)]
 mod profile;
 #[cfg(windows)]
+mod raster;
+#[cfg(windows)]
 mod shape;
 mod show;
 mod stack;
@@ -53,6 +55,9 @@ use crate::{
     record,
     stage::Show,
 };
+
+/// The family the stage thread shapes labels in, as the measure's tests make theirs.
+const FAMILY: &str = "Segoe UI";
 
 fn render(cache: &dyn SceneCache) -> &RenderCache {
     let cache: &dyn Any = cache;
