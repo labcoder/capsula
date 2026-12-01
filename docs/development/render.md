@@ -510,6 +510,15 @@ so no COM object crosses a thread. Its shaping is `Shaper` in
   the call answers. `Debug` prints only the copy's room, and the error is the content-free
   `MeasureError`.
 - **Formats.** One text format per weight is kept, at the last size asked.
+- **The text profile.** `Measure` is also shell-core's `text_profile::Shaper`, so a shell
+  samples its profile with `text_profile::sample(&mut measure, deadline)`, at the caller's
+  deadline. A shaped line is this measure's, unwrapped, so the profile bounds exactly what it
+  answers: a line is the family's ascent plus descent, where GPUI's also counts taller fallback
+  faces. A glyph is missing, and the sample ends with none, where the system's fallback maps no
+  font to a character (`IDWriteFontFallback::MapCharacters`): the check that stands for GPUI's
+  glyph id 0. Its COM text source (`stage/platform/windows/source.rs`) holds its own copy of the
+  text, every pointer it answers borrows that copy, and the copy is zeroed when it goes. Nothing
+  samples with it yet, and its duration against the GPUI shell's 250 ms budget isn't measured.
 
 Not checked: agreement with GPUI's widths on real labels, which the measurement reads.
 

@@ -7,12 +7,13 @@ use windows::{
         DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_METRICS, DWRITE_FONT_STRETCH_NORMAL,
         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD,
         DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP,
-        DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteFontFamily,
-        IDWriteTextFormat,
+        DWriteCreateFactory, IDWriteFactory, IDWriteFactory2, IDWriteFontCollection,
+        IDWriteFontFamily, IDWriteTextAnalysisSource, IDWriteTextFormat,
     },
-    core::{BOOL, PCWSTR, w},
+    core::{BOOL, Interface, PCWSTR, w},
 };
 
+use super::source::Source;
 use crate::stage::Weight;
 
 /// One family's shaping for the measure, on this thread.
@@ -71,16 +72,12 @@ impl Shaper {
         weight: Weight,
         wrap: Option<f32>,
     ) -> Option<[f32; 2]> {
-        let at = match weight {
-            Weight::Regular => 0,
-            Weight::Bold => 1,
-        };
-        let [ascent, descent] = self.faces[at];
-        let line = ascent * size + descent * size;
+        let at = index(weight);
+        let line = self.line(weight, size);
         let format = match &self.formats[at] {
             Some((bits, format)) if *bits == size.to_bits() => format.clone(),
             _ => {
-                let weight = [DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_BOLD][at];
+                let weight = WEIGHTS[at];
                 // SAFETY: a nul-terminated family and locale that outlive the call, and the
                 // collection the family was found in.
                 let made = unsafe {
@@ -110,6 +107,56 @@ impl Shaper {
             .then(|| [wrap.map_or(width, |wrap| wrap.min(width)), height])
     }
 
+    /// One line's height at `size` logical pixels: the face's ascent plus descent.
+    pub(crate) fn line(&self, weight: Weight, size: f32) -> f32 {
+        let [ascent, descent] = self.faces[index(weight)];
+        ascent * size + descent * size
+    }
+
+    /// Whether the system's fallback maps a font to every character of `text` in `weight`, as
+    /// GPUI's shaping finds a glyph for each; a layout would draw a missing one without saying so.
+    /// An empty text has no glyph, so it isn't covered.
+    pub(crate) fn covers(&self, text: &[u16], weight: Weight) -> bool {
+        let Ok(length) = u32::try_from(text.len()) else {
+            return false;
+        };
+        let Ok(factory) = self.factory.cast::<IDWriteFactory2>() else {
+            return false;
+        };
+        // SAFETY: takes nothing.
+        let Ok(fallback) = (unsafe { factory.GetSystemFontFallback() }) else {
+            return false;
+        };
+        let source: IDWriteTextAnalysisSource = Source(text.to_vec()).into();
+        let mut at = 0;
+        while at < length {
+            let (mut mapped, mut font, mut scale) = (0, None, 0.0);
+            // SAFETY: the source holds its own copy of the text as long as DirectWrite holds the
+            // source; a nul-terminated family that outlives the call, the collection it was
+            // found in, and three writable answers.
+            let found = unsafe {
+                fallback.MapCharacters(
+                    &source,
+                    at,
+                    length - at,
+                    &self.fonts,
+                    PCWSTR(self.family.as_ptr()),
+                    WEIGHTS[index(weight)],
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    &raw mut mapped,
+                    &raw mut font,
+                    &raw mut scale,
+                )
+            };
+            if found.is_err() || font.is_none() || mapped == 0 {
+                return false;
+            }
+            at = at.saturating_add(mapped);
+        }
+        length > 0
+    }
+
     /// One layout's metrics, wrapped at `wrap` or not at all.
     fn laid(
         &self,
@@ -132,6 +179,17 @@ impl Shaper {
         // SAFETY: a writable record.
         unsafe { layout.GetMetrics(&raw mut metrics) }.ok()?;
         Some(metrics)
+    }
+}
+
+/// DirectWrite's weight for each of ours, in `index` order.
+const WEIGHTS: [DWRITE_FONT_WEIGHT; 2] = [DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_BOLD];
+
+/// Where `weight`'s face and format are kept.
+fn index(weight: Weight) -> usize {
+    match weight {
+        Weight::Regular => 0,
+        Weight::Bold => 1,
     }
 }
 

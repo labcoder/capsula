@@ -28,7 +28,7 @@ pub use mesh::{Mesh, Piece, Vertex};
 pub(crate) use platform::Timer;
 pub(crate) use platform::{Shaper, Signal, Weight};
 #[cfg(all(test, windows))]
-pub(crate) use platform::{Visual, Window, Woke, dispatch, probe, refresh, wait};
+pub(crate) use platform::{Visual, Window, Woke, dispatch, probe, read_source, refresh, wait};
 #[cfg(test)]
 pub(crate) use show::Geometry;
 pub use show::Outcome;
