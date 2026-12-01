@@ -234,8 +234,17 @@ impl Shaper {
 
 #[cfg(test)]
 impl Shaped {
-    /// The kept layout's own height and its first line's baseline, as DirectWrite lays them.
-    pub(crate) fn spacing(&self) -> Option<[f32; 2]> {
+    /// Whether the kept layout's line spacing is uniform, the spacing and baseline it holds, then
+    /// its own height and its first line's baseline, as DirectWrite lays them.
+    pub(crate) fn spacing(&self) -> Option<(bool, [f32; 4])> {
+        use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_SPACING_METHOD;
+        let (mut method, mut line, mut baseline) = (DWRITE_LINE_SPACING_METHOD::default(), 0.0, 0.0);
+        // SAFETY: three writable answers.
+        unsafe {
+            self.layout
+                .GetLineSpacing(&raw mut method, &raw mut line, &raw mut baseline)
+        }
+        .ok()?;
         let metrics = metrics(&self.layout)?;
         let mut lines = vec![
             windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS::default();
@@ -244,7 +253,10 @@ impl Shaped {
         let mut count = 0;
         // SAFETY: room for every line the metrics counted, and a writable count.
         unsafe { self.layout.GetLineMetrics(Some(&mut lines), &raw mut count) }.ok()?;
-        Some([metrics.height, lines.first()?.baseline])
+        Some((
+            method == DWRITE_LINE_SPACING_METHOD_UNIFORM,
+            [line, baseline, metrics.height, lines.first()?.baseline],
+        ))
     }
 }
 

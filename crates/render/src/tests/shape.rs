@@ -12,7 +12,12 @@ fn a_kept_layout_spaces_a_fallback_line_at_the_faces_line() {
         .shaped(&text16, 14.0, Weight::Regular, None)
         .expect("it lays out");
     let line = segoe.line(Weight::Regular, 14.0);
-    let [height, baseline] = shaped.spacing().expect("its metrics");
+    let (uniform, [spacing, spaced, height, baseline]) = shaped.spacing().expect("its metrics");
+    assert!(uniform, "the kept layout's spacing is uniform");
+    assert!(
+        (spacing - line).abs() < 1e-3 && (spaced - shaped.ascent).abs() < 1e-3,
+        "the layout holds a spacing of {spacing} and a baseline of {spaced}"
+    );
     assert!(
         (shaped.size[1] - 2.0 * line).abs() < 1e-3,
         "the measure counts two lines"
