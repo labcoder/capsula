@@ -517,10 +517,10 @@ so no COM object crosses a thread. Its shaping is `Shaper` in
   layout, for the label raster; the measure is its size. The unwrapped layout gives the width
   and goes before the wrapped one is made, so one layout holds the text at a time. The kept
   layout spaces every line uniformly at the face's line, with its baseline at the face's
-  ascent, so a line that falls back to a taller font (an emoji in Segoe UI Emoji) is drawn in
-  the box the measure counted instead of pushing the next line down. That costs the measure one
-  `SetLineSpacing` call a label; the measure isn't on a live path yet, and the
-  `measure_text_engine` hold measures it.
+  ascent, as the measure counts lines. On the fonts checked, emoji and Devanagari fallback in
+  Segoe UI at 14 px, a fallback line is no taller than the face's anyway, so the call guards a
+  fallback font whose line is taller. It costs the measure one `SetLineSpacing` call a label
+  and, with no wrap, a second `GetMetrics`; the measure isn't on a live path yet.
 - **The text profile.** `Measure` is also shell-core's `text_profile::Shaper`, so a shell
   samples its profile with `text_profile::sample(&mut measure, deadline)`, at the caller's
   deadline. A shaped line is this measure's, unwrapped, so the profile bounds exactly what it
