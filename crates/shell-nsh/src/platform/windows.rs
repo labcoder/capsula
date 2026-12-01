@@ -124,7 +124,7 @@ impl Component for EmptyApp {
             // Detached: ending waits briefly on the output owner's lock, never on this thread.
             Act::End(link, session) => drop(blocking(move || {
                 link.end(&session);
-                tracing::warn!("the scene refusal was refused; ending the connection");
+                tracing::warn!("ending the connection");
             })),
             Act::Waiting => backstop.tell(Order::Offered(Instant::now())),
             Act::Retry(link) => drop(blocking(move || link.retry())),
