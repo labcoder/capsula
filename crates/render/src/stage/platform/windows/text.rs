@@ -238,7 +238,8 @@ impl Shaped {
     /// its own height and its first line's baseline, as DirectWrite lays them.
     pub(crate) fn spacing(&self) -> Option<(bool, [f32; 4])> {
         use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_SPACING_METHOD;
-        let (mut method, mut line, mut baseline) = (DWRITE_LINE_SPACING_METHOD::default(), 0.0, 0.0);
+        let (mut method, mut line, mut baseline) =
+            (DWRITE_LINE_SPACING_METHOD::default(), 0.0, 0.0);
         // SAFETY: three writable answers.
         unsafe {
             self.layout
