@@ -412,7 +412,6 @@ texts! {
     ClaudeDuring => "claude-during",
     ClaudeFallback => "claude-fallback",
     ClaudeDeadline => "claude-deadline",
-    ClaudeAnalytics => "claude-analytics",
     ClaudeDisconnectBody => "claude-disconnect-body",
 }
 
@@ -737,9 +736,7 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::ClaudeCodeNotFound => "error-claude-code-not-found",
         ErrorKey::ClaudeCodeUnsupported => "error-claude-code-unsupported",
         ErrorKey::ClaudeCodeSignedOut => "error-claude-code-signed-out",
-        ErrorKey::ClaudeCodeAuditFailed => "error-claude-code-audit-failed",
-        ErrorKey::ClaudeCodePolicy => "error-claude-code-policy",
-        ErrorKey::ClaudeCodeInputUnsupported => "error-claude-code-input-unsupported",
+        ErrorKey::ClaudeCodeFailed => "error-claude-code-failed",
         ErrorKey::ClaudeCodeBudget => "error-claude-code-budget",
         ErrorKey::ClaudeCodeCleanupPending => "error-claude-code-cleanup-pending",
         ErrorKey::ClaudeCodeUnavailable => "error-claude-code-unavailable",

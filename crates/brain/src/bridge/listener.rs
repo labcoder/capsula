@@ -1,5 +1,6 @@
 //! The brain's end of a launch's bridge pipe: one session per launch, the checks on its one
-//! client, and the admission of each `tools/call` against the launch's audit gate and bound run.
+//! client, and the admission of each `tools/call` against the launch's start-check gate and bound
+//! run.
 //!
 //! The checks refuse stray and unrelated connections. They aren't a defence against code running
 //! as the user, which the pipe's DACL admits anyway: the pipe reports its opener's pid, and that

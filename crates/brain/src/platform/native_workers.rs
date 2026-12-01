@@ -168,7 +168,6 @@ fn claude_host(vault_held: Arc<AtomicBool>, jobs: &Arc<Job>, brain_exe: &Path) -
         }),
         base,
         vault_held,
-        managed: Box::new(super::managed_presence),
         brain_job: Arc::clone(jobs),
         console: super::Stdio::Console,
         terminate: Job::terminate,

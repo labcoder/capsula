@@ -30,40 +30,7 @@ use crate::runtime::account::Accounts;
 use crate::runtime::connections::{ConnectionEvent, with_empty_catalog};
 use crate::test_support::{self, Scratch};
 
-pub(in crate::runtime) const READY: ClaudeCodeView = ClaudeCodeView::Ready {
-    version: V,
-    analytics_on: false,
-};
-
-#[test]
-fn pre_seed_history_evidence_requires_the_current_launch_and_generation() {
-    let mut claude = Claude::default();
-    let key = BuildKey {
-        run: kumochi_protocol::message::RunId(1),
-        round: 1,
-        attempt: 1,
-    };
-    let launch = LaunchId(123_456);
-    let stage = ClaudeSignOutStage::before_seed(launch);
-    let notice = open_settings(ErrorKey::ClaudeCodeSignedOut);
-    let confirmed = TurnEvent::Finished(Finish::Failed(EngineFailure::ClaudeSignedOut {
-        stage,
-        notice: notice.clone(),
-    }));
-    let generic = TurnEvent::Finished(Finish::Failed(EngineFailure::Claude(notice)));
-    claude.asked = Some((key, claude.generation, launch));
-    assert_eq!(claude.history_event(key, confirmed.clone()), confirmed);
-    assert_eq!(format!("{stage:?}"), "BeforeSeed");
-    assert_eq!(
-        claude.history_event(BuildKey { attempt: 2, ..key }, confirmed.clone()),
-        generic
-    );
-    claude.asked = Some((key, claude.generation, LaunchId(123_457)));
-    assert_eq!(claude.history_event(key, confirmed.clone()), generic);
-    claude.asked = Some((key, claude.generation, launch));
-    claude.generation += 1;
-    assert_eq!(claude.history_event(key, confirmed), generic);
-}
+pub(in crate::runtime) const READY: ClaudeCodeView = ClaudeCodeView::Ready { version: V };
 
 #[tokio::test]
 async fn a_claude_generation_change_after_the_picture_commit_rebuilds_without_the_picture() {
@@ -109,7 +76,7 @@ async fn a_claude_generation_change_after_the_picture_commit_rebuilds_without_th
         local_default: crate::config::DefaultIntent::Other,
         local: None,
     }));
-    brain.claude.asked = Some((key, brain.claude.generation, LaunchId(123_456)));
+    brain.claude.asked = Some((key, brain.claude.generation));
     let gate = SendGate::new(
         request.key,
         Arc::clone(&brain.asks),

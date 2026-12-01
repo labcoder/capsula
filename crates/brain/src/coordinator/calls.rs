@@ -20,7 +20,7 @@ use crate::store::Failure;
 
 /// What keeps a run's bound launch authorized, frozen at its bind: the build it serves, its own
 /// gate, its effective deadline, and the tools it offers. The gate is pending until the launch's
-/// post-seed audit passes, and fails once that audit fails or the launch is revoked, replaced or
+/// start check passes, and fails once that check fails or the launch is revoked, replaced or
 /// torn down; dropping the authority fails it too, so the listener stops releasing the moment the
 /// core lets go.
 #[derive(Debug)]
@@ -41,7 +41,7 @@ impl Drop for McpAuthority {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Standing {
     Callable,
-    /// Bound, its post-seed audit still to pass: no work, but the binding stays.
+    /// Bound, its start check still to pass: no work, but the binding stays.
     Pending,
     /// Lost for good.
     Revoked,

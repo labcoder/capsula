@@ -37,13 +37,13 @@ fn a_signed_out_status_is_read_with_or_without_its_method_and_provider() {
     let signed_in = format!(r#"{{"loggedIn":true,"configDirectory":{dir}}}"#);
     assert_eq!(
         parse_status(signed_in.as_bytes(), 0, &config()),
-        Err(StatusFailure::Malformed),
-        "signed in, the method and provider are required"
+        Ok(true),
+        "signed in, neither the method nor the provider is required"
     );
 }
 
 #[test]
-fn signed_in_counts_only_as_a_claude_ai_sign_in_to_anthropic() {
+fn any_sign_in_chosen_in_claude_codes_window_counts() {
     let dir = config().to_str().expect("text").to_owned();
     // 2.1.306's answers on Rez (handoffs/CAPS-158/signin-followups.md), and two crossings.
     for (method, provider) in [
@@ -55,7 +55,12 @@ fn signed_in_counts_only_as_a_claude_ai_sign_in_to_anthropic() {
     ] {
         assert_eq!(
             parse_status(&signed_in_by("true", method, provider, &dir), 0, &config()),
-            Err(StatusFailure::Malformed),
+            Ok(true),
+            "{method} {provider}"
+        );
+        assert_eq!(
+            parse_status(&signed_in_by("false", method, provider, &dir), 1, &config()),
+            Ok(false),
             "{method} {provider}"
         );
     }
