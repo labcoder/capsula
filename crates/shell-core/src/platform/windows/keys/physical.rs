@@ -1,3 +1,6 @@
+//! Per-device key state behind the gesture: which keys each keyboard holds, so one keyboard can't
+//! repeat or release another's left Ctrl or left Alt.
+
 use windows::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
 
 use crate::input::{Edge, Event, Key, PhysicalKey, TalkHeld};
@@ -33,8 +36,9 @@ impl Device {
     }
 }
 
+/// Key state for two keyboards at a time, and which left modifiers still owe their own break.
 #[derive(Default)]
-pub(super) struct Physical {
+pub struct Physical {
     devices: [Device; 2],
     excess: [Excess; 2],
 }
@@ -63,8 +67,16 @@ impl Excess {
     }
 }
 
+// Shows no key state: which keys are down is typing.
+impl std::fmt::Debug for Physical {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Physical(..)")
+    }
+}
+
 impl Physical {
-    pub(super) fn reset(&mut self) -> Event {
+    /// Makes every held left Ctrl and left Alt owe its own break, and returns `Event::Reset`.
+    pub fn reset(&mut self) -> Event {
         for device in &mut self.devices {
             for (index, slot) in [CONTROL, ALT].into_iter().enumerate() {
                 device.needs_break[index] |= device.held(slot);
@@ -73,7 +85,8 @@ impl Physical {
         Event::Reset
     }
 
-    pub(super) fn lose(&mut self) -> Event {
+    /// Like [`Self::reset`], then forgets every held key, since what's down is no longer known.
+    pub fn lose(&mut self) -> Event {
         let reset = self.reset();
         for device in &mut self.devices {
             device.down = [0; 8];
@@ -81,7 +94,8 @@ impl Physical {
         reset
     }
 
-    pub(super) fn device_changed(&mut self, removed: Option<HANDLE>) -> Event {
+    /// Frees a removed keyboard's bank and its claim on an extra modifier, then resets.
+    pub fn device_changed(&mut self, removed: Option<HANDLE>) -> Event {
         if let Some(removed) = removed {
             for excess in &mut self.excess {
                 excess.release(removed);
@@ -93,7 +107,11 @@ impl Physical {
         self.reset()
     }
 
-    pub(super) fn key(
+    /// Classifies one key edge from keyboard `handle` at `slot` (the make code, with E0 in bit 8).
+    /// `None` drops it. Otherwise it returns the event to deliver, the modifier's physical key when
+    /// the edge counts, and whether it repeats a held modifier. A left press queued at or before
+    /// `covered_after` owes its own break first. A slot past 511, outside both banks, resets.
+    pub fn key(
         &mut self,
         handle: HANDLE,
         slot: u16,
@@ -105,7 +123,7 @@ impl Physical {
         let Event::Key { key, edge } = event else {
             return reset(self);
         };
-        if handle == INVALID_HANDLE_VALUE {
+        if handle == INVALID_HANDLE_VALUE || slot >= 512 {
             return reset(self);
         }
         let modifier = match key {
@@ -183,7 +201,8 @@ impl Physical {
         ))
     }
 
-    pub(super) fn held(&self) -> TalkHeld {
+    /// The left Ctrl and left Alt held with no break owed, by physical key.
+    pub fn held(&self) -> TalkHeld {
         let down = |slot| {
             self.devices
                 .iter()
@@ -200,3 +219,7 @@ fn identity(bank: usize, slot: u16) -> PhysicalKey {
     let bank = u16::try_from(bank).expect("two device banks");
     PhysicalKey::new(bank * 512 + slot).expect("validated slot in one of two banks")
 }
+
+#[cfg(test)]
+#[path = "physical_tests.rs"]
+mod tests;
