@@ -21,8 +21,9 @@ impl Kind for GpuVoice {
     const MAX_REQUEST: usize = 8 * 1024;
     /// `Pcm` at [`MAX_PCM_BYTES`], the largest reply, and its encoding.
     const MAX_REPLY: usize = 100 * 1024;
-    /// About 2.5 s of 80 ms windows.
-    const STREAM_QUEUE: usize = 32;
+    /// Every reply one Speak sends: the worker sends at most this many, its end included, so a
+    /// reader can start late and still get them all. [`Self::MAX_STREAM_BYTES`] bounds the memory.
+    const STREAM_QUEUE: usize = Self::MAX_MESSAGES - 1;
     /// 30 s of 80 ms windows is 375, and the end.
     const MAX_MESSAGES: usize = 400;
     /// 30 s at 48 kHz of 16-bit samples, 2.88 MB, and each message's encoding.
@@ -55,12 +56,14 @@ pub struct Deadlines {
 /// second 6.6 s [measured]; the rest is room for a slower disk or GPU [guess]. Unload 10 s [guess].
 /// Speak 120 s: the first Speak this GPU ever ran, 4.2 s of speech, took 7.5 s with its first PCM
 /// after 6.7 s; later a fresh worker's first, 3.5 s, took 0.73 s [measured], so 30 s of speech
-/// takes about 6 s; the rest is room for a slower GPU [guess]. Cancel 10 s [guess].
+/// takes about 6 s; the rest is room for a slower GPU [guess]. Cancel 60 s: the worker reads
+/// requests between windows, so a Cancel can wait out a Speak's start, which on that first Speak
+/// ran 6.7 s to its first PCM [measured]; the rest is the same room as a load's [guess].
 pub const DEADLINES: Deadlines = Deadlines {
     load: Duration::from_secs(60),
     unload: Duration::from_secs(10),
     speak: Duration::from_secs(120),
-    cancel: Duration::from_secs(10),
+    cancel: Duration::from_secs(60),
 };
 
 /// The GPU voice worker's lifecycle owner.
@@ -204,7 +207,7 @@ impl std::fmt::Debug for Spoken {
     }
 }
 
-/// One Speak's replies. Debug prints no audio.
+/// One Speak's replies. Dropping it before its end cancels the Speak. Debug prints no audio.
 #[derive(Debug)]
 pub struct Speech {
     voice: GpuVoiceHandle,
@@ -215,7 +218,9 @@ pub struct Speech {
 
 impl Speech {
     /// The next PCM or the end, then `None`. A reply for another Speak, or PCM that's empty,
-    /// odd or over [`MAX_PCM_BYTES`], loses the worker.
+    /// odd or over [`MAX_PCM_BYTES`], loses the worker. A reader can't fall behind: every reply a
+    /// Speak sends waits for it, however late it reads. Only the Speak's deadline ends a stream
+    /// early, with `WorkerLost` after the replies already queued.
     pub async fn next(&mut self) -> Option<Result<Spoken, GpuVoiceError>> {
         if self.done {
             return None;
@@ -245,6 +250,20 @@ impl Speech {
     }
 }
 
+impl Drop for Speech {
+    /// Sends a Cancel for a Speak that hasn't ended, so the worker stops speaking into nothing.
+    /// Its answer doesn't matter: a lost worker is replaced anyway. Without a runtime, nothing.
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let (voice, seq) = (self.voice.clone(), self.seq);
+            drop(runtime.spawn(async move { voice.cancel(seq).await.ok() }));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -253,7 +272,8 @@ mod tests {
 
     use super::{DEADLINES, GpuVoice, GpuVoiceHandle, Spoken};
     use crate::platform::voice_wire::{
-        End, GpuVoiceError, Lang, LoadFailure, MAX_PCM_BYTES, Ready, VoiceReply, VoiceRequest,
+        End, GpuVoiceError, Lang, LoadFailure, MAX_PCM_BYTES, Ready, SpeakFailure, VoiceReply,
+        VoiceRequest,
     };
     use crate::supervise::{self, Generation, Kind as _, fixture};
 
@@ -354,6 +374,171 @@ mod tests {
         assert_eq!(speech.next().await, Some(Err(GpuVoiceError::WorkerLost)));
         assert_eq!(speech.next().await, None);
         rig.actor.abort();
+    }
+
+    fn voice_on(rig: &fixture::Rig<GpuVoice>) -> GpuVoiceHandle {
+        GpuVoiceHandle {
+            inner: rig.handle.clone(),
+            deadlines: DEADLINES,
+        }
+    }
+
+    /// The worker's longest Speak, 398 PCM replies and its end, all queued before the reader starts.
+    #[tokio::test]
+    async fn a_reader_that_starts_after_the_whole_speak_gets_every_reply() {
+        let mut rig = fixture::start::<GpuVoice>();
+        let mut speech = voice_on(&rig)
+            .speak(1, Lang::English, "hi".to_owned())
+            .expect("sent");
+        let (id, _) = rig.next().await;
+        for sample in 0..398_i16 {
+            let pcm = sample.to_le_bytes().to_vec();
+            rig.reply(id, &VoiceReply::Pcm { seq: 1, pcm }).await;
+        }
+        rig.reply(
+            id,
+            &VoiceReply::Done {
+                seq: 1,
+                end: End::Capped,
+            },
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        for sample in 0..398_i16 {
+            assert_eq!(speech.next().await, Some(Ok(Spoken::Pcm(vec![sample]))));
+        }
+        assert_eq!(speech.next().await, Some(Ok(Spoken::Done(End::Capped))));
+        assert_eq!(speech.next().await, None);
+        rig.actor.abort();
+    }
+
+    /// A Speech dropped before its end cancels its Speak; one dropped after sends nothing.
+    #[tokio::test]
+    async fn dropping_an_unfinished_speech_cancels_it() {
+        let mut rig = fixture::start::<GpuVoice>();
+        let voice = voice_on(&rig);
+        let speech = voice
+            .speak(3, Lang::English, "hi".to_owned())
+            .expect("sent");
+        let (id, _) = rig.next().await;
+        rig.reply(
+            id,
+            &VoiceReply::Pcm {
+                seq: 3,
+                pcm: vec![0, 0],
+            },
+        )
+        .await;
+        drop(speech);
+        let (cancel, request) = rig.next().await;
+        assert!(matches!(request, VoiceRequest::Cancel { seq: 3 }));
+        rig.reply(
+            id,
+            &VoiceReply::Done {
+                seq: 3,
+                end: End::Cancelled,
+            },
+        )
+        .await;
+        rig.reply(cancel, &VoiceReply::Cancelled { found: true })
+            .await;
+
+        let mut speech = voice
+            .speak(4, Lang::English, "hi".to_owned())
+            .expect("sent");
+        let (id, _) = rig.next().await;
+        rig.reply(
+            id,
+            &VoiceReply::Done {
+                seq: 4,
+                end: End::Spoken,
+            },
+        )
+        .await;
+        assert_eq!(speech.next().await, Some(Ok(Spoken::Done(End::Spoken))));
+        drop(speech);
+        rig.expect_idle(Duration::from_millis(300)).await;
+        rig.actor.abort();
+    }
+
+    /// PCM for another Speak, empty or odd, and an end for another Speak each lose the worker. A
+    /// refusal after PCM is the Speak's error and the end.
+    #[tokio::test]
+    async fn speech_loses_the_worker_on_a_reply_it_cant_trust() {
+        let other = |seq| VoiceReply::Done {
+            seq,
+            end: End::Spoken,
+        };
+        let cases = [
+            (
+                VoiceReply::Pcm {
+                    seq: 6,
+                    pcm: vec![0, 0],
+                },
+                GpuVoiceError::WorkerLost,
+            ),
+            (
+                VoiceReply::Pcm {
+                    seq: 5,
+                    pcm: Vec::new(),
+                },
+                GpuVoiceError::WorkerLost,
+            ),
+            (
+                VoiceReply::Pcm {
+                    seq: 5,
+                    pcm: vec![0, 0, 0],
+                },
+                GpuVoiceError::WorkerLost,
+            ),
+            (other(4), GpuVoiceError::WorkerLost),
+            (
+                VoiceReply::Refused(SpeakFailure::Native),
+                GpuVoiceError::Speak(SpeakFailure::Native),
+            ),
+        ];
+        for (reply, expected) in cases {
+            let mut rig = fixture::start::<GpuVoice>();
+            let mut speech = voice_on(&rig)
+                .speak(5, Lang::English, "hi".to_owned())
+                .expect("sent");
+            let (id, _) = rig.next().await;
+            rig.reply(
+                id,
+                &VoiceReply::Pcm {
+                    seq: 5,
+                    pcm: vec![1, 0],
+                },
+            )
+            .await;
+            rig.reply(id, &reply).await;
+            assert_eq!(speech.next().await, Some(Ok(Spoken::Pcm(vec![1]))));
+            assert_eq!(speech.next().await, Some(Err(expected)));
+            assert_eq!(speech.next().await, None);
+            rig.actor.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cancel_answers_whether_it_found_the_speak_and_a_mismatch_is_a_loss() {
+        let (inner, mut requests) = supervise::detached::<GpuVoice>();
+        let voice = GpuVoiceHandle {
+            inner,
+            deadlines: DEADLINES,
+        };
+        for (reply, expected) in [
+            (VoiceReply::Cancelled { found: true }, Ok(true)),
+            (VoiceReply::Cancelled { found: false }, Ok(false)),
+            (VoiceReply::Unloaded, Err(GpuVoiceError::WorkerLost)),
+        ] {
+            let worker = async {
+                let (request, answer) = requests.recv().await.expect("a request");
+                assert!(matches!(request, VoiceRequest::Cancel { seq: 9 }));
+                answer.send(Ok((reply, Generation(0)))).expect("answered");
+            };
+            let (cancelled, ()) = tokio::join!(voice.cancel(9), worker);
+            assert_eq!(cancelled, expected);
+        }
     }
 
     /// The marker is planted in the samples; it shows neither as text nor as bytes.

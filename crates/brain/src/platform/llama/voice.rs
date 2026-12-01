@@ -14,12 +14,27 @@ use super::native::{
 };
 use super::{Natives, Weights};
 use crate::platform::ModelFiles;
-use crate::platform::voice_wire::{LoadFailure, SpeakFailure};
-use crate::platform::voice_worker::Speaker;
+use crate::platform::voice_wire::{LoadFailure, MAX_TEXT_BYTES, SpeakFailure};
+use crate::platform::voice_worker::{Speaker, TEMPLATE_BYTES};
 
-/// Tokens of context: a prompt of up to about 1,000 tokens (the template, the voice and up to
-/// 4 KiB of text) plus 375 audio frames, 30 s at 12.5 Hz, and a margin [guess].
+/// Tokens of context: the prompt, which decodes from position 0, then one position per audio frame.
+/// A full context fails the Speak as a native failure, which uses the worker up, so the text's
+/// bound is set to fit.
 pub(crate) const CONTEXT: u32 = 1536;
+/// Audio frames one Speak may decode: 375 for 30 s at 12.5 Hz, and 38 more, about 3 s, for frames
+/// the codec holds back before the cap [guess].
+const FRAMES: usize = 375 + 38;
+// A token is never shorter than a byte, so the prompt's bytes bound its tokens.
+#[expect(
+    clippy::as_conversions,
+    reason = "a u32 always fits a usize on x64, the one target this module builds for"
+)]
+const _: () = assert!(
+    TEMPLATE_BYTES + MAX_TEXT_BYTES + FRAMES <= CONTEXT as usize,
+    "the longest prompt and a whole segment fit the context"
+);
+/// The fastest output rate whose 30 s fits a stream's byte budget, `MAX_STREAM_BYTES`.
+const MAX_RATE: u32 = 48_000;
 /// Prompt tokens per step, so the whole prompt goes in one.
 const BATCH: u32 = 512;
 /// Every layer on the GPU, as llama-tts's `-ngl 999`.
@@ -28,7 +43,7 @@ const LAYERS: i32 = 999;
 const ONE_DEVICE: c_int = 0;
 /// `MTMD_GEN_AUDIO_TYPE_LFM3A` at b12774.
 const LFM3A: c_int = 4;
-/// The one voice the GPU voice speaks with.
+/// The voice the prompt names, which the projector must list.
 const VOICE: &CStr = c"female";
 /// `_O_RDONLY`.
 const READ_ONLY: c_int = 0;
@@ -264,7 +279,7 @@ impl Natives {
         }
         voice.rate = u32::try_from(info.sample_rate)
             .ok()
-            .filter(|rate| *rate > 0)
+            .filter(|rate| (1..=MAX_RATE).contains(rate))
             .ok_or(LoadFailure::Projector)?;
         let mut context = self.defaults.context;
         context.n_ctx = CONTEXT;
@@ -276,6 +291,9 @@ impl Natives {
         if voice.context.is_null() {
             return Err(LoadFailure::Context);
         }
+        // The prompt names the voice and LFM3-Audio ignores a speaker reference (b12774
+        // `tools/mtmd/mtmd-helper-gen.cpp` lines 1933-1936), so this lookup only checks that the
+        // projector lists `female`.
         // SAFETY: `mtmd` is live and `VOICE` is NUL-terminated; a new bitmap or null comes back.
         voice.speaker = unsafe { (self.fns.voice)(voice.mtmd, VOICE.as_ptr()) };
         if voice.speaker.is_null() {

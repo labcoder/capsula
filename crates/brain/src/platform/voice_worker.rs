@@ -152,8 +152,9 @@ fn serve_requests<V: Speaker>(
 }
 
 /// Speaks `prompt` as request `id`, Speak `seq`, until the voice ends, [`MAX_SEGMENT_SECONDS`],
-/// a Cancel for it, or any other request, which is handed back to run next. A Cancel for another
-/// Speak is answered on the way. Returns whether a native call failed, and that request.
+/// the most PCM replies a stream queues beside its end, a Cancel for it, or any other request,
+/// which is handed back to run next. A Cancel for another Speak and a Speak whose `seq` isn't above
+/// this one's are answered on the way. Returns whether a native call failed, and that request.
 fn speak(
     voice: &mut impl Speaker,
     requests: &Receiver<Next>,
@@ -189,6 +190,10 @@ fn speak(
                 }
                 continue;
             }
+            Ok(Ok(Some((stale, VoiceRequest::Speak { seq: newer, .. })))) if newer <= seq => {
+                reply_to(output, stale, &VoiceReply::Refused(SpeakFailure::Stale))?;
+                continue;
+            }
             Ok(next) => break (End::Superseded, Some(next)),
             Err(TryRecvError::Disconnected) => break (End::Superseded, Some(Ok(None))),
         }
@@ -203,7 +208,7 @@ fn speak(
         let window = &window[..window.len().min(cap - sent)];
         for chunk in window
             .chunks(MAX_PCM_BYTES / 2)
-            .take(GpuVoice::MAX_MESSAGES - 1 - messages)
+            .take(GpuVoice::STREAM_QUEUE - 1 - messages)
         {
             reply_to(
                 output,
@@ -215,7 +220,7 @@ fn speak(
             )?;
             (sent, messages) = (sent + chunk.len(), messages + 1);
         }
-        if sent == cap || messages == GpuVoice::MAX_MESSAGES - 1 {
+        if sent == cap || messages == GpuVoice::STREAM_QUEUE - 1 {
             break (End::Capped, None);
         }
     };
@@ -224,17 +229,20 @@ fn speak(
 }
 
 /// The pinned backbone's "tts" chat template, its `tokenizer.chat_template.tts`, rendered as
-/// llama.cpp renders it (b12774 `common/chat.cpp` lines 945-955) with the female voice. `<|` in
-/// the text gets a space, so the text can't name a control token.
+/// llama.cpp renders it (b12774 `common/chat.cpp` lines 945-955) in American English with the
+/// female voice, before and after the text.
+const BEFORE: &str = "<|startoftext|><|im_start|>system\nPerform TTS in American English using a \
+                      female voice.<|im_end|>\n<|im_start|>user\n";
+const AFTER: &str = "<|im_end|>\n<|im_start|>assistant\n<|audio_start|>";
+/// The template's bytes, which bound its tokens.
+pub(crate) const TEMPLATE_BYTES: usize = BEFORE.len() + AFTER.len();
+
+/// The prompt for `text`. Every `<` in the text gets a space after it: each of the backbone's 140
+/// special tokens starts with `<`, so the text can't name one.
 fn prompt(lang: Lang, text: &str) -> String {
-    let lang = match lang {
-        Lang::English => "American English",
-    };
-    let text = text.replace("<|", "< |");
-    format!(
-        "<|startoftext|><|im_start|>system\nPerform TTS in {lang} using a female voice.<|im_end|>\n\
-         <|im_start|>user\n{text}<|im_end|>\n<|im_start|>assistant\n<|audio_start|>"
-    )
+    match lang {
+        Lang::English => format!("{BEFORE}{}{AFTER}", text.replace('<', "< ")),
+    }
 }
 
 /// F32 samples as 16-bit little-endian PCM, clamped to full scale and rounded; NaN is silence.
