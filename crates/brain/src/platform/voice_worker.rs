@@ -4,9 +4,9 @@ use std::path::Path;
 
 use kumochi_protocol::frame::FrameError;
 
-use crate::voice_gpu::{GpuVoice, memory};
 use crate::platform::voice_wire::{LoadFailure, Ready, VoiceReply, VoiceRequest};
 use crate::supervise::{Kind as _, read_request, write_message};
+use crate::voice_gpu::{GpuVoice, memory};
 
 /// A refused load: its reply, and whether a native call failed, which uses the worker up.
 struct Refusal {

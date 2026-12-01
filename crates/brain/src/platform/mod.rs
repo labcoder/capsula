@@ -258,11 +258,11 @@ pub(crate) mod shell_process;
 pub(crate) mod speech_wire;
 mod tls_control;
 mod trust_roots;
-#[cfg(windows)]
-mod voice_worker;
 #[cfg(unix)]
 mod unix;
 pub(crate) mod voice_wire;
+#[cfg(windows)]
+mod voice_worker;
 
 pub(crate) use model_files::ModelFiles;
 pub(crate) use shell_process::ShellProcess;
