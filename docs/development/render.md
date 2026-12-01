@@ -511,7 +511,19 @@ so no COM object crosses a thread. Its shaping is `Shaper` in
   a line, where GPUI's wrapper may break elsewhere. A recorded label that takes more lines here
   than the brain's charge is a stop, read in the text engine measurement.
 - **Bounds.** As the GPUI measure's: a size or wrap that isn't finite, positive and at most
-  `MAX_COORD` is refused, and so is a result past it.
+  `MAX_COORD` is refused, and so is a line past it.
+- **Fit.** Text wider than `limits::LABEL_WIDTH`, the page's width less a cell's margin, wraps at
+  it, and text taller than `LABEL_HEIGHT` keeps the whole lines that fit, the last ending in
+  DirectWrite's ellipsis. The measure is that cut size, so each label fits the page on its own.
+  The labels of one geometry together must still fit it, or the picture fails with `Label`. At
+  15 px a line is (2,210 + 514) / 2,048 em, 19.95 px, so a full-width label of two lines takes a
+  2,048 by 42 cell and seven fill the page's 320 rows; a 14 px label of about 100 by 19 pixels
+  fits on the order of 300. Trimming turns off a plain wrap's breaks inside a word, so a wrapped
+  layout uses emergency breaks, which keep them. The caps are the scene's `MAX_LABEL_WIDTH` and
+  `MAX_LABEL_HEIGHT`, which the brain's measure wraps at and names in its result. A single line
+  taller than `LABEL_HEIGHT`, at a size past about 240 px, is kept whole and clipped: the measure
+  is 318 and the cell shows the line's top 318 rows. Past about 295 px its baseline falls below
+  the cell, so the letters lose their lower part and the cell holds mostly the blank above them.
 - **Breaks.** Only `\n` breaks a line, as in the brain's measure and GPUI. CR, VT, FF, NEL,
   U+2028 and U+2029, where DirectWrite would break, and the tab, which it would take to a stop
   past the brain's charge, are measured as spaces. The map is `stage::units`, the one copy the
