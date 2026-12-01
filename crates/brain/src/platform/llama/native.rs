@@ -199,7 +199,7 @@ macro_rules! table {
     ($($field:ident: $library:ident $symbol:literal fn($($arg:ty),*) $(-> $ret:ty)?;)*) => {
         /// The closed table of the C functions the worker calls, each the declaration of the export
         /// named beside it.
-        #[expect(dead_code, reason = "the voice worker in PR 5 calls these")]
+        #[expect(dead_code, reason = "the voice worker calls these")]
         pub(crate) struct Fns {
             $(pub(crate) $field: unsafe extern "C-unwind" fn($($arg),*) $(-> $ret)?,)*
         }
@@ -262,6 +262,7 @@ table! {
     open_handle: ucrt c"_open_osfhandle" fn(isize, c_int) -> c_int;
     fdopen: ucrt c"_fdopen" fn(c_int, *const c_char) -> *mut CFile;
     fclose: ucrt c"fclose" fn(*mut CFile) -> c_int;
+    close: ucrt c"_close" fn(c_int) -> c_int;
 }
 
 /// The checked defaults of each structure passed by value, as the loaded DLLs report them.
@@ -269,7 +270,6 @@ table! {
 pub(crate) struct Defaults {
     pub(crate) model: ModelParams,
     pub(crate) context: ContextParams,
-    #[cfg_attr(test, expect(dead_code, reason = "the voice worker in PR 5 reads it"))]
     pub(crate) chain: ChainParams,
     pub(crate) mtmd: MtmdParams,
     pub(crate) gen_audio: GenAudioInp,
@@ -403,7 +403,8 @@ pub(super) fn load(
     // Registration comes first: with no backend registered, `llama_backend_init`,
     // `llama_supports_gpu_offload` and `llama_supports_rpc` call `ggml_backend_load_all`, which loads
     // every `ggml-*.dll` in the executable's folder and the working directory as code. So no llama
-    // call may run before this function returns.
+    // call that touches ggml's registry may run before this function returns; the default-parameter
+    // functions [`defaults`] calls are plain initializers at b12774, to be re-read on a pin change.
     // SAFETY: `llama_backend_init(void)`, once, after the backends are registered.
     unsafe { (fns.backend_init)() };
     Ok(Natives {
@@ -484,35 +485,48 @@ fn defaults(libraries: &Libraries) -> Result<Defaults, LlamaError> {
         // SAFETY: `buffer` is writable for the mirror's size plus [`SLACK`].
         move |buffer: *mut u8| unsafe { f(buffer) }
     };
-    let model: ModelParams = checked_return(
-        offset_of!(ModelParams, load_mtp),
-        &(offset_of!(ModelParams, vocab_only)..=offset_of!(ModelParams, load_mtp))
-            .collect::<Vec<_>>(),
-        call(hidden(&libraries.llama, c"llama_model_default_params")?),
-    )?;
-    let context: ContextParams = checked_return(
-        offset_of!(ContextParams, ctx_other),
-        &(offset_of!(ContextParams, embeddings)..=offset_of!(ContextParams, kv_unified))
-            .collect::<Vec<_>>(),
-        call(hidden(&libraries.llama, c"llama_context_default_params")?),
-    )?;
-    let mtmd: MtmdParams = checked_return(
-        offset_of!(MtmdParams, progress_callback_user_data),
-        &[
-            offset_of!(MtmdParams, use_gpu),
-            offset_of!(MtmdParams, print_timings),
-            offset_of!(MtmdParams, warmup),
-        ],
-        call(hidden(&libraries.mtmd, c"mtmd_context_params_default")?),
-    )?;
-    let gen_audio: GenAudioInp = checked_return(
-        offset_of!(GenAudioInp, out_type),
-        &[offset_of!(GenAudioInp, stream)],
-        call(hidden(
-            &libraries.mtmd,
-            c"mtmd_helper_gen_audio_inp_default",
-        )?),
-    )?;
+    let bools = (offset_of!(ModelParams, vocab_only)..=offset_of!(ModelParams, load_mtp))
+        .collect::<Vec<_>>();
+    let call_model = call(hidden(&libraries.llama, c"llama_model_default_params")?);
+    // SAFETY: `llama_model_default_params` returns a `ModelParams` through its hidden pointer, its
+    // bools run from `vocab_only` to `load_mtp`, and its other fields take any bits.
+    let model: ModelParams =
+        unsafe { checked_return(offset_of!(ModelParams, load_mtp), &bools, call_model) }?;
+    let bools = (offset_of!(ContextParams, embeddings)..=offset_of!(ContextParams, kv_unified))
+        .collect::<Vec<_>>();
+    let call_context = call(hidden(&libraries.llama, c"llama_context_default_params")?);
+    // SAFETY: `llama_context_default_params` returns a `ContextParams` through its hidden pointer,
+    // its bools run from `embeddings` to `kv_unified`, and its other fields take any bits.
+    let context: ContextParams =
+        unsafe { checked_return(offset_of!(ContextParams, ctx_other), &bools, call_context) }?;
+    let bools = [
+        offset_of!(MtmdParams, use_gpu),
+        offset_of!(MtmdParams, print_timings),
+        offset_of!(MtmdParams, warmup),
+    ];
+    let call_mtmd = call(hidden(&libraries.mtmd, c"mtmd_context_params_default")?);
+    // SAFETY: `mtmd_context_params_default` returns an `MtmdParams` through its hidden pointer, its
+    // three bools are listed, and its other fields take any bits.
+    let mtmd: MtmdParams = unsafe {
+        checked_return(
+            offset_of!(MtmdParams, progress_callback_user_data),
+            &bools,
+            call_mtmd,
+        )
+    }?;
+    let call_gen = call(hidden(
+        &libraries.mtmd,
+        c"mtmd_helper_gen_audio_inp_default",
+    )?);
+    // SAFETY: `mtmd_helper_gen_audio_inp_default` returns a `GenAudioInp` through its hidden
+    // pointer, `stream` is its one bool, and its other fields take any bits.
+    let gen_audio: GenAudioInp = unsafe {
+        checked_return(
+            offset_of!(GenAudioInp, out_type),
+            &[offset_of!(GenAudioInp, stream)],
+            call_gen,
+        )
+    }?;
     let chain = libraries
         .llama
         .export(c"llama_sampler_chain_default_params")
@@ -549,11 +563,22 @@ fn defaults(libraries: &Libraries) -> Result<Defaults, LlamaError> {
 /// than `T`. The DLL's structure is taken to be exactly `T` only when the call returns the buffer,
 /// leaves every byte past `T` alone and writes `T`'s last field, which starts at `last`; each
 /// `bools` offset must hold 0 or 1.
-pub(crate) fn checked_return<T: Copy>(
+///
+/// # Safety
+///
+/// `call` must call an export that returns a `T` through its hidden pointer, `bools` must list the
+/// offset of every bool in `T`, and every other field of `T` must take any bits.
+pub(crate) unsafe fn checked_return<T: Copy>(
     last: usize,
     bools: &[usize],
     call: impl FnOnce(*mut u8) -> *mut u8,
 ) -> Result<T, LlamaError> {
+    const {
+        assert!(
+            align_of::<T>() <= 8,
+            "the buffer is aligned for eight bytes"
+        );
+    };
     let size = size_of::<T>();
     let mut buffer = vec![u64::from_ne_bytes([FILL; 8]); (size + SLACK).div_ceil(8)];
     let start = buffer.as_mut_ptr().cast::<u8>();
@@ -565,8 +590,8 @@ pub(crate) fn checked_return<T: Copy>(
         .flat_map(|word| word.to_ne_bytes())
         .collect::<Vec<_>>();
     check_layout(&bytes, size, last, bools)?;
-    // SAFETY: the DLL wrote a whole `T` at the start of `buffer`, aligned for eight bytes, and
-    // every bool in it holds 0 or 1.
+    // SAFETY: the DLL wrote a whole `T` at the start of `buffer`, aligned for eight bytes, every
+    // bool in it holds 0 or 1 by the caller's list, and its other fields take any bits.
     Ok(unsafe { start.cast::<T>().read() })
 }
 

@@ -68,7 +68,7 @@ mod windows {
     use kumochi_protocol::voice::NativeFile;
     use sha2::{Digest as _, Sha256};
 
-    use super::super::native::{FILL, check_layout, check_loaded, pick};
+    use super::super::native::{ContextParams, Defaults, FILL, check_layout, check_loaded, pick};
     use super::super::{LlamaError, load_once, verify};
     use super::names;
     use crate::test_support::Scratch;
@@ -214,8 +214,8 @@ mod windows {
         assert_eq!(check_layout(&flag, 8, 4, &[0]), Err(LlamaError::Layout));
     }
 
-    /// Rez only: copies the real twenty from `VOICE_GPU_NATIVES`, loads them, binds every symbol and
-    /// reads the GPU's memory. Don't run it while measuring.
+    /// Rez only: copies the real twenty from `VOICE_GPU_NATIVES`, loads them, binds every symbol,
+    /// reads the GPU's memory and checks every default against b12774's values. Don't run it while measuring.
     #[test]
     #[ignore = "Rez only: loads the pinned llama.cpp natives into this process"]
     fn measure_real_natives() {
@@ -240,28 +240,122 @@ mod windows {
             "{cpu}"
         );
         assert!(score > 0, "{score}");
-        let defaults = natives.defaults;
-        println!(
-            "model: n_gpu_layers {} split {} load {}; context: n_ctx {} n_batch {} embeddings {}",
-            defaults.model.n_gpu_layers,
-            defaults.model.split_mode,
-            defaults.model.load_mode,
-            defaults.context.n_ctx,
-            defaults.context.n_batch,
-            defaults.context.embeddings,
-        );
-        println!(
-            "mtmd: use_gpu {} batch_max_tokens {}; gen: top_k {} top_p {} temp {} seed {}",
-            defaults.mtmd.use_gpu,
-            defaults.mtmd.batch_max_tokens,
-            defaults.gen_audio.top_k,
-            defaults.gen_audio.top_p,
-            defaults.gen_audio.temp,
-            defaults.gen_audio.seed,
-        );
+        assert_b12774_defaults(&natives.defaults);
         assert_eq!(super::super::load(&dir).err(), Some(LlamaError::Again));
         // shortcut: the natives stay mapped until the process exits, so their copy stays in local app
         // data as `*-llama-real-*`; delete it by hand after a run.
         std::mem::forget(scratch);
+    }
+
+    /// The defaults b12774's sources give, so a mirror with two same-size fields swapped fails.
+    fn assert_b12774_defaults(defaults: &Defaults) {
+        let Defaults {
+            model,
+            context,
+            chain,
+            mtmd,
+            gen_audio,
+        } = *defaults;
+        assert_eq!(
+            (model.n_gpu_layers, model.split_mode, model.load_mode),
+            (-1, 1, -1)
+        );
+        assert_eq!((model.lazy_mode, model.main_gpu), (1, 0));
+        assert_eq!(
+            [
+                model.vocab_only,
+                model.check_tensors,
+                model.use_extra_bufts,
+                model.no_host,
+                model.no_alloc,
+                model.load_mtp,
+            ],
+            [false, false, true, false, false, false]
+        );
+        assert!(model.devices.is_null() && model.tensor_split.is_null());
+        assert!(model.tensor_buft_overrides.is_null() && model.kv_overrides.is_null());
+        assert_context_defaults(&context);
+        assert!(chain.no_perf);
+        assert_eq!(
+            [mtmd.use_gpu, mtmd.print_timings, mtmd.warmup],
+            [true, true, true]
+        );
+        assert_eq!(
+            [
+                mtmd.n_threads,
+                mtmd.flash_attn_type,
+                mtmd.image_min_tokens,
+                mtmd.image_max_tokens,
+                mtmd.batch_max_tokens,
+            ],
+            [4, -1, -1, -1, 1024]
+        );
+        assert!(mtmd.device.is_null() && mtmd.image_marker.is_null());
+        assert!(!mtmd.media_marker.is_null());
+        assert_eq!(
+            (gen_audio.top_k, gen_audio.seed, gen_audio.out_type),
+            (50, u32::MAX, 1)
+        );
+        assert_eq!(
+            [gen_audio.top_p, gen_audio.temp].map(f32::to_bits),
+            [1.0, -1.0].map(f32::to_bits)
+        );
+    }
+
+    fn assert_context_defaults(context: &ContextParams) {
+        assert_eq!(
+            [
+                context.n_ctx,
+                context.n_batch,
+                context.n_ubatch,
+                context.n_seq_max,
+                context.n_rs_seq,
+                context.n_outputs_max,
+                context.n_outputs_max_per_seq,
+                context.yarn_orig_ctx,
+            ],
+            [512, 2048, 512, 1, 0, 0, 1, 0]
+        );
+        assert_eq!(
+            [
+                context.n_threads,
+                context.n_threads_batch,
+                context.ctx_type,
+                context.rope_scaling_type,
+                context.pooling_type,
+                context.attention_type,
+                context.flash_attn_type,
+                context.type_k,
+                context.type_v,
+            ],
+            [4, 4, 0, -1, -1, -1, -1, 1, 1]
+        );
+        assert_eq!(
+            [
+                context.rope_freq_base,
+                context.rope_freq_scale,
+                context.yarn_ext_factor,
+                context.yarn_attn_factor,
+                context.yarn_beta_fast,
+                context.yarn_beta_slow,
+                context.moe_cache_cpu_share,
+            ]
+            .map(f32::to_bits),
+            [0.0, 0.0, -1.0, -1.0, -1.0, -1.0, 0.0].map(f32::to_bits)
+        );
+        assert_eq!((context.moe_cache_size, context.n_samplers), (0, 0));
+        assert_eq!(
+            [
+                context.embeddings,
+                context.offload_kqv,
+                context.no_perf,
+                context.op_offload,
+                context.swa_full,
+                context.kv_unified,
+            ],
+            [false, true, true, true, true, false]
+        );
+        assert!(context.cb_eval.is_null() && context.abort_callback.is_null());
+        assert!(context.samplers.is_null() && context.ctx_other.is_null());
     }
 }

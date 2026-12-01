@@ -167,12 +167,18 @@ because it compares that path as text with the paths the Windows loader reports.
    call `ggml_backend_load_all`, which loads every `ggml-*.dll` in the executable's folder and the
    working directory as code. So no llama call may run before the loader returns.
 5. **ABI.** It binds a closed table of exports, written by hand from the b12774 headers, with no
-   bindgen. Every structure passed by value has a mirror with a const size and alignment check. Each
-   default is first read through the x64 hidden return pointer, into a marked buffer 64 bytes longer
-   than the mirror. The call must return the buffer, leave every byte past the mirror alone and write
-   the mirror's last field. Every bool must be 0 or 1, and the defaults the headers document must
-   match. Logging from llama, ggml, mtmd and the mtmd helper goes to a callback that drops it. The
-   first discrete GPU's free and total memory are read through ggml's device API.
+   bindgen. That includes `_open_osfhandle`, `_fdopen`, `_close` and `fclose` from the system
+   folder's `ucrtbase.dll`, the CRT `llama.dll` uses, so the model can be handed over as a `FILE*`.
+   Every structure passed by value has a mirror with a const size and alignment check. Each default
+   is first read through the x64 hidden return pointer, into a marked buffer 64 bytes longer than
+   the mirror. The call must return the buffer, leave every byte past the mirror alone and write the
+   mirror's last field. Every bool must be 0 or 1, and seven defaults the headers document must
+   match. This check can't see a field added in tail padding or same-size fields reordered, so an
+   ignored test on Rez asserts every default against b12774's values; on a pin change the mirrors
+   are re-read against the new headers. The five default-parameter functions are the one llama
+   call made before registration: at b12774 they're plain initializers that don't touch ggml's
+   registry. Logging from llama, ggml, mtmd and the mtmd helper goes to a callback that drops it.
+   The first discrete GPU's free and total memory are read through ggml's device API.
 
 Nothing is freed afterwards. ggml's registry points into the libraries, so from the first
 backend registration on they stay loaded until the worker exits, on error paths too. Errors name a
