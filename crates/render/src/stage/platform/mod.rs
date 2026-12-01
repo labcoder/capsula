@@ -1,8 +1,8 @@
 //! What the stage side needs from the system, one set of names on every system: a compositor
 //! visual of the stage thread, the surface wgpu makes on it, whether Direct3D removed a device,
 //! and the stage thread's host: its wake, timer and wait, its messages, the refresh, and the
-//! host window; and DirectWrite's shaping for the owner side's measure. Every unsafe block of
-//! the stage side, and the measure's, lives here.
+//! host window; DirectWrite's shaping for the owner side's measure; and the label raster.
+//! Every unsafe block of the stage side, and the measure's, lives here.
 
 #[cfg(windows)]
 #[expect(
@@ -15,11 +15,11 @@ mod windows;
 #[cfg(not(windows))]
 pub(crate) use self::host::{Signal, Timer, Window, dispatch, refresh, wait};
 #[cfg(windows)]
-pub(crate) use self::windows::{Shaper, Visual, removed, surface};
+pub(crate) use self::windows::{Raster, Shaper, Visual, removed, surface};
 #[cfg(windows)]
 pub(crate) use self::windows::{Signal, Timer, Window, dispatch, refresh, wait};
 #[cfg(all(test, windows))]
-pub(crate) use self::windows::{probe, read_source, remove, swap_chain};
+pub(crate) use self::windows::{join, leave, probe, read_source, remove, swap_chain};
 
 /// What woke the stage thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +82,34 @@ impl Shaper {
         _: Weight,
         _: Option<f32>,
     ) -> Option<[f32; 2]> {
+        match *self {}
+    }
+}
+
+/// Without Direct2D there is no label raster: no value of this type is ever made, so the first
+/// label of every geometry answers `Label`.
+#[cfg(not(windows))]
+pub(crate) enum Raster {}
+
+#[cfg(not(windows))]
+impl Raster {
+    /// None: this system has no raster.
+    pub(crate) fn new(_: &str) -> Option<Self> {
+        None
+    }
+
+    /// Never reached: no raster exists.
+    pub(crate) fn extend(
+        &mut self,
+        _: &mut super::Sheet,
+        _: &super::BuildInput,
+        _: super::Part<'_>,
+    ) -> Result<(), super::Failure> {
+        match *self {}
+    }
+
+    /// Never reached: no raster exists.
+    pub(crate) fn wipe(&mut self) {
         match *self {}
     }
 }

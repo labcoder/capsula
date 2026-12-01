@@ -6,6 +6,7 @@ use super::{cache, empty_rect, label};
 use crate::{
     BuildInput, Color, Cursor, Failure, GeometryId, Label, Mesh, Shape, Sheet,
     limits::{BATCH_TEXT_BYTES, MAX_LABELS},
+    stage::colour_glyphs,
 };
 
 fn ink() -> Label {
@@ -256,4 +257,26 @@ fn a_second_geometry_starts_on_an_empty_sheet_after_a_finished_one() {
         [(0, [0, 0, 100, 10])],
         "only the second geometry's label, numbered and placed from the start"
     );
+}
+
+#[test]
+fn colour_glyphs_are_the_emoji_presentation_ranges_and_the_selector() {
+    let flagged = [
+        0x231A, 0x231B, 0x23E9, 0x23EC, 0x23F0, 0x23F3, 0x25FD, 0x25FE, 0x2600, 0x27BF, 0x2B1B,
+        0x2B1C, 0x2B50, 0x2B55, 0xFE0F, 0x1_F000, 0x1_FAFF,
+    ];
+    let plain = [
+        0x2319, 0x231C, 0x23E8, 0x23ED, 0x23EF, 0x23F1, 0x23F2, 0x23F4, 0x25FC, 0x25FF, 0x27C0,
+        0x2B1A, 0x2B1D, 0x2B4F, 0x2B51, 0x2B54, 0x2B56, 0xFE0E, 0x1_EFFF, 0x1_FB00,
+    ];
+    let text = |scalar: u32| format!("a{}b", char::from_u32(scalar).expect("a scalar"));
+    for scalar in flagged {
+        assert!(
+            colour_glyphs(&text(scalar)),
+            "U+{scalar:X} is drawn in colour"
+        );
+    }
+    for scalar in plain {
+        assert!(!colour_glyphs(&text(scalar)), "U+{scalar:X} is not");
+    }
 }

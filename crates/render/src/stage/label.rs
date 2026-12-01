@@ -13,11 +13,11 @@ use crate::limits::{MAX_LABELS, PAGE};
 pub struct Label {
     /// The row of its first line's baseline, counted from the cell's top.
     pub baseline: u16,
-    /// Where its first line's baseline starts in primitive space, unrounded: the shape's origin
-    /// moved by its alignment in the wrapping width and down by its ascent. A consumer rounds
-    /// this and subtracts `baseline` to find where the cell's top goes.
+    /// Where the leftmost ink, at the first line's baseline, sits in primitive space, unrounded:
+    /// the shape's origin moved by its alignment in the wrapping width and down by its ascent. A
+    /// consumer rounds this and subtracts `baseline` to find where the cell's top goes.
     pub anchor: [f32; 2],
-    /// Its colour, rastered in.
+    /// Its colour. The RGB is rastered in at full alpha; the opacity is the consumer's to apply.
     pub color: Color,
     /// Whether a record's colour override recolours it: false for a label with colour glyphs.
     pub recolour: bool,
@@ -46,6 +46,46 @@ impl fmt::Debug for Placed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Placed")
     }
+}
+
+/// A placement with nothing in it, written over each one a wipe forgets.
+const WIPED: Placed = Placed {
+    prim: 0,
+    cell: [0; 4],
+    label: Label {
+        baseline: 0,
+        anchor: [0.0; 2],
+        color: Color {
+            rgb: 0,
+            opacity: 0.0,
+        },
+        recolour: false,
+    },
+};
+
+/// Whether `text` holds a character a font draws in its own colours, which a colour override
+/// would flatten: Unicode's `Emoji_Presentation` ranges outside the U+1F000 block, the
+/// Miscellaneous Symbols and Dingbats blocks, that block, and the emoji presentation selector.
+/// Symbols in those blocks that a font draws in one colour are flagged too, so an override
+/// misses them.
+#[cfg(any(windows, test))]
+pub(crate) fn colour_glyphs(text: &str) -> bool {
+    text.chars().any(|character| {
+        matches!(
+            u32::from(character),
+            0x231A..=0x231B
+                | 0x23E9..=0x23EC
+                | 0x23F0
+                | 0x23F3
+                | 0x25FD..=0x25FE
+                | 0x2600..=0x27BF
+                | 0x2B1B..=0x2B1C
+                | 0x2B50
+                | 0x2B55
+                | 0xFE0F
+                | 0x1_F000..=0x1_FAFF
+        )
+    })
 }
 
 /// Rows on the page: the next cell's corner and the height of the row it is on.
@@ -174,6 +214,15 @@ impl Sheet {
             self.placed.clear();
             self.packer = Packer::EMPTY;
         }
+    }
+
+    /// Overwrites every placement and forgets the build, finished or not, so nothing of a
+    /// geometry's labels stays once it is uploaded, cut or replaced.
+    pub fn wipe(&mut self) {
+        self.placed.fill(WIPED);
+        self.placed.clear();
+        self.packer = Packer::EMPTY;
+        self.built = None;
     }
 
     /// Every label placed, in primitive order.

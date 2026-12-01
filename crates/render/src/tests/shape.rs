@@ -1,7 +1,7 @@
 //! The layout the label raster will draw: a line that falls back to another font is spaced at
 //! the face's line, as the measure counts it.
 
-use crate::stage::{Shaper, Weight, units};
+use crate::stage::{Align, Shaper, Weight, units};
 
 /// Segoe UI's ascent at 14 px: 2,210 of 2,048 units per em, as `tests/measure.rs` has it.
 const ASCENT: f32 = 2210.0 / 2048.0 * 14.0;
@@ -14,7 +14,7 @@ fn a_kept_layout_spaces_a_fallback_line_at_the_faces_line() {
     let mut text16 = Vec::new();
     units("a\n🙂 नमस्ते", &mut text16);
     let shaped = segoe
-        .shaped(&text16, 14.0, Weight::Regular, None)
+        .shaped(&text16, 14.0, Weight::Regular, None, Align::Left)
         .expect("it lays out");
     let (uniform, [spacing, spaced, height, baseline]) = shaped.spacing().expect("its metrics");
     assert!(uniform, "the kept layout's spacing is uniform");

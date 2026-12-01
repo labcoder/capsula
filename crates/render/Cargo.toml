@@ -19,16 +19,22 @@ wgpu = { version = "=29.0.4", default-features = false, features = ["std", "park
 [target.'cfg(windows)'.dependencies]
 wgpu = { version = "=29.0.4", default-features = false, features = ["dx12"] }
 # The compositor visual a surface presents to, the Direct3D reads and removal the device tests
-# make, and the stage thread's host window, wake and timer, at the version wgpu already locks.
+# make, the stage thread's host window, wake and timer, and the label raster's Direct2D target on
+# a WIC page, at the version wgpu already locks.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_Direct3D12",
     "Win32_Graphics_DirectComposition",
     "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
     "Win32_Security",
+    "Win32_System_Com",
     "Win32_System_LibraryLoader",
     "Win32_System_Performance",
     "Win32_System_Threading",
@@ -37,6 +43,8 @@ windows = { version = "0.62", features = [
 ] }
 # What `#[implement]` expands to names this crate: the fallback check's text source.
 windows-core = { version = "0.62", default-features = false }
+# The point `DrawTextLayout` takes, which `windows` doesn't re-export; the version it resolves.
+windows-numerics = { version = "0.3.1", default-features = false }
 
 [dev-dependencies]
 # The presenter fixtures the painter's tests drive.

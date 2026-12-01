@@ -27,7 +27,7 @@ use kumochi_scene::{display::Prim, geom::Vec2};
 #[cfg(windows)]
 use windows::Win32::Foundation::HWND;
 
-use super::filler;
+use super::{FAMILY, filler};
 use crate::{
     BatchLease, Cursor, Event, EventSink, Exit, FrameLease, GeometryId, HostFailure, HostId, Open,
     OpenFailure, Opened, Outcome, Refusal, RenderCache, Renderer, Report, RequestId, Shutdown,
@@ -38,9 +38,9 @@ use crate::{
 };
 #[cfg(windows)]
 use crate::{
-    Drawn, Failure, FrameBuf, Gpu, HostEnd, Swap, View,
+    BuildInput, Drawn, Failure, FrameBuf, Gpu, HostEnd, Sheet, Swap, View,
     limits::{GPU_BUDGET, MAX_IN_FLIGHT, UPLOADED},
-    stage::{Step, TRACE, Woke, dispatch, probe},
+    stage::{Raster, Step, TRACE, Woke, dispatch, probe},
 };
 
 #[cfg(windows)]
@@ -99,6 +99,11 @@ pub(super) struct Rig {
 }
 
 fn rig_with(sink: Box<dyn EventSink>, events: Receiver<Event>) -> Rig {
+    rig_on(sink, events, FAMILY)
+}
+
+/// A rig whose stage shapes labels in `family`.
+fn rig_on(sink: Box<dyn EventSink>, events: Receiver<Event>, family: &str) -> Rig {
     #[cfg(windows)]
     let lock = super::gpu::shared();
     #[cfg(not(windows))]
@@ -111,7 +116,7 @@ fn rig_with(sink: Box<dyn EventSink>, events: Receiver<Event>) -> Rig {
         not(windows),
         expect(unused_mut, reason = "only Windows lends a device")
     )]
-    let mut stage = Stage::new(inbox, sink, Arc::clone(&signal), timer);
+    let mut stage = Stage::new(inbox, sink, Arc::clone(&signal), timer, family.to_owned());
     #[cfg(windows)]
     stage.lend(crate::Gpu::software(GPU_BUDGET).expect("Direct3D 12's software adapter"));
     Rig {
@@ -990,7 +995,13 @@ fn a_host_less_hand_over_allocates_and_frees_nothing_once_warm() {
     let (route, events) = sync_channel(9);
     let signal = Arc::new(Signal::new().expect("an event"));
     let timer = Timer::new().expect("a timer");
-    let mut stage = Stage::new(inbox, Box::new(Route(route)), signal, timer);
+    let mut stage = Stage::new(
+        inbox,
+        Box::new(Route(route)),
+        signal,
+        timer,
+        FAMILY.to_owned(),
+    );
     let mut round = || {
         let buf = renderer.buffer().expect("a pooled buffer");
         renderer
@@ -1383,10 +1394,151 @@ fn two_pictures_that_change_geometry_with_four_shown_are_both_drawn_within_two_f
     );
 }
 
-/// A one-object geometry of 700 labels, which takes two batches.
+/// A label of 400 characters at 1 px: about 201 by 4 pixels with its margin, so 700 fit the
+/// page while their text passes one batch's.
+#[cfg(windows)]
+fn tiny() -> Prim {
+    let mut tiny = super::label(&"x".repeat(400));
+    if let Prim::Text { style, .. } = &mut tiny {
+        style.size = 1.0;
+    }
+    tiny
+}
+
+/// A one-object geometry of 700 tiny labels, which takes two batches.
 #[cfg(windows)]
 fn long(id: u64) -> RenderCache {
-    super::cache(id, 1, &vec![super::label(&"x".repeat(400)); 700])
+    super::cache(id, 1, &vec![tiny(); 700])
+}
+
+/// `long` with `content`'s 14 px label first.
+#[cfg(windows)]
+fn labelled_long(id: u64, content: &str) -> RenderCache {
+    let mut prims = vec![super::label(content)];
+    prims.resize(701, tiny());
+    super::cache(id, 1, &prims)
+}
+
+/// Lists `view` alone as `scene` with a batch of its first part, and turns.
+#[cfg(windows)]
+fn first_part(rig: &mut Rig, host: HostId, scene: u64, view: &RenderCache) {
+    let mut batch = BatchLease::new(rig.renderer);
+    assert!(
+        matches!(batch.add(view, Cursor::START), Ok(Some(_))),
+        "it needs two batches"
+    );
+    rig.list(host, &[(scene, view, None)], Some(batch));
+    rig.turn();
+}
+
+#[cfg(windows)]
+#[test]
+fn an_upload_or_a_barrier_mid_geometry_leaves_no_label_and_a_clear_page() {
+    let (mut rig, host, _) = opened();
+    let whole = super::cache(3, 1, &[super::label("a")]);
+    rig.list(host, &[(3, &whole, None)], Some(rig.batch(&[&whole])));
+    rig.turn();
+    let (sheet, page) = rig.stage.label_page();
+    assert!(sheet.placed().is_empty(), "the upload took the labels");
+    assert!(page.expect("a page").iter().all(|byte| *byte == 0));
+    first_part(&mut rig, host, 1, &labelled_long(1, "a"));
+    let (sheet, page) = rig.stage.label_page();
+    assert!(
+        !sheet.placed().is_empty(),
+        "the first part placed its labels"
+    );
+    assert!(
+        page.expect("a page").iter().any(|byte| *byte != 0),
+        "and drew it"
+    );
+    rig.send(Control::Barrier {
+        request: RequestId::next(),
+        keep: [None; PICTURES],
+        swap: None,
+    });
+    rig.turn();
+    let (sheet, page) = rig.stage.label_page();
+    assert!(sheet.placed().is_empty(), "the barrier dropped the build");
+    assert!(page.expect("a page").iter().all(|byte| *byte == 0));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_build_a_frame_stops_listing_is_wiped_when_the_next_geometry_begins() {
+    let (mut rig, host, _) = opened();
+    let b = labelled_long(2, "b");
+    first_part(&mut rig, host, 1, &labelled_long(1, "a"));
+    first_part(&mut rig, host, 2, &b);
+    let mut alone = Raster::new(FAMILY).expect("a raster");
+    let mut input = BuildInput::new();
+    input.add(&b, Cursor::START).expect("b copies");
+    let mut sheet = Sheet::new();
+    sheet.begin(b.id());
+    let part = input.part(b.id()).expect("its part");
+    assert_eq!(alone.extend(&mut sheet, &input, part), Ok(()));
+    input.wipe();
+    let (staged, page) = rig.stage.label_page();
+    assert_eq!(staged.placed(), sheet.placed(), "only b's label");
+    assert!(page == alone.read(), "the page is b's alone");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_label_the_page_cannot_hold_fails_its_picture_and_its_restart_the_same_way() {
+    let (mut rig, host, _) = opened();
+    let wide = super::cache(1, 1, &[super::label("a"), super::label(&"x".repeat(400))]);
+    for _ in 0..2 {
+        rig.list(host, &[(1, &wide, None)], Some(rig.batch(&[&wide])));
+        rig.turn();
+        let (sheet, page) = rig.stage.label_page();
+        assert!(sheet.placed().is_empty(), "the label before it isn't kept");
+        assert!(page.expect("a page").iter().all(|byte| *byte == 0));
+    }
+    assert_eq!(
+        answers(&rig.reports()),
+        [(earned(&[Outcome::Failed(Failure::Label)]), Some(0)); 2]
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_wipe_with_no_label_drawn_makes_no_raster() {
+    let (mut rig, host, _) = opened();
+    let plain = shape(1);
+    trace();
+    rig.list(host, &[(1, &plain, None)], Some(rig.batch(&[&plain])));
+    rig.turn();
+    rig.send(Control::Barrier {
+        request: RequestId::next(),
+        keep: [None; PICTURES],
+        swap: None,
+    });
+    rig.turn();
+    assert!(!traced().contains(&Step::Raster), "no raster was tried");
+    assert!(rig.stage.label_page().1.is_none(), "and none was made");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_missing_family_fails_every_label_and_the_raster_is_tried_once() {
+    let (route, events) = sync_channel(12);
+    let mut rig = rig_on(Box::new(Route(route)), events, "No Such Family 7f3a");
+    let (host, _) = open(&mut rig);
+    let (one, two) = (
+        super::cache(1, 1, &[super::label("a")]),
+        super::cache(2, 1, &[super::label("b")]),
+    );
+    trace();
+    for (scene, view) in [(1, &one), (2, &two)] {
+        rig.list(host, &[(scene, view, None)], Some(rig.batch(&[view])));
+        rig.turn();
+    }
+    let made = traced().into_iter().filter(|step| *step == Step::Raster);
+    assert_eq!(made.count(), 1, "a refused raster is remembered");
+    assert_eq!(
+        answers(&rig.reports()),
+        [(earned(&[Outcome::Failed(Failure::Label)]), Some(0)); 2]
+    );
 }
 
 #[cfg(windows)]
@@ -1934,7 +2086,7 @@ impl Watched {
 fn three_frames_submitted_while_the_thread_waits_are_each_answered_once() {
     let _lock = super::gpu::shared();
     let (sink, watched) = Watched::new();
-    let mut renderer = Renderer::new(sink);
+    let mut renderer = Renderer::new(sink, FAMILY);
     let (host, _) = renderer.open().expect("the first open starts the thread");
     let opened = watched.next();
     let sent: Vec<_> = (0..3)
@@ -1965,14 +2117,14 @@ fn three_frames_submitted_while_the_thread_waits_are_each_answered_once() {
 fn a_shut_down_renderer_s_thread_destroys_its_host_says_so_and_a_second_opens_after_its_wait() {
     let _lock = super::gpu::shared();
     let (sink, watched) = Watched::new();
-    let mut renderer = Renderer::new(sink);
+    let mut renderer = Renderer::new(sink, FAMILY);
     let (host, _) = renderer.open().expect("the first open starts the thread");
     let opened = watched.next();
     let exit = joined(renderer.shutdown());
     let rest = watched.rest();
     let (hwnd, alive) = watched.host();
     let (sink, again) = Watched::new();
-    let mut second = Renderer::new(sink);
+    let mut second = Renderer::new(sink, FAMILY);
     let reopened = second.open().map(|_| again.next());
     let second_exit = joined(second.shutdown());
     assert!(
@@ -2007,7 +2159,7 @@ fn a_shut_down_renderer_s_thread_destroys_its_host_says_so_and_a_second_opens_af
 fn an_open_queued_before_the_renderer_goes_makes_its_window_and_the_guard_destroys_it() {
     let _lock = super::gpu::shared();
     let (sink, watched) = Watched::new();
-    let mut renderer = Renderer::new(sink);
+    let mut renderer = Renderer::new(sink, FAMILY);
     let (host, _) = renderer.open().expect("the first open starts the thread");
     let exit = joined(renderer.shutdown());
     let reports = watched.rest();
@@ -2029,7 +2181,7 @@ fn an_open_queued_before_the_renderer_goes_makes_its_window_and_the_guard_destro
 #[test]
 fn a_start_that_fails_closes_the_renderer_and_refuses_every_frame() {
     let (route, _events) = sync_channel(9);
-    let mut renderer = Renderer::new(Box::new(Route(route)));
+    let mut renderer = Renderer::new(Box::new(Route(route)), FAMILY);
     let before = renderer.closed();
     REFUSE_SPAWN.set(true);
     let opened = renderer.open();

@@ -50,8 +50,9 @@ const FRAMEWORKS: [&str; 2] = ["gpui", "nsh"];
 
 /// The crates the renderer may depend on directly, dev-dependencies included. `windows` is the
 /// stage side's platform module's: the compositor visual, and the Direct3D calls wgpu doesn't wrap;
-/// `windows-core` is what its `#[implement]` expands to.
-const RENDER_DEPENDENCIES: [&str; 8] = [
+/// `windows-core` is what its `#[implement]` expands to; `windows-numerics` holds the point
+/// Direct2D draws text at.
+const RENDER_DEPENDENCIES: [&str; 9] = [
     "kumochi-protocol",
     "kumochi-scene",
     "kumochi-shell-core",
@@ -60,6 +61,7 @@ const RENDER_DEPENDENCIES: [&str; 8] = [
     "wgpu",
     "windows",
     "windows-core",
+    "windows-numerics",
 ];
 
 /// GPU crates, kept out of the core's tree; `wgpu-` prefixes count too.

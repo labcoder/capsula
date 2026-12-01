@@ -22,15 +22,19 @@ pub(crate) use event::{Control, Inbox, Submission, fresh, queues};
 pub use frame::{FrameBuf, Picture, Record, Swap};
 pub use gpu::{Built, Drawn, Gpu, GpuFailure, Released, Surface, Target, View};
 pub use input::{Align, BuildInput, Object, Part, Shape, Span};
+#[cfg(any(windows, test))]
+pub(crate) use label::colour_glyphs;
 pub use label::{Label, Placed, Sheet};
 #[cfg(test)]
 pub(crate) use mesh::earliest;
 pub use mesh::{Mesh, Piece, Vertex};
 #[cfg(test)]
 pub(crate) use platform::Timer;
-pub(crate) use platform::{Shaper, Signal, Weight};
+pub(crate) use platform::{Raster, Shaper, Signal, Weight};
 #[cfg(all(test, windows))]
-pub(crate) use platform::{Visual, Window, Woke, dispatch, probe, read_source, refresh, wait};
+pub(crate) use platform::{
+    Visual, Window, Woke, dispatch, join, leave, probe, read_source, refresh, wait,
+};
 #[cfg(test)]
 pub(crate) use show::Geometry;
 pub use show::Outcome;
