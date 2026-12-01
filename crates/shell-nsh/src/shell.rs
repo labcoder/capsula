@@ -21,6 +21,7 @@ use kumochi_shell_core::presence::role::Report;
 use kumochi_shell_core::presence::surface::{
     Binding, Failure, Op, Outcome, Receipt, Request, SurfaceId,
 };
+use kumochi_shell_core::presence::typing::{Hide, Typing};
 use kumochi_shell_core::presenter::{Naming, Refuser};
 use kumochi_shell_core::settings::{Save, Settings, Update};
 
@@ -88,6 +89,46 @@ pub(crate) enum NativeEvent {
     TrayLost(&'static str),
     /// The tray's menu failed: its fixed line to log.
     Noted(&'static str),
+    /// The one explicit request to type: the typing panel opens, if it can.
+    OpenTyping,
+    /// The typing panel reported on one of its openings.
+    Typing(TypingEvent),
+}
+
+/// What the typing panel reports, each for the opening it served, so one for an older opening
+/// changes nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TypingEvent {
+    /// It is visible.
+    Shown(u64),
+    /// It took the foreground, and Windows reads it back in front.
+    Activated(u64),
+    /// It couldn't be identified, shown or activated, so it closed.
+    Refused(u64),
+    /// It lost the foreground.
+    Deactivated(u64),
+    /// Escape in its field.
+    Dismissed(u64),
+}
+
+/// What the shell asks of the typing panel, each for one opening.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TypingAsk {
+    /// Open against the dock placed at `position`, then take the foreground once.
+    Open { opening: u64, position: Position },
+    /// Hide, giving the foreground back first only for `restore`.
+    Hide { opening: u64, restore: bool },
+}
+
+/// The typing panel as the shell asked it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Panel {
+    Closed,
+    /// Asked to open; not yet seen visible.
+    Asked(u64),
+    Shown(u64),
+    /// Closed for the quit: final.
+    Ended,
 }
 
 /// A request for the UI thread, with its deadline when it asks for something new.
@@ -109,6 +150,8 @@ pub(crate) enum Next {
     Destroyed,
     /// Offer the tray's Retry, with the id its answer carries, or withdraw it (`None`).
     Offer(Option<u64>),
+    /// A request for the typing panel.
+    Typing(TypingAsk),
     /// A fixed line to log off the engine thread.
     Note(&'static str),
 }
@@ -166,6 +209,8 @@ pub(crate) struct Shell {
     offer: Offer,
     /// The last offer's id.
     offers: u64,
+    typing: Typing,
+    panel: Panel,
     owed: Vec<Owed>,
 }
 
@@ -185,6 +230,8 @@ impl Shell {
             prefs: Settings::default(),
             offer: Offer::None,
             offers: 0,
+            typing: Typing::default(),
+            panel: Panel::Closed,
             owed: Vec::new(),
         }
     }
@@ -244,6 +291,9 @@ impl Shell {
                 self.quitting = Some(told);
                 self.offer = Offer::None;
                 self.placing.stop();
+                // Its hide goes right behind the retire, both ahead of the quit's barrier.
+                let hide = self.close_panel();
+                self.owed.extend(hide.map(Owed::Next));
                 self.dock.retire()
             }
             NativeEvent::Picked(pick) => self.picked(pick, now),
@@ -265,6 +315,14 @@ impl Shell {
             }
             NativeEvent::Noted(note) => {
                 self.owed.push(Owed::Next(Next::Note(note)));
+                None
+            }
+            NativeEvent::OpenTyping => {
+                self.open_typing();
+                None
+            }
+            NativeEvent::Typing(event) => {
+                self.typed(event);
                 None
             }
         };
@@ -317,6 +375,65 @@ impl Shell {
                 None
             }
         }
+    }
+
+    /// The one explicit open: the panel opens against the placed dock, once until it closes, and
+    /// never after the quit.
+    fn open_typing(&mut self) {
+        let Shown::At(position) = self.placing.shown() else {
+            return;
+        };
+        if self.quit || self.panel != Panel::Closed || !self.typing.open() {
+            return;
+        }
+        let opening = self.typing.opening();
+        self.panel = Panel::Asked(opening);
+        let open = TypingAsk::Open { opening, position };
+        self.owed.push(Owed::Next(Next::Typing(open)));
+    }
+
+    /// The panel's report on the current opening: a dismissal hides it and gives the foreground
+    /// back, a deactivation after its activation hides it, and a refusal ends it.
+    fn typed(&mut self, event: TypingEvent) {
+        let (Panel::Asked(current) | Panel::Shown(current)) = self.panel else {
+            return;
+        };
+        let shown = self.panel == Panel::Shown(current);
+        let hide = match event {
+            TypingEvent::Shown(opening) if opening == current => {
+                self.panel = Panel::Shown(current);
+                return;
+            }
+            TypingEvent::Activated(opening) if shown && opening == current => {
+                self.typing.activated();
+                return;
+            }
+            TypingEvent::Refused(opening) if opening == current => {
+                self.typing.close(Hide::Dismiss);
+                self.panel = Panel::Closed;
+                return;
+            }
+            TypingEvent::Deactivated(opening) if shown && opening == current => Hide::Deactivated,
+            TypingEvent::Dismissed(opening) if shown && opening == current => Hide::Dismiss,
+            _ => return,
+        };
+        if self.typing.close(hide) {
+            self.panel = Panel::Closed;
+            let (opening, restore) = (current, hide.restores_foreground());
+            let hide = TypingAsk::Hide { opening, restore };
+            self.owed.push(Owed::Next(Next::Typing(hide)));
+        }
+    }
+
+    /// Closes the panel for the quit, never giving the foreground back; `None` while it is closed.
+    fn close_panel(&mut self) -> Option<Next> {
+        let panel = std::mem::replace(&mut self.panel, Panel::Ended);
+        let (Panel::Asked(opening) | Panel::Shown(opening)) = panel else {
+            return None;
+        };
+        self.typing.close(Hide::Dismiss);
+        let restore = false;
+        Some(Next::Typing(TypingAsk::Hide { opening, restore }))
     }
 
     /// The tray can't take the Retry offered or shown any more, so the shell quits.
@@ -537,6 +654,9 @@ pub(crate) async fn serve(
             }
             Heard::Native(Err(RecvError)) => natives = None,
         }
+    }
+    if let Some(hide) = shell.close_panel() {
+        post(hide);
     }
     if let Some(next) = shell.retire() {
         post(Next::Post(next));

@@ -5,11 +5,14 @@
 //! is still the marker's immediate parent and a top-level window of this thread and process, and
 //! records the surface it bound until that surface's retire or the marker's destruction, which it
 //! tells the pump while a surface is bound. Nothing else finds it. Only the dock's placements,
-//! handed the bound window, show or move it; nothing styles it.
+//! handed the bound window, show or move it; nothing styles it. The typing panel's content mounts
+//! a marker of its own, which keeps its parent at the first `true` of its prop, once the panel's
+//! window has a state; that parent is the panel only while the same holds and it isn't the dock's.
 
 use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 use std::sync::OnceLock;
+use std::thread::LocalKey;
 
 use async_channel::Sender;
 use kumochi_shell_core::presence::surface::{Failure, Op, Outcome, Receipt, Request, SurfaceId};
@@ -30,7 +33,10 @@ use crate::platform::shell::NativeEvent;
 /// The marker's component name, which the root mounts.
 pub(super) const MARKER: &str = "shell/marker";
 
-/// The marker's one prop, which the root mounts with it, so the pin hands it its first props.
+/// The typing panel's marker, which its content mounts.
+pub(super) const PANEL_MARKER: &str = "shell/panel-marker";
+
+/// The marker's one prop: `true` once its parent is its window, at once for the dock's.
 pub(super) const ADOPTED: &str = "adopted";
 
 /// The marker's window class, registered in this process only.
@@ -53,15 +59,47 @@ struct Life {
     bound: Option<SurfaceId>,
 }
 
+/// Whose window a marker names.
+#[derive(Clone, Copy)]
+enum Kind {
+    Dock,
+    Panel,
+}
+
 thread_local! {
     static LIFE: Cell<Option<Life>> = const { Cell::new(None) };
+    /// The typing panel's marker, from its making until its Rust owner drops.
+    static PANEL: Cell<Option<Life>> = const { Cell::new(None) };
     /// Where the bound marker's end is told, once the root has handed it over.
     static NOTICES: OnceCell<Sender<NativeEvent>> = const { OnceCell::new() };
 }
 
-/// Registers the marker with the app's native components.
+/// The life of the one marker of `kind` on this thread.
+fn life(kind: Kind) -> &'static LocalKey<Cell<Option<Life>>> {
+    match kind {
+        Kind::Dock => &LIFE,
+        Kind::Panel => &PANEL,
+    }
+}
+
+/// Registers both markers with the app's native components.
 pub(super) fn register(components: &Components) {
-    components.register(MARKER, Rc::new(|_| Box::new(Marker::new())));
+    for (name, kind) in [(MARKER, Kind::Dock), (PANEL_MARKER, Kind::Panel)] {
+        components.register(name, Rc::new(move |_| Box::new(Marker::new(kind))));
+    }
+}
+
+/// The dock's window, while its marker lives under it.
+pub(super) fn dock() -> Option<HWND> {
+    LIFE.get().and_then(|life| life.window.and(life.adopted))
+}
+
+/// The typing panel's window: its marker's immediate parent while that is still the parent it was
+/// adopted under, a top-level window of this thread and process, and not the dock's.
+pub(super) fn panel() -> Option<HWND> {
+    let life = PANEL.get()?;
+    let (marker, adopted) = (life.window?, life.adopted?);
+    (owned(marker, adopted) && dock() != Some(adopted)).then_some(adopted)
 }
 
 /// Keeps where the bound marker's end is told; the root's one call is queued before its bind.
@@ -125,6 +163,25 @@ fn retire(surface: SurfaceId) {
     }
 }
 
+/// Whether `adopted` is still `marker`'s immediate parent and a top-level window of this thread
+/// and process.
+fn owned(marker: HWND, adopted: HWND) -> bool {
+    // SAFETY: a read of a window of this thread that its witness says Windows hasn't destroyed.
+    let parent = unsafe { GetAncestor(marker, GA_PARENT) };
+    // SAFETY: as above.
+    let root = unsafe { GetAncestor(marker, GA_ROOT) };
+    // Where it was adopted, and a child whose root is its parent: the parent is top-level.
+    if parent.is_invalid() || parent != adopted || parent != root {
+        return false;
+    }
+    let mut process = 0;
+    // SAFETY: a read of a window handle Windows just returned; `process` outlives the call.
+    let thread = unsafe { GetWindowThreadProcessId(parent, Some(&raw mut process)) };
+    // SAFETY: a read of the calling thread's id.
+    let current = unsafe { GetCurrentThreadId() };
+    thread == current && process == std::process::id()
+}
+
 /// Binds `surface` to the marker's immediate parent, once, if it is still the parent the marker
 /// was adopted under and a top-level window of this thread and process. A missing marker is gone,
 /// never searched for.
@@ -142,20 +199,7 @@ fn bind(surface: SurfaceId) -> Outcome {
     let Some(adopted) = life.adopted else {
         return Outcome::Failed(Failure::Refused);
     };
-    // SAFETY: a read of a window of this thread that its witness says Windows hasn't destroyed.
-    let parent = unsafe { GetAncestor(marker, GA_PARENT) };
-    // SAFETY: as above.
-    let root = unsafe { GetAncestor(marker, GA_ROOT) };
-    // Where it was adopted, and a child whose root is its parent: the parent is top-level.
-    if parent.is_invalid() || parent != adopted || parent != root {
-        return Outcome::Failed(Failure::Refused);
-    }
-    let mut process = 0;
-    // SAFETY: a read of a window handle Windows just returned; `process` outlives the call.
-    let thread = unsafe { GetWindowThreadProcessId(parent, Some(&raw mut process)) };
-    // SAFETY: a read of the calling thread's id.
-    let current = unsafe { GetCurrentThreadId() };
-    if thread != current || process != std::process::id() {
+    if !owned(marker, adopted) {
         return Outcome::Failed(Failure::Refused);
     }
     LIFE.set(Some(Life {
@@ -166,24 +210,25 @@ fn bind(surface: SurfaceId) -> Outcome {
     Outcome::Done
 }
 
-/// The marker: a disabled, untitled 0x0 window, made on the UI thread with nothing to draw.
-struct Marker(Option<HWND>);
+/// A marker of its kind: a disabled, untitled 0x0 window, made on the UI thread with nothing to
+/// draw.
+struct Marker(Option<HWND>, Kind);
 
 impl Marker {
     /// A second marker while one's owner lives gets no window, so only one is ever bound; so does
     /// one whose class isn't this module's own.
-    fn new() -> Self {
-        if LIFE.get().is_some() {
-            return Self(None);
+    fn new(kind: Kind) -> Self {
+        if life(kind).get().is_some() {
+            return Self(None, kind);
         }
         // SAFETY: a plain call naming this executable's module.
         let module = unsafe { GetModuleHandleW(PCWSTR::null()) };
         let Ok(module) = module else {
-            return Self(None);
+            return Self(None, kind);
         };
         let module = HINSTANCE::from(module);
         let Some(atom) = *REGISTERED.get_or_init(|| class(module)) else {
-            return Self(None);
+            return Self(None, kind);
         };
         // SAFETY: the class this process registered, named by its atom, and no parent, menu or
         // creation data.
@@ -205,14 +250,14 @@ impl Marker {
         }
         .ok();
         if made.is_some() {
-            LIFE.set(Some(Life {
+            life(kind).set(Some(Life {
                 window: made,
                 adopted: None,
                 used: false,
                 bound: None,
             }));
         }
-        Self(made)
+        Self(made, kind)
     }
 }
 
@@ -236,19 +281,21 @@ impl NativeComponent for Marker {
         self.0
     }
 
-    /// Its first props come in the batch that adopted it, straight after: its parent then is the
-    /// one it was adopted under. Later props change nothing.
-    fn set_prop(&mut self, _name: &str, _value: Option<&JsonValue>) {
-        if self.0.is_none() {
+    /// The first `true` pins its parent then: the dock's comes in the batch that adopted it,
+    /// straight after; the panel's once its window has a state. Later props change nothing.
+    fn set_prop(&mut self, _name: &str, value: Option<&JsonValue>) {
+        if self.0.is_none() || value != Some(&JsonValue::Bool(true)) {
             return;
         }
-        let Some(life) = LIFE.get() else { return };
+        let Some(life) = life(self.1).get() else {
+            return;
+        };
         let (Some(window), None) = (life.window, life.adopted) else {
             return;
         };
         // SAFETY: a read of a window of this thread that its witness says Windows hasn't destroyed.
         let parent = unsafe { GetAncestor(window, GA_PARENT) };
-        LIFE.set(Some(Life {
+        self::life(self.1).set(Some(Life {
             adopted: Some(parent),
             ..life
         }));
@@ -263,11 +310,11 @@ impl Drop for Marker {
         }
         // Only while its witness says it lives: a handle Windows destroyed with its parent may
         // name another window by now.
-        if let Some(window) = LIFE.get().and_then(|life| life.window) {
+        if let Some(window) = life(self.1).get().and_then(|life| life.window) {
             // SAFETY: a window this thread made that Windows hasn't destroyed.
             unsafe { DestroyWindow(window) }.ok();
         }
-        LIFE.set(None);
+        life(self.1).set(None);
     }
 }
 
@@ -293,12 +340,21 @@ extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
             ..life
         }));
     }
+    if message == WM_NCDESTROY
+        && let Some(life) = PANEL.get()
+        && life.window == Some(hwnd)
+    {
+        PANEL.set(Some(Life {
+            window: None,
+            ..life
+        }));
+    }
     // SAFETY: the arguments Windows passed to this procedure.
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::time::Instant;
 
     use async_channel::TryRecvError;
@@ -316,7 +372,7 @@ mod tests {
     use super::*;
 
     /// A hidden, disabled window of the test's thread, destroyed as it drops.
-    struct Window(HWND);
+    pub(in crate::platform::windows) struct Window(pub(in crate::platform::windows) HWND);
 
     impl Window {
         fn new(style: WINDOW_STYLE, parent: Option<HWND>) -> Self {
@@ -340,7 +396,7 @@ mod tests {
             Self(made.expect("a hidden window"))
         }
 
-        fn top_level() -> Self {
+        pub(in crate::platform::windows) fn top_level() -> Self {
             Self::new(WS_POPUP, None)
         }
     }
@@ -364,7 +420,17 @@ mod tests {
 
     /// The marker, adopted under `parent`, then given its first props, as the pin mounts it.
     fn adopted(parent: HWND) -> Marker {
-        let mut marker = Marker::new();
+        adopted_as(Kind::Dock, parent)
+    }
+
+    /// The typing panel's marker, adopted under `parent` as the pin mounts it.
+    pub(in crate::platform::windows) fn panel_under(parent: HWND) -> impl Drop {
+        adopted_as(Kind::Panel, parent)
+    }
+
+    /// The marker of `kind`, adopted under `parent` as the pin mounts it.
+    fn adopted_as(kind: Kind, parent: HWND) -> Marker {
+        let mut marker = Marker::new(kind);
         move_under(marker.window().expect("the one marker"), parent);
         marker.set_prop(ADOPTED, Some(&JsonValue::Bool(true)));
         marker
@@ -680,6 +746,43 @@ mod tests {
     }
 
     #[test]
+    fn the_panel_is_its_markers_top_level_parent_and_never_the_docks() {
+        let dock = Window::top_level();
+        let _dock = adopted(dock.0);
+        let panel = Window::top_level();
+        let child = Window::new(WS_CHILD, Some(panel.0));
+        assert_eq!(super::panel(), None, "no marker");
+        let marker = adopted_as(Kind::Panel, panel.0);
+        assert_eq!(super::panel(), Some(panel.0));
+        drop(marker);
+        assert_eq!(super::panel(), None, "its marker went");
+        let marker = adopted_as(Kind::Panel, child.0);
+        assert_eq!(super::panel(), None, "a child window");
+        drop(marker);
+        let _marker = adopted_as(Kind::Panel, dock.0);
+        assert_eq!(super::panel(), None, "the dock's own window");
+    }
+
+    #[test]
+    fn the_panel_marker_keeps_the_parent_it_has_at_its_first_true() {
+        let dock = Window::top_level();
+        let _dock = adopted(dock.0);
+        let panel = Window::top_level();
+        let mut marker = Marker::new(Kind::Panel);
+        let window = marker.window().expect("the one marker");
+        move_under(window, dock.0);
+        marker.set_prop(ADOPTED, Some(&JsonValue::Bool(false)));
+        assert_eq!(super::panel(), None, "made under the dock, no state yet");
+        move_under(window, panel.0);
+        assert_eq!(super::panel(), None, "moved, still no state");
+        marker.set_prop(ADOPTED, Some(&JsonValue::Bool(true)));
+        assert_eq!(super::panel(), Some(panel.0), "pinned at the first state");
+        move_under(window, dock.0);
+        marker.set_prop(ADOPTED, Some(&JsonValue::Bool(true)));
+        assert_eq!(super::panel(), None, "a later move isn't pinned again");
+    }
+
+    #[test]
     fn only_its_owner_ends_the_marker_and_frees_its_place() {
         let parent = Window::top_level();
         let marker = adopted(parent.0);
@@ -701,12 +804,15 @@ mod tests {
         );
         assert_eq!(outcome(requests().0), Outcome::Failed(Failure::Gone));
         assert_eq!(
-            Marker::new().window(),
+            Marker::new(Kind::Dock).window(),
             None,
             "its owner still holds its place"
         );
         drop(marker);
-        assert!(Marker::new().window().is_some(), "freed as its owner drops");
+        assert!(
+            Marker::new(Kind::Dock).window().is_some(),
+            "freed as its owner drops"
+        );
     }
 
     #[test]

@@ -78,6 +78,11 @@ daily log file.
 the link is now a way to quit. A repeated or out-of-range value, or any other argument, is refused
 with fixed text and exit 1; no argument value reaches the log or an error.
 
+**The typing opener.** A Gate build (`GATE_IDENTITY`, the `kumochi-protocol/gate-identity`
+feature) also takes `--open-typing-after-ms=<n>`, the same range, at most once: that long after the
+root mounts, it sends the pump the one explicit request to type, the one a later shortcut will
+send. Any other build refuses it as an unknown flag.
+
 ## The app
 
 The app is a Rust root whose view holds the invisible marker and the dock's line (both below). Its
@@ -333,6 +338,74 @@ the link tries again on the blocking pool, the attempt limit is armed again and 
 out; the next failure asks a new offer. A refused re-add while waiting quits, so a duplicate
 `TaskbarCreated` can quit a shell whose icon is still there.
 
+## The typing panel
+
+The typing panel is the one window of this shell that takes the foreground. Only the explicit
+request to type opens it (`NativeEvent::OpenTyping`, from the Gate opener for now); placements,
+the tray, the link and the settings never reach it. The pump's `Shell` owns core's
+`presence::typing::Typing` and the panel's state, `Closed`, `Asked(opening)`, `Shown(opening)`
+or `Ended` after the quit, where `opening` is `Typing::opening`. It opens only against a placed
+dock, and an `OpenTyping` before the dock is placed is dropped, not deferred; it asks the root
+`TypingAsk::Open` with the dock's position. Every report the panel sends
+(`TypingEvent`) carries its opening, and the pump drops one for any other.
+
+```mermaid
+sequenceDiagram
+    participant P as pump (Shell)
+    participant R as root (engine thread)
+    participant U as UI thread
+    P->>R: Open(o, position)
+    R->>U: frame(o): serve o, measure
+    U-->>R: frame in points
+    R->>R: open_window (first time) or move and show
+    R->>U: show(o) once Windows shows it
+    U-->>R: Activated(o) or Refused(o)
+    R->>P: Shown(o), then Activated(o) or Refused(o)
+    R->>R: focus the field (Activated only)
+```
+
+The root makes the window with `open_window` at the first open, never at start, as a `Panel`
+(floating, off the taskbar, `activate: false`), owned by the hidden main window, and with
+`closable: false`, so Escape, losing the focus and the quit are its only closes. It has no frame
+(`frame: None`, so no caption or title shows) and can't be resized or moved, so its rect is its
+content's. It opens at its frame with `default_position` and `default_size`, so the pin's first
+show, which doesn't activate it, is already where it belongs. The UI thread computes that frame as
+the dock's placement does: the primary work area at the dock window's scale, the dock's slot at its
+position, and the panel anchored to it by core's `Layout`, in points. Later openings move the same
+window and show it; one that finds it still visible, because its hide was overtaken, activates it
+at once, since the pin reports no new show for a visible window.
+
+Its content mounts the field and a second marker (`shell/panel-marker`). The pin makes a
+component before its view is in any tree, so it adopts the marker under the main window, the dock's,
+and moves it under the panel on the panel's first frame, which it paints before it reports the
+window's first state. So the marker's `adopted` prop is `window.state().is_some()`, and the
+marker keeps the parent it has at the first `true`. The binding keeps one record per marker kind
+with the dock's rules ([the binding](#the-hidden-windows-binding)): the panel is the marker's
+immediate parent only while it is that kept parent, a top-level window of this thread and process,
+and not the dock's window. It is checked again at
+every activation, never searched for.
+
+Each time the pin reports the window visible, the root asks the UI thread to activate it for the
+opening it serves, once per opening. It refuses when the panel isn't identified or read back
+shown, when `SetForegroundWindow` fails (core's `focus::activate`), or when the foreground read
+back after it isn't the panel; a refusal closes the window, and `Typing` closes with no restore.
+Only once the panel is confirmed in front does the root focus the field and the pump record the
+activation. The UI thread marks the opening's one try before it calls `SetForegroundWindow`, and
+the root drops the answer when it no longer serves that opening, so a hide or the quit while
+`Asked` never focuses the field. Escape in the field, outside a composition, dismisses it: the pump asks a hide with
+`restore`, and the UI thread gives the front back with core's `focus::restore`, only while the
+panel still holds it and the saved window is still the same process's. Losing the focus after the
+activation hides it without a restore; a loss before it changes nothing, as core's `Typing` rules.
+
+A hide forgets the opening on the root at once and on the UI thread when the hide's task runs
+there, so an open, show or activation still on its way for it does nothing, and the window hides only if no later open took it. The UI
+thread's typing calls answer `None` inside a dock turn and are asked again behind it. The draft
+lives only in the native field: Enter keeps it, nothing in this crate reads, logs or carries it,
+and no model send exists yet.
+
+Capture exclusion has no caller in this shell yet. The first one inherits this rule: refuse a
+capture while any typing open is `Asked`, and cover the panel before it is eligible.
+
 ## Quit
 
 There is one quit, owned by the root. Every way out asks it: the main window's close press (the
@@ -348,7 +421,8 @@ a link that couldn't start. The first ask goes on and later asks do nothing:
    ends, a failed blocking task included, the quit goes on, and nothing is logged for it.
 4. It retires the binding while the UI thread still pumps (`shell::retired`): it sends the
    pump `Quitting`, and the pump stops the dock's placing and asks the retire at once, with no
-   hide before it, since the retire hides the dock itself. It lets the quit go on once nothing is
+   hide before it, since the retire hides the dock itself. An open typing panel's hide, with no
+   restore, is queued right behind the retire, and nothing opens it after. It lets the quit go on once nothing is
    owed, at once if the window's destruction settles it first; a pump that has ended retired it as
    it ended. Then a no-op queued on the UI thread after the
    retire runs. Both waits share one deadline, `ANSWER` from the start of this step, inside the
@@ -427,6 +501,16 @@ machine stretches them.
   two routes, the pump's yield and the quit's waits without a window, and the marker's checks on
   hidden windows of their own.
 - `ANSWER` is a budget, not a measurement: no UI-thread round trip has been measured.
+- The typing panel is unproved in the app: its first show, activation, focus and the foreground's
+  return are native rows. The tests drive the pump's panel state, and the UI thread's once-per-opening
+  activation, opening checks and dock-turn waits through a scripted activation on hidden windows of
+  their own; no test takes the foreground. Nothing drives the root's `Panel` (its open, reuse and
+  answer), which needs the NativeShell runtime: a reopen over a visible panel, the answer's
+  recheck and the frameless rect are native rows, and the reopen test is owed with the first
+  repeatable opener (6.11). No unit test reaches the foreground's restore either: a scripted
+  activation never yields a `Foreground`, so Q-18's native row owes it.
+- No unit test reaches the pin's mount order or its first frame's move, so only the native
+  typing-set rows show the panel's marker is under the panel at its first state.
 - A placement that shows the dock is native only: the tests show no window, so they drive the
   dock's machine, the shell's wiring and the failure paths on hidden windows of their own.
 - The line follows no scale change after the root mounts, and the proxy's mask is sized at the
