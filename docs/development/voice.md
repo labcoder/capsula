@@ -751,8 +751,9 @@ flowchart LR
   loaded, `Refused(NotLoaded)`; text out of bounds, `Refused(Text)`. A native failure while
   speaking is `Refused(Native)` and uses the worker up, so every later Speak gets
   `Refused(Spent)`. The handle's `Speech` treats a reply for another Speak, or PCM that's empty,
-  odd or over the cap, as a lost worker. On the RTX 3090 a worker's first Speak sent its first
-  PCM after 6.7 s, and a later one after 52 ms; both streamed faster than they play.
+  odd or over the cap, as a lost worker. On the RTX 3090 the first Speak it ever ran sent its
+  first PCM after 6.7 s; later a fresh worker's first Speak took 103 ms and its second 52 ms, and
+  each streamed faster than it plays.
 - **`Cancel { seq }`** answers `Cancelled { found }`: true when it ended that Speak, which gets
   `Done { end: Cancelled }` first.
 - **Nothing native writes to stdout**, the reply pipe: the loader points llama's (and through it

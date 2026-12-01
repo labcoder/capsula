@@ -53,9 +53,9 @@ pub struct Deadlines {
 
 /// Load 60 s: on an RTX 3090 (24 GiB) a worker's first load, natives included, took 7.5 s and its
 /// second 6.6 s [measured]; the rest is room for a slower disk or GPU [guess]. Unload 10 s [guess].
-/// Speak 120 s: a worker's first Speak of a 4.2 s sentence took 7.5 s, its first PCM after 6.7 s,
-/// and a later 3.8 s one 0.75 s [measured], so 30 s of speech takes about 6 s warm; the rest is
-/// room for a slower GPU [guess]. Cancel 10 s [guess].
+/// Speak 120 s: the first Speak this GPU ever ran, 4.2 s of speech, took 7.5 s with its first PCM
+/// after 6.7 s; later a fresh worker's first, 3.5 s, took 0.73 s [measured], so 30 s of speech
+/// takes about 6 s; the rest is room for a slower GPU [guess]. Cancel 10 s [guess].
 pub const DEADLINES: Deadlines = Deadlines {
     load: Duration::from_secs(60),
     unload: Duration::from_secs(10),
