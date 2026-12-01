@@ -8,7 +8,9 @@ pub const MAX_ERROR_ARGS: usize = 4;
 /// The most actions a [`UserError`] offers.
 pub const MAX_ERROR_ACTIONS: usize = 3;
 
-/// What went wrong, as the shell's catalog names it. Append only: the tags travel.
+/// What went wrong, as the shell's catalog names it. The tags travel only between a brain and a
+/// shell of the same build, since the handshake refuses another build (`BuildMismatch`), and no
+/// key is stored, so removing one is safe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ErrorKey {
     /// A settings change couldn't be saved.
@@ -69,12 +71,8 @@ pub enum ErrorKey {
     ClaudeCodeUnsupported,
     /// Claude Code isn't signed in.
     ClaudeCodeSignedOut,
-    /// Claude Code didn't pass its check before a question.
-    ClaudeCodeAuditFailed,
-    /// A policy closed the Claude Code route.
-    ClaudeCodePolicy,
-    /// Claude Code can't take this input, such as a screenshot.
-    ClaudeCodeInputUnsupported,
+    /// Claude Code didn't start correctly.
+    ClaudeCodeFailed,
     /// The Claude Code allowance ran out.
     ClaudeCodeBudget,
     /// A Claude Code disconnect still has cleanup to finish.
@@ -183,9 +181,7 @@ impl ErrorKey {
         ClaudeCodeNotFound,
         ClaudeCodeUnsupported,
         ClaudeCodeSignedOut,
-        ClaudeCodeAuditFailed,
-        ClaudeCodePolicy,
-        ClaudeCodeInputUnsupported,
+        ClaudeCodeFailed,
         ClaudeCodeBudget,
         ClaudeCodeCleanupPending,
         ClaudeCodeUnavailable,

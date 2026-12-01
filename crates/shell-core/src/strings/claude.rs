@@ -1,7 +1,7 @@
 //! Closed Claude Code state and reason labels.
 
 use fluent_bundle::FluentArgs;
-use kumochi_protocol::message::{AuditFailed, ClaudeCodeView, PolicyFailed, Unsupported};
+use kumochi_protocol::message::{ClaudeCodeView, Unsupported};
 
 use super::Strings;
 
@@ -18,6 +18,7 @@ impl Strings {
             Some(ClaudeCodeView::InUse) => "claude-status-in-use",
             Some(ClaudeCodeView::Unavailable) => "claude-status-unavailable",
             Some(ClaudeCodeView::Busy) => "error-claude-code-busy",
+            Some(ClaudeCodeView::Failed) => "error-claude-code-failed",
             Some(
                 view @ (ClaudeCodeView::SignedOut { version }
                 | ClaudeCodeView::Ready { version, .. }),
@@ -40,35 +41,6 @@ impl Strings {
                 };
                 args.set("reason", reason);
                 "claude-status-unsupported"
-            }
-            Some(ClaudeCodeView::AuditFailed(reason)) => {
-                args.set(
-                    "reason",
-                    match reason {
-                        AuditFailed::Version => "version",
-                        AuditFailed::Commands => "commands",
-                        AuditFailed::Agents => "agents",
-                        AuditFailed::McpServer => "mcp",
-                        AuditFailed::Tools => "tools",
-                        AuditFailed::Plugins => "plugins",
-                        AuditFailed::Skills => "skills",
-                        AuditFailed::KeySource => "key",
-                        AuditFailed::TokenSource => "token",
-                        AuditFailed::Deadline => "deadline",
-                        AuditFailed::Malformed => "malformed",
-                    },
-                );
-                "claude-status-audit"
-            }
-            Some(ClaudeCodeView::PolicyFailed(reason)) => {
-                args.set(
-                    "reason",
-                    match reason {
-                        PolicyFailed::ManagedPolicy => "managed",
-                        PolicyFailed::TurnCap => "turns",
-                    },
-                );
-                "claude-status-policy"
             }
         };
         self.format(id, Some(&args))
@@ -97,30 +69,9 @@ mod tests {
             "Claude Code 2.1.306 is signed out."
         );
         assert_eq!(
-            strings.claude_status(Some(ClaudeCodeView::Ready {
-                version,
-                analytics_on: false
-            })),
+            strings.claude_status(Some(ClaudeCodeView::Ready { version })),
             "Claude Code 2.1.306 is ready."
         );
-        for (reason, label) in [
-            (AuditFailed::Version, "version mismatch"),
-            (AuditFailed::Commands, "unexpected slash commands"),
-            (AuditFailed::Agents, "unexpected agents"),
-            (AuditFailed::McpServer, "unexpected MCP server"),
-            (AuditFailed::Tools, "unexpected tools"),
-            (AuditFailed::Plugins, "unexpected plugins"),
-            (AuditFailed::Skills, "unexpected skills"),
-            (AuditFailed::KeySource, "unexpected API key source"),
-            (AuditFailed::TokenSource, "unexpected sign-in source"),
-            (AuditFailed::Deadline, "audit timed out"),
-            (AuditFailed::Malformed, "unreadable launch facts"),
-        ] {
-            assert_eq!(
-                strings.claude_status(Some(ClaudeCodeView::AuditFailed(reason))),
-                format!("Claude Code’s launch audit failed: {label}.")
-            );
-        }
         for (view, text) in [
             (None, "Waiting for Claude Code status…"),
             (
@@ -160,12 +111,8 @@ mod tests {
                 "Claude Code 2.1.306 has not been reviewed for this build.",
             ),
             (
-                Some(ClaudeCodeView::PolicyFailed(PolicyFailed::ManagedPolicy)),
-                "A managed policy is present or could not be ruled out. Claude Code cannot be used.",
-            ),
-            (
-                Some(ClaudeCodeView::PolicyFailed(PolicyFailed::TurnCap)),
-                "This Claude Code version’s turn limit is not verified.",
+                Some(ClaudeCodeView::Failed),
+                "Claude Code didn't start correctly. Update Claude Code or try again.",
             ),
         ] {
             assert_eq!(strings.claude_status(view), text, "{view:?}");

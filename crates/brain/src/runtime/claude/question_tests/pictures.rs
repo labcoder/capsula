@@ -157,7 +157,6 @@ async fn show_screen_off_stops_the_claude_question_that_read_its_picture() {
     use crate::tap::Tap;
 
     let mut script = synthetic_signed_in()
-        .pre_tools(BOTH_TOOLS)
         .post_tools(BOTH_TOOLS)
         .held_at_user("stay-open");
     script
@@ -241,9 +240,7 @@ async fn stop_closes_the_claude_picture_grant_before_async_teardown() {
     use crate::engines::claude_code::supervisor::tests::barrier;
     use crate::store::{Interruption, RunEnd};
 
-    let script = synthetic_signed_in()
-        .pre_tools(BOTH_TOOLS)
-        .post_tools(BOTH_TOOLS);
+    let script = synthetic_signed_in().post_tools(BOTH_TOOLS);
     let mut rig = Rig::new("picture-stop-grant", &script).await;
     let scratch = Scratch::new("picture-stop-grant");
     let mut brain = brain_on(&mut rig, &scratch);
@@ -492,9 +489,7 @@ async fn a_bound_find_keeps_the_round_until_its_picture_settles_unsent() {
     use crate::coordinator::{StoreOp, built_for};
     use crate::engines::claude_code::supervisor::tests::{Barrier, barrier};
 
-    let script = synthetic_signed_in()
-        .pre_tools(BOTH_TOOLS)
-        .post_tools(BOTH_TOOLS);
+    let script = synthetic_signed_in().post_tools(BOTH_TOOLS);
     let mut rig = Rig::new("picture-bound-find", &script).await;
     let scratch = Scratch::new("picture-bound-find");
     let mut brain = brain_on(&mut rig, &scratch);
@@ -671,9 +666,7 @@ async fn a_bound_find_keeps_the_round_until_its_picture_settles_unsent() {
 async fn a_generation_move_before_the_grant_refuses_the_picture_and_rebuilds_text_only() {
     use crate::coordinator::{StoreOp, built_for};
 
-    let script = synthetic_signed_in()
-        .pre_tools(BOTH_TOOLS)
-        .post_tools(BOTH_TOOLS);
+    let script = synthetic_signed_in().post_tools(BOTH_TOOLS);
     let mut rig = Rig::new("picture-pregrant-find", &script).await;
     let scratch = Scratch::new("picture-pregrant-find");
     let mut brain = brain_on(&mut rig, &scratch);
