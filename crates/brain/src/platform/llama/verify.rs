@@ -23,8 +23,9 @@ impl std::fmt::Debug for Verified {
 }
 
 /// Holds every one of `pins` in `dir` and checks each through its held handle for its size and
-/// SHA-256, then refuses if `dir` holds any other `*.dll`: ggml loads a stray `ggml-*.dll` it
-/// finds beside its own as code.
+/// SHA-256, then refuses if `dir` holds any other `*.dll`. The pins import four libraries that
+/// aren't pinned (`MSVCP140.dll`, `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll` and `vulkan-1.dll`), and
+/// a file named like one of them beside the pins must never be taken for the system's.
 pub(crate) fn verify(dir: &Path, pins: &[NativeFile]) -> Result<Verified, LlamaError> {
     let names = pins.iter().map(|pin| pin.name).collect::<Vec<_>>();
     let mut held = ModelFiles::open(dir, &names).map_err(|error| match error {

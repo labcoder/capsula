@@ -81,6 +81,8 @@ pub(crate) struct Memory {
 /// thread.
 pub(crate) struct Natives {
     pub(crate) fns: Fns,
+    /// The CPU variant that won and its score.
+    pub(crate) cpu: (&'static str, c_int),
     _not_send: std::marker::PhantomData<*const ()>,
 }
 
@@ -116,18 +118,19 @@ impl Natives {
 /// Logging goes nowhere: llama.cpp would print prompts and model details to standard error.
 extern "C-unwind" fn quiet(_: c_int, _: *const c_char, _: *mut c_void) {}
 
-/// Loads the natives `verified` holds in `dir`. Refuses if any pinned name is loaded from
-/// elsewhere, before or after; loads `mtmd.dll` so its closure resolves from `dir` and the system
-/// folder only; chooses the CPU variant; then, with the files released, silences logging and
-/// registers ggml-vulkan and the variant.
+/// Loads the natives `_verified` holds in `dir`, which stay held until this returns. Refuses if
+/// any pinned name is loaded from elsewhere, before or after. Each library is loaded by full path
+/// in dependency order with the system folder as the only search path, so imports among the pins
+/// bind to the modules already loaded and every other import comes from the system folder. Then it
+/// chooses the CPU variant, silences logging and registers ggml-vulkan and the variant.
 pub(super) fn load(
     dir: &Path,
     pins: &[NativeFile],
-    verified: Verified,
+    _verified: Verified,
 ) -> Result<Natives, LlamaError> {
     check_loaded(dir, pins)?;
     let open = |name: &str| {
-        Library::load_beside(&dir.join(name)).map_err(|error| {
+        Library::load(&dir.join(name)).map_err(|error| {
             if missing_dependency(&error) {
                 LlamaError::Dependency
             } else {
@@ -135,33 +138,48 @@ pub(super) fn load(
             }
         })
     };
+    let omp = open("libomp.dll")?;
+    let base = open("ggml-base.dll")?;
+    let ggml = open("ggml.dll")?;
+    let llama = open("llama.dll")?;
     let mtmd = open("mtmd.dll")?;
+    let vulkan = open("ggml-vulkan.dll")?;
+    let (name, score, cpu) = best_cpu(pins, open)?;
+    check_loaded(dir, pins)?;
     let libraries = Libraries {
-        llama: open("llama.dll")?,
-        ggml: open("ggml.dll")?,
-        base: open("ggml-base.dll")?,
+        ggml,
+        base,
+        llama,
         mtmd,
     };
-    let vulkan = open("ggml-vulkan.dll")?;
-    let cpu = best_cpu(pins, open)?;
-    drop(verified);
-    check_loaded(dir, pins)?;
     let fns = Fns::resolve(&libraries)?;
+    let init = |backend: &Library| {
+        let init = backend
+            .export(c"ggml_backend_init")
+            .ok_or(LlamaError::Symbol)?;
+        // SAFETY: a ggml backend library's `ggml_backend_reg_t ggml_backend_init(void)`.
+        Ok(unsafe {
+            mem::transmute::<RawExport, unsafe extern "C-unwind" fn() -> *mut RawReg>(init)
+        })
+    };
+    let inits = [init(&vulkan)?, init(&cpu)?];
+    let Libraries {
+        ggml,
+        base,
+        llama,
+        mtmd,
+    } = libraries;
+    for library in [omp, base, ggml, llama, mtmd, vulkan, cpu] {
+        mem::forget(library);
+    }
     // SAFETY: `llama_log_set` takes a callback that ignores its arguments and a null user pointer.
     unsafe { (fns.log_set)(Some(quiet), std::ptr::null_mut()) };
     // SAFETY: as above, for `mtmd_log_set`.
     unsafe { (fns.mtmd_log_set)(Some(quiet), std::ptr::null_mut()) };
     // SAFETY: as above, for `mtmd_helper_log_set`.
     unsafe { (fns.helper_log_set)(Some(quiet), std::ptr::null_mut()) };
-    for backend in [&vulkan, &cpu] {
-        let init = backend
-            .export(c"ggml_backend_init")
-            .ok_or(LlamaError::Symbol)?;
-        // SAFETY: a ggml backend library's `ggml_backend_reg_t ggml_backend_init(void)`.
-        let init = unsafe {
-            mem::transmute::<RawExport, unsafe extern "C-unwind" fn() -> *mut RawReg>(init)
-        };
-        // SAFETY: takes nothing; its library stays loaded for the process.
+    for init in inits {
+        // SAFETY: takes nothing; every library was kept loaded for the process above.
         let reg = unsafe { init() };
         if reg.is_null() {
             return Err(LlamaError::Register);
@@ -169,19 +187,15 @@ pub(super) fn load(
         // SAFETY: `reg` is the live registration its library just returned.
         unsafe { (fns.backend_register)(reg) };
     }
+    // Registration comes first: with no backend registered, `llama_backend_init`,
+    // `llama_supports_gpu_offload` and `llama_supports_rpc` call `ggml_backend_load_all`, which loads
+    // every `ggml-*.dll` in the executable's folder and the working directory as code. So no llama
+    // call may run before this function returns.
     // SAFETY: `llama_backend_init(void)`, once, after the backends are registered.
     unsafe { (fns.backend_init)() };
-    let Libraries {
-        ggml,
-        base,
-        llama,
-        mtmd,
-    } = libraries;
-    for library in [mtmd, llama, ggml, base, vulkan, cpu] {
-        mem::forget(library);
-    }
     Ok(Natives {
         fns,
+        cpu: (name, score),
         _not_send: std::marker::PhantomData,
     })
 }
@@ -207,13 +221,13 @@ pub(super) fn check_loaded(dir: &Path, pins: &[NativeFile]) -> Result<(), LlamaE
     Ok(())
 }
 
-/// The CPU variant this processor scores highest, by each variant's `ggml_backend_score`; the
-/// first in pin order wins a tie, and the rest are freed. None scoring above zero is `NoCpu`.
+/// Every CPU variant in `pins` with its `ggml_backend_score`, keeping the one [`pick`] chooses and
+/// freeing the rest. A variant that fails to load fails the whole load.
 fn best_cpu(
     pins: &[NativeFile],
     open: impl Fn(&str) -> Result<Library, LlamaError>,
-) -> Result<Library, LlamaError> {
-    let mut best: Option<(c_int, Library)> = None;
+) -> Result<(&'static str, c_int, Library), LlamaError> {
+    let mut variants = Vec::new();
     for pin in pins.iter().filter(|pin| pin.name.starts_with("ggml-cpu-")) {
         let library = open(pin.name)?;
         let score = library
@@ -223,10 +237,20 @@ fn best_cpu(
         let score =
             unsafe { mem::transmute::<RawExport, unsafe extern "C-unwind" fn() -> c_int>(score) };
         // SAFETY: takes nothing and only reads the processor's features.
-        let score = unsafe { score() };
-        if score > 0 && best.as_ref().is_none_or(|(top, _)| score > *top) {
-            best = Some((score, library));
+        variants.push((pin.name, unsafe { score() }, library));
+    }
+    let index = pick(variants.iter().map(|(_, score, _)| *score))?;
+    Ok(variants.swap_remove(index))
+}
+
+/// The index of the highest score above zero, the first on a tie, as `ggml_backend_load_best`
+/// chooses. None above zero is `NoCpu`.
+pub(super) fn pick(scores: impl IntoIterator<Item = c_int>) -> Result<usize, LlamaError> {
+    let mut best: Option<(usize, c_int)> = None;
+    for (index, score) in scores.into_iter().enumerate() {
+        if score > 0 && best.is_none_or(|(_, top)| score > top) {
+            best = Some((index, score));
         }
     }
-    best.map(|(_, library)| library).ok_or(LlamaError::NoCpu)
+    best.map(|(index, _)| index).ok_or(LlamaError::NoCpu)
 }

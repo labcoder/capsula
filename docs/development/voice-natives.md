@@ -130,34 +130,47 @@ for completeness and have no notice of their own.
 
 `platform::llama` loads the twenty libraries for the GPU voice worker. Nothing calls it yet. In
 order, it stops at the first refusal, and the outcome holds for the process: a second call is
-refused.
+refused. It takes the part's folder as an absolute path in the form the Known Folder gives,
+because it compares that path as text with the paths the Windows loader reports.
 
 1. **Environment.** It refuses while any variable starting `GGML_`, `LLAMA_`, `MTMD_`, `GGUF_`,
-   `KMP_` or `OMP_` is set. These prefixes come from a string search of the twenty libraries for
-   upper-case `PREFIX_NAME` strings, beside their `getenv` imports. They include
-   `GGML_BACKEND_PATH`, which points ggml's loader at another folder. The worker's spawn removes
-   them, since changing the environment of a running process is unsafe in Rust.
+   `KMP_`, `OMP_`, `LIBOMP_`, `INTEL_` or `VK_` is set. The first seven come from a string search
+   of the twenty libraries for upper-case `PREFIX_NAME` strings, beside their `getenv` imports.
+   They include `GGML_BACKEND_PATH`, which points ggml's loader at another folder. `INTEL_` covers
+   `INTEL_LIBITTNOTIFY64` and `INTEL_ITTNOTIFY_GROUPS`, which make libomp's ITT support load a
+   library by name. `VK_` covers the Vulkan loader's driver and layer variables, which name
+   libraries for `vulkan-1.dll` to load; it isn't one of the twenty, so a search of them can't see
+   it. A list found by search will keep missing what system libraries read, so the worker (PR 5)
+   will start from an allow-listed environment and keep this refusal as a tripwire. Changing the
+   environment of a running process is unsafe in Rust.
 2. **Verify and hold.** It opens all twenty in the part's folder through `ModelFiles`, which holds
    the folder chain against renames and each file against writers and deleters. It checks each file
    through its held handle for its pinned size and SHA-256, then refuses if the folder holds any
-   other `*.dll`. ggml loads every `ggml-*.dll` it finds as code. The holds last until every
-   library is mapped.
+   other `*.dll`. The twenty import four libraries that aren't pinned: `MSVCP140.dll`,
+   `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll` and `vulkan-1.dll`. Step 3 never looks for them in the
+   folder, so the check is defence in depth. The holds last until the loader returns.
 3. **Explicit paths.** It refuses if a module with a pinned name is already loaded from another
-   folder, because Windows binds an import to a loaded module by name. It loads `mtmd.dll` by full
-   path with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32`, so its closure
-   resolves from the part's folder and `System32` only, and the VC++ runtime and `vulkan-1.dll` come
-   from the system. Then it loads ggml-vulkan and the CPU variants the same way. After loading it
-   checks again that every pinned name came from the part's folder. Modules that `vulkan-1.dll`
-   brings in from the driver store aren't pins and aren't checked.
+   folder, because Windows binds an import to a loaded module by name. It loads every library by
+   full path with `LOAD_LIBRARY_SEARCH_SYSTEM32` only, in dependency order: `libomp`, `ggml-base`,
+   `ggml`, `llama`, `mtmd`, `ggml-vulkan`, then the CPU variants. Each import among the pins
+   binds to the module already loaded under its name, and every other import, such as the VC++
+   runtime and `vulkan-1.dll`, can only come from `System32`. After loading it checks again that
+   every pinned name came from the part's folder. Modules that `vulkan-1.dll` brings in from the
+   driver store, or through layers registered in the registry, aren't pins and aren't checked.
 4. **CPU variant.** It calls each variant's exported `ggml_backend_score` and keeps the highest
    positive score, the first in pin order on a tie, and frees the rest. This is what
-   `ggml_backend_load_best` does, without the folder scan. It never calls `ggml_backend_load`,
-   `ggml_backend_load_all` or `ggml_backend_load_best`. Instead it registers ggml-vulkan and the
-   chosen variant through each one's own `ggml_backend_init` and `ggml_backend_register`.
+   `ggml_backend_load_best` does, without the folder scan. A variant that fails to load fails the
+   whole load. It never calls `ggml_backend_load`, `ggml_backend_load_all` or
+   `ggml_backend_load_best`. Instead it registers ggml-vulkan and the chosen variant through each
+   one's own `ggml_backend_init` and `ggml_backend_register`. Registration must come first: with no
+   backend registered, `llama_backend_init`, `llama_supports_gpu_offload` and `llama_supports_rpc`
+   call `ggml_backend_load_all`, which loads every `ggml-*.dll` in the executable's folder and the
+   working directory as code. So no llama call may run before the loader returns.
 5. **Exports.** It binds a closed table of exports, written by hand from the b12774 headers, with
    no bindgen: ggml's device and registry calls, `llama_backend_init` and the three log setters.
    Logging from llama, ggml, mtmd and the mtmd helper goes to a callback that drops it. The first
    discrete GPU's free and total memory are read through ggml's device API.
 
-Nothing is freed afterwards. ggml's registry points into the libraries, so they stay loaded until
-the worker exits. Errors name a kind only.
+Nothing is freed afterwards. ggml's registry points into the libraries, so from the first
+backend registration on they stay loaded until the worker exits, on error paths too. Errors name a
+kind only.

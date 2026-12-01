@@ -19,9 +19,12 @@ pub(crate) use native::Natives;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) use verify::{Verified, verify};
 
-/// The prefixes of the environment variables llama.cpp, ggml and OpenMP read. The worker's spawn
-/// removes every one, and [`load`] refuses while any is set.
-pub(crate) const ENVIRONMENT: [&str; 6] = ["GGML_", "LLAMA_", "MTMD_", "GGUF_", "KMP_", "OMP_"];
+/// The prefixes of the environment variables llama.cpp, ggml, OpenMP and the Vulkan loader read.
+/// `INTEL_` and `VK_` name libraries that libomp's ITT loader and vulkan-1 load. [`load`] refuses
+/// while any is set; the worker will start from an allow-listed environment.
+pub(crate) const ENVIRONMENT: [&str; 9] = [
+    "GGML_", "LLAMA_", "MTMD_", "GGUF_", "KMP_", "OMP_", "LIBOMP_", "INTEL_", "VK_",
+];
 
 static ATTEMPTED: AtomicBool = AtomicBool::new(false);
 
@@ -74,26 +77,42 @@ fn check_environment(mut names: impl Iterator<Item = OsString>) -> Result<(), Ll
     Ok(())
 }
 
-/// Loads the GPU voice's pinned natives from `dir`, once per process: any later call is
-/// [`LlamaError::Again`], so a failure stays failed. In order, stopping at the first failure: the
-/// environment, [`verify`], then the Windows loader.
+/// What a load gives on this platform.
 #[cfg(all(windows, target_arch = "x86_64"))]
-pub(crate) fn load(dir: &Path) -> Result<Natives, LlamaError> {
-    if ATTEMPTED.swap(true, Ordering::SeqCst) {
+pub(crate) type Loaded = Natives;
+/// Only Windows on x64 runs the GPU voice.
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+pub(crate) type Loaded = std::convert::Infallible;
+
+/// Loads the GPU voice's pinned natives from `dir`, once per process: any later call is
+/// [`LlamaError::Again`], so a failure stays failed. `dir` must be absolute, in the form the Known
+/// Folder gives it, since the loader's module paths are compared with it as text.
+pub(crate) fn load(dir: &Path) -> Result<Loaded, LlamaError> {
+    load_once(&ATTEMPTED, std::env::vars_os().map(|(name, _)| name), dir)
+}
+
+/// [`load`] with its flag and environment passed in. In order, stopping at the first failure: the
+/// attempt is used up, the environment `names` are checked, then [`verify`] and the Windows loader.
+fn load_once(
+    attempted: &AtomicBool,
+    names: impl Iterator<Item = OsString>,
+    dir: &Path,
+) -> Result<Loaded, LlamaError> {
+    if attempted.swap(true, Ordering::SeqCst) {
         return Err(LlamaError::Again);
     }
-    check_environment(std::env::vars_os().map(|(name, _)| name))?;
+    check_environment(names)?;
+    load_checked(dir)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn load_checked(dir: &Path) -> Result<Natives, LlamaError> {
     let pins = kumochi_protocol::voice::GPU_NATIVE_FILES;
     let verified = verify(dir, pins)?;
     native::load(dir, pins, verified)
 }
 
-/// Only Windows on x64 runs the GPU voice.
 #[cfg(not(all(windows, target_arch = "x86_64")))]
-pub(crate) fn load(_dir: &Path) -> Result<std::convert::Infallible, LlamaError> {
-    if ATTEMPTED.swap(true, Ordering::SeqCst) {
-        return Err(LlamaError::Again);
-    }
-    check_environment(std::env::vars_os().map(|(name, _)| name))?;
+fn load_checked(_dir: &Path) -> Result<std::convert::Infallible, LlamaError> {
     Err(LlamaError::Unsupported)
 }
