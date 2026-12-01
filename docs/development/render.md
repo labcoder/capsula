@@ -725,11 +725,11 @@ in.
     about 2 s. A window that isn't gone stays held, so no second one opens beside it. A retire
     for a host the stage holds no window for touches nothing and answers `gone: true`.
   - A barrier answers every queued frame `Dropped` before its receipt, drops any unfinished
-    mesh, cuts the shown list to what its keep-list and swap name (the rule a frame's unlisting
-    uses) and presents the cut, an empty one too. `cleared` is true only when that present
-    returned with nothing caught and no loss seen after it. With no host to draw to nothing is
-    presented, so it is false: nothing of ours is on screen to cut, and false is the safe
-    answer.
+    mesh and label sheet, cuts the shown list to what its keep-list and swap name (the rule a
+    frame's unlisting uses) and presents the cut, an empty one too. `cleared` is true only when
+    that present returned with nothing caught and no loss seen after it. With no host to draw to
+    nothing is presented, so it is false: nothing of ours is on screen to cut, and false is the
+    safe answer.
   - `Tick` wants a tick at the compositor's next refresh, or a sixtieth of a second on.
 - **A frame.** For the host it can draw to, the shown list is cut to what the frame lists (the
   swap's frozen pictures stay until its deadline), and when something left and a batch rides, the
@@ -749,9 +749,9 @@ in.
   configured then fails closed at the retire: the release forgets the surface and poisons.
 - **Geometries go back.** After a barrier, an expiry, a redraw and a frame, every `Built` that
   neither list names is released, so a cut picture holds none of the five slots. A host's end
-  and a retire give every one back, empty both lists and drop the unfinished mesh. A frame that
-  unlists a scene leaves its unfinished mesh in place: the mesh is fixed scratch, so it holds
-  nothing more, and the next geometry's first part replaces it.
+  and a retire give every one back, empty both lists and drop the unfinished mesh and label
+  sheet. A frame that unlists a scene leaves its unfinished mesh in place: the mesh is fixed
+  scratch, so it holds nothing more, and the next geometry's first part replaces it.
 - **Allocations.** Once warm, a frame through the stage allocates exactly what part a's direct
   `Gpu::present` of the same list on the same surface does (74 allocations and 43 frees a frame
   on the software adapter with wgpu 29.0.4; recount on each wgpu upgrade), and a host-less
@@ -825,7 +825,9 @@ The painter takes `Failed(Label)` as it takes every failure but a stale `Budget`
 fails and isn't retried, since labels are shaped at their logical size and a new pose fails the
 same way.
 
-Nothing places labels yet: placing starts with the label raster.
+Nothing places labels yet: placing starts with the label raster. The stage thread already
+holds the sheet and cancels it with the mesh, through one helper, at a host's end, at a barrier
+and when a part fails.
 
 ## What is charged and what is fixed
 
