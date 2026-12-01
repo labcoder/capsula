@@ -1382,6 +1382,34 @@ fn a_local_round_that_ends_untold_is_unfinished_never_retried() {
     );
 }
 
+/// A Claude Code round that ends without its own reason still tells the shell it failed, so the
+/// run never ends `Failed` with no error; another route's provider failure stays untold.
+#[test]
+fn a_claude_code_round_that_fails_untold_is_claude_code_failed() {
+    let core = Coordinator::new(ThreadId(1), ThreadId(3), RunId(9), Vec::new());
+    let claude = Some(on(ConnectionKind::ClaudeCode, 5));
+    for failure in [
+        EngineFailure::Provider,
+        EngineFailure::ClaudeStream(crate::engines::ClaudeStreamFailure::NotJson),
+    ] {
+        assert_eq!(
+            core.engine_reason(claude, Finish::Failed(failure)),
+            Some(UserError::from(ErrorKey::ClaudeCodeFailed))
+        );
+    }
+    assert_eq!(
+        core.engine_reason(claude, Finish::Failed(EngineFailure::TurnCap)),
+        None
+    );
+    assert_eq!(
+        core.engine_reason(
+            Some(on(ConnectionKind::ChatGpt, 5)),
+            Finish::Failed(EngineFailure::Provider)
+        ),
+        None
+    );
+}
+
 #[test]
 fn a_local_route_takes_no_picture_even_when_ready_with_an_image_model() {
     let haiku = ModelSlug::new("haiku").expect("valid");
