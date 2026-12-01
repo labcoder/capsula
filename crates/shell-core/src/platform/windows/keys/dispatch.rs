@@ -144,6 +144,9 @@ impl Keys {
     /// Handles keyboard and lifecycle messages for the proxy. True means the message is
     /// consumed; `WM_INPUT` always goes on to `DefWindowProc`, which frees its buffer.
     ///
+    /// Call it from the window procedure of `hwnd`, the live window [`arm`] armed, on the thread
+    /// that owns it; another window only fails the Win32 calls it makes.
+    ///
     /// # Panics
     /// Never: the low word of the keyboard tick count always fits a `u32`.
     pub fn on_message(&self, hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
@@ -474,7 +477,9 @@ impl Keys {
 /// arming fails closed and undoes what it registered.
 ///
 /// One `Keys` per UI thread can be armed: Raw Input, the session watch and the desktop hook
-/// are the thread's and the process's, not the `Keys`'.
+/// are the thread's and the process's, not the `Keys`'. `hwnd` is a live window of the calling
+/// thread, the one whose window procedure calls [`Keys::on_message`], and [`disarm`] runs before
+/// it is destroyed.
 ///
 /// # Errors
 /// Fails when it or another `Keys` on this thread is already armed, or Windows refuses Raw Input
@@ -532,7 +537,8 @@ fn watch(hwnd: HWND, keys: &Keys) -> Result<(), KeysError> {
     Ok(())
 }
 
-/// Stops what `arm` started, before the proxy window goes away.
+/// Stops what `arm` started, on the thread that armed it, with `hwnd`, the window it armed, still
+/// alive: before that window is destroyed.
 pub fn disarm(hwnd: HWND, keys: &Keys) {
     keys.forward(hwnd, Event::Reset, None, EventTime::new(Instant::now()));
     if let Some(hook) = keys.desktop.take() {

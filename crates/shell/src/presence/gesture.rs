@@ -23,7 +23,7 @@ use super::{
 use crate::escape::{SpeechEscapeOwner, SpeechPress};
 use crate::input::{
     Edge, Effect, Event, Gesture, Key, TalkHeld,
-    hold::{Delivery, Fence, InputReason, InputStage, Intent},
+    hold::{Delivery, Fence, HoldPresses, InputReason, InputStage, Intent},
 };
 use crate::link::{InputCancel, LinkHandle};
 #[cfg(any(test, feature = "gate-recorder"))]
@@ -208,7 +208,7 @@ pub(super) fn deliver(
     let escaped = Cell::new(None);
     let escape_down = Cell::new(false);
     let recovered_hold = Cell::new(None);
-    let modifier_presses = Cell::new([None; 2]);
+    let modifier_presses = Cell::new(HoldPresses::default());
     let input = Rc::new(Cell::new((0_u64, 0_u64)));
     let gesture = Cell::new(Gesture::default());
     #[cfg(all(test, not(windows)))]
@@ -241,7 +241,7 @@ pub(super) fn deliver(
         #[cfg(test)]
         let qpc = if FAIL_CLOCK.take() { None } else { qpc };
         let Some(qpc) = qpc else {
-            modifier_presses.set([None; 2]);
+            modifier_presses.set(HoldPresses::default());
             tracing::warn!(stage = ?InputStage::Delivery, reason = ?InputReason::ClockUnavailable, "held speech input failed");
             input.set((serial.saturating_add(1), reset.saturating_add(1)));
             if let Some(cancel) = link.revoke_input_for_dispatch() {
@@ -271,25 +271,8 @@ pub(super) fn deliver(
             escaped.set(None);
             escape_down.set(false);
         }
-        let modifier = match event {
-            Event::Key {
-                key: Key::LeftControl,
-                edge,
-            } => Some((0, edge)),
-            Event::Key {
-                key: Key::LeftAlt,
-                edge,
-            } => Some((1, edge)),
-            _ => None,
-        };
         let mut presses = modifier_presses.get();
-        if matches!(event, Event::Reset | Event::Escape) {
-            presses = [None; 2];
-        } else if let Some((key, Edge::Down)) = modifier
-            && !at.repeated_modifier
-        {
-            presses[key] = at.queued_press;
-        }
+        presses.record(event, &at);
         let mut wire_cancel = None;
         if let Event::Key {
             key: Key::Escape(_),
@@ -329,10 +312,7 @@ pub(super) fn deliver(
                     Some("voice refused check=paused")
                 } else if !link.can_start_voice_gesture(session) {
                     Some("voice refused check=link")
-                } else if !presses[0]
-                    .zip(presses[1])
-                    .is_some_and(|(control, alt)| link.voice_ready_before(control.min(alt)))
-                {
+                } else if !presses.ready(|press| link.voice_ready_before(press)) {
                     Some("voice refused check=ready")
                 } else {
                     None
@@ -356,16 +336,23 @@ pub(super) fn deliver(
             },
         );
         #[cfg(any(test, feature = "gate-recorder"))]
-        if blocked && !read && matches!(modifier, Some((_, Edge::Down))) {
+        if blocked
+            && !read
+            && matches!(
+                event,
+                Event::Key {
+                    key: Key::LeftControl | Key::LeftAlt,
+                    edge: Edge::Down,
+                }
+            )
+        {
             crate::platform::rearm_note(if queued_press.is_none() {
                 "rearm skipped check=repeat"
             } else {
                 "rearm pending"
             });
         }
-        if let Some((key, Edge::Up)) = modifier {
-            presses[key] = None;
-        }
+        presses.release(event);
         modifier_presses.set(presses);
         gesture.set(state);
         let mut cancellation = cancelled.is_some();
