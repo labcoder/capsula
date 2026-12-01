@@ -1,8 +1,8 @@
 //! The GPU voice worker as the supervisor starts it. Run by hand with a discrete GPU, the ignored
 //! test takes the real worker on copies of the pinned natives and weights: it loads, reports the
 //! GPU memory the load took at the worker's context, finds both weights held against writers and
-//! deleters, unloads and finds them free, and does it again; once the worker exits, the holds are
-//! gone.
+//! deleters, speaks one short English sentence, unloads and finds them free, and does it again; once
+//! the worker exits, the holds are gone.
 #![cfg(all(windows, target_arch = "x86_64"))]
 
 #[cfg(test)]
@@ -17,10 +17,12 @@ use std::fs::OpenOptions;
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 
 use kumochi_brain::platform::Job;
-use kumochi_brain::voice_gpu::{GpuVoiceError, GpuVoiceSupervisor, LoadFailure};
+use kumochi_brain::voice_gpu::{
+    End, GpuVoiceError, GpuVoiceHandle, GpuVoiceSupervisor, Lang, LoadFailure, Spoken,
+};
 use kumochi_protocol::voice::{GPU_NATIVE_FILES, VoicePart};
 use windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData;
 
@@ -29,6 +31,8 @@ const WORKER: &str = env!("CARGO_BIN_EXE_kumochid");
 const SHARED: i32 = 32;
 /// The `DELETE` access right.
 const DELETE: u32 = 0x0001_0000;
+/// The sentence the real voice speaks.
+const SENTENCE: &str = "Hello there, this is a short test of the spoken voice.";
 
 /// Opening `path` for writing, then for deletion: each `Ok` or its OS error.
 fn opens(path: &Path) -> [Result<(), Option<i32>>; 2] {
@@ -37,6 +41,47 @@ fn opens(path: &Path) -> [Result<(), Option<i32>>; 2] {
         OpenOptions::new().access_mode(DELETE).open(path),
     ]
     .map(|opened| opened.map(drop).map_err(|error| error.raw_os_error()))
+}
+
+/// Wall-clock milliseconds, to line the test's steps up with an outside memory sampler.
+fn now_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .expect("after 1970")
+        .as_millis()
+}
+
+/// One Speak of [`SENTENCE`]: how it ended, the audio's length at `rate`, the time to its end
+/// and the time to its first PCM.
+async fn speak(voice: &GpuVoiceHandle, seq: u64, rate: u32) -> (End, Duration, Duration, Duration) {
+    let started = Instant::now();
+    let mut speech = voice
+        .speak(seq, Lang::English, SENTENCE.to_owned())
+        .expect("the speak starts");
+    let (mut samples, mut first) = (0, None);
+    let end = loop {
+        match speech
+            .next()
+            .await
+            .expect("an end")
+            .expect("the voice speaks")
+        {
+            Spoken::Pcm(pcm) => {
+                first.get_or_insert(started.elapsed());
+                samples += pcm.len();
+            }
+            Spoken::Done(end) => break end,
+        }
+    };
+    let audio = Duration::from_secs_f64(
+        f64::from(u32::try_from(samples).expect("samples fit")) / f64::from(rate),
+    );
+    (
+        end,
+        audio,
+        started.elapsed(),
+        first.expect("PCM before the end"),
+    )
 }
 
 /// The supervisor's worker runs alone in its job, so it gets past that check to the natives, which
@@ -81,7 +126,11 @@ async fn measure_real_voice() {
             .load(part.to_path_buf())
             .await
             .expect("the voice loads");
-        println!("load {round}: {ready:?} in {:?}", started.elapsed());
+        println!(
+            "load {round}: {ready:?} in {:?}, at {} ms",
+            started.elapsed(),
+            now_ms()
+        );
         assert_eq!(ready.rate, 24_000);
         assert!(0 < ready.free && ready.free < ready.total, "{ready:?}");
         for file in VoicePart::SpokenRepliesGpu.files() {
@@ -92,6 +141,25 @@ async fn measure_real_voice() {
                 file.name
             );
         }
+        // Lets an outside sampler at 1 Hz see the loaded voice before it speaks.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        println!("speak {round} starts at {} ms", now_ms());
+        let (end, audio, wall, first) = speak(&voice, round, ready.rate).await;
+        println!(
+            "speak {round}: {end:?}, {audio:?} of audio in {wall:?}, first PCM after {first:?}, \
+             ends at {} ms",
+            now_ms()
+        );
+        assert_eq!(end, End::Spoken);
+        assert!(
+            Duration::from_secs(1) < audio && audio < Duration::from_secs(30),
+            "{audio:?}"
+        );
+        assert!(
+            wall.saturating_sub(first) <= audio,
+            "PCM arrives slower than {} Hz",
+            ready.rate
+        );
         voice.unload().await.expect("the voice unloads");
         for file in VoicePart::SpokenRepliesGpu.files() {
             assert_eq!(
