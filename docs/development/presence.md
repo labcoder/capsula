@@ -678,10 +678,13 @@ stateDiagram-v2
     Opening --> Retiring: hidden sample, Ended or overdue / retire
     Open --> Retiring: hidden sample, Ended or overdue / blank, hidden, retire
     Retiring --> Closed: Retired gone / gone, then open if still wanted
-    Opening --> Lost: open refused, Opened with a window left
-    Retiring --> Lost: Retired not gone, retire refused
-    Open --> Lost: Stopped
+    Closed --> Lost: open refused
+    Opening --> Lost: Opened with a window left, retire refused
+    Open --> Lost: retire refused
+    Retiring --> Lost: Retired not gone
 ```
+
+`stopped` sends every state to `Lost`; the diagram leaves those edges out.
 
 - **Counting.** Paints count while the host is `Open` and either no lease is live or the host is
   kept out of capture under the live one, by its `Opened` or a later `Excluded`. A lease in force
