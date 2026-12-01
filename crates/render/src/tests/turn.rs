@@ -1486,19 +1486,36 @@ fn a_build_a_frame_stops_listing_is_wiped_when_the_next_geometry_begins() {
 #[test]
 fn a_label_the_page_cannot_hold_fails_its_picture_and_its_restart_the_same_way() {
     let (mut rig, host, _) = opened();
-    let wide = super::cache(1, 1, &[super::label(&"x".repeat(400))]);
+    let wide = super::cache(1, 1, &[super::label("a"), super::label(&"x".repeat(400))]);
     for _ in 0..2 {
         rig.list(host, &[(1, &wide, None)], Some(rig.batch(&[&wide])));
         rig.turn();
-        assert!(
-            rig.stage.label_page().0.placed().is_empty(),
-            "nothing stays placed"
-        );
+        let (sheet, page) = rig.stage.label_page();
+        assert!(sheet.placed().is_empty(), "the label before it isn't kept");
+        assert!(page.expect("a page").iter().all(|byte| *byte == 0));
     }
     assert_eq!(
         answers(&rig.reports()),
         [(earned(&[Outcome::Failed(Failure::Label)]), Some(0)); 2]
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_wipe_with_no_label_drawn_makes_no_raster() {
+    let (mut rig, host, _) = opened();
+    let plain = shape(1);
+    trace();
+    rig.list(host, &[(1, &plain, None)], Some(rig.batch(&[&plain])));
+    rig.turn();
+    rig.send(Control::Barrier {
+        request: RequestId::next(),
+        keep: [None; PICTURES],
+        swap: None,
+    });
+    rig.turn();
+    assert!(!traced().contains(&Step::Raster), "no raster was tried");
+    assert!(rig.stage.label_page().1.is_none(), "and none was made");
 }
 
 #[cfg(windows)]
