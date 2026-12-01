@@ -1,8 +1,9 @@
 //! `cargo xtask live claude-question`: three Claude Code questions on the dev brain's own Claude
 //! Code sign-in, with no `ChatGPT` or Anthropic key model request possible. In order: discovery
 //! alone; a one-line question on a new thread; the title job that question's `Done` starts; and a
-//! long question stopped after its first text. Only counts, lengths, durations, yes or no and the
-//! brain's state words are printed: never a prompt, an answer, a title, a version or a frame.
+//! long question stopped after its first text. Only counts, lengths, durations, yes or no, the
+//! brain's state words and the version found are printed: never a prompt, an answer, a title or a
+//! frame.
 //!
 //! The run's share of the owner's cap is fixed here and enforced twice: [`budget`] refuses a plan
 //! that would ask more than [`CAP`] before anything launches, and the brain gets exactly what the
@@ -21,9 +22,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use kumochi_protocol::constants::{CLAUDE_CODE_DIR, DATA_DIR, ENGINE_DIR};
 use kumochi_protocol::message::{
-    ClaudeCodeView, ClaudeVersion, ConnectionKind, ControlToBrain, ControlToShell, DataToBrain,
-    DataToShell, Deleted, Effort, ErrorKey, MAX_TITLE_CHARS, ModelChoice, ModelSlug, PageOf, Phase,
-    RunId, RunOrigin, ScreenChoice, SettingsOp, SettingsView, ThreadId, UserError,
+    ClaudeCodeView, ConnectionKind, ControlToBrain, ControlToShell, DataToBrain, DataToShell,
+    Deleted, Effort, ErrorKey, MAX_TITLE_CHARS, ModelChoice, ModelSlug, PageOf, Phase, RunId,
+    RunOrigin, ScreenChoice, SettingsOp, SettingsView, ThreadId, UserError,
 };
 
 use super::claude_signin::{FIND, state};
@@ -51,13 +52,7 @@ const STOPPING: Duration = Duration::from_secs(30);
 /// [guess].
 const SETTLE: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(250);
-/// The one Claude Code version the reviewed row admits.
-const REVIEWED: ClaudeVersion = ClaudeVersion {
-    major: 2,
-    minor: 1,
-    patch: 306,
-};
-/// Claude Code's default model in the reviewed row; the run asks at `Low`.
+/// Claude Code's default model; the run asks at `Low`.
 const HAIKU: &str = "haiku";
 /// The executable a Claude Code launch runs.
 const CLAUDE_EXE: &str = "claude.exe";
@@ -83,7 +78,7 @@ const KINDS: [ConnectionKind; 4] = [
 enum Step {
     /// The budget, the folders, the brain and the pipe.
     Start,
-    /// Request 0: Claude Code found ready at the reviewed version.
+    /// Request 0: Claude Code found ready.
     Discover,
     /// Claude Code's haiku at low made the default, after a stopped run's is put back.
     Default,
@@ -428,7 +423,7 @@ fn proofs(
 }
 
 /// Request 0: waits through `NotFound` and `Finding` for discovery to settle, and passes only on
-/// `Ready` at the reviewed version.
+/// `Ready`, at whatever version.
 fn discover(session: &mut Session<'_>, out: &mut impl Write) -> Result<()> {
     let start = Instant::now();
     let deadline = start + FIND;
@@ -452,16 +447,7 @@ fn discover(session: &mut Session<'_>, out: &mut impl Write) -> Result<()> {
     let ClaudeCodeView::Ready { version, .. } = view else {
         bail!("claude code isn't ready; nothing was asked");
     };
-    let reviewed = version == REVIEWED;
-    writeln!(
-        out,
-        "at the reviewed version 2.1.306: {}",
-        if reviewed { "yes" } else { "no" }
-    )?;
-    ensure!(
-        reviewed,
-        "claude code is ready at another version; nothing was asked"
-    );
+    writeln!(out, "version: {version}")?;
     Ok(())
 }
 

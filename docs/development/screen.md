@@ -596,9 +596,9 @@ platform reads `Unsupported`.
 The gate itself is `runtime/screen_gate.rs`, one for every route. `ChatGPT` reads its
 account's catalog. The direct Anthropic key route ships with its picture switch on, but the
 selected model must still be offered by the current verified key and explicitly report image
-input support in that key's fresh catalog. Claude Code's picture switch is on only in a
-Gate-identity build, where reviewed 2.1.332 lists Haiku as taking pictures, for the owner's
-desk check (OSC-1007); every other build keeps the switch off and no alias listed. Before a picture may have been written,
+input support in that key's fresh catalog. Claude Code's picture switch is on in every build,
+and every model takes pictures on every version; a CLI that refuses one fails that question.
+Before a picture may have been written,
 losing that model's picture support drops the picture at the build or grant and lets the
 words go on. After a picture may have been written, losing support can stop an upload still
 in progress or block a later resend with `ScreenPictureStopped`. A final round whose upload

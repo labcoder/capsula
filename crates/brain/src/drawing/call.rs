@@ -18,7 +18,7 @@ use kumochi_scene::record::Surface;
 use kumochi_scene::screen::without_boxes;
 
 use super::io::{Target, Write};
-use super::{Drawing, Job, LAYOUT_VERSION, Output, Pend, StepWait, Wait};
+use super::{Drawing, Fit, Job, LAYOUT_VERSION, Output, Pend, StepWait, Wait};
 use crate::coordinator::{Effect, Stale};
 use crate::dispatch::DrawRecords;
 use crate::engines::CallId;
@@ -134,6 +134,8 @@ pub struct CallEnd {
     pub scene: Option<SceneId>,
     /// The step ids it committed, in order.
     pub drawn: Vec<WireId>,
+    /// The step ids it committed whose labels the shell cuts to fit its label page, in order.
+    pub shortened: Vec<WireId>,
     /// Why it stopped early.
     pub error: Option<CallError>,
     /// What the run still accepts.
@@ -169,6 +171,12 @@ impl CallEnd {
     pub fn tool_text(&self) -> String {
         let drawn: Vec<&str> = self.drawn.iter().map(WireId::as_str).collect();
         let mut text = format!("drawn: [{}]", drawn.join(", "));
+        if !self.shortened.is_empty() {
+            let shortened: Vec<&str> = self.shortened.iter().map(WireId::as_str).collect();
+            text.push_str("; labels cut to fit: [");
+            text.push_str(&shortened.join(", "));
+            text.push(']');
+        }
         if self.after_records {
             text.push_str(AFTER_RECORDS_NOTE);
         }
@@ -239,6 +247,8 @@ pub(super) struct Call {
     /// Records taken, so a repeated or skipped record is refused.
     records: u32,
     drawn: Vec<WireId>,
+    /// The drawn steps whose labels the shell cuts to fit its label page.
+    shortened: Vec<WireId>,
     /// It started after a failed call of its run: the run's one repair round.
     repair: bool,
     /// A record didn't parse or was past [`MAX_CALL_RECORDS`]: later ones are skipped unparsed.
@@ -508,6 +518,7 @@ impl Drawing {
                 call: id.clone(),
                 scene: None,
                 drawn: Vec::new(),
+                shortened: Vec::new(),
                 error: Some(CallError::Exhausted),
                 remaining: Remaining::Nothing,
                 after_records: false,
@@ -524,6 +535,7 @@ impl Drawing {
             scene: Bound::None,
             records: 0,
             drawn: Vec::new(),
+            shortened: Vec::new(),
             repair,
             refused: false,
             done: false,
@@ -845,6 +857,7 @@ impl Drawing {
             loss_suppressed,
             interrupted: None,
             laid: None,
+            fit: Fit::Whole,
             author,
         };
         self.prepare_step(wait, write, out);
@@ -852,7 +865,7 @@ impl Drawing {
     }
 
     /// A step's write committed: the call drew it, in the scene it now holds.
-    pub(super) fn drew(&mut self, run: RunId, id: &CallId, scene: SceneId, step: &Step) {
+    pub(super) fn drew(&mut self, run: RunId, id: &CallId, scene: SceneId, step: &Step, fit: Fit) {
         if let Some(ledger) = self.runs.iter_mut().find(|ledger| ledger.run == run) {
             ledger.steps += 1;
         }
@@ -862,6 +875,9 @@ impl Drawing {
         if let Some(at) = self.open_call(run, id) {
             let call = &mut self.calls[at];
             call.drawn.push(step.id.clone());
+            if fit == Fit::Cut {
+                call.shortened.push(step.id.clone());
+            }
             call.scene = Bound::Held(scene);
             call.last = last.or(call.last);
         }
@@ -989,6 +1005,7 @@ impl Drawing {
             call: call.id.clone(),
             scene,
             drawn: mem::take(&mut call.drawn),
+            shortened: mem::take(&mut call.shortened),
             error,
             remaining,
             after_records: false,

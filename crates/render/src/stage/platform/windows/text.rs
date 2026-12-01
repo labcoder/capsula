@@ -9,14 +9,17 @@ use windows::{
         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD,
         DWRITE_FONT_WEIGHT_NORMAL, DWRITE_LINE_SPACING_METHOD_UNIFORM,
         DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP,
-        DWriteCreateFactory, IDWriteFactory, IDWriteFactory2, IDWriteFontCollection,
-        IDWriteFontFamily, IDWriteTextAnalysisSource, IDWriteTextFormat, IDWriteTextLayout,
+        DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
+        DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_EMERGENCY_BREAK,
+        DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFactory2,
+        IDWriteFontCollection, IDWriteFontFamily, IDWriteTextAnalysisSource, IDWriteTextFormat,
+        IDWriteTextLayout,
     },
     core::{BOOL, Interface, PCWSTR, w},
 };
 
 use super::source::Source;
+use crate::limits::{LABEL_HEIGHT, LABEL_LINE, LABEL_WIDTH};
 use crate::stage::{Align, Weight};
 
 /// The one locale every format and text source names.
@@ -100,7 +103,9 @@ impl Shaper {
     /// The kept one's box is the wrap, or the text's own width when nothing wraps it, so an
     /// alignment moves lines only inside it. It spaces every line at the face's line with its
     /// baseline at the face's ascent, as the measure counts, so a line that falls back to a
-    /// taller font doesn't push the next one down.
+    /// taller font doesn't push the next one down. Text wider than [`LABEL_WIDTH`] wraps at it,
+    /// and text taller than [`LABEL_HEIGHT`] keeps the whole lines that fit, the last ending in
+    /// an ellipsis. A line past [`LABEL_LINE`] is refused.
     pub(crate) fn shaped(
         &mut self,
         text: &[u16],
@@ -111,7 +116,7 @@ impl Shaper {
     ) -> Option<Shaped> {
         let at = index(weight);
         let line = self.line(weight, size);
-        if !(line.is_finite() && line > 0.0) {
+        if !(line.is_finite() && line > 0.0 && line <= LABEL_LINE) {
             return None;
         }
         let format = match &self.formats[at] {
@@ -138,6 +143,11 @@ impl Shaper {
         };
         let unwrapped = self.laid(text, &format, None)?;
         let width = metrics(&unwrapped)?.widthIncludingTrailingWhitespace;
+        let wrap = if width > LABEL_WIDTH {
+            Some(wrap.map_or(LABEL_WIDTH, |wrap| wrap.min(LABEL_WIDTH)))
+        } else {
+            wrap
+        };
         let layout = if let Some(wrap) = wrap {
             drop(unwrapped);
             self.laid(text, &format, Some(wrap))?
@@ -156,11 +166,26 @@ impl Shaper {
         };
         // SAFETY: a value.
         unsafe { layout.SetTextAlignment(align) }.ok()?;
+        let lines = f32::from(u16::try_from(metrics(&layout)?.lineCount).ok()?);
+        let kept = lines.min((LABEL_HEIGHT / line).floor()).max(1.0);
+        if kept < lines {
+            // SAFETY: a value.
+            unsafe { layout.SetMaxHeight(kept * line) }.ok()?;
+            // SAFETY: the format outlives the call.
+            let sign = unsafe { self.factory.CreateEllipsisTrimmingSign(&format) }.ok()?;
+            let trimming = DWRITE_TRIMMING {
+                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                delimiter: 0,
+                delimiterCount: 0,
+            };
+            // SAFETY: a record that outlives the call; the layout keeps its own sign.
+            unsafe { layout.SetTrimming(&raw const trimming, &sign) }.ok()?;
+        }
         let metrics = metrics(&layout)?;
         Some(Shaped {
             size: [
                 wrap.map_or(width, |wrap| wrap.min(width)),
-                line * f32::from(u16::try_from(metrics.lineCount).ok()?),
+                (line * kept).min(LABEL_HEIGHT),
             ],
             left: metrics.left,
             layout,
@@ -231,11 +256,14 @@ impl Shaper {
                 .CreateTextLayout(text, format, wrap.unwrap_or(f32::MAX), f32::MAX)
         }
         .ok()?;
-        if wrap.is_none() {
-            // SAFETY: a value; a wrapped layout keeps the default, which breaks a word that
-            // can't fit a line.
-            unsafe { layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP) }.ok()?;
-        }
+        // Trimming turns off plain WRAP's breaks inside a word; this mode keeps them.
+        let wrapping = if wrap.is_some() {
+            DWRITE_WORD_WRAPPING_EMERGENCY_BREAK
+        } else {
+            DWRITE_WORD_WRAPPING_NO_WRAP
+        };
+        // SAFETY: a value.
+        unsafe { layout.SetWordWrapping(wrapping) }.ok()?;
         Some(layout)
     }
 }

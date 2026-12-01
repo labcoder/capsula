@@ -23,6 +23,7 @@ use kumochi_scene::{
     FrameItem,
     display::{Paint, Prim},
     geom::{Affine, Rect, Vec2},
+    limits::MAX_LABEL_WIDTH,
     record::Align,
 };
 
@@ -723,14 +724,15 @@ fn color(paint: Paint, over: Option<Paint>, opacity: f32) -> Hsla {
     .into()
 }
 
-/// Where a label paints and at what font and wrap size: at its transformed anchor, scaled by
-/// the transform's uniform scale.
+/// Where a label paints, at what font and wrap size, and the width it shapes at, the label width
+/// or its narrower wrap as the measure shapes it: at its transformed anchor, scaled by the
+/// transform's uniform scale.
 fn label(
     transform: Affine,
     origin: Vec2,
     font_size: f32,
     max_width: Option<f32>,
-) -> (Point<Pixels>, Pixels, Option<Pixels>) {
+) -> (Point<Pixels>, Pixels, Option<Pixels>, Pixels) {
     // shortcut: labels stay upright because pinned GPUI paint_glyph has no transform; upgrade through a glyph transform (OSC-217)
     let zoom = paint_paths::scale(transform);
     let at = transform.point(origin);
@@ -738,6 +740,7 @@ fn label(
         point(px(at.x), px(at.y)),
         px(font_size * zoom),
         max_width.map(|width| px(width * zoom)),
+        px(max_width.map_or(MAX_LABEL_WIDTH, |width| width.min(MAX_LABEL_WIDTH)) * zoom),
     )
 }
 
@@ -767,7 +770,8 @@ fn paint_text(
         let (family, backend) = PairFont::selection(cx);
         (family, backend.map(AsRef::as_ref))
     };
-    let (mut origin, font_size, wrap) = label(item.transform, *origin, style.size, *max_width);
+    let (mut origin, font_size, wrap, shaped_at) =
+        label(item.transform, *origin, style.size, *max_width);
     let shaper = {
         let text_system = {
             let _gpui = paint_phase::enter(Phase::Gpui);
@@ -777,7 +781,14 @@ fn paint_text(
     };
     let shaped = {
         let _shape = paint_phase::enter(Phase::GpuiShape);
-        entry.shape(fonts, font, &shaper, font_size, wrap, window.scale_factor())?
+        entry.shape(
+            fonts,
+            font,
+            &shaper,
+            font_size,
+            Some(shaped_at),
+            window.scale_factor(),
+        )?
     };
     let align = match align {
         Align::Left => TextAlign::Left,

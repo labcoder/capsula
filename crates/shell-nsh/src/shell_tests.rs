@@ -400,7 +400,7 @@ fn a_quit_with_no_link_quits_at_once() {
     ));
 }
 
-const WIRED: Report = Report::wired(&[Role::Surfaces]);
+const WIRED: Report = Report::wired(&[Role::Surfaces, Role::Keys]);
 
 fn answered(post: &Post) -> NativeEvent {
     NativeEvent::Receipt(post.request.answer(Outcome::Done))
@@ -957,4 +957,61 @@ fn the_quit_closes_the_panel_once_without_giving_the_foreground_back() {
         typed(&mut shown, [TypingEvent::Dismissed(1)]).is_empty(),
         "final"
     );
+}
+
+/// The dock's keys' `effect` from the dispatcher armed `stamp`th, which asks nothing of the binding.
+fn keyed(shell: &mut Shell, stamp: u64, effect: KeyEffect) {
+    let keys = NativeEvent::Keys { stamp, effect };
+    assert!(shell.native(keys, Instant::now()).is_none());
+}
+
+#[test]
+fn an_older_dispatchers_or_another_holds_end_leaves_the_current_hold() {
+    let (mut shell, _) = placed(LinkHandle::detached(), Instant::now());
+    let (first, second) = (GestureId(1), GestureId(2));
+    keyed(&mut shell, 1, KeyEffect::Recognized(first));
+    keyed(&mut shell, 2, KeyEffect::Recognized(second));
+    keyed(&mut shell, 1, KeyEffect::Ended(second));
+    keyed(&mut shell, 2, KeyEffect::Ended(first));
+    assert_eq!(shell.keys.current, Some(second));
+    keyed(&mut shell, 2, KeyEffect::Ended(second));
+    assert_eq!(shell.keys.current, None);
+    assert!(owed(&mut shell).is_empty(), "a hold asks nothing");
+}
+
+#[test]
+fn keys_that_failed_or_arent_wired_open_nothing_for_good() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    assert!(shell.native(NativeEvent::KeysLost, now).is_none());
+    keyed(&mut shell, 2, KeyEffect::OpenInput);
+    assert!(owed(&mut shell).is_empty(), "not even a newer dispatcher's");
+    let mut unwired = Shell::new(LinkHandle::detached());
+    let bind = unwired.start(Report::wired(&[Role::Surfaces]), now);
+    assert!(
+        unwired
+            .native(answered(&bind.expect("bound")), now)
+            .is_none()
+    );
+    let place = unwired.settings(Position::Center, now).expect("asked");
+    assert!(unwired.native(answered(&place), now).is_none());
+    keyed(&mut unwired, 1, KeyEffect::OpenInput);
+    assert!(owed(&mut unwired).is_empty(), "no backend");
+}
+
+// 6.7's reopen, owed to the first repeatable opener.
+#[test]
+fn a_double_tap_opens_the_panel_again_once_it_was_dismissed() {
+    let (mut shell, _) = placed(LinkHandle::detached(), Instant::now());
+    keyed(&mut shell, 1, KeyEffect::OpenInput);
+    assert_eq!(owed(&mut shell), ["Open { opening: 1, position: Center }"]);
+    active(&mut shell, 1);
+    keyed(&mut shell, 1, KeyEffect::OpenInput);
+    assert!(owed(&mut shell).is_empty(), "once until it closes");
+    assert_eq!(
+        typed(&mut shell, [TypingEvent::Dismissed(1)]),
+        ["Hide { opening: 1, restore: true }"]
+    );
+    keyed(&mut shell, 1, KeyEffect::OpenInput);
+    assert_eq!(owed(&mut shell), ["Open { opening: 2, position: Center }"]);
 }

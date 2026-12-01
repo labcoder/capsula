@@ -37,10 +37,19 @@ pub(crate) const PICTURE_JPEG: &[u8] = b"\xff\xd8\xffoffline-picture-copy-sentin
 
 pub(crate) use super::TEST_VERSION as V;
 
+/// A version no Kumochi build has seen.
+pub(crate) const NEWER: kumochi_protocol::message::ClaudeVersion =
+    kumochi_protocol::message::ClaudeVersion {
+        major: 9,
+        minor: 9,
+        patch: 999,
+    };
+
 /// The fake, from `platform::FAKE_CLAUDE`: `args` is its mode, then the entry point's arguments.
 ///
 /// Modes: `out` and `in` (signed out or in), `hang`, `version:N` (`--version` prints exactly N
-/// bytes), `other` and `older` (`--version` prints an unreviewed 2.1.307 or 2.1.305), `status:N` (the status JSON padded to N bytes), `stderr:N` (N bytes of stderr first),
+/// bytes), `newer` (`--version` prints [`NEWER`], signed in), `status:N` (the status JSON padded
+/// to N bytes), `stderr:N` (N bytes of stderr first),
 /// `exit:N` (status exits N), `linger:PATH` (leaves a grandchild holding PATH and stdout),
 /// `loginhang` (`auth login` never ends) and `logoutfail` (`auth logout` exits 3). A question
 /// (`-p`) runs as [`question`] says, or as [`picture`] says in mode `picture:HOW`. Whatever the
@@ -84,8 +93,7 @@ pub(crate) fn fake(args: Vec<OsString>) -> i32 {
         let line = match kind {
             "version" if size() == 0 => String::new(),
             "version" => format!("2.1.306{}", " ".repeat(size() - 7)),
-            "other" => "2.1.307 (Claude Code)\n".to_owned(),
-            "older" => "2.1.305 (Claude Code)\n".to_owned(),
+            "newer" => "9.9.999 (Claude Code)\n".to_owned(),
             _ => "2.1.306 (Claude Code)\n".to_owned(),
         };
         stdout.write_all(line.as_bytes()).expect("stdout");
@@ -118,7 +126,7 @@ pub(crate) fn fake(args: Vec<OsString>) -> i32 {
         stdout.flush().expect("stdout");
         return 0;
     }
-    let signed_in = kind == "in" || kind == "replay" || token.exists();
+    let signed_in = kind == "in" || kind == "newer" || kind == "replay" || token.exists();
     let method = if signed_in { "claude.ai" } else { "none" };
     let mut json = format!(
         r#"{{"loggedIn":{signed_in},"authMethod":"{method}","apiProvider":"firstParty","configDirectory":{}}}"#,
@@ -553,6 +561,22 @@ async fn version_then_status_reads_the_fakes_answers() {
                 signed_in: true
             }),
             calls
+        )
+    );
+}
+
+/// Every version that parses is run: there's no list of reviewed ones.
+#[tokio::test]
+async fn a_version_no_build_has_seen_is_found_and_read() {
+    assert_eq!(
+        both("newer").await,
+        (
+            Ok(Outcome::Version(NEWER)),
+            Ok(Outcome::Status {
+                version: NEWER,
+                signed_in: true
+            }),
+            vec!["--version".to_owned(), "auth status --json".to_owned()]
         )
     );
 }

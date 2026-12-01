@@ -15,7 +15,7 @@ fn metrics(advance: u16) -> TextMetricsV1 {
 fn dashed(x: u16, max_width: u16) -> String {
     format!(
         r#"{{"id":"dash","put":[{{"text":{{"id":"caption","text":"{}","at":[{x},100],"align":"left","max_width":{max_width}}}}},{{"line":{{"id":"leader","from":[0,100],"to":{{"ref":"caption"}},"dash":true}}}}]}}"#,
-        "W".repeat(380)
+        "W".repeat(100)
     )
 }
 
@@ -27,9 +27,9 @@ fn shown(run: u64, index: u32) -> Input {
     }
 }
 
-fn wide_text(step: &str, x: u16, glyphs: usize) -> String {
+fn wide_text(step: &str, x: u16, glyphs: usize, size: u16) -> String {
     format!(
-        r#"{{"id":"{step}","put":[{{"text":{{"id":"long","text":"{}","at":[{x},100],"align":"left"}}}}]}}"#,
+        r#"{{"id":"{step}","put":[{{"text":{{"id":"long","text":"{}","at":[{x},100],"size":{size},"align":"left"}}}}]}}"#,
         "W".repeat(glyphs)
     )
 }
@@ -45,11 +45,11 @@ fn geometry_error(step: &str) -> CallError {
 #[test]
 fn negotiated_wrap_increases_a_dashed_leader_past_the_paint_cap_before_write() {
     for (profile, x, expected) in [
-        (None, 115, None),
-        (Some(metrics(2048)), 105, None),
+        (None, 4087, None),
+        (Some(metrics(2048)), 4086, None),
         (
             Some(metrics(2048)),
-            115,
+            4087,
             Some(CallError::TooMuchToPaint { cleared: false }),
         ),
     ] {
@@ -62,8 +62,8 @@ fn negotiated_wrap_increases_a_dashed_leader_past_the_paint_cap_before_write() {
         );
         store.run(&mut drawing, shown(1, 0));
         let first = drawing.snapshot().chunks;
-        // At 2 em the text wraps against 10,000; its center puts the leader at
-        // 5,105 or 5,115 px, costing exactly 512 or 513 pieces.
+        // At 2 em the text wraps at the label width, 2,046 px; its center puts the leader at
+        // 5,109 or 5,110 px, costing exactly 512 or 513 pieces.
         let result = store.run(
             &mut drawing,
             call(1, "dash", args("one", &[dashed(x, 10_000)])),
@@ -98,14 +98,15 @@ fn a_valid_extreme_advance_cannot_write_a_dimension_overflow_uncounted() {
         }
         let first = drawing.snapshot().chunks;
         let log = store.log(SceneId(1)).clone();
-        // 380 glyphs exceed the measured width cap; 100 fit individually but reach x=21,000.
-        for (run, x, glyphs) in [(2, 0, 380), (3, 9000, 100)] {
+        // At 100 px, 380 glyphs of 8 em wrap two to a line, 28,500 px tall; at 15 px, 100 wrap
+        // at the label width and reach x=20,046.
+        for (run, x, glyphs, size) in [(2, 0, 380, 100), (3, 18_000, 100, 15)] {
             let refused = store.run(
                 &mut drawing,
                 call(
                     run,
                     "extreme",
-                    args("one", &[wide_text("overflow", x, glyphs)]),
+                    args("one", &[wide_text("overflow", x, glyphs, size)]),
                 ),
             );
             assert_eq!(refused.calls[0].error, Some(geometry_error("overflow")));
@@ -186,7 +187,7 @@ fn reconnect_preserves_canonical_cuts_and_installs_owners_that_can_step_and_stop
             .unwrap()
             .charge()
             .dash_pieces,
-        323
+        115
     );
     assert!(
         drawing.reaccount(3, profile).is_none(),
@@ -209,7 +210,7 @@ fn reconnect_preserves_canonical_cuts_and_installs_owners_that_can_step_and_stop
             .unwrap()
             .charge()
             .dash_pieces,
-        323,
+        115,
         "the continuation and Stop used the replayed layout owner"
     );
 }
@@ -280,7 +281,7 @@ fn failed_reaccounting_keeps_the_scene_but_not_its_old_paint_charge() {
     let mut store = Store::default();
     store.run(
         &mut drawing,
-        call(1, "base", args("one", &[dashed(115, 10_000)])),
+        call(1, "base", args("one", &[dashed(4087, 10_000)])),
     );
     let original = drawing.snapshot();
     let replay = drawing
@@ -326,7 +327,7 @@ fn a_retained_prefix_with_invalid_geometry_refuses_an_ordinary_continuation() {
     let mut store = Store::default();
     store.run(
         &mut drawing,
-        call(1, "base", args("one", &[wide_text("base", 0, 380)])),
+        call(1, "base", args("one", &[wide_text("base", 0, 380, 100)])),
     );
     store.run(&mut drawing, shown(1, 0));
     let log = store.log(SceneId(1)).clone();

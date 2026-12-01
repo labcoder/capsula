@@ -19,12 +19,15 @@ use windows::Win32::Foundation::{HWND, LRESULT};
 use windows::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_NCDESTROY};
 
 use super::binding;
+use super::keys::KeysUi;
 use super::tray::TrayState;
 use crate::platform::shell::NativeEvent;
 
 /// The dock's native half for one bound surface, made at its first placement.
 struct DockUi {
     surface: SurfaceId,
+    /// Made before the proxy, whose messages they read first.
+    keys: Option<Rc<KeysUi>>,
     proxy: Proxy,
     line: Line,
     /// Set once the proxy's window is destroyed.
@@ -52,14 +55,21 @@ thread_local! {
 
 impl DockUi {
     /// The proxy for `surface`, hidden, with a mask for the line's band at `scale`, and the tray
-    /// icon on it. It ignores a close sent from anywhere; its window's destruction from outside is
-    /// told to the pump as the surface's end.
+    /// icon on it, and the keys, unarmed. It ignores a close sent from anywhere; its window's
+    /// destruction from outside is told to the pump as the surface's end.
     fn new(surface: SurfaceId, scale: f32) -> Result<Self, WindowError> {
         let destroyed = Rc::new(Cell::new(false));
         let tray = Rc::new(TrayState::new());
+        let keys = KeysUi::new().map(Rc::new);
         let messages: presence::Messages = {
-            let (tray, destroyed) = (Rc::clone(&tray), Rc::clone(&destroyed));
-            Box::new(move |_, message, wparam, lparam| {
+            let (tray, destroyed, keys) = (Rc::clone(&tray), Rc::clone(&destroyed), keys.clone());
+            Box::new(move |hwnd, message, wparam, lparam| {
+                if keys
+                    .as_ref()
+                    .is_some_and(|keys| keys.on_message(hwnd, message, wparam, lparam))
+                {
+                    return Some(LRESULT(0));
+                }
                 if message == WM_CLOSE {
                     return Some(LRESULT(0));
                 }
@@ -73,6 +83,7 @@ impl DockUi {
         tray.install(proxy.hwnd());
         Ok(Self {
             surface,
+            keys,
             proxy,
             line: Line::default(),
             destroyed,
@@ -82,8 +93,11 @@ impl DockUi {
 }
 
 impl Drop for DockUi {
-    /// The icon goes first, while the proxy's window it names still lives.
+    /// The keys stop first, then the icon goes, while the proxy's window they name still lives.
     fn drop(&mut self) {
+        if let Some(keys) = &self.keys {
+            keys.disarm(self.proxy.hwnd());
+        }
         self.tray.forget();
     }
 }
@@ -140,6 +154,12 @@ fn place_in(window: HWND, surface: SurfaceId, position: Position) -> Outcome {
         };
         if held.as_ref().is_none_or(|ui| ui.surface != surface) {
             *held = DockUi::new(surface, scale).ok();
+            // Armed once the dock it replaced has dropped and disarmed.
+            if let Some(ui) = held.as_ref()
+                && let Some(keys) = &ui.keys
+            {
+                keys.arm(ui.proxy.hwnd());
+            }
         }
         let Some(ui) = held.as_mut() else {
             return Outcome::Failed(Failure::Os);
@@ -294,8 +314,10 @@ pub(super) fn retire(window: Option<HWND>) {
 #[cfg(test)]
 pub(super) mod tests {
     use std::sync::{Mutex, MutexGuard, PoisonError};
+    use std::time::{Duration, Instant};
 
     use async_channel::TryRecvError;
+    use kumochi_protocol::message::GestureId;
     use kumochi_shell_core::presence::exclusion::machine::Slot;
     use windows::Win32::UI::Shell::{NIM_ADD, NIM_DELETE, NOTIFY_ICON_MESSAGE, NOTIFYICONDATAW};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -304,8 +326,10 @@ pub(super) mod tests {
     };
     use windows::core::{PCWSTR, w};
 
+    use super::super::keys::tests as keys;
     use super::super::tray::tests::NOTIFY;
     use super::*;
+    use crate::platform::shell::KeyEffect;
 
     const DOCK_SURFACE: SurfaceId = SurfaceId {
         slot: Slot::Dock,
@@ -475,6 +499,55 @@ pub(super) mod tests {
         drop(DOCK.take());
         assert!(!alive(proxy), "the proxy went");
         assert_eq!(DELETED.get(), Some(true), "its icon went first");
+    }
+
+    #[test]
+    fn a_docks_drop_ends_its_hold_and_gives_its_escape_back() {
+        let _turn = turn();
+        let told = keys::wired(keys::ready());
+        made(DOCK_SURFACE);
+        let held = DOCK.take().expect("made");
+        keys::hold(held.keys.as_deref().expect("wired"), Instant::now());
+        assert!(keys::talk_held());
+        drop(held);
+        assert!(!keys::talk_held(), "given back as it dropped");
+        assert_eq!(
+            keys::heard(&told),
+            [
+                (1, KeyEffect::Recognized(GestureId(1))),
+                (1, KeyEffect::Ended(GestureId(1)))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rebuilt_docks_holds_stay_newer_under_its_own_stamp() {
+        let _turn = turn();
+        let told = keys::wired(keys::ready());
+        made(DOCK_SURFACE);
+        let first = DOCK.take().expect("made");
+        let first_keys = first.keys.as_deref().expect("wired");
+        let due = keys::hold(first_keys, Instant::now());
+        keys::release(first_keys, due);
+        drop(first);
+        made(DOCK_SURFACE);
+        let second = DOCK.take().expect("made");
+        keys::hold(
+            second.keys.as_deref().expect("wired"),
+            due + Duration::from_secs(5),
+        );
+        drop(second);
+        // The fence ends its last hold again on each reset, the first dock's disarm included.
+        assert_eq!(
+            keys::heard(&told),
+            [
+                (1, KeyEffect::Recognized(GestureId(1))),
+                (1, KeyEffect::Ended(GestureId(1))),
+                (1, KeyEffect::Ended(GestureId(1))),
+                (2, KeyEffect::Recognized(GestureId(2))),
+                (2, KeyEffect::Ended(GestureId(2)))
+            ]
+        );
     }
 
     #[test]

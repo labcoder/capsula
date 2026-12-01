@@ -33,7 +33,9 @@ Try again once that work is done.
 **Privacy** has one checkbox, named for your assistant: **Kumo can see what you see**. While
 it's on, a hold to talk also sends the model you're using one screenshot of the screen your
 pointer is on, taken when you let go. The screenshot goes to the model service you connected and
-nowhere else, and Kumochi keeps no copy once the answer is done. The setting starts on, unless
+nowhere else, and Kumochi keeps no copy once the answer is done. With Claude Code it goes through
+Claude Code's own process, which may keep a copy for a while
+([Pictures with Claude Code](accounts.md#pictures-with-claude-code)). The setting starts on, unless
 you had turned off the earlier setting that shared one window.
 [Voice](voice.md#showing-your-screen) says what is in the screenshot and what is left out.
 

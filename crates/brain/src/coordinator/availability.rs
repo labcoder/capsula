@@ -666,6 +666,11 @@ impl Coordinator {
                     .and_then(|route| self.refusal(route))
                     .unwrap_or_else(sign_in_needed),
             ),
+            Finish::Failed(EngineFailure::Provider | EngineFailure::ClaudeStream(_))
+                if route.is_some_and(|route| route.kind == ConnectionKind::ClaudeCode) =>
+            {
+                Some(ErrorKey::ClaudeCodeFailed.into())
+            }
             Finish::Completed
             | Finish::ReceiptOrdered
             | Finish::Interrupted

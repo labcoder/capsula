@@ -442,6 +442,13 @@ fn bad_lines_fail_and_odd_ones_are_ignored() {
         })),
         "a missing field is the start check's to refuse"
     );
+    for line in [
+        br#"{"type":"control_response","response":{"request_id":"k-initialize"}}"#.as_slice(),
+        br#"{"type":"control_response","response":{"subtype":"success"}}"#,
+        br#"{"type":"control_response","response":{"subtype":"success","request_id":7}}"#,
+    ] {
+        assert_eq!(mapper.line(line), Err(ClaudeStreamFailure::Mistyped));
+    }
 }
 
 #[test]

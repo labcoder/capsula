@@ -1135,6 +1135,12 @@ bounds a shell layout that keeps three promises (the numbers below are the built
   bound. A shell has to break exactly where this rule may: one that breaks in fewer places, or in
   a few more (after a hyphen, say), or before a line is full, can show more lines.
 
+With no narrower max width, a label wraps at `limits::MAX_LABEL_WIDTH`, the shell's label page
+less a cell's margin, as the shell's does. A label the estimate makes taller than
+`MAX_LABEL_HEIGHT` is one the shell may cut at its last whole line with an ellipsis, and the
+call's result names its step. The estimate's lines are at least the shell's, so it never misses
+one, but it may name a label the shell keeps whole.
+
 Under those promises, greedy breaking ends each of the brain's lines no later than the shell's,
 so every label's lines, width (the narrower of the widest line and the max width, as GPUI
 reports it) and height are at least the shell's, and so is every node, chip and callout. Fill and
