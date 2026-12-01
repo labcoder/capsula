@@ -9,30 +9,30 @@ const MEASURED: u64 = 1_941_745_664;
 /// The GPU memory the loaded voice takes while idle, in bytes: [`MEASURED`] rounded up to 2 GiB.
 /// It's the idle load: generation's own buffers aren't in it, and the speaking worker measures
 /// that peak. Until then the headroom covers them [guess].
-pub(super) const GPU_VOICE_BYTES: u64 = 2 << 30;
+pub(crate) const GPU_VOICE_BYTES: u64 = 2 << 30;
 /// Free memory a load leaves for everything else, in bytes [guess].
-pub(super) const GPU_VOICE_HEADROOM: u64 = 256 << 20;
+pub(crate) const GPU_VOICE_HEADROOM: u64 = 256 << 20;
 /// The least a load lowers free memory by when it lands on the GPU, in bytes: three quarters of
 /// [`MEASURED`] [guess for the fraction]. A load that never reached the device's own memory, a
 /// split across devices, or a driver that reports no budget lowers it by less.
-pub(super) const SPILL_FLOOR: u64 = MEASURED / 4 * 3;
+pub(crate) const SPILL_FLOOR: u64 = MEASURED / 4 * 3;
 /// The least free memory a load may leave, in bytes: below it this process is at its budget, where
 /// Windows starts moving its memory to shared memory, which the reported drop can't show [guess].
-pub(super) const BUDGET_FLOOR: u64 = 64 << 20;
+pub(crate) const BUDGET_FLOOR: u64 = 64 << 20;
 
 /// Whether `free` bytes hold the voice and its headroom.
-pub(super) const fn admits(free: u64) -> bool {
+pub(crate) const fn admits(free: u64) -> bool {
     free >= GPU_VOICE_BYTES + GPU_VOICE_HEADROOM
 }
 
 /// Whether a load that took free memory from `before` to `after` bytes didn't land on the GPU:
 /// free memory fell by less than a resident load takes.
-pub(super) const fn spilled(before: u64, after: u64) -> bool {
+pub(crate) const fn spilled(before: u64, after: u64) -> bool {
     before.saturating_sub(after) < SPILL_FLOOR
 }
 
 /// Whether a load that left `after` bytes free put this process at its budget.
-pub(super) const fn over_budget(after: u64) -> bool {
+pub(crate) const fn over_budget(after: u64) -> bool {
     after < BUDGET_FLOOR
 }
 

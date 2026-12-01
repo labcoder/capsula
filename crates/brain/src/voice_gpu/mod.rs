@@ -7,16 +7,15 @@
     not(any(test, all(windows, target_arch = "x86_64"))),
     expect(dead_code, reason = "only the Windows x64 worker loads the voice")
 )]
-mod memory;
+pub(crate) mod memory;
 mod supervisor;
-#[cfg(windows)]
-mod worker;
 
 use kumochi_protocol::frame::FrameError;
 
 use crate::platform::{self, Mode};
 
 pub use crate::platform::voice_wire::{GpuVoiceError, LoadFailure, Ready};
+pub(crate) use supervisor::GpuVoice;
 pub use supervisor::{DEADLINES, Deadlines, GpuVoiceHandle, GpuVoiceSupervisor};
 
 /// Serves stdin/stdout after the caller initializes content-free logging.
@@ -25,9 +24,5 @@ pub use supervisor::{DEADLINES, Deadlines, GpuVoiceHandle, GpuVoiceSupervisor};
 /// Returns an unsupported-runtime, framing or transport failure, never request contents.
 pub fn serve() -> Result<(), FrameError> {
     platform::require_mode(Mode::Detached)?;
-    #[cfg(windows)]
-    let served = worker::serve();
-    #[cfg(not(windows))]
-    let served = Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into());
-    served
+    platform::serve_voice()
 }

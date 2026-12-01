@@ -4,8 +4,7 @@ use std::path::Path;
 
 use kumochi_protocol::frame::FrameError;
 
-use super::memory;
-use super::supervisor::GpuVoice;
+use crate::voice_gpu::{GpuVoice, memory};
 use crate::platform::voice_wire::{LoadFailure, Ready, VoiceReply, VoiceRequest};
 use crate::supervise::{Kind as _, read_request, write_message};
 
@@ -40,7 +39,7 @@ impl Refusal {
 ///
 /// # Errors
 /// Returns a framing or transport failure, never request contents.
-pub(super) fn serve() -> Result<(), FrameError> {
+pub(crate) fn serve() -> Result<(), FrameError> {
     crate::platform::quiet_failures();
     let mut natives = None;
     match std::panic::catch_unwind(AssertUnwindSafe(|| {

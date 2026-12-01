@@ -10,7 +10,7 @@ use crate::platform::voice_wire::{GpuVoiceError, Ready, VoiceReply, VoiceRequest
 use crate::supervise::{self, Assembly, Generation, Handle, Kind};
 
 /// The GPU voice worker's kind for the shared supervisor.
-pub(super) struct GpuVoice;
+pub(crate) struct GpuVoice;
 
 impl Kind for GpuVoice {
     const ARG: &'static str = crate::VOICE_WORKER;

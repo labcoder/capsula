@@ -258,6 +258,8 @@ pub(crate) mod shell_process;
 pub(crate) mod speech_wire;
 mod tls_control;
 mod trust_roots;
+#[cfg(windows)]
+mod voice_worker;
 #[cfg(unix)]
 mod unix;
 pub(crate) mod voice_wire;
@@ -355,7 +357,7 @@ pub(crate) use protected::{
     resume_model_write, unmark, validate_model_path,
 };
 pub use runtime_admission::{Mode, admits_parent_bound, supports};
-pub(crate) use runtime_admission::{require_mode, serve_speech};
+pub(crate) use runtime_admission::{require_mode, serve_speech, serve_voice};
 pub use session_lock::{SessionLock, SessionLockError};
 pub(crate) use tls_control::{
     ConnectCut, connect_owned_scope, connect_scope, connect_timeout_at, connect_with_cut,
