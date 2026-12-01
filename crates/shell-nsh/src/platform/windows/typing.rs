@@ -109,6 +109,7 @@ impl Panel {
         let opened = open_window(
             window()
                 .id("typing")
+                .parent("main")
                 .kind(WindowKind::Panel)
                 .attributes(attributes)
                 .default_size(size(px(width), px(height)))

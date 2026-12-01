@@ -267,8 +267,6 @@ pub enum Unsupported {
     Shim,
     /// Its sign-in store isn't one Kumochi accepts.
     SignInStore,
-    /// Kumochi hasn't reviewed this version.
-    Unreviewed(ClaudeVersion),
 }
 
 /// A Claude Code version: three numbers, as `claude --version` prints them.

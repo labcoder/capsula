@@ -47,10 +47,7 @@ flowchart LR
 - `KUMOCHI_LIVE_BUDGET` and `KUMOCHI_CLAUDE_QUESTIONS` are set on the brain's environment only.
   The client checks set both to 0, except that `claude-question` sets the second to the questions
   its plan asks, and first-text sets the first to its explicitly supplied cap. Each budget
-  refuses its requests once its cap is spent. `KUMOCHI_CLAUDE_ONE_TURN`, set on a dev brain's
-  environment, passes every Claude Code launch, title jobs included, `--max-turns 1` to request
-  one native turn, with no tool offered and `--permission-mode dontAsk`; it doesn't bound
-  provider requests, and no check sets it yet.
+  refuses its requests once its cap is spent.
 - Every brain a check starts, `catalog-provenance`, `image` and `marks` included, gets
   `KUMOCHI_LIVE_KEY_CATALOG_BUDGET=0` and `KUMOCHI_LIVE_KEY_MESSAGES_BUDGET=0`, so no Anthropic
   key request can go out, except `anthropic-key`, which starts each launch's brain with its slice
@@ -165,9 +162,10 @@ rest. The owner's cap counts across runs; the Captain keeps that count.
 **The steps, in order:**
 
 1. **Request 0, discovery alone.** It waits through `NotFound` and `Finding` for at most 30 s, then
-   prints Claude Code's state, the milliseconds since the brain's first view, and whether it's
-   ready at 2.1.306. Anything else stops the run with nothing asked. It then lists the Claude Code
-   folder's entries by name and size, from metadata only: no file is opened.
+   prints Claude Code's state and the milliseconds since the brain's first view. It passes when
+   Claude Code is ready, at whatever version was found, and prints that version. Anything else
+   stops the run with nothing asked. It then lists the Claude Code folder's entries by name and
+   size, from metadata only: no file is opened.
 2. **The default.** It refuses while talk-back is on, since it plays no speech. If
    `target\live\claude-question.restore` exists, an earlier run stopped before putting the default
    back: it puts that one back first and deletes the file. Then it writes the current default to
@@ -177,8 +175,8 @@ rest. The owner's cap counts across runs; the Captain keeps that count.
    the harness quits.
 3. **Request 1, question 1.** A fixed one-line question on a new thread. It passes when text
    arrives, no tool frame does (a step or a focus move), and the run ends `Done`. The launch passes
-   `--effort low` and `--tools ""`, so this is the first proof that 2.1.306 takes `--effort` and that
-   a launch with no tools passes the real start check.
+   `--effort low` and `--tools ""`, so this is the first proof that the installed version takes
+   `--effort` and that a launch with no tools passes the real start check.
 4. **The title, question 2.** That `Done` starts the title job on the thread's connection, at Low.
    It waits at most 150 s for `ThreadsChanged`, which the brain sends only when it commits a title,
    and it commits one only from an answer within the job's 4 KiB cap that `clean_title` turned into
@@ -195,9 +193,9 @@ rest. The owner's cap counts across runs; the Captain keeps that count.
 The prompts are fixed strings in the check, with no user data, screen or file content. Request 2 of
 the PR 3 note, a second turn answered from the first, is covered offline instead.
 
-**What it prints.** Counts, lengths, milliseconds, yes or no, and the brain's state words and
-error keys: never a prompt, an answer, a title, a version or a frame. Folder entries are printed by
-their path under the Claude Code folder, with their sizes. A step that fails from request 1 on also
+**What it prints.** Counts, lengths, milliseconds, yes or no, the brain's state words and error
+keys, and the version found: never a prompt, an answer, a title or a frame. Folder entries are
+printed by their path under the Claude Code folder, with their sizes. A step that fails from request 1 on also
 prints Claude Code's state. A question that fails the start check ends `failed (ClaudeCodeFailed)`,
 and the line points at the start check's warning in the brain's log; nothing is remembered about
 the version.
@@ -207,7 +205,7 @@ live claude-question: building the dev brain (at most 1200s)
 live claude-question: running in <repo>\target\live\<time>
 claude code: ready
 discovery: <n> ms
-at the reviewed version 2.1.306: yes
+version: <version>
 default: claude code's haiku at low for this run, replacing <model> <effort> <connection>
 question: done, text <n> characters in <n> chunks, tool frames 0, <n> ms
 claude code took --effort, and a launch with no tools passed its start check: yes

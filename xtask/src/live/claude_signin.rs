@@ -229,7 +229,6 @@ pub(super) fn state(view: ClaudeCodeView) -> String {
             let why = match why {
                 Unsupported::Shim => "a shim",
                 Unsupported::SignInStore => "sign-in store",
-                Unsupported::Unreviewed(_) => "unreviewed version",
             };
             format!("unsupported: {why}")
         }
@@ -834,8 +833,8 @@ mod tests {
     fn no_state_prints_a_version() {
         for (view, words) in [
             (
-                ClaudeCodeView::Unsupported(Unsupported::Unreviewed(VERSION)),
-                "unsupported: unreviewed version",
+                ClaudeCodeView::Unsupported(Unsupported::Shim),
+                "unsupported: a shim",
             ),
             (signed_out(), "signed out"),
             (ready(), "ready"),

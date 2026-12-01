@@ -506,6 +506,30 @@ fn an_overdue_host_whose_retire_is_refused_is_still_refused() {
 }
 
 #[test]
+fn an_overdue_opening_host_whose_retire_is_refused_is_lost_and_keeps_its_slot_bound() {
+    let mut rig = Rig::new();
+    rig.terms.lease = lease(3, false);
+    assert_eq!(
+        rig.sync(true),
+        (OK, vec![Open(1, Some(3), false), Bind(1, 3)])
+    );
+    rig.fake.refuse_retire = true;
+    assert_eq!(
+        rig.overdue(1),
+        (true, vec![Retire(1, false)]),
+        "never shown, so nothing to hide"
+    );
+    assert_eq!(rig.state(), State::Lost { host: Some(1) });
+    assert!(!rig.shown());
+    assert_eq!(
+        rig.opened(1, Opened::Failed { gone: false }).1,
+        vec![],
+        "the open's lease was dropped, so nothing revokes the bound slot"
+    );
+    assert_eq!(rig.sync(true), (LOST, vec![]), "lost is final");
+}
+
+#[test]
 fn an_overdue_host_is_retired_once_and_refused() {
     let mut rig = Rig::showing();
     assert_eq!(rig.overdue(1), (true, vec![Hidden(1), Retire(1, false)]));
