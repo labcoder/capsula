@@ -284,6 +284,19 @@ fn a_line_past_the_largest_coordinate_fails_without_a_panic() {
     assert!(sheet.placed().is_empty());
 }
 
+/// A line taller than the page is kept whole and clipped: at 300 px it is (2,210 + 514) / 2,048
+/// em, 399 px, so the measure is the page's 318 rows and the cell its 320.
+#[test]
+fn a_line_taller_than_the_page_is_kept_and_clipped() {
+    let mut measure = Measure::new(FAMILY).expect("Windows ships Segoe UI");
+    let size = measure.measure("x", style(300.0), None).expect("one line");
+    assert_eq!(size[1], 318.0);
+    let mut page = raster();
+    let (sheet, drawn) = rastered(&mut page, &[sized("x", 300.0, None, Align::Left)]);
+    assert_eq!(drawn, Ok(()));
+    assert_eq!(only(&sheet)[3], 320);
+}
+
 /// A label wider than the page wraps at the page's width less a cell's margin, between words or
 /// inside one: 400 characters at 14 px take two 18.62 px lines, a cell as wide as the page and
 /// 40 rows tall.
