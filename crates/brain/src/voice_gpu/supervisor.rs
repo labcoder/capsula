@@ -7,7 +7,7 @@ use tokio::time::Instant;
 
 use crate::platform::Job;
 use crate::platform::voice_wire::{GpuVoiceError, Ready, VoiceReply, VoiceRequest};
-use crate::supervise::{self, Assembly, Handle, Kind};
+use crate::supervise::{self, Assembly, Generation, Handle, Kind};
 
 /// The GPU voice worker's kind for the shared supervisor.
 pub(super) struct GpuVoice;
@@ -88,10 +88,10 @@ impl GpuVoiceHandle {
             .send(VoiceRequest::Load { dir }, self.deadlines.load)
             .await?
         {
-            VoiceReply::Ready(ready) => Ok(ready),
-            VoiceReply::NoRoom { free, total } => Err(GpuVoiceError::NoRoom { free, total }),
-            VoiceReply::Failed(failure) => Err(failure.into()),
-            VoiceReply::Unloaded => Err(GpuVoiceError::WorkerLost),
+            (VoiceReply::Ready(ready), _) => Ok(ready),
+            (VoiceReply::NoRoom { free, total }, _) => Err(GpuVoiceError::NoRoom { free, total }),
+            (VoiceReply::Failed(failure), _) => Err(failure.into()),
+            (VoiceReply::Unloaded, from) => Err(self.lose(from)),
         }
     }
 
@@ -104,9 +104,9 @@ impl GpuVoiceHandle {
             .send(VoiceRequest::Unload, self.deadlines.unload)
             .await?
         {
-            VoiceReply::Unloaded => Ok(()),
-            VoiceReply::Ready(_) | VoiceReply::NoRoom { .. } | VoiceReply::Failed(_) => {
-                Err(GpuVoiceError::WorkerLost)
+            (VoiceReply::Unloaded, _) => Ok(()),
+            (VoiceReply::Ready(_) | VoiceReply::NoRoom { .. } | VoiceReply::Failed(_), from) => {
+                Err(self.lose(from))
             }
         }
     }
@@ -115,21 +115,32 @@ impl GpuVoiceHandle {
         &self,
         request: VoiceRequest,
         budget: Duration,
-    ) -> Result<VoiceReply, GpuVoiceError> {
+    ) -> Result<(VoiceReply, Generation), GpuVoiceError> {
         let until = Instant::now() + budget;
-        Ok(self.inner.request(request, until).await?.0)
+        Ok(self.inner.request(request, until).await?)
+    }
+
+    /// A reply that doesn't answer its request: the worker `from` can't be trusted, so it's
+    /// ended and the supervisor starts a replacement.
+    fn lose(&self, from: Generation) -> GpuVoiceError {
+        match self.inner.retirement().request(from) {
+            Ok(()) => GpuVoiceError::WorkerLost,
+            Err(lost) => lost.into(),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
 
     use super::{DEADLINES, GpuVoice, GpuVoiceHandle};
     use crate::platform::voice_wire::{
         GpuVoiceError, LoadFailure, Ready, VoiceReply, VoiceRequest,
     };
-    use crate::supervise::{self, Generation, Kind as _};
+    use crate::supervise::{self, Generation, Kind as _, fixture};
 
     /// The kind's limit is the one place the worker's one-process job is asked for.
     #[test]
@@ -186,5 +197,33 @@ mod tests {
             let (unloaded, ()) = tokio::join!(voice.unload(), worker);
             assert_eq!(unloaded, expected);
         }
+    }
+
+    #[tokio::test]
+    async fn a_mismatched_reply_ends_the_worker_and_starts_a_replacement() {
+        let mut rig = fixture::start::<GpuVoice>();
+        let mut losses = rig.handle.lost();
+        let voice = GpuVoiceHandle {
+            inner: rig.handle.clone(),
+            deadlines: DEADLINES,
+        };
+        let worker = async {
+            let (id, request) = rig.next().await;
+            assert!(matches!(request, VoiceRequest::Unload));
+            rig.reply(id, &VoiceReply::Failed(LoadFailure::Model)).await;
+        };
+        let (unloaded, ()) = tokio::join!(voice.unload(), worker);
+        assert_eq!(unloaded, Err(GpuVoiceError::WorkerLost));
+        rig.held().await;
+        rig.confirm.send(true).expect("the exit is seen");
+        assert_eq!(losses.recv().await, Ok(Generation(0)));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while rig.spawns.load(Ordering::Relaxed) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("a replacement is started");
+        rig.actor.abort();
     }
 }

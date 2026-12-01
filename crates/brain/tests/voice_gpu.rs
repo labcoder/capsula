@@ -1,6 +1,7 @@
-//! Rez only: the real GPU voice worker on copies of the pinned natives and weights. It loads,
-//! reports the GPU memory the load took at the worker's context, finds both weights held against
-//! writers and deleters, unloads, and does it again; once the worker exits, the holds are gone.
+//! The GPU voice worker as the supervisor starts it. On Rez only, the real worker on copies of
+//! the pinned natives and weights: it loads, reports the GPU memory the load took at the worker's
+//! context, finds both weights held against writers and deleters, unloads and finds them free,
+//! and does it again; once the worker exits, the holds are gone.
 #![cfg(all(windows, target_arch = "x86_64"))]
 
 #[cfg(test)]
@@ -18,7 +19,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use kumochi_brain::platform::Job;
-use kumochi_brain::voice_gpu::GpuVoiceSupervisor;
+use kumochi_brain::voice_gpu::{GpuVoiceError, GpuVoiceSupervisor, LoadFailure};
 use kumochi_protocol::voice::{GPU_NATIVE_FILES, VoicePart};
 use windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData;
 
@@ -35,6 +36,22 @@ fn opens(path: &Path) -> [Result<(), Option<i32>>; 2] {
         OpenOptions::new().access_mode(DELETE).open(path),
     ]
     .map(|opened| opened.map(drop).map_err(|error| error.raw_os_error()))
+}
+
+/// The supervisor's worker runs alone in its job, so it gets past that check to the natives, which
+/// an empty folder lacks.
+#[tokio::test]
+async fn a_supervised_worker_is_confined_and_needs_its_natives() {
+    let part = scratch::Scratch::under(&std::env::temp_dir(), "voice-empty");
+    let job = Arc::new(Job::new().expect("job"));
+    let voice = GpuVoiceSupervisor::start(PathBuf::from(WORKER), Arc::clone(&job))
+        .expect("the worker starts");
+    assert_eq!(
+        voice.load(part.to_path_buf()).await,
+        Err(GpuVoiceError::Load(LoadFailure::Natives))
+    );
+    drop(voice);
+    job.terminate().expect("the worker exits");
 }
 
 /// `VOICE_GPU_NATIVES` and `VOICE_GPU_WEIGHTS` name the folders holding the pinned files. Don't
@@ -75,6 +92,14 @@ async fn measure_real_voice() {
             );
         }
         voice.unload().await.expect("the voice unloads");
+        for file in VoicePart::SpokenRepliesGpu.files() {
+            assert_eq!(
+                opens(&part.join(file.name)),
+                [Ok(()); 2],
+                "{} after unload {round}",
+                file.name
+            );
+        }
     }
     drop(voice);
     job.terminate()

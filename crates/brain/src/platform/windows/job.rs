@@ -274,6 +274,32 @@ impl Job {
     }
 }
 
+/// The active-process limit of the job this process is directly in, or `None` when it sets none.
+///
+/// # Errors
+/// Fails when this process is in no job or the OS can't report it.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn own_process_limit() -> io::Result<Option<u32>> {
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    // SAFETY: a null job handle names this process's immediate job, and `limits` is the struct
+    // this information class expects, with its true size.
+    let ok = unsafe {
+        QueryInformationJobObject(
+            std::ptr::null_mut(),
+            JobObjectExtendedLimitInformation,
+            (&raw mut limits).cast(),
+            size_u32::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>(),
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    let basic = limits.BasicLimitInformation;
+    Ok((basic.LimitFlags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS != 0)
+        .then_some(basic.ActiveProcessLimit))
+}
+
 fn anonymous_pipe() -> io::Result<(File, File)> {
     let mut read = std::ptr::null_mut();
     let mut write = std::ptr::null_mut();

@@ -12,6 +12,9 @@ pub enum LoadFailure {
     /// Only Windows on x64 runs the GPU voice.
     #[error("the GPU voice is unsupported here")]
     Unsupported,
+    /// The worker isn't in a job that lets it run alone, so it won't load native code.
+    #[error("the voice worker isn't confined to one process")]
+    Unconfined,
     /// The pinned natives didn't verify or load; the worker's log names the kind.
     #[error("the GPU voice's natives didn't load")]
     Natives,
@@ -36,9 +39,12 @@ pub enum LoadFailure {
     /// The projector lacks the voice.
     #[error("the projector lacks the voice")]
     Voice,
-    /// The model went to shared memory instead of the GPU's own.
-    #[error("the model went to shared memory")]
+    /// Free memory fell by less than a load that lands on the GPU takes.
+    #[error("the model didn't land in the GPU's memory")]
     Spilled,
+    /// The load left this process at its GPU budget, where Windows moves memory to shared memory.
+    #[error("the load left no GPU memory to spare")]
+    OverBudget,
     /// An earlier native failure used this worker up.
     #[error("an earlier native failure used this worker up")]
     Spent,

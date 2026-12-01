@@ -1,33 +1,47 @@
-//! Whether the GPU voice fits, and whether it really landed in the GPU's own memory. Both read the
-//! free memory ggml reports for the first discrete GPU.
+//! Whether the GPU voice fits, and what a load's change in free memory shows. ggml-vulkan reports
+//! free memory on the first discrete GPU as this process's budget there minus its own allocations,
+//! never below zero, so the numbers show where this process allocated, not where Windows put it.
 
 /// The most a load lowered free memory, in bytes: two loads in one worker on Rez (RTX 3090, the
 /// pinned Vulkan natives, the worker's 1,536-token context) took 1,941,745,664 and 1,938,292,736
 /// [measured].
 const MEASURED: u64 = 1_941_745_664;
-/// The GPU memory the loaded voice takes, in bytes: [`MEASURED`] rounded up to 2 GiB.
+/// The GPU memory the loaded voice takes while idle, in bytes: [`MEASURED`] rounded up to 2 GiB.
+/// It's the idle load: generation's own buffers aren't in it, and the speaking worker measures
+/// that peak. Until then the headroom covers them [guess].
 pub(super) const GPU_VOICE_BYTES: u64 = 2 << 30;
 /// Free memory a load leaves for everything else, in bytes [guess].
 pub(super) const GPU_VOICE_HEADROOM: u64 = 256 << 20;
-/// The least a resident load lowers free memory by, in bytes: three quarters of [`MEASURED`].
-/// What a driver puts in shared memory doesn't lower it [guess for the fraction].
+/// The least a load lowers free memory by when it lands on the GPU, in bytes: three quarters of
+/// [`MEASURED`] [guess for the fraction]. A load that never reached the device's own memory, a
+/// split across devices, or a driver that reports no budget lowers it by less.
 pub(super) const SPILL_FLOOR: u64 = MEASURED / 4 * 3;
+/// The least free memory a load may leave, in bytes: below it this process is at its budget, where
+/// Windows starts moving its memory to shared memory, which the reported drop can't show [guess].
+pub(super) const BUDGET_FLOOR: u64 = 64 << 20;
 
 /// Whether `free` bytes hold the voice and its headroom.
 pub(super) const fn admits(free: u64) -> bool {
     free >= GPU_VOICE_BYTES + GPU_VOICE_HEADROOM
 }
 
-/// Whether a load that took free memory from `before` to `after` bytes went to shared memory:
-/// the driver placed what didn't fit outside the GPU, so free memory fell by less than a resident
-/// load takes.
+/// Whether a load that took free memory from `before` to `after` bytes didn't land on the GPU:
+/// free memory fell by less than a resident load takes.
 pub(super) const fn spilled(before: u64, after: u64) -> bool {
     before.saturating_sub(after) < SPILL_FLOOR
 }
 
+/// Whether a load that left `after` bytes free put this process at its budget.
+pub(super) const fn over_budget(after: u64) -> bool {
+    after < BUDGET_FLOOR
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{GPU_VOICE_BYTES, GPU_VOICE_HEADROOM, MEASURED, SPILL_FLOOR, admits, spilled};
+    use super::{
+        BUDGET_FLOOR, GPU_VOICE_BYTES, GPU_VOICE_HEADROOM, MEASURED, SPILL_FLOOR, admits,
+        over_budget, spilled,
+    };
 
     #[test]
     fn admission_needs_the_voice_and_its_headroom() {
@@ -51,5 +65,14 @@ mod tests {
         for measured in [MEASURED, 1_938_292_736] {
             assert!(!spilled(before, before - measured), "{measured}");
         }
+    }
+
+    #[test]
+    fn a_load_that_leaves_less_than_the_floor_is_over_budget() {
+        assert_eq!(BUDGET_FLOOR, 67_108_864);
+        assert!(!over_budget(BUDGET_FLOOR));
+        assert!(!over_budget(22_968_430_592));
+        assert!(over_budget(BUDGET_FLOOR - 1));
+        assert!(over_budget(0));
     }
 }

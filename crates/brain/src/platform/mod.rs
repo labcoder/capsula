@@ -445,6 +445,8 @@ pub(crate) use windows::fake_claude::FAKE_CLAUDE;
 pub(crate) use windows::local_app_data;
 #[cfg(windows)]
 pub(crate) use windows::ocr::open as open_ocr;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) use windows::own_process_limit;
 #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
 pub(crate) use windows::qpc_now;
 #[cfg(all(windows, debug_assertions))]

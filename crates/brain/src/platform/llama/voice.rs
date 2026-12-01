@@ -22,6 +22,8 @@ pub(crate) const CONTEXT: u32 = 1536;
 const BATCH: u32 = 512;
 /// Every layer on the GPU, as llama-tts's `-ngl 999`.
 const LAYERS: i32 = 999;
+/// `LLAMA_SPLIT_MODE_NONE`: the whole model on one device.
+const ONE_DEVICE: c_int = 0;
 /// `MTMD_GEN_AUDIO_TYPE_LFM3A` at b12774.
 const LFM3A: c_int = 4;
 /// The one voice the GPU voice speaks with.
@@ -106,18 +108,27 @@ impl Natives {
             .seek(SeekFrom::Start(0))
             .map_err(|_| LoadFailure::Model)?;
         voice.file = self.c_file(backbone).ok_or(LoadFailure::Model)?;
+        // Only the device admission and the spill check measure: llama would split the layers
+        // across every discrete GPU, and mtmd would pick its own.
+        let device = self.gpu().ok_or(LoadFailure::NoGpu)?;
+        let mut devices = [device, null_mut()];
         let mut model = self.defaults.model;
+        model.devices = devices.as_mut_ptr();
+        model.split_mode = ONE_DEVICE;
+        model.main_gpu = 0;
         model.n_gpu_layers = LAYERS;
-        // SAFETY: `file` is an open `FILE*` at the backbone's start; the params are the checked
-        // defaults with one integer changed.
+        // SAFETY: `file` is an open `FILE*` at the backbone's start; `devices` is a null-ended
+        // list that llama copies during the call; the rest are the checked defaults.
         voice.model = unsafe { (self.fns.model_load)(voice.file, model) };
         if voice.model.is_null() {
             return Err(LoadFailure::Model);
         }
-        // SAFETY: `projector` is a NUL-terminated UTF-8 path, `model` is live, and the params are
-        // the checked defaults.
-        voice.mtmd =
-            unsafe { (self.fns.mtmd_init)(projector.as_ptr(), voice.model, self.defaults.mtmd) };
+        let mut mtmd = self.defaults.mtmd;
+        mtmd.use_gpu = true;
+        mtmd.device = device;
+        // SAFETY: `projector` is a NUL-terminated UTF-8 path, `model` is live, `device` is
+        // registered, and the rest are the checked defaults.
+        voice.mtmd = unsafe { (self.fns.mtmd_init)(projector.as_ptr(), voice.model, mtmd) };
         if voice.mtmd.is_null() {
             return Err(LoadFailure::Projector);
         }
