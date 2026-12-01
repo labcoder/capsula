@@ -908,7 +908,8 @@ vertices a label:
   rounded half up, `floor(v + 0.5)`; the cell hangs from it upright, its baseline row on that
   pixel. No recorded label sat at an exact half, so half up is a choice, which a test pins at
   2.5 and 9.5. A turn or a mirror moves the label without turning or flipping it, and the
-  pose's area scales it, `sqrt(|det|)`. Words 10 and 11 of each record carry the target's size for this.
+  pose's area scales it, `sqrt(|det|)`. Words 10 and 11 of each record carry the target's
+  size for this.
 - **Scale.** The atlas is rastered at 96 dpi, so at any other zoom, a display scale included,
   it is stretched bilinearly until that stretch is judged against GPUI's text at the same scale,
   marked `shortcut:` in the shader.
