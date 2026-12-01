@@ -1103,10 +1103,15 @@ all overlap without crossing. Without a cap the charge stays exact.
 
 The brain lays out a step itself before writing it and counts its paint work at admission.
 The shell samples its drawing font off the UI thread and sends a bounded profile
-[when the pipes pair](ipc.md#the-handshake). The estimate uses that pair's regular/bold advance
-and height bounds; an absent or invalid profile uses the complete built-in `WideMeasure`
-table. The shell's paint guard stays. The estimate bounds a shell layout that keeps three
-promises (the numbers below are the built-in fallback):
+[when the pipes pair](ipc.md#the-handshake). What the sample measures is shell-core's
+`presenter::text_profile`: the regular and bold weights at three sizes, each printable ASCII
+character alone and four times over, a few wide characters per range, the floors and the padding
+up by a tenth. It measures through a `Shaper`, the font resolved at a weight, its line height
+and a shaped line's width and height. The GPUI shell's `presenter/text_profile.rs` is that
+shaper on GPUI's text system, and keeps the 250 ms budget and the per-family cache. The
+estimate uses that pair's regular/bold advance and height bounds; an absent or invalid profile
+uses the complete built-in `WideMeasure` table. The shell's paint guard stays. The estimate
+bounds a shell layout that keeps three promises (the numbers below are the built-in fallback):
 
 - No character is wider than the measure allows. Each printable ASCII character is charged the
   wider of its regular and bold Segoe UI advance plus a tenth, rounded up to a hundredth of an
