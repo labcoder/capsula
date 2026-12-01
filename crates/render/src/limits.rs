@@ -13,7 +13,7 @@ use kumochi_scene::{
 };
 use lyon::tessellation::{FillOptions, LineCap, LineJoin, StrokeOptions};
 
-use crate::stage::{BuildInput, Built, FrameBuf, Mesh, Show};
+use crate::stage::{BuildInput, Built, FrameBuf, Mesh, Sheet, Show};
 
 /// Pictures in one frame, live and frozen together: main's combined limit.
 pub const PICTURES: usize = MAX_VISIBLE_SCENES;
@@ -117,6 +117,16 @@ pub const MESH_PIECES: usize =
 pub const MAX_LABELS: usize = 4_096;
 /// The label page, `[width, height]` in pixels: every label of one geometry is rastered into it.
 pub const PAGE: [u16; 2] = [2048, 320];
+/// The label page's bytes, premultiplied BGRA at 4 a pixel. It is the only copy: a second one on
+/// the CPU doesn't fit under [`FIXED_CEILING_BYTES`], so the upload reads the page in place.
+#[expect(
+    clippy::as_conversions,
+    reason = "a u16 widens to usize without loss, and From isn't const"
+)]
+pub const PAGE_BYTES: usize = 4 * PAGE[0] as usize * PAGE[1] as usize;
+/// UTF-16 units of the label raster's copy of one label: its UTF-8 length, the most a copy asks
+/// to reserve, so the copy never grows.
+pub const LABEL_TEXT_UNITS: usize = 4 * MAX_TEXT_CHARS;
 
 /// What lyon's tessellators may keep between builds: an allowance, main's for the same
 /// tessellator, not a bound. lyon grows its own buffers, which the mesh can't cap; the
@@ -135,15 +145,18 @@ pub const MITER_LIMIT: f32 = StrokeOptions::DEFAULT_MITER_LIMIT;
 pub const DASH: [f32; 2] = display::DASH;
 
 /// Everything the renderer holds on the CPU outside the presenter's per-scene charge: its
-/// reserved buffers, the stage's two lists for its one host, the uploaded geometries' range
-/// tables and lyon's allowance.
+/// reserved buffers, the stage's two lists for its one host, the label sheet, page and copy, the
+/// uploaded geometries' range tables and lyon's allowance.
 pub const FIXED_BYTES: usize = FRAME_BUFFERS * FrameBuf::BYTES
     + Show::BYTES
     + BuildInput::BYTES
     + Mesh::BYTES
+    + Sheet::BYTES
+    + PAGE_BYTES
+    + LABEL_TEXT_UNITS * size_of::<u16>()
     + UPLOADED * Built::TABLE_BYTES
     + TESSELLATOR_BYTES;
-/// The ceiling on [`FIXED_BYTES`] [proposal]: label raster scratch must fit beside it.
+/// The ceiling on [`FIXED_BYTES`] [proposal], the label page and its copy included.
 pub const FIXED_CEILING_BYTES: usize = 16 * 1024 * 1024;
 const _: () = assert!(
     FIXED_BYTES <= FIXED_CEILING_BYTES,

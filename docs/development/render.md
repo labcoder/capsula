@@ -844,9 +844,13 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 | One `Mesh` | 165,120 28-byte vertices, 376,896 indices, 47,602 16-byte pieces | 7,008,928 |
 | Five geometry slots' range tables | 27,450 primitive starts and 1,500 object starts each | 5 × 115,848 |
 | lyon's working memory | an allowance, main's 2 MiB for the same tessellators | 2,097,152 |
-| Total | | 13,069,116 |
+| One label `Sheet` | 4,096 32-byte placements | 131,144 |
+| The label page | 2,048 by 320 pixels, premultiplied BGRA | 2,621,440 |
+| The label raster's copy of one label | 1,600 UTF-16 units, its longest UTF-8 length | 3,200 |
+| Total | | 15,824,900 |
 
-The range tables are reserved when a `Gpu` opens. What the GPU's buffers and textures request is
+The range tables are reserved when a `Gpu` opens. The page and the label's copy are charged
+ahead of the label raster that reserves them. What the GPU's buffers and textures request is
 charged to that device's budget instead, and wgpu's own allocations, such as the staged copies of
 a mesh or a frame's records, are the framework's. The handle's two queues allocate their slots,
 three frames and four control requests, once when it is linked; that heap is outside the sum.
@@ -868,8 +872,10 @@ its picture. lyon's tessellators grow their own working memory, which the mesh c
 `record_allocations` test measures what they keep after builds at the fill cap against the
 allowance.
 
-The whole is held under a 16 MiB ceiling, a proposal until the label raster's scratch is sized
-(`limits::FIXED_CEILING_BYTES`, checked when the crate compiles).
+The whole is held under a 16 MiB ceiling (`limits::FIXED_CEILING_BYTES`, a proposal, checked
+when the crate compiles), which leaves 952,316 bytes. The label page is its largest single
+term, and a second CPU copy of it doesn't fit, so the GPU upload reads the page where it is
+rastered. The label list's 4,096 is a reservation, not a capacity: the page fills first.
 
 ## Measuring
 
