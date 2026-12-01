@@ -12,6 +12,7 @@
 //! on panic, so these must be closed before a shell hosts the renderer.
 
 mod draw;
+mod label;
 mod surface;
 
 use std::{
@@ -27,10 +28,14 @@ use std::{
 };
 
 pub use draw::{Drawn, View};
+pub use label::Page;
 pub use surface::{Released, Surface};
 
-use super::{GeometryId, Mesh, Piece, Record, Vertex, mesh::range};
-use crate::limits::{INPUT_OBJECTS, INPUT_PRIMS, STAGE_RECORDS, UPLOADED};
+use super::{
+    GeometryId, Mesh, Piece, Record, Vertex,
+    mesh::{range, span},
+};
+use crate::limits::{INPUT_OBJECTS, INPUT_PRIMS, MAX_LABELS, STAGE_RECORDS, UPLOADED};
 
 /// The image format drawing needs, as GPUI's Windows renderer draws paths.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
@@ -102,6 +107,7 @@ pub struct Gpu {
     records: wgpu::Buffer,
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
+    labels: label::Labels,
     #[cfg(all(test, windows))]
     on_cpu: bool,
     #[cfg(all(test, windows))]
@@ -176,7 +182,7 @@ impl Gpu {
         });
         let latch = Arc::clone(&lost);
         device.on_uncaptured_error(Arc::new(move |_| latch.store(true, Ordering::Release)));
-        let (records, layout, pipeline) =
+        let (records, layout, pipeline, labels) =
             scoped(&device, || draw::pipeline(&device, records_bytes))
                 .map_err(|_| GpuFailure::NoDevice)?;
         // A pipeline that fails to link reports outside both scopes, to the handler.
@@ -205,6 +211,7 @@ impl Gpu {
             records,
             layout,
             pipeline,
+            labels,
         })
     }
 
@@ -273,7 +280,8 @@ impl Gpu {
     }
 
     /// Uploads the geometry `mesh` last finished, with its own copy of the mesh's range tables,
-    /// so the mesh can build the next geometry while this one stays.
+    /// so the mesh can build the next geometry while this one stays, and its labels: an atlas of
+    /// the part of `labels`' page they cover and their cells, read in place.
     ///
     /// # Errors
     /// [`GpuFailure::Unfinished`] for a mesh with no finished geometry; [`GpuFailure::Budget`]
@@ -285,17 +293,23 @@ impl Gpu {
     /// reach the GPU with the device's next submission. A reservation short of bytes a release
     /// still holds submits once and polls without waiting, so it can answer `Budget` and a
     /// later one succeed.
-    pub fn upload(&mut self, mesh: &Mesh) -> Result<Built, GpuFailure> {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one charge, one error scope and one answer, which split only by passing them on"
+    )]
+    pub fn upload(&mut self, mesh: &Mesh, labels: Option<Page<'_>>) -> Result<Built, GpuFailure> {
         self.usable()?;
         let geometry = mesh.geometry().ok_or(GpuFailure::Unfinished)?;
+        let labels = labels.filter(|page| !page.placed.is_empty());
         let sizes = [
             bytes(mesh.vertices().len(), VERTEX_WORDS * 4)?,
             bytes(mesh.indices().len(), 4)?,
             bytes(mesh.pieces().len(), PIECE_WORDS * 4)?,
         ];
+        let atlas = labels.map(|page| page.bytes()).transpose()?.unwrap_or(0);
         let total = sizes
             .iter()
-            .try_fold(0_u64, |sum, size| sum.checked_add(*size))
+            .try_fold(atlas, |sum, size| sum.checked_add(*size))
             .ok_or(GpuFailure::Budget)?;
         let mut tables = self.tables.pop().ok_or(GpuFailure::Budget)?;
         if let Err(failure) = self.reserve(total) {
@@ -351,28 +365,37 @@ impl Gpu {
                     mesh.pieces().len(),
                     mesh.pieces().iter().flat_map(piece_words),
                 )
+            })
+            .and_then(|()| match labels {
+                Some(page) => {
+                    label::upload(&self.device, &self.queue, &self.labels, page).map(Some)
+                }
+                None => Some(None),
             });
-            (made, bind, staged.is_some())
+            (made, bind, staged)
         });
         let failure = match made {
-            Ok(([vertices, indices, _], bind, true)) => match self.live() {
+            Ok(([vertices, indices, _], bind, Some(atlas))) => match self.live() {
                 Ok(()) => {
                     let [starts, objects] = mesh.tables();
                     tables.starts.extend_from_slice(starts);
                     tables.objects.extend_from_slice(objects);
+                    let placed = labels.map_or(&[][..], |page| page.placed);
+                    tables.prims.extend(placed.iter().map(|label| label.prim));
                     return Ok(Built {
                         device: self.id,
                         geometry,
                         vertices,
                         indices,
                         bind,
+                        atlas,
                         tables,
                         held: Held::new(total, carried),
                     });
                 }
                 Err(lost) => lost,
             },
-            Ok((_, _, false)) => {
+            Ok((_, _, None)) => {
                 // wgpu drops a lost device's errors, so a write refused with both scopes clean
                 // has no other explanation.
                 self.lost.store(true, Ordering::Release);
@@ -406,6 +429,7 @@ impl Gpu {
         let mut tables = built.tables;
         tables.starts.clear();
         tables.objects.clear();
+        tables.prims.clear();
         self.tables.push(tables);
         self.release(built.held.bytes, built.held.last.get());
         Ok(())
@@ -599,6 +623,8 @@ pub struct Built {
     indices: wgpu::Buffer,
     /// Its records and its pieces, which it keeps alive.
     bind: wgpu::BindGroup,
+    /// Its atlas, label buffer and the sampler, which it keeps alive; none without labels.
+    atlas: Option<wgpu::BindGroup>,
     tables: Tables,
     held: Held,
 }
@@ -606,7 +632,7 @@ pub struct Built {
 impl Built {
     /// Bytes one geometry slot's range tables reserve.
     pub const TABLE_BYTES: usize =
-        size_of::<Tables>() + (INPUT_PRIMS + 1 + INPUT_OBJECTS) * size_of::<u32>();
+        size_of::<Tables>() + (INPUT_PRIMS + 1 + INPUT_OBJECTS + MAX_LABELS) * size_of::<u32>();
 
     /// The geometry it holds.
     pub fn geometry(&self) -> GeometryId {
@@ -619,12 +645,24 @@ impl Built {
         range(&self.tables.starts, &self.tables.objects, record)
     }
 
+    /// Its labels' bind group and the vertices that draw the labels of the primitives `record`
+    /// names, six a label; none without any.
+    fn labels(&self, record: &Record) -> Option<(&wgpu::BindGroup, Range<u32>)> {
+        let atlas = self.atlas.as_ref()?;
+        let span = span(&self.tables.starts, &self.tables.objects, record)?;
+        let [first, end] = [span.start, span.end]
+            .map(|prim| u32::try_from(self.tables.prims.partition_point(|at| *at < prim) * 6));
+        let vertices = first.ok()?..end.ok()?;
+        (!vertices.is_empty()).then_some((atlas, vertices))
+    }
+
     /// The bytes one slot's range tables really reserve.
     #[cfg(test)]
     pub(crate) fn reserved_tables() -> usize {
         let tables = Tables::new();
         size_of::<Tables>()
-            + (tables.starts.capacity() + tables.objects.capacity()) * size_of::<u32>()
+            + (tables.starts.capacity() + tables.objects.capacity() + tables.prims.capacity())
+                * size_of::<u32>()
     }
 }
 
@@ -639,10 +677,11 @@ impl fmt::Debug for Built {
 }
 
 /// A geometry's range tables, as its mesh's: each primitive's first index then the end, and
-/// each object's first primitive.
+/// each object's first primitive; and each label's primitive, in order.
 struct Tables {
     starts: Vec<u32>,
     objects: Vec<u32>,
+    prims: Vec<u32>,
 }
 
 impl Tables {
@@ -650,6 +689,7 @@ impl Tables {
         Self {
             starts: Vec::with_capacity(INPUT_PRIMS + 1),
             objects: Vec::with_capacity(INPUT_OBJECTS),
+            prims: Vec::with_capacity(MAX_LABELS),
         }
     }
 }

@@ -141,7 +141,7 @@ fn upload_at_limits() {
     let (mut run, mut waits) = (0_u32, 0_u32);
     while run < 72 || started.elapsed() < Duration::from_secs(3) {
         let timer = Instant::now();
-        let uploaded = gpu.upload(black_box(&mesh));
+        let uploaded = gpu.upload(black_box(&mesh), None);
         let upload = timer.elapsed();
         // Released meshes hold the budget until the GPU retires the submissions that read them.
         if matches!(uploaded, Err(GpuFailure::Budget)) {
@@ -204,7 +204,7 @@ fn draw_at_limits() {
             mesh.begin(cache.id());
             mesh.extend(&input).expect("the view builds");
             mesh.finish().expect("in one batch");
-            gpu.upload(&mesh).expect("the mesh uploads")
+            gpu.upload(&mesh, None).expect("the mesh uploads")
         })
         .collect();
     let shown: Vec<&Built> = built.iter().collect();

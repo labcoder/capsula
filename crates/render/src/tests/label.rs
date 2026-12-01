@@ -2,7 +2,9 @@
 //! mesh's primitive numbers across parts, nothing kept past a cancel or into the next geometry,
 //! and no place or colour in debug output.
 
-use super::{cache, empty_rect, label};
+use kumochi_scene::{GlobalBudget, display::Prim};
+
+use super::{cache, empty_rect, fixture, label};
 use crate::{
     BuildInput, Color, Cursor, Failure, GeometryId, Label, Mesh, Shape, Sheet,
     limits::{BATCH_TEXT_BYTES, MAX_LABELS},
@@ -278,5 +280,79 @@ fn colour_glyphs_are_the_emoji_presentation_ranges_and_the_selector() {
     }
     for scalar in plain {
         assert!(!colour_glyphs(&text(scalar)), "U+{scalar:X} is not");
+    }
+}
+
+/// Whether no geometry follows text in `prims`, which drawing each record's labels after its
+/// geometry needs.
+fn text_last(prims: &[Prim]) -> bool {
+    let text = |prim: &Prim| matches!(prim, Prim::Text { .. });
+    prims.iter().skip_while(|prim| !text(prim)).all(text)
+}
+
+/// The body of each step record in a recorded response, found by matching its braces outside
+/// strings.
+fn steps(response: &str) -> Vec<String> {
+    let mut steps = Vec::new();
+    let mut rest = response;
+    while let Some(at) = rest.find(r#"{"step":"#) {
+        let body = &rest[at + r#"{"step":"#.len()..];
+        let (mut depth, mut quoted, mut escaped) = (0, false, false);
+        let end = body
+            .char_indices()
+            .find_map(|(at, character)| {
+                match (quoted, escaped, character) {
+                    (true, true, _) => escaped = false,
+                    (true, false, '\\') => escaped = true,
+                    (true, false, '"') => quoted = false,
+                    (false, _, '"') => quoted = true,
+                    (false, _, '{') => depth += 1,
+                    (false, _, '}') => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(at + 1);
+                        }
+                    }
+                    _ => {}
+                }
+                None
+            })
+            .expect("a closed step");
+        steps.push(body[..end].to_owned());
+        rest = &body[end..];
+    }
+    steps
+}
+
+#[test]
+fn every_paint_item_of_the_recorded_drawings_ends_with_its_text() {
+    assert!(
+        !text_last(&[label("a"), empty_rect()]),
+        "the check sees geometry after text"
+    );
+    let drawings = [
+        include_str!("../../../brain/fixtures/responses/draw_water_cycle.json"),
+        include_str!("../../../brain/fixtures/responses/draw_y_squared_1.json"),
+        include_str!("../../../brain/fixtures/responses/draw_y_squared_2.json"),
+        include_str!("../../../scene/tests/fixtures/canvas-graph.json"),
+    ];
+    let mut budget = GlobalBudget::default();
+    for (n, drawing) in drawings.iter().enumerate() {
+        let steps = steps(drawing);
+        let frame = fixture::sample(&fixture::view(&format!("d{n}"), &steps, &mut budget));
+        let items: Vec<_> = frame.paint_items().collect();
+        assert!(
+            items
+                .iter()
+                .any(|(_, _, prims)| prims.iter().any(|prim| matches!(prim, Prim::Text { .. }))),
+            "drawing {n} has text"
+        );
+        for (item, first, prims) in items {
+            assert!(
+                text_last(prims),
+                "drawing {n}: geometry after text in {:?} from {first}",
+                item.handle
+            );
+        }
     }
 }

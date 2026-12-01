@@ -23,6 +23,7 @@ use crate::{
     stage::Visual,
 };
 
+mod labels;
 pub(super) mod surface;
 
 /// Room for every test's resources on the shared device.
@@ -97,7 +98,7 @@ fn built(mesh: &mut Mesh, id: u64, objects: usize, prims: &[Prim]) {
 /// Geometry `id`, built through `mesh` and uploaded.
 fn upload(gpu: &mut Gpu, mesh: &mut Mesh, id: u64, objects: usize, prims: &[Prim]) -> Built {
     built(mesh, id, objects, prims);
-    gpu.upload(mesh).expect("it uploads")
+    gpu.upload(mesh, None).expect("it uploads")
 }
 
 /// A 2 by 2 opaque red square at `at`.
@@ -129,13 +130,13 @@ fn an_upload_charges_its_buffers_to_the_byte_and_nothing_when_refused() {
     let mut mesh = Mesh::new();
     let mut gpu = software(RECORDS_BYTES + SQUARE_BYTES - 1);
     assert_eq!(
-        gpu.upload(&mesh).err(),
+        gpu.upload(&mesh, None).err(),
         Some(GpuFailure::Unfinished),
         "nothing built"
     );
     built(&mut mesh, 1, 1, &[red_square([0.0, 0.0])]);
     assert_eq!(
-        gpu.upload(&mesh).err(),
+        gpu.upload(&mesh, None).err(),
         Some(GpuFailure::Budget),
         "one byte short"
     );
@@ -144,17 +145,17 @@ fn an_upload_charges_its_buffers_to_the_byte_and_nothing_when_refused() {
     let exact = RECORDS_BYTES + PIXEL_BYTES + SQUARE_BYTES;
     let mut gpu = software(exact);
     let target = gpu.target(1, 1).expect("a target");
-    let one = gpu.upload(&mesh).expect("it fits to the byte");
+    let one = gpu.upload(&mesh, None).expect("it fits to the byte");
     assert_eq!(gpu.charged(), exact);
     mesh.begin(GeometryId(2));
     assert_eq!(
-        gpu.upload(&mesh).err(),
+        gpu.upload(&mesh, None).err(),
         Some(GpuFailure::Unfinished),
         "a build is open"
     );
     built(&mut mesh, 2, 1, &[red_square([0.0, 0.0])]);
     assert_eq!(
-        gpu.upload(&mesh).err(),
+        gpu.upload(&mesh, None).err(),
         Some(GpuFailure::Budget),
         "no room while the first is held"
     );
@@ -170,7 +171,7 @@ fn an_upload_charges_its_buffers_to_the_byte_and_nothing_when_refused() {
     // Each refused upload polls once without waiting, which runs finished work's callbacks.
     let two = (0..300)
         .find_map(|_| {
-            let two = gpu.upload(&mesh).ok();
+            let two = gpu.upload(&mesh, None).ok();
             if two.is_none() {
                 thread::sleep(Duration::from_millis(10));
             }
@@ -203,7 +204,7 @@ fn a_write_refused_after_a_queued_one_holds_the_whole_charge() {
     let mut gpu = software(BUDGET);
     built(&mut mesh, 10, 1, &[red_square([0.0, 0.0])]);
     gpu.refuse_second();
-    assert_eq!(gpu.upload(&mesh).err(), Some(GpuFailure::Refused));
+    assert_eq!(gpu.upload(&mesh, None).err(), Some(GpuFailure::Refused));
     assert_eq!(gpu.free_tables(), UPLOADED, "the slot comes back at once");
     assert_eq!(
         gpu.charged(),
@@ -228,13 +229,13 @@ fn uploads_fit_their_slots_and_one_more_waits_for_a_release() {
         "five slots, each a square"
     );
     assert_eq!(
-        gpu.upload(&mesh).err(),
+        gpu.upload(&mesh, None).err(),
         Some(GpuFailure::Budget),
         "every slot is held"
     );
     assert_eq!(gpu.charged(), charged, "the refusal charges nothing");
     let mut other = software(BUDGET);
-    let elsewhere = other.upload(&mesh).expect("another device's slot");
+    let elsewhere = other.upload(&mesh, None).expect("another device's slot");
     let elsewhere = gpu
         .release_built(elsewhere)
         .expect_err("another device's geometry is handed back");
@@ -264,7 +265,10 @@ fn uploads_fit_their_slots_and_one_more_waits_for_a_release() {
     other.release_target(second).expect("its own target");
     let first = held.pop().expect("an upload");
     gpu.release_built(first).expect("its own geometry");
-    held.push(gpu.upload(&mesh).expect("the released slot takes the next"));
+    held.push(
+        gpu.upload(&mesh, None)
+            .expect("the released slot takes the next"),
+    );
     for built in held {
         gpu.release_built(built).expect("its own geometry");
     }
@@ -349,7 +353,7 @@ fn a_lost_device_refuses_every_later_call() {
     assert!(lost, "the loss arrives within three seconds");
     for _ in 0..2 {
         assert_eq!(
-            gpu.upload(&mesh).err(),
+            gpu.upload(&mesh, None).err(),
             Some(GpuFailure::Lost),
             "a lost device says so before its full budget is asked"
         );
@@ -376,7 +380,7 @@ fn an_upload_after_a_loss_not_yet_reported_answers_lost() {
     built(&mut mesh, 9, 1, &[red_square([0.0, 0.0])]);
     gpu.destroy();
     assert!(!gpu.flagged(), "the loss is reported only when polled");
-    assert_eq!(gpu.upload(&mesh).err(), Some(GpuFailure::Lost));
+    assert_eq!(gpu.upload(&mesh, None).err(), Some(GpuFailure::Lost));
     assert!(gpu.flagged(), "the unexplained refusal latches it");
     assert_eq!(
         gpu.charged(),

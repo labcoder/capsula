@@ -426,7 +426,7 @@ fn a_surface_dropped_without_release_poisons_and_every_entry_refuses() {
             drop(surface);
             assert!(Gpu::poisoned(), "a plain drop poisons");
             assert_eq!(Gpu::software(BUDGET).err(), Some(GpuFailure::NoDevice));
-            assert_eq!(gpu.upload(&mesh).err(), Some(GpuFailure::Poisoned));
+            assert_eq!(gpu.upload(&mesh, None).err(), Some(GpuFailure::Poisoned));
             assert_eq!(gpu.target(1, 1).err(), Some(GpuFailure::Poisoned));
             assert_eq!(
                 gpu.draw(&target, &buf, None, &[&built], ORIGIN),
