@@ -118,7 +118,7 @@ impl Driver<'_> {
 
     /// One scene frame, stale ones included, so the presenter drops them: it earns what the
     /// presenter credits. Every frame is a live run's until this shell records stopped runs
-    /// (PR 11), so a stopped run's late commit is still prepared.
+    /// and maps them through `scene_disposition`, so a stopped run's late commit is still prepared.
     pub(crate) fn scene(&mut self, generation: u64, frame: Deferred<DataToShell>, bytes: u32) {
         let effects = self
             .drawings
@@ -226,7 +226,7 @@ impl Port for Driver<'_> {
 
     /// Records the sample and answers `Ok` while nothing is shown. A drawing no host can show is
     /// refused through `host_overdue` instead, which keeps the trait's default until the host
-    /// lands (8d).
+    /// lands.
     fn sync(&mut self, sample: Sample) -> Result<(), Infallible> {
         self.drawings.sample = Some(sample);
         Ok(())

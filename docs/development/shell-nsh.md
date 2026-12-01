@@ -224,9 +224,9 @@ and whether a cut is owed. `Driver` borrows the reducer's link, session and sett
   do nothing: this shell asks for plain narration and has no run state to update. What the next
   parts inherit:
   - Every frame is a live run's (`RunDisposition::Live`), so a stopped run's late commit is still
-    prepared and shown until PR 11 records stopped runs and maps them through `scene_disposition`.
+    prepared and shown until this shell records stopped runs and maps them through `scene_disposition`.
   - `host_overdue` keeps the trait's default, false, so `owner::overdue` never retires or refuses
-    until 8d overrides it; a default compiles, so 8d's test must fail while it stands. `sync`
+    until the host lands and overrides it; a default compiles, so the override's test must fail while the default stands. `sync`
     records the sample and answers `Ok` while nothing is shown, so the owner's refusal of a drawing
     that can't be shown can't fire here; the overdue path is the refusal.
   - When `place` becomes real, the intake sites must place or clear too: `scene` places before a

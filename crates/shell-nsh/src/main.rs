@@ -8,7 +8,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "nothing builds the drawing owner until the switch (8g)"
+        reason = "nothing builds the drawing owner until the shell switches to it"
     )
 )]
 mod drawing;
