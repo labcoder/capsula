@@ -798,6 +798,35 @@ so the diff always applies.
 Upgrading wgpu means vendoring the matching wgpu-core again and carrying the change over, or
 dropping the copy once upstream returns the error.
 
+## The label sheet
+
+`stage/label.rs` places one geometry's labels on the label page, `limits::PAGE`, 2,048 by 320
+pixels. A `Sheet` mirrors the `Mesh`: `begin` starts a geometry in place of the last one,
+`extend` takes a part, `finish` ends the build and `cancel` drops an unfinished build and the
+labels it placed, keeping a finished one. The mesh's results drive it: a part reaches the sheet
+only after the mesh took that part, so the sheet numbers every shape as the mesh does (a rect
+takes a number too, and a continued part keeps counting) and never answers `Order` itself.
+`Sheet::finish` follows `Mesh::finish` and can't fail.
+
+Cells pack in rows, left to right. A cell that doesn't fit its row starts the next one, below
+that row's tallest cell. A cell wider or taller than the page, one past the bottom, or a label
+past `limits::MAX_LABELS` (4,096) answers `Failure::Label`, and nothing is placed. 4,096 is
+the list's reservation, not the usual capacity: the page fills first. A 14 px label takes a
+cell of about 100 by 19 pixels, so the page holds on the order of 300.
+
+Each `Placed` keeps its primitive's number, its cell with a pixel of margin on every side, its
+baseline's row in the cell, its anchor and colour, and whether a record's colour override
+recolours it. The anchor is where the first line's baseline starts in primitive space,
+unrounded: the shape's origin moved by its alignment in the wrapping width and down by its
+ascent. A consumer rounds it and subtracts the baseline row to find where the cell's top goes.
+`Debug` on the sheet and on `Placed` prints no place and no colour.
+
+The painter takes `Failed(Label)` as it takes every failure but a stale `Budget`: the picture
+fails and isn't retried, since labels are shaped at their logical size and a new pose fails the
+same way.
+
+Nothing places labels yet: placing starts with the label raster.
+
 ## What is charged and what is fixed
 
 A `RenderCache` is charged with its scene like any paint cache: its `bytes()`, fixed when it

@@ -111,6 +111,13 @@ pub const MESH_INDICES: usize = 3
 /// kept points, whose return leg is its own piece; every line charges at least one segment.
 pub const MESH_PIECES: usize =
     INPUT_PRIMS + MAX_GLOBAL_OUTLINE_POINTS / RECT_POINTS + MAX_GLOBAL_PATH_SEGMENTS;
+/// Labels one geometry places [reservation]: the most its sheet's list holds, not the usual
+/// limit, since the page fills first. A 14 px label takes a cell of about 100 by 19 pixels, so
+/// the page holds on the order of 300 of them.
+pub const MAX_LABELS: usize = 4_096;
+/// The label page, `[width, height]` in pixels: every label of one geometry is rastered into it.
+pub const PAGE: [u16; 2] = [2048, 320];
+
 /// What lyon's tessellators may keep between builds: an allowance, main's for the same
 /// tessellator, not a bound. lyon grows its own buffers, which the mesh can't cap; the
 /// allocation tests measure what they keep against it.

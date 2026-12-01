@@ -19,6 +19,7 @@ mod cover;
 mod gpu;
 #[cfg(windows)]
 mod host;
+mod label;
 mod measure;
 mod painter;
 #[cfg(windows)]
