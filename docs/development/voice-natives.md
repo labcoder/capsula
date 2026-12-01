@@ -140,7 +140,7 @@ because it compares that path as text with the paths the Windows loader reports.
    `INTEL_LIBITTNOTIFY64` and `INTEL_ITTNOTIFY_GROUPS`, which make libomp's ITT support load a
    library by name. `VK_` covers the Vulkan loader's driver and layer variables, which name
    libraries for `vulkan-1.dll` to load; it isn't one of the twenty, so a search of them can't see
-   it. A list found by search will keep missing what system libraries read, so the worker (PR 5)
+   it. A list found by search will keep missing what system libraries read, so the voice worker
    will start from an allow-listed environment and keep this refusal as a tripwire. Changing the
    environment of a running process is unsafe in Rust.
 2. **Verify and hold.** It opens all twenty in the part's folder through `ModelFiles`, which holds
