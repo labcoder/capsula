@@ -654,6 +654,61 @@ import: the corpus, the weights and sizes it is measured at, the floors and the 
 measures). The GPUI shell's shaper and the cache that reuses a sample per family are in its own
 `presenter/text_profile.rs`.
 
+### The drawing host
+
+A shell that paints through the renderer's `Painter` decides when to open, count, hide and retire
+its window with `presence/drawing_host/machine.rs` in shell-core. The window lives on the stage
+thread, so every step is a control whose receipt comes later. The GPUI overlay keeps its own
+`Visibility` in crates/shell, and both follow the same rules: a host is never shown before its
+receipt says so, blank before hide, one window at a time, and a host whose show or hide is
+uncertain is never shown again. The two copies last until the GPUI shell goes (N-12.3).
+
+`DrawingHost<H>` is generic over the renderer's host id and drives it through `HostPort`: `open`,
+`retire`, `shown` and `hidden` go to the painter, and `bind`, `revoke` and `gone` go to the
+capture lease. It writes `Frames::shown` itself, so that flag is true exactly while `counted()`.
+The lease comes in fresh on every call as `Terms`, built from the exclusion's `Stand` by
+`Lease::of`, and the machine keeps only the generation each open was asked under.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Closed
+    Closed --> Opening: visible sample / open, bind if a lease is in force
+    Opening --> Open: Opened shown
+    Opening --> Closed: Opened failed, gone / revoke, gone
+    Opening --> Retiring: hidden sample, Ended or overdue / retire
+    Open --> Retiring: hidden sample, Ended or overdue / blank, hidden, retire
+    Retiring --> Closed: Retired gone / gone, then open if still wanted
+    Opening --> Lost: open refused, Opened with a window left
+    Retiring --> Lost: Retired not gone, retire refused
+    Open --> Lost: Stopped
+```
+
+- **Counting.** Paints count while the host is `Open` and either no lease is live or the host is
+  kept out of capture under the live one, by its `Opened` or a later `Excluded`. A lease in force
+  but still acquiring isn't live. A newer live lease with no cover uncounts the host; it isn't
+  retired.
+- **The lease.** An open asked under a lease in force binds the drawing slot to the host, and a
+  failed open revokes that generation only. `gone` runs on every proof: `Retired { gone: true }`,
+  a failed open that left no window, or `Stopped { gone: true }` for the tracked host.
+- **Lost is final.** It comes only from render's final cases: a `gone: false` receipt, `open`
+  answering none, `retire` answering false, or `stopped`. A visible sample then fails every time
+  and nothing opens. A missed deadline isn't one of them: `overdue` retires an open or opening
+  host, names a late retire once, and the host reopens after the late proof, as render does.
+- **Order.** A retire can queue behind an open, so a failed open while retiring stays retiring
+  and the retire's receipt decides. No open is sent before the last host is proved gone.
+- **Departure from GPUI.** After a refused hide or a failed open that left a window, GPUI opens a
+  fresh window at the next show. The renderer admits no second window before the first is proved
+  gone, so the drawing host goes to `Lost` instead.
+
+What the callers owe:
+- The shell maps each `Report` for the current host into these calls, holds no `Ref<Frames>`
+  across them, refuses drawings when a call answers an error or `overdue` answers true, and calls
+  `stopped(None, false)` once when `Painter::closed()` turns true with no `Stopped`.
+- The lease's owner builds `Lease` only through `Lease::of`, routes `Excluded` to the host before
+  the exclusion, and calls `lease` after every change in liveness.
+- Every `Ended` reopens once (a `shortcut:` in the code). RB-4c's rule that a second `Ended`
+  before a present refuses all replaces it, and drawings don't switch on before it lands.
+
 ## A screen hold's pointer line
 
 While a screen hold's keys are down, the shell draws where the pointer goes, in the drawing
