@@ -16,7 +16,7 @@ use std::time::Instant;
 use kumochi_protocol::constants::{
     CLAUDE_CODE_DELETING, CLAUDE_CODE_DIR, CLAUDE_CODE_LOCK, ENGINE_DIR,
 };
-use kumochi_protocol::message::{ClaudeVersion, PolicyFailed, Unsupported};
+use kumochi_protocol::message::{ClaudeVersion, Unsupported};
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use super::auth;
@@ -24,11 +24,11 @@ use super::auth::StatusFailure;
 use super::install;
 use super::install::FindError;
 use super::launch::Clock;
-use super::policy::{self, EntryPoint, LaunchPolicy, OwnedFolders};
+use super::policy::{self, EntryPoint, OwnedFolders};
 use super::supervisor::Start;
 use super::supervisor::{self, Ready, Teardown};
 use crate::platform;
-use crate::platform::{Job, Launch, ManagedPresence, Presence, SessionLock, Stdio};
+use crate::platform::{Job, Launch, SessionLock, Stdio};
 use crate::recall::{Error as ControlError, control::Control};
 
 /// Jobs the lane holds before it refuses more; the core keeps one discovery out at a time.
@@ -65,8 +65,6 @@ pub(crate) struct Host {
     pub(crate) base: PathBuf,
     /// Whether this brain holds the vault's session lock.
     pub(crate) vault_held: Arc<AtomicBool>,
-    /// Claude Code's managed-policy sources.
-    pub(crate) managed: Box<dyn Fn() -> ManagedPresence + Send>,
     /// Every call's job nests in this one.
     pub(crate) brain_job: Arc<Job>,
     /// How `auth login` starts: the brain's opens a console the user answers.
@@ -121,7 +119,6 @@ pub(crate) enum Failure {
     Busy,
     Find(FindError),
     Unsupported(Unsupported),
-    Policy(PolicyFailed),
     /// Kumochi's folders couldn't be made or trusted.
     Folders,
     /// Kumochi's folder is marked for deletion and isn't deleted yet.
@@ -363,7 +360,7 @@ impl Worker {
                 self.found = None;
                 self.settle()?;
                 let program = (self.host.find)().map_err(Failure::Find)?;
-                let folders = self.preflight(None)?;
+                let folders = self.preflight()?;
                 let (exit, stdout) = self.call(
                     &program,
                     &folders.paths,
@@ -381,7 +378,8 @@ impl Worker {
             Work::Status => {
                 self.settle()?;
                 let (program, version) = self.found()?;
-                let folders = self.preflight(Some(policy_of(version)?))?;
+                reviewed(version)?;
+                let folders = self.preflight()?;
                 let (exit, stdout) = self.call(
                     &program,
                     &folders.paths,
@@ -395,7 +393,8 @@ impl Worker {
             Work::Login => {
                 self.settle()?;
                 let (program, version) = self.found()?;
-                let folders = self.preflight(Some(policy_of(version)?))?;
+                reviewed(version)?;
+                let folders = self.preflight()?;
                 let login = Call {
                     generation,
                     stdio: self.host.console,
@@ -416,8 +415,7 @@ impl Worker {
                 platform::mark(&self.host.base.join(CLAUDE_CODE_DELETING))
                     .map_err(|_| Failure::Cleanup)?;
                 if logout && let Ok((program, version)) = self.found() {
-                    let folders =
-                        policy_of(version).and_then(|policy| self.preflight(Some(policy)));
+                    let folders = reviewed(version).and_then(|()| self.preflight());
                     if let Ok(folders) = folders {
                         let logout = piped(STATUS_CAP);
                         // How the sign-out went changes nothing: the folder goes either way.
@@ -454,7 +452,8 @@ impl Worker {
     fn ready(&mut self) -> Result<Ready, Failure> {
         self.settle()?;
         let (program, version) = self.found()?;
-        let folders = self.preflight(Some(policy_of(version)?))?;
+        reviewed(version)?;
+        let folders = self.preflight()?;
         Ok(Ready { program, folders })
     }
 
@@ -523,22 +522,9 @@ impl Worker {
     }
 
     /// Everything that must hold before a start: the lane open and not stuck, this brain's
-    /// lock, the managed-policy sources (all absent before the version is known, then the
-    /// reviewed row's policy), and Kumochi's folders made and held.
-    fn preflight(&mut self, policy: Option<LaunchPolicy>) -> Result<Folders, Failure> {
+    /// lock, and Kumochi's folders made and held.
+    fn preflight(&mut self) -> Result<Folders, Failure> {
         self.hold()?;
-        let managed = (self.host.managed)();
-        match policy {
-            Some(policy) => policy::may_launch(policy, managed).map_err(Failure::Policy)?,
-            None if managed
-                .all()
-                .iter()
-                .any(|source| *source != Presence::Absent) =>
-            {
-                return Err(Failure::Policy(PolicyFailed::ManagedPolicy));
-            }
-            None => {}
-        }
         owned_folders(&self.host.base).map_err(|_| Failure::Folders)
     }
 
@@ -651,10 +637,10 @@ struct Call<'a> {
     recheck: Option<&'a Recheck>,
 }
 
-/// The reviewed row's policy for `version`, which every call after `--version` needs.
-fn policy_of(version: ClaudeVersion) -> Result<LaunchPolicy, Failure> {
+/// Whether `version` has a reviewed row, which every call after `--version` needs.
+fn reviewed(version: ClaudeVersion) -> Result<(), Failure> {
     policy::reviewed(version)
-        .map(|reviewed| reviewed.policy)
+        .map(|_| ())
         .map_err(Failure::Unsupported)
 }
 

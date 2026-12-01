@@ -142,10 +142,10 @@ writes `mcp.json`, under a fresh `LaunchId`; it's never recreated for the same l
 - **macOS counterpart:** the peer pid through `LOCAL_PEERPID` and a process-group check, which is
   weaker (unverified).
 
-## The launch policy
+## What a launch gets
 
 `REVIEWED_CLAUDE_CODE` (`engines/claude_code/policy.rs`) holds one row per reviewed Claude Code
-version: its launch policy and its models. Any other version is
+version and its models. Any other version is
 `Unsupported::Unreviewed`, with no override. Adding a version is a reviewed PR with its probe.
 
 - **Arguments.** `--version`, `auth status --json`, `auth login` and `auth logout` get only their
@@ -181,17 +181,6 @@ version: its launch policy and its models. Any other version is
   cause is unconfirmed (OSC-244).
 - **Ownership.** C3 returns owned `LaunchData`; C2 and C5a keep it alive and borrow it into
   `platform::Launch` with the exe, the `work` folder, the stdio and the jobs. C3 starts nothing.
-- **Before any launch,** `may_launch` refuses with `PolicyFailed::ManagedPolicy` when an endpoint
-  managed source is present or can't be ruled out, or when the policy requires a server-managed
-  signal; and with `TurnCap` when the version's `--max-turns 8` isn't verified. The presence check
-  (`platform::managed_presence`) looks at `C:\Program Files\ClaudeCode\` (`managed-settings.json`,
-  `managed-settings.d`, `managed-mcp.json`) and the `Settings` value under
-  `HKLM\SOFTWARE\Policies\ClaudeCode` and `HKCU\SOFTWARE\Policies\ClaudeCode`. It never enumerates
-  or reads them. Only "file not found" or "path not found" is absent; anything else counts as
-  present. Server-managed policy from a Team or Enterprise organization can't be seen, so it's
-  disclosed instead (`ServerManaged::Disclosed`).
-  Without a native managed-policy probe, every source is indeterminate. The Linux test host
-  does not look for alternate locations or treat an unavailable probe as permission to launch.
 
 ## Discovery and the lane
 
@@ -229,12 +218,12 @@ sequenceDiagram
     participant L as lane thread
     participant C as claude.exe
     R->>L: Version (generation n)
-    Note over L: fence, find, guard, managed sources, owned folders
+    Note over L: fence, find, guard, owned folders
     L->>C: --version
     C-->>L: 2.1.306 (Claude Code)
     L-->>R: Done(n, Version)
     R->>L: Status (generation n)
-    Note over L: fence, the reviewed row's may_launch, owned folders
+    Note over L: fence, the reviewed row, owned folders
     L->>C: auth status --json
     C-->>L: loggedIn, configDirectory
     L-->>R: Done(n, Status)
@@ -249,8 +238,9 @@ sequenceDiagram
   Gate and debug builds, so a gate run's lock and Claude Code folder land in that run's own
   folder. The lane needs this brain's own lock on `claude-code.lock`, beside the
   vault's, and takes it on its first call only while the account worker reports the vault lock
-  held. Before Version every managed-policy source must be absent; before Status the reviewed
-  row's `may_launch` runs again. Kumochi's folders under `claude-code` are made owner-only and
+  held. Every call after Version needs a reviewed version. Organization-managed Claude Code
+  settings aren't looked for: they apply to Kumochi's questions as they do to the user's own
+  Claude Code, and the Connect screen says so. Kumochi's folders under `claude-code` are made owner-only and
   held from the volume root. Each of those seven folders, and only those, must pass the held-path
   checks (a trusted owner, and no one untrusted may change it or its security), no one but the
   user and SYSTEM may read it, and through an inheritable entry no one untrusted may read,
@@ -258,7 +248,7 @@ sequenceDiagram
   inside isn't walked: Claude Code's sign-in file is private because its folder makes it so by
   inheritance, and a browser that sign-in opened may leave files that grant its sandbox (an
   AppContainer capability) access, which must not stop Claude Code. A refusal starts nothing; a
-  policy or lock refusal also makes no folder, but the check runs after missing standard folders
+  lock refusal also makes no folder, but the check runs after missing standard folders
   are made, so they stay. When another brain
   holds the lock, or this one doesn't hold the vault's, the view is `InUse`.
 - **Signed in.** `auth status --json` must exit 0 or 1 and name exactly Kumochi's `config` folder
@@ -306,7 +296,6 @@ stateDiagram-v2
     Finding --> Ready: Version and Status finish, signed in
     Finding --> NotFound: install not found
     Finding --> Unsupported: unsupported install or version
-    Finding --> PolicyFailed: policy refused
     Finding --> Failed: discovery failed
     Finding --> Unavailable: work cannot finish
     SignedOut --> SigningIn: Connect

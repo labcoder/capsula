@@ -57,18 +57,6 @@ const V2_1_306: ClaudeVersion = ClaudeVersion {
     patch: 306,
 };
 
-#[cfg(not(windows))]
-#[test]
-fn missing_native_policy_probe_never_admits_a_reviewed_version() {
-    let policy = reviewed(V2_1_306).expect("2.1.306 is reviewed").policy;
-    let presence = crate::platform::managed_presence();
-    assert_eq!(presence.all(), [Presence::Indeterminate; 5]);
-    assert_eq!(
-        may_launch(policy, presence),
-        Err(PolicyFailed::ManagedPolicy)
-    );
-}
-
 #[test]
 fn version_2_1_332_is_reviewed_with_no_stock_pictures() {
     let row = reviewed(ClaudeVersion {
@@ -76,22 +64,14 @@ fn version_2_1_332_is_reviewed_with_no_stock_pictures() {
         ..V2_1_306
     })
     .expect("2.1.332 is reviewed");
-    assert_eq!(row.policy.turn_cap, TurnCap::Verified);
     assert!(row.images.is_empty(), "no stock picture alias");
     assert!(reviewed(V2_1_306).expect("2.1.306").images.is_empty());
 }
 
 #[test]
-fn only_a_reviewed_version_has_a_policy() {
+fn only_a_reviewed_version_has_a_row() {
     let row = reviewed(V2_1_306).expect("2.1.306 is reviewed");
     assert_eq!(row.version, V2_1_306);
-    assert_eq!(
-        row.policy,
-        LaunchPolicy {
-            turn_cap: TurnCap::Verified,
-            server_managed: ServerManaged::Disclosed,
-        }
-    );
     for other in [
         ClaudeVersion {
             patch: 307,
@@ -417,52 +397,6 @@ fn the_system_values_come_from_the_os_and_no_parent_path_entry_reaches_the_child
             "{name:?} carries a parent PATH entry"
         );
     }
-}
-
-fn clear() -> ManagedPresence {
-    ManagedPresence {
-        files: [Presence::Absent; 3],
-        machine: Presence::Absent,
-        user: Presence::Absent,
-    }
-}
-
-#[test]
-fn a_present_or_unknown_managed_source_or_an_unverified_cap_refuses_the_launch() {
-    let policy = reviewed(V2_1_306).expect("reviewed").policy;
-    assert_eq!(may_launch(policy, clear()), Ok(()));
-    for at in 0..5 {
-        for presence in [Presence::Present, Presence::Indeterminate] {
-            let mut managed = clear();
-            match at {
-                0..=2 => managed.files[at] = presence,
-                3 => managed.machine = presence,
-                _ => managed.user = presence,
-            }
-            assert_eq!(
-                may_launch(policy, managed),
-                Err(PolicyFailed::ManagedPolicy),
-                "{managed:?}"
-            );
-        }
-    }
-    let veto = LaunchPolicy {
-        server_managed: ServerManaged::RequireSignal,
-        ..policy
-    };
-    assert_eq!(may_launch(veto, clear()), Err(PolicyFailed::ManagedPolicy));
-    let uncapped = LaunchPolicy {
-        turn_cap: TurnCap::Unverified,
-        ..policy
-    };
-    assert_eq!(may_launch(uncapped, clear()), Err(PolicyFailed::TurnCap));
-    let mut managed = clear();
-    managed.user = Presence::Present;
-    assert_eq!(
-        may_launch(uncapped, managed),
-        Err(PolicyFailed::ManagedPolicy),
-        "the managed check comes first"
-    );
 }
 
 #[test]

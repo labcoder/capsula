@@ -1,6 +1,6 @@
-//! Claude Code's launch policy, per reviewed version: what each entry point gets on its command
-//! line and in its environment, and what refuses a launch before anything starts. Pure data and
-//! functions: C2 and C5a start the processes, own the jobs and keep [`LaunchData`] alive.
+//! Claude Code's reviewed versions and what each entry point gets on its command line and in its
+//! environment. Pure data and functions: C2 and C5a start the processes, own the jobs and keep
+//! [`LaunchData`] alive.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -8,16 +8,15 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use kumochi_protocol::constants::{CLAUDE_ONE_TURN_ENV, GATE_IDENTITY};
-use kumochi_protocol::message::{ClaudeVersion, Effort, PolicyFailed, Unsupported};
+use kumochi_protocol::message::{ClaudeVersion, Effort, Unsupported};
 
 use super::stream::MAX_NATIVE_TURNS;
-use crate::platform::{ManagedPresence, Presence, UserFolders};
+use crate::platform::UserFolders;
 
-/// One reviewed Claude Code version: its launch policy and its models.
+/// One reviewed Claude Code version and its models.
 #[derive(Debug)]
 pub(crate) struct Reviewed {
     pub(crate) version: ClaudeVersion,
-    pub(crate) policy: LaunchPolicy,
     /// The aliases a run may name on this version, with the names the picker shows, in the
     /// order it lists them. Only these reach `--model`.
     pub(crate) models: &'static [ReviewedModel],
@@ -79,10 +78,6 @@ pub(crate) static REVIEWED_CLAUDE_CODE: &[Reviewed] = &[
             minor: 1,
             patch: 306,
         },
-        policy: LaunchPolicy {
-            turn_cap: TurnCap::Verified,
-            server_managed: ServerManaged::Disclosed,
-        },
         models: MODELS,
         // No alias is probed for pictures on this version.
         images: &[],
@@ -96,10 +91,6 @@ pub(crate) static REVIEWED_CLAUDE_CODE: &[Reviewed] = &[
             major: 2,
             minor: 1,
             patch: 332,
-        },
-        policy: LaunchPolicy {
-            turn_cap: TurnCap::Verified,
-            server_managed: ServerManaged::Disclosed,
         },
         models: MODELS,
         // Haiku only in a Gate-identity build until the owner's desk check passes (OSC-1007).
@@ -118,30 +109,6 @@ pub(crate) fn reviewed(version: ClaudeVersion) -> Result<&'static Reviewed, Unsu
         .iter()
         .find(|row| row.version == version)
         .ok_or(Unsupported::Unreviewed(version))
-}
-
-/// One version's switches whose effect is a fact about that version.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct LaunchPolicy {
-    pub(crate) turn_cap: TurnCap,
-    pub(crate) server_managed: ServerManaged,
-}
-
-/// Whether `--max-turns` [`MAX_NATIVE_TURNS`] was shown to hold for the version.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TurnCap {
-    Verified,
-    Unverified,
-}
-
-/// What to do about a Team or Enterprise organization's server-managed settings, which Kumochi
-/// can't see.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ServerManaged {
-    /// Disclosed on the Connect screen; the launch goes ahead.
-    Disclosed,
-    /// The owner's veto: refused until a version documents a signal, which none does yet.
-    RequireSignal,
 }
 
 /// Kumochi's folders under its Claude Code folder; C2 creates them and Disconnect removes them.
@@ -312,30 +279,6 @@ pub(crate) fn launch_data(
         .chain(system.iter().cloned())
         .collect();
     LaunchData { args, env }
-}
-
-/// Refuses before anything starts.
-///
-/// # Errors
-/// [`PolicyFailed::ManagedPolicy`] when a managed source is present or can't be ruled out, or
-/// when the policy requires a server-managed signal (none exists yet); [`PolicyFailed::TurnCap`]
-/// when the turn cap isn't verified.
-pub(crate) fn may_launch(
-    policy: LaunchPolicy,
-    managed: ManagedPresence,
-) -> Result<(), PolicyFailed> {
-    if managed
-        .all()
-        .iter()
-        .any(|presence| *presence != Presence::Absent)
-        || policy.server_managed == ServerManaged::RequireSignal
-    {
-        return Err(PolicyFailed::ManagedPolicy);
-    }
-    if policy.turn_cap != TurnCap::Verified {
-        return Err(PolicyFailed::TurnCap);
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -271,15 +271,6 @@ pub enum Unsupported {
     Unreviewed(ClaudeVersion),
 }
 
-/// Which policy closed the route.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PolicyFailed {
-    /// A managed policy is present on this machine, or couldn't be ruled out.
-    ManagedPolicy,
-    /// This version's turn cap isn't verified, or didn't hold.
-    TurnCap,
-}
-
 /// A Claude Code version: three numbers, as `claude --version` prints them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ClaudeVersion {

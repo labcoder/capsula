@@ -1055,8 +1055,7 @@ fn failed(failure: Failure) -> ClaudeCodeView {
         Failure::Find(FindError::NotFound) => ClaudeCodeView::NotFound,
         Failure::Find(FindError::Shim) => ClaudeCodeView::Unsupported(Unsupported::Shim),
         Failure::Unsupported(unsupported) => ClaudeCodeView::Unsupported(unsupported),
-        Failure::Policy(_)
-        | Failure::Deadline
+        Failure::Deadline
         | Failure::Version
         | Failure::Folders
         | Failure::Spawn

@@ -32,7 +32,7 @@ pub use account::{
 pub use connections::{
     ANTHROPIC_KEY_BYTES, ClaudeCodeView, ClaudeVersion, ConnectionKind, ConnectionOp,
     ConnectionsView, KeyRecoveryRead, KeyRejection, KeyRemovalFailure, KeyStageFailure, KeyStageId,
-    KeyStagePlan, KeyView, PolicyFailed, Unsupported, VersionError, validate_anthropic_key,
+    KeyStagePlan, KeyView, Unsupported, VersionError, validate_anthropic_key,
 };
 pub use content::Content;
 pub use error::{

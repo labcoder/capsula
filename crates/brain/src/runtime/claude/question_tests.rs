@@ -482,36 +482,36 @@ async fn provider_failed(rig: &mut Rig) -> Note {
     .unwrap()
 }
 
+/// A leftover in `config\sessions\` that the next call's sweep pauses at, before that call starts
+/// anything; `hook` runs there once.
+fn pause_next_call(rig: &Rig, hook: Box<dyn FnOnce() + Send>) {
+    let leftover = rig
+        .base
+        .owned()
+        .join("config")
+        .join("sessions")
+        .join("held");
+    fs::create_dir_all(&leftover).expect("a leftover");
+    crate::platform::pause_after_check(leftover, hook);
+}
+
 #[tokio::test]
 async fn a_recheck_that_expires_in_preflight_never_starts_status() {
-    let armed = Arc::new(AtomicBool::new(false));
-    let hold = Arc::clone(&armed);
     let (reached, mut waiting) = mpsc::unbounded_channel();
     let (release, blocked) = std::sync::mpsc::channel();
-    let mut rig = Rig::with(
-        "question-recheck-no-late-spawn",
-        &provider_failure(),
-        |host| {
-            let managed = std::mem::replace(
-                &mut host.managed,
-                Box::new(|| unreachable!("replaced below")),
-            );
-            host.managed = Box::new(move || {
-                if hold.swap(false, Ordering::SeqCst) {
-                    reached.send(()).unwrap();
-                    blocked.recv_timeout(WAIT).unwrap();
-                }
-                managed()
-            });
-        },
-    )
-    .await;
+    let mut rig = Rig::new("question-recheck-no-late-spawn", &provider_failure()).await;
     let question = rig.claude.take(&rig.snapshot()).expect("taken");
     let mut played = play(&question);
     let lease = played.lease();
     rig.drive(played.asked(lease)).await;
     let failure = provider_failed(&mut rig).await;
-    armed.store(true, Ordering::SeqCst);
+    pause_next_call(
+        &rig,
+        Box::new(move || {
+            reached.send(()).unwrap();
+            blocked.recv_timeout(WAIT).unwrap();
+        }),
+    );
     rig.wake(Wake::Note(failure));
     assert_eq!(timeout(WAIT, waiting.recv()).await.unwrap(), Some(()));
     rig.at(MAX_LAUNCH);
@@ -537,26 +537,8 @@ async fn a_recheck_that_expires_in_preflight_never_starts_status() {
 async fn a_recheck_expiring_at_the_windows_spawn_lock_never_creates_a_process() {
     use crate::platform::{self, SpawnEdge};
 
-    let armed = Arc::new(AtomicBool::new(false));
-    let watch = Arc::clone(&armed);
     let (probe, mut spawn) = mpsc::unbounded_channel();
-    let mut rig = Rig::with(
-        "question-recheck-held-spawn-lock",
-        &provider_failure(),
-        |host| {
-            let managed = std::mem::replace(
-                &mut host.managed,
-                Box::new(|| unreachable!("replaced below")),
-            );
-            host.managed = Box::new(move || {
-                if watch.swap(false, Ordering::SeqCst) {
-                    platform::observe_next_spawn(probe.clone());
-                }
-                managed()
-            });
-        },
-    )
-    .await;
+    let mut rig = Rig::new("question-recheck-held-spawn-lock", &provider_failure()).await;
     let question = rig.claude.take(&rig.snapshot()).expect("taken");
     let mut played = play(&question);
     let lease = played.lease();
@@ -570,7 +552,10 @@ async fn a_recheck_expiring_at_the_windows_spawn_lock_never_creates_a_process() 
         blocked.recv_timeout(WAIT).unwrap();
     });
     timeout(WAIT, locked).await.unwrap().unwrap();
-    armed.store(true, Ordering::SeqCst);
+    pause_next_call(&rig, {
+        let probe = probe.clone();
+        Box::new(move || platform::observe_next_spawn(probe))
+    });
     rig.wake(Wake::Note(failure));
     assert_eq!(
         timeout(WAIT, spawn.recv()).await.unwrap(),

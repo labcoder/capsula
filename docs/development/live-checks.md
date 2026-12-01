@@ -112,7 +112,7 @@ drops a Connect.
   succeeds only on `Ready`. The op's answer is the first view that differs from the one before
   the op: the brain also sends Connections snapshots for its own reasons, such as the Anthropic
   key's checks, and one queued before the op still shows the old view.
-- **Anything else** (unsupported, turned off, in use, unavailable, a failed start or policy, a
+- **Anything else** (unsupported, turned off, in use, unavailable, a failed start, a
   cleanup pending) is printed and refused at once, with no op sent. A main that ships
   `SIGN_IN = Undecided` ends discovery at `unsupported: sign-in store`, so it stops there.
 - **`--disconnect`** sends `DisconnectClaudeCode` after discovery, so the logout has an install to

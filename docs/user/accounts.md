@@ -87,13 +87,13 @@ to delete Kumochi's Claude Code folder, Kumochi still tries to finish that clean
 
 Settings → Accounts shows Claude Code beside ChatGPT. Looking for Claude Code means discovery
 is still running; **Connect…** becomes available only after an installation is found and signed
-out. **Look again** retries discovery. A version or policy problem is shown with its reason. If
+out. **Look again** retries discovery. A version problem is shown with its reason. If
 Claude Code doesn't start correctly, the question says so; update Claude Code or try again.
 
 Choose **Connect…** to review the guidance without starting sign-in. Kumochi shows this notice:
-your Team or Enterprise organization's server-managed Claude Code settings apply to Kumochi's
-questions too. Kumochi can't see those settings. Personal plans have no organization-managed
-settings.
+your Team or Enterprise organization's server-managed Claude Code settings, and any managed
+settings files on this PC, apply to Kumochi's questions too. Kumochi can't see those settings.
+Personal plans have no organization-managed settings.
 
 Then choose **Connect Claude Code** to open Claude Code's own window. If it asks how to sign in,
 choose **Claude account with subscription**, not the Anthropic Console API option. If your
