@@ -39,9 +39,9 @@ async fn late_valid_owner(cut: Cut) {
             SttHandle::spawn_poll_cut(tokio::runtime::Handle::current(), speech, reports, cut)
                 .expect("actual adapter starts");
         let (mut installer, effects) = Installer::start(
-            [Durable::Installed, Durable::Absent],
-            [true; 2].map(Ok),
-            [true; 2],
+            [Durable::Installed, Durable::Absent, Durable::Absent],
+            [true; 3].map(Ok),
+            [true, true, false],
             &[],
             true,
         );
@@ -72,10 +72,10 @@ async fn late_valid_owner(cut: Cut) {
             tokio::time::pause();
             assert_eq!(
                 installer.remove(SpeechInput, Folder::Present),
-                (RemoveAnswer::Intent { token: 3 }, vec![])
+                (RemoveAnswer::Intent { token: 4 }, vec![])
             );
             assert_eq!(
-                installer.intended(SpeechInput, 3, Ok(())),
+                installer.intended(SpeechInput, 4, Ok(())),
                 [Effect::Unload {
                     part: SpeechInput,
                     ask: 1
@@ -105,10 +105,10 @@ async fn late_valid_owner(cut: Cut) {
         if cut == Cut::Load {
             assert_eq!(
                 installer.remove(SpeechInput, Folder::Present),
-                (RemoveAnswer::Intent { token: 3 }, vec![])
+                (RemoveAnswer::Intent { token: 4 }, vec![])
             );
             assert_eq!(
-                installer.intended(SpeechInput, 3, Ok(())),
+                installer.intended(SpeechInput, 4, Ok(())),
                 [Effect::Unload {
                     part: SpeechInput,
                     ask: 1
@@ -148,7 +148,7 @@ async fn late_valid_owner(cut: Cut) {
                 installer.reported(SpeechInput, lost),
                 [Effect::Delete {
                     part: SpeechInput,
-                    token: 3
+                    token: 4
                 }]
             );
             assert_eq!(installer.reported(SpeechInput, lost), []);
@@ -248,9 +248,9 @@ async fn invalid_load_terminals_cause_real_retirement_and_one_delete_only_after_
             )
             .expect("owner starts");
             let (mut installer, _) = Installer::start(
-                [Durable::Installed, Durable::Absent],
-                [true; 2].map(Ok),
-                [true; 2],
+                [Durable::Installed, Durable::Absent, Durable::Absent],
+                [true; 3].map(Ok),
+                [true, true, false],
                 &[],
                 true,
             );
@@ -259,10 +259,10 @@ async fn invalid_load_terminals_cause_real_retirement_and_one_delete_only_after_
             assert!(matches!(request, SpeechRequest::Load { .. }));
             assert_eq!(
                 installer.remove(SpeechInput, Folder::Present),
-                (RemoveAnswer::Intent { token: 3 }, vec![])
+                (RemoveAnswer::Intent { token: 4 }, vec![])
             );
             assert_eq!(
-                installer.intended(SpeechInput, 3, Ok(())),
+                installer.intended(SpeechInput, 4, Ok(())),
                 [Effect::Unload {
                     part: SpeechInput,
                     ask: 1
@@ -287,7 +287,7 @@ async fn invalid_load_terminals_cause_real_retirement_and_one_delete_only_after_
                     installer.reported(SpeechInput, lost),
                     [Effect::Delete {
                         part: SpeechInput,
-                        token: 3
+                        token: 4
                     }]
                 );
                 assert_eq!(installer.reported(SpeechInput, lost), []);

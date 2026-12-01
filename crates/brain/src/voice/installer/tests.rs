@@ -52,7 +52,7 @@ fn off_retires_a_loading_input_ask_and_does_not_replay_a_request_on_enable() {
         []
     );
     assert_eq!(
-        installer.reported(SpeechInput, report(9, LoadEvent::Lost)),
+        installer.reported(SpeechInput, report(10, LoadEvent::Lost)),
         []
     );
     assert_eq!(installer.view().speech_input, PartState::Loading);
@@ -77,7 +77,7 @@ fn off_retires_a_loading_input_ask_and_does_not_replay_a_request_on_enable() {
         installer.reload_input(),
         [Effect::Load {
             part: SpeechInput,
-            ask: 3
+            ask: 4
         }]
     );
 }
@@ -87,29 +87,29 @@ fn a_fresh_off_install_that_loses_its_worker_during_activation_does_not_reload()
     for (enabled_at_loss, enabled_at_ack) in [(false, false), (false, true), (true, false)] {
         let mut installer = fresh();
         assert_eq!(installer.set_input_enabled(false), []);
-        assert_eq!(installer.install(SpeechInput), [fetch(SpeechInput, 3)]);
+        assert_eq!(installer.install(SpeechInput), [fetch(SpeechInput, 4)]);
         assert_eq!(
-            installer.fetched(SpeechInput, 3, Ok(())),
+            installer.fetched(SpeechInput, 4, Ok(())),
             [Effect::Load {
                 part: SpeechInput,
-                ask: 3
+                ask: 4
             }]
         );
         assert_eq!(
-            installer.reported(SpeechInput, report(3, LoadEvent::Loaded)),
+            installer.reported(SpeechInput, report(4, LoadEvent::Loaded)),
             [Effect::Activate {
                 part: SpeechInput,
-                token: 3
+                token: 4
             }]
         );
         assert_eq!(installer.set_input_enabled(enabled_at_loss), []);
         assert_eq!(
-            installer.reported(SpeechInput, report(3, LoadEvent::Lost)),
+            installer.reported(SpeechInput, report(4, LoadEvent::Lost)),
             []
         );
         assert_eq!(installer.view().speech_input, PartState::Loading);
         assert_eq!(installer.set_input_enabled(enabled_at_ack), []);
-        assert_eq!(installer.activated(SpeechInput, 3, Ok(())), []);
+        assert_eq!(installer.activated(SpeechInput, 4, Ok(())), []);
         assert_eq!(installer.view().speech_input, PartState::Unloaded);
     }
 }
@@ -124,9 +124,9 @@ fn stale_load_does_not_start_install_or_retry() {
     assert_eq!(absent.reload_input(), []);
     assert_eq!(absent.view().speech_input, PartState::NotInstalled);
     let (mut broken, startup) = Installer::start(
-        [Durable::Installed, Durable::Absent],
-        [false, true].map(Ok),
-        [true; 2],
+        [Durable::Installed, Durable::Absent, Durable::Absent],
+        [false, true, false].map(Ok),
+        [true, true, false],
         &[],
         true,
     );
@@ -137,7 +137,7 @@ fn stale_load_does_not_start_install_or_retry() {
     );
     assert_eq!(broken.reload_input(), []);
     assert_eq!(broken.view().speech_input, failed(ErrorKey::VoiceCorrupt));
-    assert_eq!(broken.install(SpeechInput), [fetch(SpeechInput, 3)]);
+    assert_eq!(broken.install(SpeechInput), [fetch(SpeechInput, 4)]);
 }
 
 #[test]
@@ -151,9 +151,9 @@ fn each_part_is_indexed_by_its_place_in_all() {
 fn an_unsupported_platform_never_restarts_downloads() {
     for part in VoicePart::ALL {
         let mut installer = fresh();
-        assert_eq!(installer.install(part), [fetch(part, 3)]);
+        assert_eq!(installer.install(part), [fetch(part, 4)]);
         assert_eq!(
-            installer.fetched(part, 3, Err(DownloadError::UnsupportedPlatform)),
+            installer.fetched(part, 4, Err(DownloadError::UnsupportedPlatform)),
             []
         );
         assert_eq!(
@@ -166,11 +166,11 @@ fn an_unsupported_platform_never_restarts_downloads() {
 
 #[test]
 fn model_paths_have_one_actionable_failure_after_fetch_startup_and_load() {
-    for part in VoicePart::ALL {
+    for part in [SpeechInput, SpokenReplies] {
         let mut installer = fresh();
-        assert_eq!(installer.install(part), [fetch(part, 3)]);
+        assert_eq!(installer.install(part), [fetch(part, 4)]);
         assert_eq!(
-            installer.fetched(part, 3, Err(DownloadError::ModelPath)),
+            installer.fetched(part, 4, Err(DownloadError::ModelPath)),
             []
         );
         assert_eq!(
@@ -179,9 +179,9 @@ fn model_paths_have_one_actionable_failure_after_fetch_startup_and_load() {
         );
 
         let (installer, effects) = Installer::start(
-            [Durable::Installed; 2],
-            [Err(ErrorKey::VoiceModelPath); 2],
-            [true; 2],
+            [Durable::Installed, Durable::Installed, Durable::Absent],
+            [Err(ErrorKey::VoiceModelPath); 3],
+            [true, true, false],
             &[],
             true,
         );
@@ -208,7 +208,7 @@ fn model_paths_have_one_actionable_failure_after_fetch_startup_and_load() {
         );
         assert_eq!(
             installer.remove(part, super::Folder::Present),
-            (super::RemoveAnswer::Intent { token: 3 }, vec![])
+            (super::RemoveAnswer::Intent { token: 4 }, vec![])
         );
     }
 }
@@ -228,12 +228,12 @@ fn an_unavailable_owner_keeps_its_phase_and_models_and_cannot_be_revived_or_dele
         if stage > 1 {
             assert_eq!(
                 installer.remove(SpeechInput, Folder::Present),
-                (RemoveAnswer::Intent { token: 3 }, vec![])
+                (RemoveAnswer::Intent { token: 4 }, vec![])
             );
         }
         if stage > 2 {
             assert_eq!(
-                installer.intended(SpeechInput, 3, Ok(())),
+                installer.intended(SpeechInput, 4, Ok(())),
                 [Effect::Unload {
                     part: SpeechInput,
                     ask: 1
@@ -243,7 +243,7 @@ fn an_unavailable_owner_keeps_its_phase_and_models_and_cannot_be_revived_or_dele
         let phase = installer.parts[index(SpeechInput)].phase;
         let token = installer.parts[index(SpeechInput)].token;
         assert_eq!(
-            installer.reported(SpeechInput, report(99, LoadEvent::Unavailable)),
+            installer.reported(SpeechInput, report(100, LoadEvent::Unavailable)),
             []
         );
         assert!(installer.parts[index(SpeechInput)].available);
@@ -280,9 +280,9 @@ fn an_unavailable_owner_keeps_its_phase_and_models_and_cannot_be_revived_or_dele
 /// Both parts installed, whole and with their handles; each is loading.
 fn both_loading() -> Installer {
     let (installer, loads) = Installer::start(
-        [Durable::Installed, Durable::Installed],
-        [true, true].map(Ok),
-        [true, true],
+        [Durable::Installed, Durable::Installed, Durable::Absent],
+        [true, true, false].map(Ok),
+        [true, true, false],
         &[],
         true,
     );
@@ -318,13 +318,13 @@ fn an_idle_unloaded_part_removes_without_an_extra_unload_or_reload() {
     assert_eq!(installer.view().speech_input, PartState::Unloaded);
     assert_eq!(
         installer.remove(SpeechInput, Folder::Present),
-        (RemoveAnswer::Intent { token: 3 }, vec![])
+        (RemoveAnswer::Intent { token: 4 }, vec![])
     );
     assert_eq!(
-        installer.intended(SpeechInput, 3, Ok(())),
+        installer.intended(SpeechInput, 4, Ok(())),
         [Effect::Delete {
             part: SpeechInput,
-            token: 3
+            token: 4
         }]
     );
     assert_eq!(installer.install(SpeechInput), []);
@@ -348,7 +348,7 @@ fn key_down_reloads_only_after_the_matching_idle_report_with_a_fresh_ask() {
     );
     assert_eq!(installer.reload_input(), []);
     assert_eq!(
-        installer.reported(SpeechInput, report(9, LoadEvent::Unloaded)),
+        installer.reported(SpeechInput, report(10, LoadEvent::Unloaded)),
         []
     );
     assert_eq!(installer.reload_input(), []);
@@ -361,16 +361,16 @@ fn key_down_reloads_only_after_the_matching_idle_report_with_a_fresh_ask() {
         installer.reload_input(),
         [Effect::Load {
             part: SpeechInput,
-            ask: 3
+            ask: 4
         }]
     );
     assert_eq!(installer.parts[0].durable, Durable::Installed);
-    assert_eq!(installer.parts[0].models, [3]);
+    assert_eq!(installer.parts[0].models, [4]);
     assert_eq!(installer.view(), view(PartState::Loading, PartState::Ready));
     assert_eq!(installer.reload_input(), []);
-    assert_eq!(installer.next_token, 4);
+    assert_eq!(installer.next_token, 5);
     assert_eq!(
-        installer.reported(SpeechInput, report(3, LoadEvent::Loaded)),
+        installer.reported(SpeechInput, report(4, LoadEvent::Loaded)),
         []
     );
     assert_eq!(installer.view(), view(PartState::Ready, PartState::Ready));
@@ -412,9 +412,9 @@ fn ineligible_key_down_never_queues_an_install_or_replays_after_removal() {
         (Durable::Installed, true, true, PartState::Loading),
     ] {
         let (mut installer, _) = Installer::start(
-            [durable, Durable::Absent],
-            [whole, true].map(Ok),
-            [available, true],
+            [durable, Durable::Absent, Durable::Absent],
+            [whole, true, false].map(Ok),
+            [available, true, false],
             &[],
             true,
         );
@@ -435,14 +435,14 @@ fn ineligible_key_down_never_queues_an_install_or_replays_after_removal() {
         cancelling.reload_input(),
         [Effect::Load {
             part: SpeechInput,
-            ask: 3
+            ask: 4
         }]
     );
     assert_eq!(
         cancelling.cancel(),
         [Effect::Unload {
             part: SpeechInput,
-            ask: 3
+            ask: 4
         }]
     );
     dropped(&mut cancelling);
@@ -459,21 +459,21 @@ fn ineligible_key_down_never_queues_an_install_or_replays_after_removal() {
         );
         assert_eq!(
             installer.remove(SpeechInput, Folder::Present),
-            (RemoveAnswer::Intent { token: 3 }, vec![])
+            (RemoveAnswer::Intent { token: 4 }, vec![])
         );
         assert_eq!(installer.view().speech_input, PartState::Unloaded);
         dropped(&mut installer);
         if committed {
             assert_eq!(
-                installer.intended(SpeechInput, 3, Ok(())),
+                installer.intended(SpeechInput, 4, Ok(())),
                 [Effect::Delete {
                     part: SpeechInput,
-                    token: 3
+                    token: 4
                 }]
             );
             dropped(&mut installer);
             assert_eq!(
-                installer.deleted(SpeechInput, 3, Folder::Missing),
+                installer.deleted(SpeechInput, 4, Folder::Missing),
                 [Effect::Clear { part: SpeechInput }]
             );
             dropped(&mut installer);
@@ -482,7 +482,7 @@ fn ineligible_key_down_never_queues_an_install_or_replays_after_removal() {
             dropped(&mut installer);
         } else {
             assert_eq!(
-                installer.intended(SpeechInput, 3, Err(ErrorKey::SettingsRefused)),
+                installer.intended(SpeechInput, 4, Err(ErrorKey::SettingsRefused)),
                 []
             );
             assert_eq!(installer.view().speech_input, PartState::Unloaded);
@@ -490,11 +490,11 @@ fn ineligible_key_down_never_queues_an_install_or_replays_after_removal() {
                 installer.reload_input(),
                 [Effect::Load {
                     part: SpeechInput,
-                    ask: 4
+                    ask: 5
                 }]
             );
             assert_eq!(
-                installer.reported(SpeechInput, report(4, LoadEvent::Failed)),
+                installer.reported(SpeechInput, report(5, LoadEvent::Failed)),
                 []
             );
             assert_eq!(installer.view().speech_input, failed(ErrorKey::VoiceLoad));
@@ -505,10 +505,10 @@ fn ineligible_key_down_never_queues_an_install_or_replays_after_removal() {
     let mut removing = both_loading();
     assert_eq!(
         removing.remove(SpeechInput, Folder::Present),
-        (RemoveAnswer::Intent { token: 3 }, vec![])
+        (RemoveAnswer::Intent { token: 4 }, vec![])
     );
     assert_eq!(
-        removing.intended(SpeechInput, 3, Ok(())),
+        removing.intended(SpeechInput, 4, Ok(())),
         [Effect::Unload {
             part: SpeechInput,
             ask: 1
@@ -519,10 +519,10 @@ fn ineligible_key_down_never_queues_an_install_or_replays_after_removal() {
         removing.reported(SpeechInput, report(1, LoadEvent::Unloaded)),
         [Effect::Delete {
             part: SpeechInput,
-            token: 3
+            token: 4
         }]
     );
-    assert_eq!(removing.deleted(SpeechInput, 3, Folder::Present), []);
+    assert_eq!(removing.deleted(SpeechInput, 4, Folder::Present), []);
     dropped(&mut removing);
     assert_eq!(
         removing.view().speech_input,
@@ -559,34 +559,34 @@ fn cancelling_an_explicit_idle_reload_waits_for_release_and_fences_late_success(
         installer.reload_input(),
         [Effect::Load {
             part: SpeechInput,
-            ask: 3
+            ask: 4
         }]
     );
     assert_eq!(
         installer.cancel(),
         [Effect::Unload {
             part: SpeechInput,
-            ask: 3
+            ask: 4
         }]
     );
     assert_eq!(installer.parts[0].durable, Durable::Installed);
-    assert_eq!(installer.parts[0].models, [3]);
+    assert_eq!(installer.parts[0].models, [4]);
     assert_eq!(installer.view().speech_input, PartState::Loading);
     assert_eq!(installer.cancel(), []);
     assert_eq!(
-        installer.reported(SpeechInput, report(3, LoadEvent::Loaded)),
+        installer.reported(SpeechInput, report(4, LoadEvent::Loaded)),
         []
     );
     assert_eq!(
         installer.reported(SpeechInput, report(1, LoadEvent::Unloaded)),
         []
     );
-    assert_eq!(installer.parts[0].models, [3]);
+    assert_eq!(installer.parts[0].models, [4]);
     assert!(!installer.ready(SpeechInput));
     assert_eq!(installer.view().speech_input, PartState::Loading);
     assert_eq!(installer.install(SpeechInput), []);
     assert_eq!(
-        installer.reported(SpeechInput, report(3, LoadEvent::Unloaded)),
+        installer.reported(SpeechInput, report(4, LoadEvent::Unloaded)),
         []
     );
     assert_eq!(installer.parts[0].models, Vec::<u64>::new());
@@ -596,17 +596,17 @@ fn cancelling_an_explicit_idle_reload_waits_for_release_and_fences_late_success(
         installer.reload_input(),
         [Effect::Load {
             part: SpeechInput,
-            ask: 4
+            ask: 5
         }]
     );
     assert_eq!(
-        installer.reported(SpeechInput, report(3, LoadEvent::Loaded)),
+        installer.reported(SpeechInput, report(4, LoadEvent::Loaded)),
         []
     );
     assert_eq!(installer.view().speech_input, PartState::Loading);
-    assert_eq!(installer.parts[0].models, [4]);
+    assert_eq!(installer.parts[0].models, [5]);
     assert_eq!(
-        installer.reported(SpeechInput, report(4, LoadEvent::Loaded)),
+        installer.reported(SpeechInput, report(5, LoadEvent::Loaded)),
         []
     );
     assert_eq!(installer.view().speech_input, PartState::Ready);
@@ -623,7 +623,7 @@ fn idle_release_during_a_refused_remove_is_replayed_before_a_later_reload() {
     );
     assert_eq!(
         installer.remove(SpeechInput, Folder::Present),
-        (RemoveAnswer::Intent { token: 3 }, vec![])
+        (RemoveAnswer::Intent { token: 4 }, vec![])
     );
     assert_eq!(
         installer.reported(SpeechInput, report(1, LoadEvent::Unloaded)),
@@ -631,7 +631,7 @@ fn idle_release_during_a_refused_remove_is_replayed_before_a_later_reload() {
     );
     assert_eq!(installer.view().speech_input, PartState::Ready);
     assert_eq!(
-        installer.intended(SpeechInput, 3, Err(ErrorKey::SettingsRefused)),
+        installer.intended(SpeechInput, 4, Err(ErrorKey::SettingsRefused)),
         []
     );
     assert_eq!(installer.view().speech_input, PartState::Unloaded);
@@ -639,12 +639,12 @@ fn idle_release_during_a_refused_remove_is_replayed_before_a_later_reload() {
         installer.reload_input(),
         [Effect::Load {
             part: SpeechInput,
-            ask: 4
+            ask: 5
         }]
     );
     assert_eq!(installer.install(SpeechInput), []);
     assert_eq!(
-        installer.reported(SpeechInput, report(4, LoadEvent::Failed)),
+        installer.reported(SpeechInput, report(5, LoadEvent::Failed)),
         []
     );
     assert_eq!(installer.view().speech_input, failed(ErrorKey::VoiceLoad));
@@ -674,9 +674,9 @@ fn quit_does_not_reload_a_dormant_installed_model() {
 #[test]
 fn start_up_loads_each_whole_installed_part_and_nothing_else() {
     let (installer, loads) = Installer::start(
-        [Durable::Installed, Durable::Absent],
-        [true, false].map(Ok),
-        [true, true],
+        [Durable::Installed, Durable::Absent, Durable::Absent],
+        [true, false, false].map(Ok),
+        [true, true, false],
         &[],
         true,
     );
@@ -697,9 +697,9 @@ fn start_up_loads_each_whole_installed_part_and_nothing_else() {
 #[test]
 fn a_part_with_a_short_file_is_corrupt_and_never_loads() {
     let (mut installer, loads) = Installer::start(
-        [Durable::Installed, Durable::Installed],
-        [false, true].map(Ok),
-        [true, true],
+        [Durable::Installed, Durable::Installed, Durable::Absent],
+        [false, true, false].map(Ok),
+        [true, true, false],
         &[],
         true,
     );
@@ -727,9 +727,9 @@ fn a_part_with_a_short_file_is_corrupt_and_never_loads() {
 #[test]
 fn a_handle_that_didnt_start_cannot_be_retried_in_the_same_session() {
     let (mut installer, loads) = Installer::start(
-        [Durable::Installed, Durable::Absent],
-        [true, true].map(Ok),
-        [false, false],
+        [Durable::Installed, Durable::Absent, Durable::Absent],
+        [true, true, false].map(Ok),
+        [false, false, false],
         &[],
         true,
     );
@@ -752,9 +752,9 @@ fn a_handle_that_didnt_start_cannot_be_retried_in_the_same_session() {
 fn removal_cleanup_does_not_make_an_absent_owner_retryable() {
     for result in [Ok(()), Err(ErrorKey::VoiceStorage)] {
         let (mut installer, _) = Installer::start(
-            [Durable::Absent, Durable::Removing],
-            [true; 2].map(Ok),
-            [true, false],
+            [Durable::Absent, Durable::Removing, Durable::Absent],
+            [true; 3].map(Ok),
+            [true, false, false],
             &[],
             true,
         );
@@ -802,18 +802,18 @@ fn a_loss_reloads_once_and_a_second_loss_is_a_load_failure() {
             installer.reported(SpeechInput, report(1, LoadEvent::Lost)),
             [Effect::Load {
                 part: SpeechInput,
-                ask: 3
+                ask: 4
             }]
         );
         assert_eq!(installer.view().speech_input, PartState::Loading);
-        installer.reported(SpeechInput, report(3, LoadEvent::Loaded));
+        installer.reported(SpeechInput, report(4, LoadEvent::Loaded));
         for event in [LoadEvent::Lost, LoadEvent::Loaded, LoadEvent::Failed] {
             assert_eq!(installer.reported(SpeechInput, report(1, event)), []);
             assert_eq!(installer.view().speech_input, PartState::Ready);
             assert!(installer.ready(SpeechInput));
         }
         assert_eq!(
-            installer.reported(SpeechInput, report(3, LoadEvent::Lost)),
+            installer.reported(SpeechInput, report(4, LoadEvent::Lost)),
             []
         );
         assert_eq!(
@@ -830,14 +830,14 @@ fn a_loss_while_loading_reloads_too_and_each_part_has_its_own_allowance() {
         installer.reported(SpeechInput, report(1, LoadEvent::Lost)),
         [Effect::Load {
             part: SpeechInput,
-            ask: 3
+            ask: 4
         }]
     );
     assert_eq!(
         installer.reported(SpokenReplies, report(2, LoadEvent::Lost)),
         [Effect::Load {
             part: SpokenReplies,
-            ask: 4
+            ask: 5
         }]
     );
     assert_eq!(
@@ -849,9 +849,9 @@ fn a_loss_while_loading_reloads_too_and_each_part_has_its_own_allowance() {
 /// Neither part installed, both handles started; the next token is 3.
 fn fresh() -> Installer {
     let (installer, effects) = Installer::start(
-        [Durable::Absent; 2],
-        [true; 2].map(Ok),
-        [true; 2],
+        [Durable::Absent; 3],
+        [true; 3].map(Ok),
+        [true; 3],
         &[],
         true,
     );
@@ -873,9 +873,9 @@ fn a_fresh_install_verifies_downloads_loads_and_is_ready_only_once_written() {
         let mut installer = fresh();
         let expected_view = |state| match part {
             SpeechInput => view(state, PartState::NotInstalled),
-            SpokenReplies => view(PartState::NotInstalled, state),
+            _ => view(PartState::NotInstalled, state),
         };
-        assert_eq!(installer.install(part), [fetch(part, 3)]);
+        assert_eq!(installer.install(part), [fetch(part, 4)]);
         assert_eq!(installer.view(), expected_view(PartState::Verifying));
         let (phase, done, expected) = if downloading {
             (
@@ -888,7 +888,7 @@ fn a_fresh_install_verifies_downloads_loads_and_is_ready_only_once_written() {
         };
         installer.progress(
             part,
-            3,
+            4,
             Progress {
                 phase,
                 done,
@@ -896,11 +896,11 @@ fn a_fresh_install_verifies_downloads_loads_and_is_ready_only_once_written() {
             },
         );
         assert_eq!(installer.view(), expected_view(expected));
-        assert_eq!(installer.fetched(part, 3, Ok(())), [load(part, 3)]);
+        assert_eq!(installer.fetched(part, 4, Ok(())), [load(part, 4)]);
         assert_eq!(installer.view(), expected_view(PartState::Loading));
         assert_eq!(
-            installer.reported(part, report(3, LoadEvent::Loaded)),
-            [Effect::Activate { part, token: 3 }]
+            installer.reported(part, report(4, LoadEvent::Loaded)),
+            [Effect::Activate { part, token: 4 }]
         );
         assert_eq!(installer.cancel(), []);
         assert_eq!(
@@ -909,7 +909,7 @@ fn a_fresh_install_verifies_downloads_loads_and_is_ready_only_once_written() {
             "not before the write"
         );
         assert!(!installer.ready(part));
-        assert_eq!(installer.activated(part, 3, Ok(())), []);
+        assert_eq!(installer.activated(part, 4, Ok(())), []);
         assert_eq!(installer.view(), expected_view(PartState::Ready));
         assert!(installer.ready(part));
     }
@@ -930,7 +930,7 @@ fn a_failed_fetch_shows_its_key_and_loads_nothing() {
         let mut installer = fresh();
         installer.install(SpeechInput);
         assert_eq!(
-            installer.fetched(SpeechInput, 3, Err(error)),
+            installer.fetched(SpeechInput, 4, Err(error)),
             [],
             "{error:?}"
         );
@@ -946,9 +946,9 @@ fn a_failed_fetch_shows_its_key_and_loads_nothing() {
 fn a_fresh_install_that_fails_to_load_is_not_installed_and_writes_nothing() {
     let mut installer = fresh();
     installer.install(SpeechInput);
-    installer.fetched(SpeechInput, 3, Ok(()));
+    installer.fetched(SpeechInput, 4, Ok(()));
     assert_eq!(
-        installer.reported(SpeechInput, report(3, LoadEvent::Failed)),
+        installer.reported(SpeechInput, report(4, LoadEvent::Failed)),
         []
     );
     assert_eq!(
@@ -961,13 +961,13 @@ fn a_fresh_install_that_fails_to_load_is_not_installed_and_writes_nothing() {
 fn a_refused_activate_unloads_and_fails_uninstalled() {
     let mut installer = fresh();
     installer.install(SpokenReplies);
-    installer.fetched(SpokenReplies, 3, Ok(()));
-    installer.reported(SpokenReplies, report(3, LoadEvent::Loaded));
+    installer.fetched(SpokenReplies, 4, Ok(()));
+    installer.reported(SpokenReplies, report(4, LoadEvent::Loaded));
     assert_eq!(
-        installer.activated(SpokenReplies, 3, Err(ErrorKey::SettingsRefused)),
+        installer.activated(SpokenReplies, 4, Err(ErrorKey::SettingsRefused)),
         [Effect::Unload {
             part: SpokenReplies,
-            ask: 3
+            ask: 4
         }]
     );
     assert_eq!(
@@ -981,21 +981,21 @@ fn a_refused_activate_unloads_and_fails_uninstalled() {
 fn a_loss_during_a_refused_activate_fails_and_writes_nothing_more() {
     let mut installer = fresh();
     installer.install(SpokenReplies);
-    installer.fetched(SpokenReplies, 3, Ok(()));
-    installer.reported(SpokenReplies, report(3, LoadEvent::Loaded));
+    installer.fetched(SpokenReplies, 4, Ok(()));
+    installer.reported(SpokenReplies, report(4, LoadEvent::Loaded));
     assert_eq!(
-        installer.reported(SpokenReplies, report(3, LoadEvent::Lost)),
+        installer.reported(SpokenReplies, report(4, LoadEvent::Lost)),
         []
     );
     assert_eq!(
-        installer.activated(SpokenReplies, 3, Err(ErrorKey::SettingsRefused)),
+        installer.activated(SpokenReplies, 4, Err(ErrorKey::SettingsRefused)),
         [Effect::Unload {
             part: SpokenReplies,
-            ask: 3
+            ask: 4
         }]
     );
     assert_eq!(
-        installer.reported(SpokenReplies, report(4, LoadEvent::Loaded)),
+        installer.reported(SpokenReplies, report(5, LoadEvent::Loaded)),
         []
     );
     assert_eq!(
@@ -1009,15 +1009,15 @@ fn a_loss_during_a_refused_activate_fails_and_writes_nothing_more() {
 fn a_loss_during_the_activate_reloads_once_it_commits() {
     let mut installer = fresh();
     installer.install(SpokenReplies);
-    installer.fetched(SpokenReplies, 3, Ok(()));
-    installer.reported(SpokenReplies, report(3, LoadEvent::Loaded));
-    installer.reported(SpokenReplies, report(3, LoadEvent::Lost));
+    installer.fetched(SpokenReplies, 4, Ok(()));
+    installer.reported(SpokenReplies, report(4, LoadEvent::Loaded));
+    installer.reported(SpokenReplies, report(4, LoadEvent::Lost));
     assert_eq!(
-        installer.activated(SpokenReplies, 3, Ok(())),
-        [load(SpokenReplies, 4)]
+        installer.activated(SpokenReplies, 4, Ok(())),
+        [load(SpokenReplies, 5)]
     );
     assert_eq!(
-        installer.reported(SpokenReplies, report(4, LoadEvent::Loaded)),
+        installer.reported(SpokenReplies, report(5, LoadEvent::Loaded)),
         []
     );
     assert!(installer.ready(SpokenReplies));
@@ -1027,11 +1027,11 @@ fn a_loss_during_the_activate_reloads_once_it_commits() {
 fn a_loss_during_the_activate_does_not_reload_after_quit() {
     let mut installer = fresh();
     installer.install(SpokenReplies);
-    installer.fetched(SpokenReplies, 3, Ok(()));
-    installer.reported(SpokenReplies, report(3, LoadEvent::Loaded));
-    installer.reported(SpokenReplies, report(3, LoadEvent::Lost));
+    installer.fetched(SpokenReplies, 4, Ok(()));
+    installer.reported(SpokenReplies, report(4, LoadEvent::Loaded));
+    installer.reported(SpokenReplies, report(4, LoadEvent::Lost));
     assert_eq!(installer.quit(), []);
-    assert_eq!(installer.activated(SpokenReplies, 3, Ok(())), []);
+    assert_eq!(installer.activated(SpokenReplies, 4, Ok(())), []);
     assert_eq!(installer.view().spoken_replies, failed(ErrorKey::VoiceLoad));
     assert!(!installer.ready(SpokenReplies));
 }
@@ -1039,18 +1039,18 @@ fn a_loss_during_the_activate_does_not_reload_after_quit() {
 #[test]
 fn a_second_install_waits_for_the_first_fetch() {
     let mut installer = fresh();
-    assert_eq!(installer.install(SpeechInput), [fetch(SpeechInput, 3)]);
+    assert_eq!(installer.install(SpeechInput), [fetch(SpeechInput, 4)]);
     assert_eq!(installer.install(SpokenReplies), []);
     assert_eq!(
         installer.view(),
         view(PartState::Verifying, PartState::Verifying)
     );
     assert_eq!(
-        installer.fetched(SpeechInput, 3, Ok(())),
-        [load(SpeechInput, 3), fetch(SpokenReplies, 4)]
+        installer.fetched(SpeechInput, 4, Ok(())),
+        [load(SpeechInput, 4), fetch(SpokenReplies, 5)]
     );
     assert_eq!(
-        installer.fetched(SpeechInput, 3, Ok(())),
+        installer.fetched(SpeechInput, 4, Ok(())),
         [],
         "a repeated completion is stale"
     );
@@ -1069,8 +1069,8 @@ fn a_cancelled_fetch_ends_before_the_next_one_starts() {
     );
     assert_eq!(installer.view().speech_input, PartState::Verifying);
     assert_eq!(
-        installer.fetched(SpeechInput, 3, Err(DownloadError::Cancelled)),
-        [fetch(SpeechInput, 5)]
+        installer.fetched(SpeechInput, 4, Err(DownloadError::Cancelled)),
+        [fetch(SpeechInput, 6)]
     );
 }
 
@@ -1078,25 +1078,25 @@ fn a_cancelled_fetch_ends_before_the_next_one_starts() {
 fn a_cancelled_load_goes_back_and_its_late_success_is_dropped() {
     let mut installer = fresh();
     installer.install(SpeechInput);
-    installer.fetched(SpeechInput, 3, Ok(()));
+    installer.fetched(SpeechInput, 4, Ok(()));
     assert_eq!(
         installer.cancel(),
         [Effect::Unload {
             part: SpeechInput,
-            ask: 3
+            ask: 4
         }]
     );
     assert_eq!(installer.view().speech_input, PartState::NotInstalled);
-    assert_eq!(installer.install(SpeechInput), [fetch(SpeechInput, 5)]);
+    assert_eq!(installer.install(SpeechInput), [fetch(SpeechInput, 6)]);
     assert_eq!(
-        installer.reported(SpeechInput, report(3, LoadEvent::Loaded)),
+        installer.reported(SpeechInput, report(4, LoadEvent::Loaded)),
         [],
         "a stale success sends nothing, not even an unload"
     );
     assert_eq!(installer.view().speech_input, PartState::Verifying);
-    installer.fetched(SpeechInput, 5, Ok(()));
-    installer.reported(SpeechInput, report(5, LoadEvent::Loaded));
-    installer.activated(SpeechInput, 5, Ok(()));
+    installer.fetched(SpeechInput, 6, Ok(()));
+    installer.reported(SpeechInput, report(6, LoadEvent::Loaded));
+    installer.activated(SpeechInput, 6, Ok(()));
     assert!(installer.ready(SpeechInput));
 }
 
@@ -1104,8 +1104,8 @@ fn a_cancelled_load_goes_back_and_its_late_success_is_dropped() {
 fn cancel_sends_every_install_back_to_where_it_was() {
     let mut installer = fresh();
     installer.install(SpeechInput);
-    installer.fetched(SpeechInput, 3, Err(DownloadError::Timeout));
-    assert_eq!(installer.install(SpeechInput), [fetch(SpeechInput, 4)]);
+    installer.fetched(SpeechInput, 4, Err(DownloadError::Timeout));
+    assert_eq!(installer.install(SpeechInput), [fetch(SpeechInput, 5)]);
     assert_eq!(installer.install(SpokenReplies), []);
     assert_eq!(installer.cancel(), [Effect::CancelFetch]);
     assert_eq!(
@@ -1116,7 +1116,7 @@ fn cancel_sends_every_install_back_to_where_it_was() {
         )
     );
     assert_eq!(
-        installer.fetched(SpeechInput, 4, Err(DownloadError::Cancelled)),
+        installer.fetched(SpeechInput, 5, Err(DownloadError::Cancelled)),
         [],
         "nothing is left queued"
     );
@@ -1126,41 +1126,41 @@ fn cancel_sends_every_install_back_to_where_it_was() {
 fn a_fresh_install_lost_twice_is_not_installed_and_a_retry_gets_a_new_reload() {
     let mut installer = fresh();
     installer.install(SpeechInput);
-    installer.fetched(SpeechInput, 3, Ok(()));
-    assert_eq!(
-        installer.reported(SpeechInput, report(3, LoadEvent::Lost)),
-        [load(SpeechInput, 4)]
-    );
+    installer.fetched(SpeechInput, 4, Ok(()));
     assert_eq!(
         installer.reported(SpeechInput, report(4, LoadEvent::Lost)),
+        [load(SpeechInput, 5)]
+    );
+    assert_eq!(
+        installer.reported(SpeechInput, report(5, LoadEvent::Lost)),
         []
     );
     assert_eq!(
         installer.view().speech_input,
         failed_absent(ErrorKey::VoiceLoad)
     );
-    assert_eq!(installer.install(SpeechInput), [fetch(SpeechInput, 6)]);
-    installer.fetched(SpeechInput, 6, Ok(()));
+    assert_eq!(installer.install(SpeechInput), [fetch(SpeechInput, 7)]);
+    installer.fetched(SpeechInput, 7, Ok(()));
     assert_eq!(
-        installer.reported(SpeechInput, report(6, LoadEvent::Lost)),
-        [load(SpeechInput, 7)]
+        installer.reported(SpeechInput, report(7, LoadEvent::Lost)),
+        [load(SpeechInput, 8)]
     );
 }
 
 #[test]
 fn a_retry_of_an_installed_part_is_ready_without_a_write() {
     let (mut installer, effects) = Installer::start(
-        [Durable::Installed, Durable::Absent],
-        [false, true].map(Ok),
-        [true, true],
+        [Durable::Installed, Durable::Absent, Durable::Absent],
+        [false, true, false].map(Ok),
+        [true, true, false],
         &[],
         true,
     );
     assert_eq!(effects, []);
-    assert_eq!(installer.install(SpeechInput), [fetch(SpeechInput, 3)]);
-    installer.fetched(SpeechInput, 3, Ok(()));
+    assert_eq!(installer.install(SpeechInput), [fetch(SpeechInput, 4)]);
+    installer.fetched(SpeechInput, 4, Ok(()));
     assert_eq!(
-        installer.reported(SpeechInput, report(3, LoadEvent::Loaded)),
+        installer.reported(SpeechInput, report(4, LoadEvent::Loaded)),
         []
     );
     assert!(installer.ready(SpeechInput));
@@ -1169,9 +1169,9 @@ fn a_retry_of_an_installed_part_is_ready_without_a_write() {
 #[test]
 fn a_removal_whose_last_write_fails_stays_removing_and_installs_nothing() {
     let (mut installer, effects) = Installer::start(
-        [Durable::Removing, Durable::Absent],
-        [true, true].map(Ok),
-        [true, true],
+        [Durable::Removing, Durable::Absent, Durable::Absent],
+        [true, true, false].map(Ok),
+        [true, true, false],
         &[],
         true,
     );
@@ -1189,7 +1189,7 @@ fn a_removal_whose_last_write_fails_stays_removing_and_installs_nothing() {
         installer.install(SpeechInput),
         [Effect::Delete {
             part: SpeechInput,
-            token: 3
+            token: 4
         }],
         "the cleanup is retried before anything fetches"
     );
@@ -1199,9 +1199,9 @@ fn a_removal_whose_last_write_fails_stays_removing_and_installs_nothing() {
 #[test]
 fn an_install_during_a_removals_last_write_starts_once_it_commits() {
     let (mut installer, _) = Installer::start(
-        [Durable::Removing, Durable::Absent],
-        [true, true].map(Ok),
-        [true, true],
+        [Durable::Removing, Durable::Absent, Durable::Absent],
+        [true, true, false].map(Ok),
+        [true, true, false],
         &[],
         true,
     );
@@ -1209,7 +1209,7 @@ fn an_install_during_a_removals_last_write_starts_once_it_commits() {
     assert_eq!(installer.view().speech_input, PartState::NotInstalled);
     assert_eq!(
         installer.cleared(SpeechInput, Ok(())),
-        [fetch(SpeechInput, 3)]
+        [fetch(SpeechInput, 4)]
     );
     assert_eq!(installer.view().speech_input, PartState::Verifying);
 }
@@ -1219,7 +1219,7 @@ fn an_install_during_a_removals_last_write_starts_once_it_commits() {
 #[test]
 fn installs_waiting_behind_a_cancelled_fetch_start_in_request_order() {
     let mut installer = fresh();
-    assert_eq!(installer.install(SpeechInput), [fetch(SpeechInput, 3)]);
+    assert_eq!(installer.install(SpeechInput), [fetch(SpeechInput, 4)]);
     assert_eq!(installer.cancel(), [Effect::CancelFetch]);
     assert_eq!(installer.install(SpokenReplies), []);
     assert_eq!(installer.install(SpeechInput), []);
@@ -1228,11 +1228,11 @@ fn installs_waiting_behind_a_cancelled_fetch_start_in_request_order() {
         view(PartState::Verifying, PartState::Verifying)
     );
     assert_eq!(
-        installer.fetched(SpeechInput, 3, Err(DownloadError::Cancelled)),
-        [fetch(SpokenReplies, 5)]
+        installer.fetched(SpeechInput, 4, Err(DownloadError::Cancelled)),
+        [fetch(SpokenReplies, 6)]
     );
     assert_eq!(
-        installer.fetched(SpokenReplies, 5, Ok(())),
-        [load(SpokenReplies, 5), fetch(SpeechInput, 6)]
+        installer.fetched(SpokenReplies, 6, Ok(())),
+        [load(SpokenReplies, 6), fetch(SpeechInput, 7)]
     );
 }

@@ -1,11 +1,12 @@
 # Voice
 
-Voice is optional. A user installs two parts separately, and each runs locally in the brain:
+Voice is optional. A user installs each part separately, and each runs locally in the brain:
 
 | Part | Model | Size | License |
 |---|---|---|---|
 | Speech input | Parakeet TDT 0.6B v3, int8, run through sherpa-onnx | 670 MB | CC-BY-4.0 |
 | Spoken replies | Phonon 31M (Q8) with the Juniper voice, run through `ptts` | 65 MB | Apache-2.0 |
+| Spoken replies on the GPU (dormant) | LFM3-Audio 2B (`Q4_K_M`) and its `Q8_0` audio projector, through llama.cpp's Vulkan build | 1,403 MB, plus 75 MB of libraries | LFM Open License v1.0 |
 
 Sizes are decimal megabytes of the exact bytes installed.
 
@@ -71,7 +72,8 @@ logs `held speech input failed`.
 
 `kumochi_protocol::voice` is the only list of voice files. Each model file has an immutable
 Hugging Face `resolve` URL at a pinned commit, its exact size and its SHA-256. Each native
-library has its size and SHA-256. Nothing is unpacked, because every file downloads on its own.
+library has its size and SHA-256. Only the GPU part unpacks anything: its libraries come out of one
+pinned release archive (see [The natives archive](#the-natives-archive)).
 
 ```mermaid
 flowchart LR
@@ -84,8 +86,9 @@ Installed files live in `<local root>\<DATA_DIR>\models\<part>\<file>`. The loca
 `LOCALAPPDATA` in an ordinary release build, a legacy route until cut 8 moves it to the Known
 Folder and not a way to isolate a run, and the override pair's local half or the Known Folder in
 Gate and debug builds (see [architecture](architecture.md)). The part folders
-are `speech-input` and `spoken-replies`. The native libraries ship beside `kumochid.exe`, and
-nothing downloads them.
+are `speech-input`, `spoken-replies` and `spoken-replies-gpu`. Speech input's native libraries
+ship beside `kumochid.exe`, and nothing downloads them. The GPU part's libraries sit in its own
+folder beside its weights, and start-up counts them as part of its files.
 
 ## Download path
 
@@ -99,6 +102,8 @@ The downloader shares the platform TLS config factory but doesn't emit the accou
 trust diagnostics. Its separate HTTPS client uses no proxy, credentials, cookies, Referer or
 compression, and `Accept-Encoding: identity`. The first URL and up to five redirects must use
 port 443 without userinfo, on `huggingface.co` or a subdomain of `hf.co`; IP literals are refused.
+The one other starting point is the GPU part's exact archive URL on `github.com`, and only a
+redirect chain that started there may reach `release-assets.githubusercontent.com`.
 Signed CDN queries never enter diagnostics.
 
 Off Windows a trust refusal fails the download as `Transport`. Once roots load the downloader
@@ -151,6 +156,25 @@ deadline. Progress carries a phase: `Verifying` while bytes already on disk are 
 `Downloading` from the first request. A phase change is sent at once; byte counts within a phase
 are coalesced to at most four updates a second, so a part that's already whole never shows
 `Downloading`. Tests use only injected loopback TLS fixtures.
+
+### The natives archive
+
+The GPU part's fetch adds `GPU_NATIVE_ARCHIVE` (llama.cpp b12774's Windows Vulkan x64 zip) to its
+two weights, so it shares their margin, resume and verification. After the fetch the brain treats
+the archive as untrusted input:
+
+1. It checks the archive's size and SHA-256 again, from the published file, before opening it.
+2. It refuses an archive with duplicate entry names.
+3. It reads only the entries whose whole name equals one of `GPU_NATIVE_FILES`. Any other entry,
+   including a pinned name under a folder, `..` or a drive prefix, is never read or written.
+4. Each pinned entry must be a file of its pinned size. Its data is read through a limit of the pin
+   plus one byte into a fresh `.part` file, then checked for its exact length and SHA-256. A
+   missing pin refuses the whole run.
+5. Only when every pin has passed are the `.part` files published under their names. If one publish
+   fails, the ones already published are removed, so the worker never sees a partial set.
+
+The archive is deleted when extraction succeeds and when it fails. Start-up counts the part whole
+only when its weights and all twenty libraries have their pinned sizes.
 
 ## Spoken replies
 
@@ -521,10 +545,11 @@ stateDiagram-v2
   Cleanup --> Deleting: InstallVoice or RemoveVoice
 ```
 
-The brain sends `ControlToShell::Voice` with both parts' `PartState` once per connection, after
+The brain sends `ControlToShell::Voice` with the CPU parts' `PartState` once per connection, after
 `Account` and before `Scenes`, and again on each change. Reports that came while no shell was
-connected are applied first, so the view is current. Settings → Voice shows both parts' states
-and routes explicit Install or Retry requests to this installer.
+connected are applied first, so the view is current. Settings → Voice shows both CPU parts' states
+and routes explicit Install or Retry requests to this installer. The GPU part is dormant: the view
+leaves it out, Settings has no row for it, and nothing loads it.
 
 ### Model files on macOS
 

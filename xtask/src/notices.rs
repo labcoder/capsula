@@ -10,7 +10,9 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
-use kumochi_protocol::voice::{MODEL_FILES, NATIVE_ARCHIVE_URL, NATIVE_FILES};
+use kumochi_protocol::voice::{
+    GPU_NATIVE_ARCHIVE, GPU_NATIVE_FILES, MODEL_FILES, NATIVE_ARCHIVE_URL, NATIVE_FILES,
+};
 use serde_json::Value;
 
 use licenses::Policy;
@@ -89,6 +91,7 @@ fn assets(root: &Path, policy: &Policy, packages: &[Value]) -> Result<String> {
         .chain(
             NATIVE_FILES
                 .iter()
+                .chain(GPU_NATIVE_FILES)
                 .map(|file| format!("native:{}:{}", file.name, file.sha256)),
         )
         .chain(["icons:gpui-kit-assets".to_owned()])
@@ -123,8 +126,16 @@ fn assets(root: &Path, policy: &Policy, packages: &[Value]) -> Result<String> {
                     "model provenance differs from the inventory"
                 );
             } else if file.starts_with("native:") {
+                let cpu = NATIVE_FILES
+                    .iter()
+                    .any(|native| format!("native:{}:{}", native.name, native.sha256) == file);
                 ensure!(
-                    source == NATIVE_ARCHIVE_URL,
+                    source
+                        == if cpu {
+                            NATIVE_ARCHIVE_URL
+                        } else {
+                            GPU_NATIVE_ARCHIVE.url
+                        },
                     "native archive differs from the inventory"
                 );
             } else {

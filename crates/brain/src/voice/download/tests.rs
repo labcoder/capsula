@@ -1618,3 +1618,96 @@ async fn a_phase_change_is_sent_at_once_and_bytes_stay_throttled() {
         }
     );
 }
+
+#[test]
+fn only_the_natives_archive_may_redirect_to_githubs_asset_host() {
+    let url = |text: &str| Url::parse(text).expect("valid voice fixture");
+    let archive = url(GPU_NATIVE_ARCHIVE.url);
+    let asset =
+        url("https://release-assets.githubusercontent.com/github-production-release-asset/1/2?x=y");
+    let model = url("https://huggingface.co/owner/repo/resolve/abc/model.gguf");
+    let rules = Rules::Production;
+    assert!(rules.accepts(&archive));
+    assert!(rules.accepts(&model));
+    assert!(!rules.accepts(&asset), "never a starting point");
+    assert!(!rules.accepts(&url(
+        "https://github.com/ggml-org/llama.cpp/releases/download/b12774/other.zip"
+    )));
+    assert!(rules.follows(Some(&archive), &asset));
+    assert!(rules.follows(Some(&model), &model));
+    assert!(!rules.follows(Some(&model), &asset));
+    assert!(!rules.follows(None, &asset));
+    assert!(!rules.follows(
+        Some(&archive),
+        &url("http://release-assets.githubusercontent.com/a")
+    ));
+    assert!(!rules.follows(
+        Some(&archive),
+        &url("https://release-assets.githubusercontent.com:8443/a")
+    ));
+    assert!(!rules.follows(
+        Some(&archive),
+        &url("https://user@release-assets.githubusercontent.com/a")
+    ));
+    assert!(!rules.follows(Some(&archive), &url("https://example.com/a")));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn natives_are_published_together_or_not_at_all_and_the_archive_always_goes() {
+    use super::archive::tests::{A, B, archive, entry, hex, pin};
+
+    for broken in [false, true] {
+        let bytes = archive(&[
+            entry("a.dll", A),
+            entry("LICENSE", b"text"),
+            entry("b.dll", B),
+        ]);
+        let length = u64::try_from(bytes.len()).expect("valid voice fixture");
+        let mut wire =
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n")
+                .into_bytes();
+        wire.extend_from_slice(&bytes);
+        let server = Server::start(vec![Reply { wire, hold: false }]);
+        let (_scratch, downloader) = server.downloader();
+        let zip: &'static ModelFile = Box::leak(Box::new(ModelFile {
+            part: VoicePart::SpokenRepliesGpu,
+            name: "natives.zip",
+            url: "https://huggingface.co/natives.zip",
+            bytes: length,
+            sha256: Box::leak(hex(&bytes).into_boxed_str()),
+        }));
+        let second = if broken {
+            pin("b.dll", b"second library, LONGER")
+        } else {
+            pin("b.dll", B)
+        };
+        let natives: &'static [NativeFile] = Box::leak(Box::new([pin("a.dll", A), second]));
+        let (_halt, cancel) = watch::channel(false);
+        let (progress, _) = watch::channel(Progress {
+            phase: FetchPhase::Verifying,
+            done: 0,
+            total: 0,
+        });
+        assert_eq!(
+            downloader.fetch_files(&[zip], &progress, &cancel).await,
+            Ok(())
+        );
+        let result = downloader.unpack(zip, natives, &cancel).await;
+        let dir = downloader.models.join(VoicePart::SpokenRepliesGpu.dir());
+        let mut names = fs::read_dir(&dir)
+            .expect("valid voice fixture")
+            .map(|entry| entry.expect("valid voice fixture").file_name())
+            .collect::<Vec<_>>();
+        names.sort();
+        if broken {
+            assert_eq!(result, Err(DownloadError::Hash));
+            assert!(names.is_empty(), "nothing published or left behind");
+        } else {
+            assert_eq!(result, Ok(()));
+            assert_eq!(names, ["a.dll", "b.dll"]);
+            assert_eq!(fs::read(dir.join("a.dll")).expect("valid voice fixture"), A);
+            assert_eq!(fs::read(dir.join("b.dll")).expect("valid voice fixture"), B);
+        }
+    }
+}

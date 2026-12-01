@@ -61,13 +61,13 @@ pub(super) async fn released_input(
         scratch.dir().join("models"),
         &[],
         (Some(stt), None),
-        [heard, tts],
+        [heard, tts, Reports::new().1],
         Arc::<HeldFetch>::clone(&fetch),
     );
     let (installed, effects) = Installer::start(
-        [Durable::Installed, Durable::Absent],
-        [true; 2].map(Ok),
-        [true, false],
+        [Durable::Installed, Durable::Absent, Durable::Absent],
+        [true; 3].map(Ok),
+        [true, false, false],
         &[],
         true,
     );
@@ -203,7 +203,7 @@ async fn connected_key_down_reloads_input_without_a_turn_or_settings_work() {
         Event::Report(
             VoicePart::SpeechInput,
             crate::voice::LoadReport {
-                ask: 3,
+                ask: 4,
                 event: LoadEvent::Loaded
             }
         )
@@ -343,7 +343,7 @@ async fn a_lost_reload_notification_keeps_the_started_load_without_retry() {
             Event::Report(
                 VoicePart::SpeechInput,
                 crate::voice::LoadReport {
-                    ask: 3,
+                    ask: 4,
                     event: LoadEvent::Loaded
                 }
             )
@@ -412,13 +412,13 @@ async fn idle_policy_reaches_the_owner_only_after_settings_commit_and_installer_
         scratch.dir().join("models"),
         &[],
         (Some(stt), None),
-        [heard, tts],
+        [heard, tts, Reports::new().1],
         Arc::<HeldFetch>::clone(&fetch),
     );
     let (installed, effects) = Installer::start(
-        [Durable::Installed, Durable::Absent],
-        [true; 2].map(Ok),
-        [true, false],
+        [Durable::Installed, Durable::Absent, Durable::Absent],
+        [true; 3].map(Ok),
+        [true, false, false],
         &[],
         true,
     );
@@ -577,12 +577,19 @@ pub(super) fn attach_policy_voice(
     assert_eq!(brain.config.removing(), []);
     let (installed, effects) = Installer::start(
         durable,
-        whole.map(Ok),
-        [stt.is_some(), tts.is_some()],
+        [whole[0], whole[1], false].map(Ok),
+        [stt.is_some(), tts.is_some(), false],
         &[],
         brain.config.view().hold_to_talk,
     );
-    brain.attach_voice(PathBuf::new(), &[], (stt, tts), reports, fetcher);
+    let [stt_reports, tts_reports] = reports;
+    brain.attach_voice(
+        PathBuf::new(),
+        &[],
+        (stt, tts),
+        [stt_reports, tts_reports, Reports::new().1],
+        fetcher,
+    );
     brain
         .voice_op(
             |current| {
@@ -648,10 +655,11 @@ pub(super) fn attach_tts(
     )
     .expect("the owner thread starts");
     let (_, stt_heard) = Reports::new();
-    let reports = [stt_heard, tts_heard];
     if let Some(models) = models {
+        let reports = [stt_heard, tts_heard, Reports::new().1];
         brain.attach_voice(models, &[], (None, Some(tts)), reports, fetcher);
     } else {
+        let reports = [stt_heard, tts_heard];
         attach_policy_voice(brain, [false, true], (None, Some(tts)), reports, fetcher);
     }
     brain.offline(Input::AudioOutput {
@@ -1196,7 +1204,13 @@ async fn a_refused_removal_clear_keeps_the_unavailable_owner_and_fetches_nothing
     let (_, stt_heard) = Reports::new();
     let (_, tts_heard) = Reports::new();
     let shared: Arc<dyn Fetch> = Arc::<HeldFetch>::clone(&fetcher);
-    brain.attach_voice(models, &stuck, (None, None), [stt_heard, tts_heard], shared);
+    brain.attach_voice(
+        models,
+        &stuck,
+        (None, None),
+        [stt_heard, tts_heard, Reports::new().1],
+        shared,
+    );
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
     let client = async {
@@ -1342,7 +1356,7 @@ async fn finishing_onboarding_without_voice_consent_does_not_fetch_even_after_re
                 models.clone(),
                 &stuck,
                 (Some(stt), Some(tts)),
-                [stt_heard, tts_heard],
+                [stt_heard, tts_heard, Reports::new().1],
                 Arc::<HeldFetch>::clone(&fetch),
             );
         }
@@ -1707,7 +1721,7 @@ async fn cancel_fences_an_older_queued_manual_load_but_not_a_fresh_one() {
     assert_eq!(taskbar_answers(&mut output), [false]);
     assert_eq!(
         wanted(),
-        Some(3),
+        Some(4),
         "only the fresh Load goes to the owner after startup"
     );
     release.send(()).expect("release the fresh owner load");
@@ -1719,7 +1733,7 @@ async fn cancel_fences_an_older_queued_manual_load_but_not_a_fresh_one() {
         Event::Report(
             VoicePart::SpeechInput,
             crate::voice::LoadReport {
-                ask: 3,
+                ask: 4,
                 event: LoadEvent::Loaded
             }
         )
@@ -2021,7 +2035,7 @@ async fn activate_behind_a_removal(
     results.send(Ok(())).expect("the fetch waits");
     release.send(()).expect("the load waits");
     tokio::time::timeout(super::PATIENCE, async {
-        while !brain.voice_activating(VoicePart::SpokenReplies, 3) {
+        while !brain.voice_activating(VoicePart::SpokenReplies, 4) {
             tokio::time::timeout(TICK, brain.idle())
                 .await
                 .expect_err("idle never returns");
@@ -2131,7 +2145,7 @@ async fn removal_diagnostics_exclude_paths_and_report_owner_counts() {
     let diagnostic = timeout_diagnostics(&brain, Some(&disk));
     crate::test_support::assert_no_preview(&diagnostic, test_support::SENTINEL);
     assert!(!diagnostic.contains(&format!("{:?}", test_support::SENTINEL.as_bytes())));
-    assert_eq!(diagnostic.matches("owners: 0").count(), 2);
+    assert_eq!(diagnostic.matches("owners: 0").count(), 3);
     assert_eq!(
         disk_parts(Some(&disk), "installed"),
         Some(DiskParts {
@@ -2174,7 +2188,7 @@ async fn unsupported_removal_preserves_the_pending_intent_and_refuses_new_work()
         models,
         &stuck,
         (None, None),
-        [stt, tts],
+        [stt, tts, Reports::new().1],
         Arc::<HeldFetch>::clone(&fetch),
     );
     let ((control, data), mut shell) = duplex();
