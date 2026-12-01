@@ -10,7 +10,9 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, ensure};
-use kumochi_protocol::voice::{MODEL_FILES, NATIVE_ARCHIVE_URL, NATIVE_FILES};
+use kumochi_protocol::voice::{
+    GPU_NATIVE_ARCHIVE, GPU_NATIVE_FILES, MODEL_FILES, NATIVE_ARCHIVE_URL, NATIVE_FILES,
+};
 use serde_json::Value;
 
 use licenses::Policy;
@@ -78,6 +80,10 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass checks every inventory entry against its own kind of pin"
+)]
 fn assets(root: &Path, policy: &Policy, packages: &[Value]) -> Result<String> {
     let inventory: Value = serde_json::from_str(&fs::read_to_string(
         root.join("assets/licenses/inventory.json"),
@@ -89,6 +95,7 @@ fn assets(root: &Path, policy: &Policy, packages: &[Value]) -> Result<String> {
         .chain(
             NATIVE_FILES
                 .iter()
+                .chain(GPU_NATIVE_FILES)
                 .map(|file| format!("native:{}:{}", file.name, file.sha256)),
         )
         .chain(["icons:gpui-kit-assets".to_owned()])
@@ -122,9 +129,17 @@ fn assets(root: &Path, policy: &Policy, packages: &[Value]) -> Result<String> {
                     model.url.starts_with(&format!("{source}/")),
                     "model provenance differs from the inventory"
                 );
-            } else if file.starts_with("native:") {
+            } else if let Some(pin) = file.strip_prefix("native:") {
+                let cpu = NATIVE_FILES
+                    .iter()
+                    .any(|n| format!("{}:{}", n.name, n.sha256) == pin);
+                let archive = if cpu {
+                    NATIVE_ARCHIVE_URL
+                } else {
+                    GPU_NATIVE_ARCHIVE.url
+                };
                 ensure!(
-                    source == NATIVE_ARCHIVE_URL,
+                    source == archive,
                     "native archive differs from the inventory"
                 );
             } else {

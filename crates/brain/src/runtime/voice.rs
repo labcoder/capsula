@@ -239,8 +239,12 @@ pub(super) fn delete(models: &Path, part: VoicePart) -> Folder {
 /// Whether every file of `part` under `models` has its manifest size.
 fn whole(models: &Path, part: VoicePart) -> Result<bool, ErrorKey> {
     let dir = models.join(part.dir());
-    let manifest = part.files().collect::<Vec<_>>();
-    let names = manifest.iter().map(|file| file.name).collect::<Vec<_>>();
+    let pins = part
+        .files()
+        .map(|file| (file.name, file.bytes))
+        .chain(part.natives().iter().map(|file| (file.name, file.bytes)))
+        .collect::<Vec<_>>();
+    let names = pins.iter().map(|(name, _)| *name).collect::<Vec<_>>();
     let held = match platform::ModelFiles::open(&dir, &names) {
         Ok(held) => held,
         Err(Untrusted::Missing) => return Ok(false),
@@ -250,8 +254,8 @@ fn whole(models: &Path, part: VoicePart) -> Result<bool, ErrorKey> {
         }
         Err(_) => return Err(ErrorKey::VoiceStorage),
     };
-    for (file, pin) in held.files.iter().zip(manifest) {
-        if file.metadata().map_err(|_| ErrorKey::VoiceStorage)?.len() != pin.bytes {
+    for (file, (_, bytes)) in held.files.iter().zip(pins) {
+        if file.metadata().map_err(|_| ErrorKey::VoiceStorage)?.len() != bytes {
             return Ok(false);
         }
     }
@@ -302,7 +306,7 @@ impl Brain {
         let (installer, effects) = Installer::start(
             durable,
             whole,
-            [stt.is_some(), tts.is_some()],
+            [stt.is_some(), tts.is_some(), false],
             stuck,
             self.config.view().hold_to_talk,
         );
@@ -366,6 +370,8 @@ impl Brain {
                                 pump.tts().load(dir, ask);
                             }
                         }
+                        // PR 5's GPU worker owns this; until then the part is never available.
+                        VoicePart::SpokenRepliesGpu => {}
                     }
                 }
                 Effect::Unload { part, ask } => match part {
@@ -379,6 +385,8 @@ impl Brain {
                             pump.tts().unload(ask);
                         }
                     }
+                    // PR 5's GPU worker owns this; until then the part is never available.
+                    VoicePart::SpokenRepliesGpu => {}
                 },
                 Effect::Activate { part, token } => self.settings_ops.push_back(Queued {
                     change: Change::Voice(VoiceWrite::Activate { part, token }),

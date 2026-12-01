@@ -67,9 +67,9 @@ async fn a_failed_load_request_cannot_delete_or_reinstall_until_its_worker_exit_
     )
     .expect("owner starts");
     let (mut installer, effects) = Installer::start(
-        [Durable::Installed, Durable::Absent],
-        [true; 2].map(Ok),
-        [true; 2],
+        [Durable::Installed, Durable::Absent, Durable::Absent],
+        [true; 3].map(Ok),
+        [true, true, false],
         &[],
         true,
     );
@@ -85,10 +85,10 @@ async fn a_failed_load_request_cannot_delete_or_reinstall_until_its_worker_exit_
     assert!(matches!(request, SpeechRequest::Load { .. }));
     assert_eq!(
         installer.remove(SpeechInput, Folder::Present),
-        (RemoveAnswer::Intent { token: 3 }, Vec::new())
+        (RemoveAnswer::Intent { token: 4 }, Vec::new())
     );
     assert_eq!(
-        installer.intended(SpeechInput, 3, Ok(())),
+        installer.intended(SpeechInput, 4, Ok(())),
         [Effect::Unload {
             part: SpeechInput,
             ask: 1
@@ -125,7 +125,7 @@ async fn a_failed_load_request_cannot_delete_or_reinstall_until_its_worker_exit_
         installer.reported(SpeechInput, lost),
         [Effect::Delete {
             part: SpeechInput,
-            token: 3
+            token: 4
         }]
     );
     assert_eq!(installer.reported(SpeechInput, lost), []);

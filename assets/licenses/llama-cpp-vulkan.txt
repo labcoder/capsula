@@ -1,0 +1,7 @@
+llama.cpp b12774 and ggml by the ggml authors, MIT, and the LLVM OpenMP runtime (libomp.dll),
+Apache-2.0 WITH LLVM-exception.
+Source: https://github.com/ggml-org/llama.cpp/releases/tag/b12774
+Twenty libraries from the release's Windows Vulkan x64 archive are extracted unchanged, only when
+the user installs the GPU voice: mtmd, llama, ggml, ggml-base, ggml-vulkan, the fourteen
+ggml-cpu variants and libomp. The LLVM OpenMP license below is the LICENSE-LLVM-OpenMP file in
+that archive.

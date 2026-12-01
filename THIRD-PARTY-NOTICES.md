@@ -143,6 +143,12 @@ Kumochi downloads these only when the user installs voice. Pins and provenance a
 - **Phonon 31M English** and the **Juniper** voice by Gradium, licensed under Apache-2.0, from
   [gradium/phonon-31m-en](https://huggingface.co/gradium/phonon-31m-en) and
   [gradium/phonon-voices](https://huggingface.co/gradium/phonon-voices).
+- **LFM3-Audio 2B** by Liquid AI (`Q4_K_M` weights and the `Q8_0` audio projector), licensed under
+  the LFM Open License v1.0, from
+  [LiquidAI/LFM3-Audio-2B-GGUF](https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF). Section 5
+  limits Commercial Use: it's licensed only while the user's Legal Entity stays under annual
+  revenue of 10 million US dollars, and qualified non-profits are exempt for non-commercial or
+  research purposes. Nothing offers this part yet.
 
 ## Voice native runtime (shipped beside `kumochid.exe`)
 
@@ -156,7 +162,19 @@ Kumochi downloads these only when the user installs voice. Pins and provenance a
   components its `ThirdPartyNotices.txt` lists. This is a summary: that file and the other upstream
   license and NOTICE texts ship beside the DLLs.
 
-The audit behind this list is in [docs/development/voice-natives.md](docs/development/voice-natives.md).
+## Voice GPU runtime (downloaded on request, not in the repo)
+
+The GPU voice part extracts these from llama.cpp's pinned b12774 Windows Vulkan archive, only when
+the user installs it:
+
+- **llama.cpp** and **ggml** (`mtmd.dll`, `llama.dll`, `ggml.dll`, `ggml-base.dll`,
+  `ggml-vulkan.dll` and the fourteen `ggml-cpu-*.dll`), MIT, from
+  [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp/tree/b12774), under its
+  [LICENSE](https://github.com/ggml-org/llama.cpp/blob/b12774/LICENSE) at tag b12774.
+- **LLVM OpenMP** (`libomp.dll`), Apache-2.0 WITH LLVM-exception, under the archive's
+  `LICENSE-LLVM-OpenMP`.
+
+The audit behind both lists is in [docs/development/voice-natives.md](docs/development/voice-natives.md).
 
 ## Unicode text validation ranges
 

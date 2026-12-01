@@ -165,9 +165,9 @@ fn idle_release_and_a_fresh_installer_request_reload_without_fetching_or_stale_r
 
     for (policy, seconds) in [(SttUnload::After15Min, 900), (SttUnload::After1Hour, 3600)] {
         let (mut installer, effects) = Installer::start(
-            [Durable::Installed, Durable::Absent],
-            [true; 2].map(Ok),
-            [true; 2],
+            [Durable::Installed, Durable::Absent, Durable::Absent],
+            [true; 3].map(Ok),
+            [true, true, false],
             &[],
             true,
         );
@@ -203,10 +203,10 @@ fn idle_release_and_a_fresh_installer_request_reload_without_fetching_or_stale_r
             installer.reload_input(),
             [Effect::Load {
                 part: SpeechInput,
-                ask: 3
+                ask: 4
             }]
         );
-        harness.handle.load("models".into(), 3);
+        harness.handle.load("models".into(), 4);
         assert_eq!(harness.event(), Event::Loaded("models".into()));
         harness.wait_ready();
         for event in [LoadEvent::Loaded, LoadEvent::Unloaded, LoadEvent::Lost] {
@@ -224,9 +224,9 @@ fn idle_release_and_a_fresh_installer_request_reload_without_fetching_or_stale_r
             harness.release();
             assert_eq!(answer(decoded), text(len));
         }
-        harness.handle.unload(3);
+        harness.handle.unload(4);
         assert_eq!(harness.event(), Event::TornDown);
-        assert_eq!(harness.reports(1), [report(3, LoadEvent::Unloaded)]);
+        assert_eq!(harness.reports(1), [report(4, LoadEvent::Unloaded)]);
     }
 }
 
@@ -529,9 +529,9 @@ fn an_unconfirmed_exit_keeps_its_physical_ask_and_cannot_acknowledge_unload() {
     use kumochi_protocol::voice::VoicePart::SpeechInput;
 
     let (mut installer, effects) = Installer::start(
-        [Durable::Installed, Durable::Absent],
-        [true; 2].map(Ok),
-        [true; 2],
+        [Durable::Installed, Durable::Absent, Durable::Absent],
+        [true; 3].map(Ok),
+        [true, true, false],
         &[],
         true,
     );

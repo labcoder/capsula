@@ -56,6 +56,51 @@
     ]
   },
   {
+    "name": "lfm3-audio",
+    "license": "LicenseRef-LFM-Open-License-1.0",
+    "source": "https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF/resolve/39670cb5c42e9c4bfe046519ba7ffbe47f9552ad",
+    "files": [
+      "model:LFM3-Audio-2B-Q4_K_M.gguf:9a773289bd321ed879cd3a76545f6aca506e403851a45fb315420aee45625be2",
+      "model:mmproj-LFM3-Audio-2B-Q8_0.gguf:2b6648b1fd48af16aa0877b0592b144d15070783673e038a379fdbc51d40e365"
+    ],
+    "notices": [
+      "lfm3-audio.txt",
+      "LFM-Open-License-1.0.txt"
+    ]
+  },
+  {
+    "name": "llama-cpp-vulkan",
+    "license": "MIT AND Apache-2.0 WITH LLVM-exception",
+    "source": "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-vulkan-x64.zip",
+    "files": [
+      "native:mtmd.dll:c03b6d1fc850d9a345cb4e554aaac2dc1b4cdc05ac1f819e07dac473a93aa70e",
+      "native:llama.dll:99cce170a625d228983c3fa7fc3429ffc41779c3f8839883611a5d57d27531bb",
+      "native:ggml.dll:3def3e6741d886efd04c541f27549000517f43ea27e87bd6dba4618d8c094657",
+      "native:ggml-base.dll:3a8cfdb34d404cb2ec844a184e857b60336de407ca018ec37b3c10882eb59a67",
+      "native:ggml-vulkan.dll:23d10ae741b1308edef82cf09129ce1591d661949b007014c2f8c83644e90597",
+      "native:libomp.dll:1e4222f195d84e7355109d778e751dfe3c085e42c947f7fe3d7853181329dd40",
+      "native:ggml-cpu-alderlake.dll:2246b3d61947cc77fc8c053bcd0015dfff39d1ebb38b9c7a75c40caec666fb53",
+      "native:ggml-cpu-cannonlake.dll:ef40121189b72020aec77e67a2388fec76088a9068b2ff2de0ac3ea2c06f2661",
+      "native:ggml-cpu-cascadelake.dll:581897158c338521d2d685c37f2fd194c6074eb444fc50b20f1f6527b0045a5d",
+      "native:ggml-cpu-cooperlake.dll:4f7f463c14f1ca6d16e8c6a2b2f957809b9e4be37c005918b2d97a3fb196111d",
+      "native:ggml-cpu-haswell.dll:f06fd1895b6b0af11fc0112f4d690aa317826261202d6aa891f17c6720e61c8e",
+      "native:ggml-cpu-icelake.dll:b0ea1fb51cce3cdc3c370109ee23c485e256b77f8326c7b8d29fc6c51cb3871a",
+      "native:ggml-cpu-ivybridge.dll:a1b2e99f4ee0c4028d29c7ae9e08773f5a5402a064f03fc503a143f8e38ea8aa",
+      "native:ggml-cpu-piledriver.dll:7a8191c82bd64fe1bcd0cc95675ba6af7094f07de07eb55192805515fedc5b0a",
+      "native:ggml-cpu-sandybridge.dll:a0fefbd9bb2ef138075bc012f5dd6c88fbe820898636b1fc14f1aca3bbe7ee03",
+      "native:ggml-cpu-sapphirerapids.dll:dd4947f2c500038444de4e2d202c3d54a9f10bbc3ca662351082cf910c3e4d19",
+      "native:ggml-cpu-skylakex.dll:13d486e0a15fd3d7523914435809595b9f808f6e188456e612874e2f40b037fd",
+      "native:ggml-cpu-sse42.dll:fe3ac0798aa2ffa711fc2ef5b62f2fdd701cf0a53f76df58b61c2bd7abffd9ca",
+      "native:ggml-cpu-x64.dll:9f2c6a8b87f24f03bbde96a50cbe6587e91752614b171ca505d6c7f92c06aba3",
+      "native:ggml-cpu-zen4.dll:85e8f1b7aff02fbfece3eea7cfa14ea076ff2862fd4805fee4eeb6b784a3f665"
+    ],
+    "notices": [
+      "llama-cpp-vulkan.txt",
+      "llama-cpp-LICENSE.txt",
+      "LLVM-OpenMP-LICENSE.txt"
+    ]
+  },
+  {
     "name": "lucide",
     "license": "ISC AND MIT",
     "source": "https://github.com/longbridge/gpui-kit/tree/99576db58ec8103417c41a092e891b4022d24e7e/crates/assets",

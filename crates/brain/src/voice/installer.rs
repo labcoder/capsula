@@ -894,6 +894,7 @@ pub(crate) fn index(part: VoicePart) -> usize {
     match part {
         VoicePart::SpeechInput => 0,
         VoicePart::SpokenReplies => 1,
+        VoicePart::SpokenRepliesGpu => 2,
     }
 }
 

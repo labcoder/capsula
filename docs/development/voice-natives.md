@@ -81,4 +81,47 @@ they aren't a complete license closure for the two DLLs.
 - the owner's decision on Boost's BSL-1.0 (item 13 of the 2026-11-04 owner decisions);
 - the module-list check after load, warm-up and decode, and the clean-machine prerequisite check.
 
-[THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md) lists each component.
+## The GPU runtime
+
+The dormant GPU voice part runs LFM3-Audio through llama.cpp's multimodal library. Unlike the
+CPU runtime it doesn't ship: the brain downloads it with the part's weights (see voice.md, "The
+natives archive").
+
+- **Source:** `llama-b12774-bin-win-vulkan-x64.zip` from
+  [llama.cpp b12774](https://github.com/ggml-org/llama.cpp/releases/tag/b12774), 39,160,850 bytes,
+  SHA-256 `d29a16265d26ef7598209caaf1a544cbfa6abe2858c24b0ce4ae6bff87a76f22`, pinned in
+  `kumochi_protocol::voice::GPU_NATIVE_ARCHIVE`.
+- **Extracted:** twenty DLLs, each pinned by size and SHA-256 in `GPU_NATIVE_FILES`: `mtmd`,
+  `llama`, `ggml`, `ggml-base`, `ggml-vulkan`, `libomp` and the fourteen `ggml-cpu-*`
+  variants. `ggml` picks a CPU variant and the Vulkan backend at run time with `LoadLibrary`, so
+  those appear in no import table but belong to the closure.
+- **Not extracted:** `ggml-rpc.dll`, `llama-common.dll`, the tools' `*-impl.dll` libraries,
+  every `.exe`, and anything else in the archive.
+
+Imports beyond Windows and the VC++ runtime, read with `objdump -p` on 2026-11-30:
+
+| DLL | Imports |
+|---|---|
+| `mtmd.dll` | `llama.dll`, `ggml.dll`, `ggml-base.dll` |
+| `llama.dll` | `ggml.dll`, `ggml-base.dll` |
+| `ggml.dll` | `ggml-base.dll` |
+| `ggml-base.dll` | `libomp.dll` |
+| `ggml-cpu-*.dll` | `ggml-base.dll`, `libomp.dll` |
+| `ggml-vulkan.dll` | `ggml-base.dll`, `vulkan-1.dll` (the graphics driver's loader) |
+| `libomp.dll` | Windows only |
+
+| Component | Where | License | How it's known |
+|---|---|---|---|
+| llama.cpp, ggml | every DLL but `libomp.dll` | MIT | the upstream `LICENSE` at tag b12774 |
+| LLVM OpenMP | `libomp.dll` | Apache-2.0 WITH LLVM-exception | the archive's `LICENSE-LLVM-OpenMP` |
+| stb_image | `mtmd.dll` | MIT or public domain | seen by string search |
+| llamafile's matrix code (Mozilla Foundation) | `ggml-cpu-*.dll` | MIT | seen by string search |
+| Vulkan-Hpp | `ggml-vulkan.dll` | Apache-2.0 | seen by string search |
+
+A string search of all twenty DLLs found no GPL, LGPL or AGPL license text. As with the CPU
+runtime, that and the import tables don't prove nothing else is statically linked. The module
+list after a real load is owed when a worker first loads them.
+
+[THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md) carries the licences that ship with these
+libraries: llama.cpp's and LLVM OpenMP's. The components seen only by string search are listed here
+for completeness and have no notice of their own.
