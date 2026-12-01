@@ -6,8 +6,10 @@ use std::time::{Duration, Instant};
 
 use super::*;
 
-/// Every ASCII character half an em wide, lines of 1.3 em and shaped lines of 1.2 em. A non-ASCII
-/// text shapes to `probe`, in ems; `stall` sleeps past its deadline on the shape call it names.
+/// Every ASCII character half an em wide, lines of 1.3 em and shaped lines of 1.2 em, and every
+/// other probe an em and a half wide. "Ж" shapes to `probe`, in ems: it shares its range with
+/// good probes, so a bad measure can't hide behind the range's floor or the padding's refusal of
+/// zero. `stall` sleeps past its deadline on the shape call it names.
 struct Fixed {
     bold: bool,
     line: f32,
@@ -49,8 +51,12 @@ impl Shaper for Fixed {
             let chars = f32::from(u16::try_from(text.len()).ok()?);
             return Some((0.5 * chars * size, 1.2 * size));
         }
-        self.probe
-            .map(|(width, height)| (width * size, height * size))
+        let (width, height) = if text == "Ж" {
+            self.probe?
+        } else {
+            (1.5, 1.2)
+        };
+        Some((width * size, height * size))
     }
 }
 
