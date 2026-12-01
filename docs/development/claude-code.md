@@ -696,7 +696,12 @@ sequenceDiagram
 - **The stated limit:** the seed can reach the chosen model before init is checked, but no tool
   runs before the check.
 - **The log:** a launch that didn't start correctly before its seed, and a failed check, are each logged as one fixed
-  warning, with nothing Claude Code sent.
+  warning, with nothing Claude Code sent. So is a question that ends early any other way (its
+  outcome's kind: `Deadline`, `Eof`, `Launch`, `Refused` or the stream failure's kind) and an
+  error result line.
+- **Every failure has a reason:** a question that ends on an error result, a broken stream or
+  an early end without its own reason tells the shell `ClaudeCodeFailed`, so no Claude Code run
+  ends `Failed` with no error. Only the turn cap stays untold.
 
 The brain's side of the pipe, and the launch that writes `mcp.json`, come with C4b and C5a.
 On macOS the pipe would be a Unix socket in the owned folder (unverified).

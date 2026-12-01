@@ -829,6 +829,9 @@ fn refused(launch: &Launch, report: Report) -> Finish {
 
 /// How a round ends on `outcome`.
 fn failed(outcome: Outcome) -> Finish {
+    if !matches!(outcome, Outcome::Clean | Outcome::Start) {
+        tracing::warn!(?outcome, "a claude code question ended early");
+    }
     match outcome {
         Outcome::Start => claude(ErrorKey::ClaudeCodeFailed),
         // A stuck or closing lane: the reason the stuck view gives (Unavailable).
