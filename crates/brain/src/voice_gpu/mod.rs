@@ -10,15 +10,24 @@
 pub(crate) mod memory;
 pub(crate) mod supervisor;
 
+use kumochi_protocol::constants::VOICE_CONTAINER;
 use kumochi_protocol::frame::FrameError;
 
-use crate::platform::{self, Mode};
+use crate::platform::{self, Container, Mode};
 
 pub use crate::platform::voice_wire::{
     End, GpuVoiceError, Lang, LoadFailure, MAX_PCM_BYTES, MAX_SEGMENT_SECONDS, MAX_TEXT_BYTES,
     Ready, SpeakFailure,
 };
 pub use supervisor::{DEADLINES, Deadlines, GpuVoiceHandle, GpuVoiceSupervisor, Speech, Spoken};
+
+/// Deletes the worker's container profile, and with it the shader cache in its folder, once the
+/// GPU part is gone. It blocks.
+pub(crate) fn forget_container() {
+    if let Err(error) = Container::delete(VOICE_CONTAINER) {
+        tracing::warn!(kind = ?error.kind(), "the GPU voice's container wasn't deleted");
+    }
+}
 
 /// Serves stdin/stdout after the caller initializes content-free logging.
 ///

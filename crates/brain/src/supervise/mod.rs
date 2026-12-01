@@ -41,7 +41,7 @@ use self::wire::Frame;
 #[cfg(any(windows, test))]
 pub(crate) use self::wire::write_message;
 pub(crate) use self::wire::{Assembly, Reassembly, Zeroed, read_request, write_sized};
-use crate::platform::{Helper, Job};
+use crate::platform::{Container, Helper, Job};
 
 /// Losses are counted over this window for backoff.
 const WINDOW: Duration = Duration::from_secs(60);
@@ -441,21 +441,27 @@ impl<K: Kind> std::fmt::Debug for ReplyStream<K> {
     }
 }
 
-/// Starts a `K` worker directly in `jobs` and its supervisor task.
+/// Starts a `K` worker directly in `jobs`, and in `container` when given, and its supervisor
+/// task.
 ///
 /// # Errors
 /// Returns a process or thread creation failure, or that the process left by a thread creation
 /// failure wasn't seen to exit.
-pub(crate) fn start<K: Kind>(exe: PathBuf, jobs: Arc<Job>) -> io::Result<Handle<K>> {
-    let worker = Worker::<K>::spawn(&exe, &jobs).map_err(|failure| match failure {
-        SpawnFailure::Failed(error) => error,
-        SpawnFailure::ExitUnconfirmed => io::Error::other("worker exit unconfirmed"),
-        SpawnFailure::ShutDown => io::Error::other("the job was shut down"),
-    })?;
+pub(crate) fn start<K: Kind>(
+    exe: PathBuf,
+    jobs: Arc<Job>,
+    container: Option<Arc<Container>>,
+) -> io::Result<Handle<K>> {
+    let worker =
+        Worker::<K>::spawn(&exe, &jobs, container.as_deref()).map_err(|failure| match failure {
+            SpawnFailure::Failed(error) => error,
+            SpawnFailure::ExitUnconfirmed => io::Error::other("worker exit unconfirmed"),
+            SpawnFailure::ShutDown => io::Error::other("the job was shut down"),
+        })?;
     let (commands, receive) = mpsc::channel(QUEUE);
     let (handle, intents) = Handle::new(commands);
     drop(tokio::spawn(run(
-        move || Worker::<K>::spawn(&exe, &jobs),
+        move || Worker::<K>::spawn(&exe, &jobs, container.as_deref()),
         worker,
         receive,
         handle.notices.clone(),
@@ -532,13 +538,17 @@ enum SpawnFailure {
 }
 
 impl<K: Kind> Worker<K> {
-    fn spawn(exe: &Path, job: &Job) -> Result<Self, SpawnFailure> {
+    fn spawn(exe: &Path, job: &Job, container: Option<&Container>) -> Result<Self, SpawnFailure> {
         let limit = K::PROCESS_LIMIT
             .map(Job::limited)
             .transpose()
             .map_err(SpawnFailure::Failed)?;
         let jobs: Vec<&Job> = std::iter::once(job).chain(&limit).collect();
-        let (process, mut pipes) = Job::spawn_piped(exe, K::ARG, &jobs).map_err(|error| {
+        let spawned = match container {
+            Some(container) => Job::spawn_contained(exe, K::ARG, &jobs, container),
+            None => Job::spawn_piped(exe, K::ARG, &jobs),
+        };
+        let (process, mut pipes) = spawned.map_err(|error| {
             if job.is_shut_down() {
                 SpawnFailure::ShutDown
             } else {

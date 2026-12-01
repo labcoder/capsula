@@ -3,12 +3,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use kumochi_protocol::constants::VOICE_CONTAINER;
+use kumochi_protocol::voice::{GPU_NATIVE_FILES, VoicePart};
 use tokio::time::Instant;
 
-use crate::platform::Job;
 use crate::platform::voice_wire::{
-    End, GpuVoiceError, Lang, MAX_PCM_BYTES, Ready, VoiceReply, VoiceRequest, check_text,
+    End, GpuVoiceError, Lang, LoadFailure, MAX_PCM_BYTES, Ready, VoiceReply, VoiceRequest,
+    check_text,
 };
+use crate::platform::{Container, Job, ModelChain};
 use crate::supervise::{self, Generation, Handle, Kind, ReplyStream, Zeroed};
 
 /// The GPU voice worker's kind for the shared supervisor.
@@ -71,15 +74,17 @@ pub const DEADLINES: Deadlines = Deadlines {
 pub struct GpuVoiceSupervisor;
 
 impl GpuVoiceSupervisor {
-    /// Starts the worker in a one-process job nested in `jobs`, with nothing loaded.
+    /// Starts the worker in a one-process job nested in `jobs`, in the [`VOICE_CONTAINER`]
+    /// profile with no capabilities, with nothing loaded.
     ///
     /// # Errors
-    /// Returns a job, process or thread creation failure.
+    /// Returns a container, grant, job, process or thread creation failure.
     pub fn start(exe: PathBuf, jobs: Arc<Job>) -> io::Result<GpuVoiceHandle> {
-        Self::with_deadlines(exe, jobs, DEADLINES)
+        Self::with_deadlines(exe, jobs, DEADLINES, VOICE_CONTAINER)
     }
 
-    /// Starts with injected budgets so fixtures don't race the product's.
+    /// Starts with injected budgets and container profile, so fixtures don't race the product's.
+    /// The profile is created if it's missing and granted read and run on `exe`.
     ///
     /// # Errors
     /// As [`GpuVoiceSupervisor::start`].
@@ -87,10 +92,14 @@ impl GpuVoiceSupervisor {
         exe: PathBuf,
         jobs: Arc<Job>,
         deadlines: Deadlines,
+        container: &str,
     ) -> io::Result<GpuVoiceHandle> {
+        let container = Arc::new(Container::open(container)?);
+        container.grant(&exe)?;
         Ok(GpuVoiceHandle {
-            inner: supervise::start::<GpuVoice>(exe, jobs)?,
+            inner: supervise::start::<GpuVoice>(exe, jobs, Some(Arc::clone(&container)))?,
             deadlines,
+            container: Some(container),
         })
     }
 }
@@ -100,18 +109,39 @@ impl GpuVoiceSupervisor {
 pub struct GpuVoiceHandle {
     inner: Handle<GpuVoice>,
     deadlines: Deadlines,
+    /// The worker's container; `None` only in tests, where no worker runs.
+    container: Option<Arc<Container>>,
 }
 
 impl GpuVoiceHandle {
-    /// Loads the voice from the part folder `dir`, replacing any voice.
+    /// Loads the voice from the part folder `dir`, replacing any voice. In order: the brain checks
+    /// `dir`'s path, holds every folder on it and every native and weight file in it, grants the
+    /// container read and run on `dir`, sends the Load, and releases its handles only once the
+    /// Load has ended. The worker can't open the folders above its part from its container, so
+    /// the brain's handles are what keep each folder, the part's own included, from being renamed
+    /// or replaced between this check and the worker's opens.
     ///
     /// # Errors
-    /// Returns `NoRoom`, the worker's `Load` refusal, `WorkerLost` or `ExitUnconfirmed`.
+    /// Returns `Load(WeightPath)` for a path or folder that fails the check, without asking the
+    /// worker; `Grant`, `NoRoom`, the worker's `Load` refusal, `WorkerLost` or `ExitUnconfirmed`.
     pub async fn load(&self, dir: PathBuf) -> Result<Ready, GpuVoiceError> {
-        match self
+        let names: Vec<_> = GPU_NATIVE_FILES
+            .iter()
+            .map(|native| native.name)
+            .chain(VoicePart::SpokenRepliesGpu.files().map(|file| file.name))
+            .collect();
+        let chain = ModelChain::hold(&dir, &names)
+            .map_err(|_| GpuVoiceError::Load(LoadFailure::WeightPath))?;
+        if let Some(container) = &self.container {
+            container.grant(&dir).map_err(|_| GpuVoiceError::Grant)?;
+        }
+        // shortcut: a lost Load releases the chain as it returns, while the supervisor is still
+        // ending that worker; hold it to the worker's exit if a lost worker's last opens matter.
+        let reply = self
             .send(VoiceRequest::Load { dir }, self.deadlines.load)
-            .await?
-        {
+            .await;
+        drop(chain);
+        match reply? {
             (VoiceReply::Ready(ready), _) => Ok(ready),
             (VoiceReply::NoRoom { free, total }, _) => Err(GpuVoiceError::NoRoom { free, total }),
             (VoiceReply::Failed(failure), _) => Err(failure.into()),
@@ -266,7 +296,7 @@ impl Drop for Speech {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
@@ -276,6 +306,8 @@ mod tests {
         VoiceRequest,
     };
     use crate::supervise::{self, Generation, Kind as _, fixture};
+    use crate::test_support::Scratch;
+    use kumochi_protocol::voice::{GPU_NATIVE_FILES, VoicePart};
 
     /// The kind's limit is the one place the worker's one-process job is asked for.
     #[test]
@@ -289,6 +321,7 @@ mod tests {
         let voice = GpuVoiceHandle {
             inner,
             deadlines: DEADLINES,
+            container: None,
         };
         let ready = Ready {
             rate: 24_000,
@@ -308,13 +341,15 @@ mod tests {
             ),
             (VoiceReply::Unloaded, Err(GpuVoiceError::WorkerLost)),
         ];
+        let scratch = Scratch::trusted("voice-load-replies");
+        let part = part_in(&scratch.dir().join("part"));
         for (reply, expected) in cases {
             let worker = async {
                 let (request, answer) = requests.recv().await.expect("a request");
-                assert!(matches!(request, VoiceRequest::Load { dir } if dir == Path::new("part")));
+                assert!(matches!(request, VoiceRequest::Load { dir } if dir == part));
                 answer.send(Ok((reply, Generation(0)))).expect("answered");
             };
-            let (loaded, ()) = tokio::join!(voice.load(PathBuf::from("part")), worker);
+            let (loaded, ()) = tokio::join!(voice.load(part.clone()), worker);
             assert_eq!(loaded, expected);
         }
         for (reply, expected) in [
@@ -342,6 +377,7 @@ mod tests {
         let voice = GpuVoiceHandle {
             inner: rig.handle.clone(),
             deadlines: DEADLINES,
+            container: None,
         };
         let mut speech = voice
             .speak(7, Lang::English, "hi".to_owned())
@@ -376,10 +412,21 @@ mod tests {
         rig.actor.abort();
     }
 
+    /// A part folder at `dir` holding an empty file for each native and weight.
+    fn part_in(dir: &std::path::Path) -> PathBuf {
+        std::fs::create_dir_all(dir).expect("a part folder");
+        let natives = GPU_NATIVE_FILES.iter().map(|native| native.name);
+        for name in natives.chain(VoicePart::SpokenRepliesGpu.files().map(|file| file.name)) {
+            std::fs::write(dir.join(name), b"").expect("a file");
+        }
+        dir.to_path_buf()
+    }
+
     fn voice_on(rig: &fixture::Rig<GpuVoice>) -> GpuVoiceHandle {
         GpuVoiceHandle {
             inner: rig.handle.clone(),
             deadlines: DEADLINES,
+            container: None,
         }
     }
 
@@ -525,6 +572,7 @@ mod tests {
         let voice = GpuVoiceHandle {
             inner,
             deadlines: DEADLINES,
+            container: None,
         };
         for (reply, expected) in [
             (VoiceReply::Cancelled { found: true }, Ok(true)),
@@ -539,6 +587,56 @@ mod tests {
             let (cancelled, ()) = tokio::join!(voice.cancel(9), worker);
             assert_eq!(cancelled, expected);
         }
+    }
+
+    /// From the request until the worker's answer, neither the part folder nor the folder above it
+    /// can be renamed; once the Load has ended, both can.
+    #[tokio::test]
+    async fn the_brain_holds_the_parts_folders_until_the_load_ends() {
+        let mut rig = fixture::start::<GpuVoice>();
+        let voice = voice_on(&rig);
+        let scratch = Scratch::trusted("voice-load-chain");
+        let above = scratch.dir().join("models");
+        let part = part_in(&above.join("part"));
+        let renames = || {
+            [(&above, "moved-models"), (&part, "moved-part")].map(|(folder, name)| {
+                let moved = folder.with_file_name(name);
+                let renamed = std::fs::rename(folder, &moved);
+                if renamed.is_ok() {
+                    std::fs::rename(&moved, folder).expect("renamed back");
+                }
+                renamed.map_err(|error| error.raw_os_error())
+            })
+        };
+        let worker = async {
+            let (id, request) = rig.next().await;
+            assert!(matches!(request, VoiceRequest::Load { .. }));
+            assert_eq!(renames(), [Err(Some(5)), Err(Some(5))]);
+            rig.reply(id, &VoiceReply::Failed(LoadFailure::Model)).await;
+        };
+        let (loaded, ()) = tokio::join!(voice.load(part.clone()), worker);
+        assert_eq!(loaded, Err(GpuVoiceError::Load(LoadFailure::Model)));
+        assert_eq!(renames(), [Ok(()), Ok(())]);
+        rig.actor.abort();
+    }
+
+    /// A relative path, a missing folder and a folder missing a file fail the brain's check, and
+    /// the worker hears nothing.
+    #[tokio::test]
+    async fn a_load_whose_path_fails_the_check_never_reaches_the_worker() {
+        let mut rig = fixture::start::<GpuVoice>();
+        let voice = voice_on(&rig);
+        let scratch = Scratch::trusted("voice-load-refused");
+        let short = part_in(&scratch.dir().join("short"));
+        std::fs::remove_file(short.join(GPU_NATIVE_FILES[0].name)).expect("one fewer");
+        for dir in [PathBuf::from("part"), scratch.dir().join("missing"), short] {
+            assert_eq!(
+                voice.load(dir).await,
+                Err(GpuVoiceError::Load(LoadFailure::WeightPath))
+            );
+        }
+        rig.expect_idle(Duration::from_millis(300)).await;
+        rig.actor.abort();
     }
 
     /// The marker is planted in the samples; it shows neither as text nor as bytes.
@@ -559,6 +657,7 @@ mod tests {
         let voice = GpuVoiceHandle {
             inner: rig.handle.clone(),
             deadlines: DEADLINES,
+            container: None,
         };
         let worker = async {
             let (id, request) = rig.next().await;

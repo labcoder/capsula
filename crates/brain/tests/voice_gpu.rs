@@ -1,8 +1,9 @@
-//! The GPU voice worker as the supervisor starts it. Run by hand with a discrete GPU, the ignored
-//! test takes the real worker on copies of the pinned natives and weights: it loads, reports the
-//! GPU memory the load took at the worker's context, finds both weights held against writers and
-//! deleters, speaks one short English sentence, unloads and finds them free, and does it again; once
-//! the worker exits, the holds are gone.
+//! The GPU voice worker as the supervisor starts it, each test in its own container profile,
+//! deleted however the test ends. Run by hand with a discrete GPU, the ignored test takes the real
+//! worker on copies of the pinned natives and weights: it loads, reports the GPU memory the load
+//! took at the worker's context, finds both weights held against writers and deleters, speaks one
+//! short English sentence, unloads and finds them free, and once the worker exits, the holds are
+//! gone. It does that twice, in two workers sharing the profile and its shader cache.
 #![cfg(all(windows, target_arch = "x86_64"))]
 
 #[cfg(test)]
@@ -19,9 +20,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use kumochi_brain::platform::Job;
+use kumochi_brain::platform::{Container, Job};
 use kumochi_brain::voice_gpu::{
-    End, GpuVoiceError, GpuVoiceHandle, GpuVoiceSupervisor, Lang, LoadFailure, Spoken,
+    DEADLINES, End, GpuVoiceError, GpuVoiceHandle, GpuVoiceSupervisor, Lang, LoadFailure, Spoken,
 };
 use kumochi_protocol::voice::{GPU_NATIVE_FILES, VoicePart};
 use windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData;
@@ -29,10 +30,79 @@ use windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData;
 const WORKER: &str = env!("CARGO_BIN_EXE_kumochid");
 /// `ERROR_SHARING_VIOLATION`.
 const SHARED: i32 = 32;
+/// `ERROR_SHARING_VIOLATION` as an `HRESULT`, which the profile functions return.
+const SHARED_HRESULT: i32 = 0x8007_0020_u32.cast_signed();
 /// The `DELETE` access right.
 const DELETE: u32 = 0x0001_0000;
 /// The sentence the real voice speaks.
 const SENTENCE: &str = "Hello there, this is a short test of the spoken voice.";
+
+/// A container profile of this test's own, deleted when it drops.
+struct Profile(String);
+
+impl Profile {
+    fn new(test: &str) -> Self {
+        Self(format!("KumochiTest.{}.{test}", std::process::id()))
+    }
+
+    /// Starts a worker in `job` in this profile.
+    fn start(&self, job: &Arc<Job>) -> GpuVoiceHandle {
+        GpuVoiceSupervisor::with_deadlines(
+            PathBuf::from(WORKER),
+            Arc::clone(job),
+            DEADLINES,
+            &self.0,
+        )
+        .expect("the worker starts")
+    }
+
+    /// Deletes the profile, giving an ended worker's last handles in its folder up to 5 s to close.
+    fn delete(&self) -> std::io::Result<()> {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            match Container::delete(&self.0) {
+                Err(error)
+                    if error.raw_os_error() == Some(SHARED_HRESULT) && Instant::now() < until =>
+                {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                deleted => return deleted,
+            }
+        }
+    }
+}
+
+impl Drop for Profile {
+    fn drop(&mut self) {
+        let deleted = self.delete();
+        assert!(
+            deleted.is_ok() || std::thread::panicking(),
+            "profile {} wasn't deleted",
+            self.0
+        );
+    }
+}
+
+/// Every file under `folder`, with its size, as `path bytes` lines.
+fn listing(folder: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut pending = vec![folder.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in std::fs::read_dir(&next).expect("a readable folder") {
+            let entry = entry.expect("an entry");
+            let meta = entry.metadata().expect("its metadata");
+            if meta.is_dir() {
+                pending.push(entry.path());
+            } else {
+                let path = entry.path();
+                let inside = path.strip_prefix(folder).expect("inside");
+                found.push(format!("{} {}", inside.display(), meta.len()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
 
 /// Opening `path` for writing, then for deletion: each `Ok` or its OS error.
 fn opens(path: &Path) -> [Result<(), Option<i32>>; 2] {
@@ -89,9 +159,9 @@ async fn speak(voice: &GpuVoiceHandle, seq: u64, rate: u32) -> (End, Duration, D
 #[tokio::test]
 async fn a_supervised_worker_is_confined_and_needs_its_natives() {
     let part = scratch::Scratch::under(&std::env::temp_dir(), "voice-empty");
+    let profile = Profile::new("confined");
     let job = Arc::new(Job::new().expect("job"));
-    let voice = GpuVoiceSupervisor::start(PathBuf::from(WORKER), Arc::clone(&job))
-        .expect("the worker starts");
+    let voice = profile.start(&job);
     assert_eq!(
         voice.load(part.to_path_buf()).await,
         Err(GpuVoiceError::Load(LoadFailure::Natives))
@@ -117,10 +187,14 @@ async fn measure_real_voice() {
     for file in VoicePart::SpokenRepliesGpu.files() {
         std::fs::copy(weights.join(file.name), part.join(file.name)).expect("a weight copied");
     }
-    let job = Arc::new(Job::new().expect("job"));
-    let voice = GpuVoiceSupervisor::start(PathBuf::from(WORKER), Arc::clone(&job))
-        .expect("the worker starts");
+    let profile = Profile::new("real");
+    let folder = Container::open(&profile.0)
+        .expect("the profile")
+        .folder()
+        .to_path_buf();
     for round in 0..2 {
+        let job = Arc::new(Job::new().expect("job"));
+        let voice = profile.start(&job);
         let started = Instant::now();
         let ready = voice
             .load(part.to_path_buf())
@@ -169,16 +243,22 @@ async fn measure_real_voice() {
                 file.name
             );
         }
-    }
-    drop(voice);
-    job.terminate()
-        .expect("the worker exits before its folder goes");
-    for file in VoicePart::SpokenRepliesGpu.files() {
-        assert_eq!(
-            opens(&part.join(file.name)),
-            [Ok(()); 2],
-            "{} after the exit",
-            file.name
+        drop(voice);
+        job.terminate()
+            .expect("the worker exits before its folder goes");
+        for file in VoicePart::SpokenRepliesGpu.files() {
+            assert_eq!(
+                opens(&part.join(file.name)),
+                [Ok(()); 2],
+                "{} after exit {round}",
+                file.name
+            );
+        }
+        println!(
+            "container folder after worker {round}: {:?}",
+            listing(&folder)
         );
     }
+    profile.delete().expect("the profile is deleted");
+    assert!(!folder.exists(), "the profile's folder goes with it");
 }

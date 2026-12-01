@@ -264,7 +264,7 @@ pub(crate) mod voice_wire;
 #[cfg(windows)]
 mod voice_worker;
 
-pub(crate) use model_files::ModelFiles;
+pub(crate) use model_files::{ModelChain, ModelFiles};
 pub(crate) use shell_process::ShellProcess;
 
 #[cfg(all(target_os = "macos", not(test)))]
@@ -344,8 +344,8 @@ pub use pipe::{PipeServer, create_owner_only, session_id};
 pub use process::group_parent_fixture;
 pub(crate) use process::spawn_if;
 pub use process::{
-    ChildPipes, Containment, ContainmentTier, Helper, Job, Launch, Spawned, Stdio, containment,
-    launch_detached, spawn, system_env,
+    ChildPipes, Container, Containment, ContainmentTier, Helper, Job, Launch, Spawned, Stdio,
+    containment, launch_detached, spawn, system_env,
 };
 pub(crate) use protected::{Untrusted, is_unsupported};
 
