@@ -2,9 +2,9 @@
 //! free memory on the first discrete GPU as this process's budget there minus its own allocations,
 //! never below zero, so the numbers show where this process allocated, not where Windows put it.
 
-/// The most a load lowered free memory, in bytes: two loads in one worker on Rez (RTX 3090, the
-/// pinned Vulkan natives, the worker's 1,536-token context) took 1,941,745,664 and 1,938,292,736
-/// [measured].
+/// The most a load lowered free memory, in bytes: two loads in one worker on an RTX 3090 (24 GiB,
+/// the pinned Vulkan natives, the worker's 1,536-token context) took 1,941,745,664 and
+/// 1,938,292,736 [measured].
 const MEASURED: u64 = 1_941_745_664;
 /// The GPU memory the loaded voice takes while idle, in bytes: [`MEASURED`] rounded up to 2 GiB.
 /// It's the idle load: generation's own buffers aren't in it, and the speaking worker measures

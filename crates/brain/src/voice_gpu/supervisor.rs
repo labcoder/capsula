@@ -35,8 +35,8 @@ pub struct Deadlines {
     pub unload: Duration,
 }
 
-/// Load 60 s: on Rez a worker's first load, natives included, took 7.5 s and its second 6.6 s
-/// [measured]; the rest is room for a slower disk or GPU [guess]. Unload 10 s [guess].
+/// Load 60 s: on an RTX 3090 (24 GiB) a worker's first load, natives included, took 7.5 s and its
+/// second 6.6 s [measured]; the rest is room for a slower disk or GPU [guess]. Unload 10 s [guess].
 pub const DEADLINES: Deadlines = Deadlines {
     load: Duration::from_secs(60),
     unload: Duration::from_secs(10),

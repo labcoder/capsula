@@ -1,7 +1,8 @@
-//! The GPU voice worker as the supervisor starts it. On Rez only, the real worker on copies of
-//! the pinned natives and weights: it loads, reports the GPU memory the load took at the worker's
-//! context, finds both weights held against writers and deleters, unloads and finds them free,
-//! and does it again; once the worker exits, the holds are gone.
+//! The GPU voice worker as the supervisor starts it. Run by hand with a discrete GPU, the ignored
+//! test takes the real worker on copies of the pinned natives and weights: it loads, reports the
+//! GPU memory the load took at the worker's context, finds both weights held against writers and
+//! deleters, unloads and finds them free, and does it again; once the worker exits, the holds are
+//! gone.
 #![cfg(all(windows, target_arch = "x86_64"))]
 
 #[cfg(test)]
@@ -57,7 +58,7 @@ async fn a_supervised_worker_is_confined_and_needs_its_natives() {
 /// `VOICE_GPU_NATIVES` and `VOICE_GPU_WEIGHTS` name the folders holding the pinned files. Don't
 /// run it while measuring.
 #[tokio::test]
-#[ignore = "Rez only: loads LFM3-Audio on the GPU"]
+#[ignore = "needs a discrete GPU and the pinned files: loads LFM3-Audio on the GPU"]
 async fn measure_real_voice() {
     let source = |name| {
         PathBuf::from(std::env::var_os(name).expect("set VOICE_GPU_NATIVES and VOICE_GPU_WEIGHTS"))

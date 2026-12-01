@@ -706,27 +706,28 @@ flowchart LR
      pinned: writers, deleters and renames are refused while the voice is loaded.
   3. Admission: the first discrete GPU must have `GPU_VOICE_BYTES` (2 GiB) plus 256 MiB free, or
      the reply is `NoRoom { free, total }`.
-  4. The backbone with every layer on that one GPU (`LLAMA_SPLIT_MODE_NONE`, its only device), the
-     projector on the same device, (it must report LFM3-Audio with one
-     channel), a context of 1,536 tokens with 512-token batches and embeddings on, and the
-     `female` voice. Without the pin llama would split the layers across every discrete GPU and
-     the checks would measure one of them.
+  4. The backbone with every layer on that one GPU (`LLAMA_SPLIT_MODE_NONE`, its only device);
+     the projector on the same device, which must report LFM3-Audio with one channel; a context
+     of 1,536 tokens with 512-token batches and embeddings on; and the `female` voice. Without
+     the pin llama would split the layers across every discrete GPU and the checks would measure
+     one of them.
   5. Two placement checks. ggml-vulkan reports free memory as this process's budget on the device
      minus its own allocations there, never below zero, so each check shows something narrow:
      - If free memory fell by less than `SPILL_FLOOR` (1,389 MiB), the model wasn't allocated in
        the device's memory: `Failed(Spilled)`. A drop that large shows it was; it can't show where
        Windows keeps it afterwards.
-     - If the load left less than `BUDGET_FLOOR` (64 MiB) free, this process is at its budget,
-       where Windows starts moving its memory to shared memory: `Failed(OverBudget)`.
+     - If the load left less than `BUDGET_FLOOR` (64 MiB, a guess) free, this process is at its
+       budget, where Windows starts moving its memory to shared memory: `Failed(OverBudget)`.
 
      Either way the voice is freed first.
 
-  Both values come from Rez: on an RTX 3090 with the pinned Vulkan natives, two loads in one
+  Both values come from an RTX 3090 (24 GiB) with the pinned Vulkan natives: two loads in one
   worker lowered free memory by about 1,852 and 1,849 MiB, and the second load after an unload
   found the same free memory as the first. `GPU_VOICE_BYTES` rounds the larger up; `SPILL_FLOOR`
   is three quarters of it. Both are the idle load: generation's own buffers aren't in them, and
-  the speaking worker measures that peak. The ignored `measure_real_voice` test (`tests/voice_gpu.rs`) repeats
-  the measurement from `VOICE_GPU_NATIVES` and `VOICE_GPU_WEIGHTS`.
+  the speaking worker measures that peak. The ignored `measure_real_voice` test
+  (`tests/voice_gpu.rs`) repeats the measurement from `VOICE_GPU_NATIVES` and
+  `VOICE_GPU_WEIGHTS`.
 
   `Ready { rate, used, free, total }` gives the output rate and the memory the load took and left.
   A load while loaded frees the old voice first.
