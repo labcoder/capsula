@@ -40,7 +40,8 @@ pub fn read_key(lparam: LPARAM) -> Result<Option<RawKey>, ()> {
     ));
     let mut raw = RAWINPUT::default();
     let mut size = struct_size::<RAWINPUT>();
-    // SAFETY: `raw` is writable for `size` bytes; the handle came with this WM_INPUT.
+    // SAFETY: `raw` is writable for `size` bytes; Windows validates the handle, so an lparam that
+    // isn't a live WM_INPUT's fails the read.
     let read = unsafe {
         GetRawInputData(
             handle,
@@ -70,8 +71,9 @@ pub fn read_key(lparam: LPARAM) -> Result<Option<RawKey>, ()> {
 }
 
 /// Names a record whose make code is zero from its virtual key, keeping the E0 or E1 prefix it
-/// showed. It never guesses: a generic Ctrl, Alt or Shift, a prefix the scan code contradicts, or a
-/// side the scan code contradicts is refused. A record with a make code passes unchanged.
+/// showed. It never guesses: a generic Ctrl, Alt or Shift, a key the layout doesn't map, a scan
+/// prefix other than E0 or E1, a prefix that disagrees with the one the record showed, or a side
+/// the scan code contradicts is refused. A record with a make code passes unchanged.
 ///
 /// # Errors
 /// Fails on any of those refusals.
@@ -126,8 +128,8 @@ pub fn normalize_keyboard(
 }
 
 /// True when left Ctrl and left Alt are down, as `down` reads them, and no other key is. The pair is
-/// read before and after every other key. Mouse buttons, the aggregate Ctrl and Alt codes and the
-/// gamepad range don't count.
+/// read once before the sweep of every other key and again after it. Mouse buttons, the aggregate
+/// Ctrl and Alt codes and the gamepad range don't count.
 pub fn exact_chord(mut down: impl FnMut(u16) -> bool) -> bool {
     let left = [VK_LCONTROL.0, VK_LMENU.0];
     if !left.into_iter().all(&mut down) {

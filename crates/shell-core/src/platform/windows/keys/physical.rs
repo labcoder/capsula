@@ -110,7 +110,7 @@ impl Physical {
     /// Classifies one key edge from keyboard `handle` at `slot` (the make code, with E0 in bit 8).
     /// `None` drops it. Otherwise it returns the event to deliver, the modifier's physical key when
     /// the edge counts, and whether it repeats a held modifier. A left press queued at or before
-    /// `covered_after` owes its own break first.
+    /// `covered_after` owes its own break first. A slot past 511, outside both banks, resets.
     pub fn key(
         &mut self,
         handle: HANDLE,
@@ -123,7 +123,7 @@ impl Physical {
         let Event::Key { key, edge } = event else {
             return reset(self);
         };
-        if handle == INVALID_HANDLE_VALUE {
+        if handle == INVALID_HANDLE_VALUE || slot >= 512 {
             return reset(self);
         }
         let modifier = match key {
@@ -219,3 +219,7 @@ fn identity(bank: usize, slot: u16) -> PhysicalKey {
     let bank = u16::try_from(bank).expect("two device banks");
     PhysicalKey::new(bank * 512 + slot).expect("validated slot in one of two banks")
 }
+
+#[cfg(test)]
+#[path = "physical_tests.rs"]
+mod tests;

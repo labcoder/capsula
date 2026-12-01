@@ -2,12 +2,16 @@
 //! shell keeps which lease holds which id.
 
 use std::cell::Cell;
+use std::ops::RangeInclusive;
 
-use windows::Win32::Foundation::{HWND, WPARAM};
+use windows::Win32::Foundation::{E_INVALIDARG, HWND, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, RegisterHotKey, UnregisterHotKey, VK_ESCAPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::WM_HOTKEY;
+
+/// The ids [`next_id`] hands out: an application's hotkey range, without 0.
+const IDS: RangeInclusive<i32> = 1..=0xBFFF;
 
 thread_local! {
     static NEXT_ESCAPE: Cell<i32> = const { Cell::new(0) };
@@ -24,19 +28,32 @@ pub fn next_id() -> Option<i32> {
     Some(id)
 }
 
-/// Holds Esc with `modifiers` system-wide for `hwnd` under `id`, until [`unregister`].
+/// Holds Esc with `modifiers` system-wide for `hwnd` under `id`, until [`unregister`] gives the
+/// same pair back. `hwnd` must be a live window of the calling thread, and `id` must come from
+/// [`next_id`], so no two holds share one.
 ///
 /// # Errors
-/// Fails when another app, or this one, already holds that chord.
+/// Refuses a null window or an id outside `1..=0xBFFF` with `E_INVALIDARG`, without asking
+/// Windows. Fails when another app or thread already holds that chord, or when the window belongs
+/// to another thread or is gone.
 pub fn register(hwnd: HWND, id: i32, modifiers: HOT_KEY_MODIFIERS) -> windows::core::Result<()> {
-    // SAFETY: plain values; Windows checks the window and the id itself.
+    if hwnd.is_invalid() || !IDS.contains(&id) {
+        return Err(E_INVALIDARG.into());
+    }
+    // SAFETY: every argument is a plain value and the call takes no pointer; a stale or foreign
+    // window only fails the call.
     unsafe { RegisterHotKey(Some(hwnd), id, modifiers, u32::from(VK_ESCAPE.0)) }
 }
 
-/// Gives back hotkey `id` held for `hwnd`. False means Windows refused, so whether it's still
-/// held is unknown.
+/// Gives back hotkey `id` held for `hwnd`. False means it was refused: a null window or an id
+/// outside `1..=0xBFFF` without asking Windows, or Windows itself, so whether it's still held is
+/// unknown.
 pub fn unregister(hwnd: HWND, id: i32) -> bool {
-    // SAFETY: plain values; Windows checks the window and the id itself.
+    if hwnd.is_invalid() || !IDS.contains(&id) {
+        return false;
+    }
+    // SAFETY: every argument is a plain value and the call takes no pointer; a stale or foreign
+    // window only fails the call.
     unsafe { UnregisterHotKey(Some(hwnd), id) }.is_ok()
 }
 
