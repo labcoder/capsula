@@ -897,9 +897,12 @@ Not checked: where the drawn ink falls against GPUI's text for the same label.
 Each record draws its own labels right after its range, in the same pass, so a later record's
 geometry covers an earlier record's labels, as the painter's order does. A record whose range
 is empty, text alone, still draws its labels; reveal and dash don't apply to text, as in the
-painter. The order holds because every paint item's text follows its geometry, which a test
-checks over the recorded drawings. A second pipeline reads the record's group and the
-geometry's own atlas group, six vertices a label:
+painter. Within a record the painter keeps primitive order, so the two differ only where a
+paint item puts geometry after its text: a chart axis draws its baseline after its tick labels,
+and a table header its rule after the column titles. Neither touches its text, so both draw the
+same. A test checks that the three recorded drawings and the canvas graph fixture have no such
+item. A second pipeline reads the record's group and the geometry's own atlas group, six
+vertices a label:
 
 - **Upright on whole pixels.** The anchor goes through the record's pose to pixels and is
   rounded half up, `floor(v + 0.5)`; the cell hangs from it upright, its baseline row on that
