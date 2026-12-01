@@ -368,7 +368,7 @@ impl<H: Copy + Eq> DrawingHost<H> {
             frames.borrow_mut().hide();
             p.hidden(host);
         }
-        let proved = gone && host.is_some() && host == tracked;
+        let proved = gone && host == tracked;
         if let Some(host) = tracked.filter(|_| proved) {
             p.gone(t.now, host);
         }
