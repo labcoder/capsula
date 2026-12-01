@@ -838,8 +838,8 @@ async fn a_server_still_connecting_is_asked_again_and_the_question_is_answered()
     rig.close().await;
 }
 
-/// A server that stays `pending` ends the launch at `SERVER_WAIT`, as a late answer does: no
-/// seed, a deadline rather than the plain error, and the asks stay within `MAX_CONTROL`.
+/// A server that stays `pending` ends the launch at `SERVER_WAIT` with the plain error: no seed,
+/// and the asks stay within `MAX_CONTROL`.
 #[tokio::test]
 async fn a_server_pending_until_the_wait_ends_the_launch_unseeded() {
     let script = synthetic_signed_in().pending_first(Vec::new());
@@ -849,9 +849,9 @@ async fn a_server_pending_until_the_wait_ends_the_launch_unseeded() {
     let mut played = play(&question);
     assert_eq!(
         rig.drive(played.events()).await,
-        [TurnEvent::Finished(Finish::Failed(EngineFailure::Provider))]
+        [claude_failed(ErrorKey::ClaudeCodeFailed)]
     );
-    assert_eq!(rig.reported(id).await, [launch::Outcome::Deadline]);
+    assert_eq!(rig.reported(id).await, [launch::Outcome::Start]);
     let stdin = rig.stdin();
     let asks = stdin.iter().filter(|line| *line == "1 mcp_status").count();
     assert_eq!(stdin[0], "1 initialize");
@@ -1421,12 +1421,12 @@ async fn a_round_cancelled_before_its_seed_ends_the_launch() {
 }
 
 /// T4d: an init whose server isn't `connected`, whose tools aren't exactly the allowed set, or
-/// that is missing a field the start check reads, fails the question
+/// that is missing or mistypes a field the start check reads, fails the question
 /// after the seed with the plain error and exactly one report; the gate never opens, and the
 /// route stays Ready for the next question.
 #[tokio::test]
 async fn an_init_without_kumochis_connected_server_or_a_tool_fails_with_the_plain_error() {
-    let cases: [(&str, Edit); 5] = [
+    let cases: [(&str, Edit); 6] = [
         ("failed server", |init| {
             init["mcp_servers"][0]["status"] = json!("failed");
         }),
@@ -1448,6 +1448,9 @@ async fn an_init_without_kumochis_connected_server_or_a_tool_fails_with_the_plai
                 .expect("server")
                 .remove("status");
         }),
+        ("a null status", |init| {
+            init["mcp_servers"][0]["status"] = Value::Null;
+        }),
     ];
     for (case, edit) in cases {
         let mut rig = Rig::new("question-start-failed", &synthetic_signed_in().init(edit)).await;
@@ -1468,6 +1471,136 @@ async fn an_init_without_kumochis_connected_server_or_a_tool_fails_with_the_plai
         assert_eq!(rig.claude.view(), READY, "{case}");
         rig.close().await;
     }
+}
+
+/// A child that ends after the seed but before init, or a question deadline that passes first,
+/// fails the question with the plain error, not a truncation or a provider failure.
+#[tokio::test]
+async fn an_end_or_a_deadline_before_init_fails_with_the_plain_error() {
+    let mut ends = synthetic_signed_in();
+    ends.user = vec![Value::String("!exit".to_owned())];
+    for (case, script, left) in [
+        ("stdout ends", ends, None),
+        (
+            "the deadline passes",
+            synthetic_signed_in().held_at_user("never"),
+            Some(Duration::from_secs(2)),
+        ),
+    ] {
+        let mut rig = Rig::new("question-start-ended", &script).await;
+        if let Some(left) = left {
+            deadline_in(&mut rig, left);
+        }
+        let question = rig.claude.take(&rig.snapshot()).expect("taken");
+        let (id, control) = rig.last();
+        let mut played = play(&question);
+        let lease = played.lease();
+        rig.authorize().await;
+        timeout(WAIT, played.asked(lease)).await.expect("asked");
+        assert_eq!(
+            timeout(WAIT, played.events()).await.expect("ended"),
+            [claude_failed(ErrorKey::ClaudeCodeFailed)],
+            "{case}"
+        );
+        assert!(!control.gate().may_call(), "{case}");
+        assert_eq!(rig.reported(id).await, [launch::Outcome::Start], "{case}");
+        assert!(rig.stdin().iter().any(|line| line == "1 user"), "{case}");
+        assert_eq!(rig.claude.view(), READY, "{case}");
+        rig.close().await;
+    }
+}
+
+/// Before the seed, a child that ends during the server wait, or a control answer missing its
+/// subtype, fails the question with the plain error, unseeded. The fake writes every answer's
+/// id, so a missing id is the mapper's test.
+#[tokio::test]
+async fn an_end_or_a_mistyped_answer_before_the_seed_fails_with_the_plain_error() {
+    for (case, missing) in [("stdout ends", None), ("no subtype", Some("subtype"))] {
+        let mut script = synthetic_signed_in();
+        script.mcp_status[0] = match missing {
+            None => "!exit".to_owned(),
+            Some(field) => {
+                let mut line: Value = serde_json::from_str(&script.mcp_status[0]).expect("json");
+                line["response"]
+                    .as_object_mut()
+                    .expect("response")
+                    .remove(field);
+                line.to_string()
+            }
+        };
+        let mut rig = Rig::new("question-start-unseeded", &script).await;
+        let question = rig.claude.take(&rig.snapshot()).expect("taken");
+        let (id, _) = rig.last();
+        let mut played = play(&question);
+        assert_eq!(
+            rig.drive(played.events()).await,
+            [claude_failed(ErrorKey::ClaudeCodeFailed)],
+            "{case}"
+        );
+        assert_eq!(rig.reported(id).await, [launch::Outcome::Start], "{case}");
+        assert_eq!(rig.stdin(), ["1 initialize", "1 mcp_status"], "{case}");
+        assert_eq!(rig.claude.view(), READY, "{case}");
+        rig.close().await;
+    }
+}
+
+/// A launch Kumochi withdraws itself before init, after the seed or in the server wait, isn't a
+/// start failure: it reports `Launch`, not the plain error.
+#[tokio::test]
+async fn a_launch_kumochi_withdraws_before_init_is_not_a_start_failure() {
+    let script = synthetic_signed_in().held_at_user("never");
+    let mut rig = Rig::new("question-withdrawn-seeded", &script).await;
+    let question = rig.claude.take(&rig.snapshot()).expect("taken");
+    let (id, control) = rig.last();
+    let mut played = play(&question);
+    let lease = played.lease();
+    rig.authorize().await;
+    timeout(WAIT, played.asked(lease)).await.expect("asked");
+    until("seeded", || rig.stdin().iter().any(|line| line == "1 user")).await;
+    control.withdraw();
+    assert_eq!(
+        timeout(WAIT, played.events()).await.expect("ended"),
+        [TurnEvent::Finished(Finish::Failed(EngineFailure::Provider))]
+    );
+    assert_eq!(rig.reported(id).await, [launch::Outcome::Launch]);
+    rig.close().await;
+
+    let script = synthetic_signed_in().held_until("go");
+    let mut rig = Rig::new("question-withdrawn-waiting", &script).await;
+    let question = rig.claude.take(&rig.snapshot()).expect("taken");
+    let (id, control) = rig.last();
+    let mut played = play(&question);
+    until("waiting", || rig.stdin().len() == 2).await;
+    control.withdraw();
+    assert_eq!(
+        rig.drive(played.events()).await,
+        [TurnEvent::Finished(Finish::Failed(EngineFailure::Provider))]
+    );
+    assert_eq!(rig.reported(id).await, [launch::Outcome::Launch]);
+    rig.close().await;
+}
+
+/// A child gone before its seed, which Kumochi didn't withdraw, fails the question with the plain
+/// error: its teardown refuses the seed's send, and that isn't Kumochi's own revocation.
+#[tokio::test]
+async fn a_child_gone_before_its_seed_fails_with_the_plain_error() {
+    let mut script = synthetic_signed_in();
+    script.mcp_status.push("!exit".to_owned());
+    let mut rig = Rig::new("question-gone-unseeded", &script).await;
+    let question = rig.claude.take(&rig.snapshot()).expect("taken");
+    let (id, control) = rig.last();
+    let mut played = play(&question);
+    until("the launch's teardown", || control.is_ended()).await;
+    let lease = played.lease();
+    rig.drive(played.asked(lease)).await;
+    assert_eq!(
+        rig.drive(played.events()).await,
+        [claude_failed(ErrorKey::ClaudeCodeFailed)]
+    );
+    assert_eq!(rig.reported(id).await, [launch::Outcome::Start]);
+    assert!(rig.stdin().iter().all(|line| !line.ends_with(" user")));
+    assert_eq!(rig.claude.view(), READY);
+    rig.close().await;
 }
 
 /// T5: warm expiry by the injected clock, at take and again at bind.

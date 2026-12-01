@@ -20,7 +20,7 @@ use super::lane::Failure;
 use super::seed;
 use super::stream::{LineFramer, Mapped, StreamMapper};
 use super::supervisor::{
-    Launch, LaunchFailed, LaunchRefused, Pipes, SETTLE, StdinRefused, StdinWriter,
+    Control, Launch, LaunchFailed, LaunchRefused, Pipes, SETTLE, StdinRefused, StdinWriter,
 };
 use crate::bridge::LaunchId;
 use crate::connections::model::budget::Budget;
@@ -143,7 +143,8 @@ impl fmt::Debug for LaunchSnapshot {
 pub(crate) enum Outcome {
     /// The question ended normally, was cancelled, or was never asked.
     Clean,
-    /// Kumochi's server didn't connect, the start check failed, or Claude Code answered before it.
+    /// Claude Code didn't start correctly: its server didn't connect, the start check failed, or
+    /// it answered, ended, broke the stream or ran out of time before an init passed.
     Start,
     /// A deadline passed.
     Deadline,
@@ -287,7 +288,13 @@ impl Attempt {
         expires: Option<Instant>,
     ) -> Self {
         let (done, ready) = oneshot::channel();
-        let task = tokio::spawn(spawned(launch.started(), launch.deadline(), report, done));
+        let task = tokio::spawn(spawned(
+            launch.started(),
+            launch.deadline(),
+            launch.control(),
+            report,
+            done,
+        ));
         Self {
             snapshot,
             expires,
@@ -335,6 +342,7 @@ fn tool_names(offer: &Offer) -> BTreeSet<String> {
 async fn spawned(
     started: impl Future<Output = Option<Result<Pipes, LaunchFailed>>>,
     deadline: Instant,
+    control: Arc<Control>,
     report: Report,
     done: oneshot::Sender<Result<Warmed, Outcome>>,
 ) {
@@ -351,9 +359,14 @@ async fn spawned(
             .ok();
         }
         Err(outcome) => {
-            if outcome == Outcome::Start {
-                tracing::warn!("claude code's mcp server didn't connect");
-            }
+            let outcome = match outcome {
+                Outcome::Start if control.is_withdrawn() => Outcome::Launch,
+                Outcome::Start => {
+                    tracing::warn!("claude code didn't start correctly before its seed");
+                    Outcome::Start
+                }
+                outcome => outcome,
+            };
             report.report(outcome);
             done.send(Err(outcome)).ok();
         }
@@ -362,7 +375,8 @@ async fn spawned(
 
 /// Writes the two control lines and reads stdout until both are answered and Kumochi's server is
 /// `connected`, asking `mcp_status` again while it's `pending`, within [`SERVER_WAIT`] and the
-/// launch's deadline.
+/// launch's deadline. Once the launch runs, every way the wait ends but a revoked writer is
+/// `Start`: a bad answer, a stream line, a broken or ended stdout, or the time running out.
 async fn connected(
     started: impl Future<Output = Option<Result<Pipes, LaunchFailed>>>,
     deadline: Instant,
@@ -409,10 +423,11 @@ async fn connected(
             framer.push(&chunk).map_err(Outcome::Stream)?;
         }
     };
-    tokio::time::timeout_at(until.into(), read)
-        .await
-        .unwrap_or(Err(Outcome::Deadline))?;
-    Ok((pipes, writer, framer, mapper))
+    match tokio::time::timeout_at(until.into(), read).await {
+        Ok(Ok(())) => Ok((pipes, writer, framer, mapper)),
+        Ok(Err(Outcome::Launch)) => Err(Outcome::Launch),
+        Ok(Err(_)) | Err(_) => Err(Outcome::Start),
+    }
 }
 
 /// One question's engine: it owns one taken attempt, and borrows nothing of the core.
@@ -561,8 +576,7 @@ impl Question<'_> {
         }
         if let Err(lease) = launch.hold_send(lease) {
             drop(lease);
-            report.report(Outcome::Launch);
-            return Some(Finish::Failed(EngineFailure::Provider));
+            return Some(refused(launch, report));
         }
         match queue_seed(
             &mut writer,
@@ -576,6 +590,7 @@ impl Question<'_> {
         {
             Ok(()) => {}
             Err(StdinRefused::Deadline) => return Some(expired(launch, report)),
+            Err(StdinRefused::Revoked) => return Some(refused(launch, report)),
             Err(_) => {
                 report.report(Outcome::Launch);
                 return Some(Finish::Failed(EngineFailure::Provider));
@@ -588,10 +603,7 @@ impl Question<'_> {
             tools: &tool_names(&attempt.snapshot.offer),
             launch,
         };
-        let read = tokio::time::timeout_at(until.into(), self.answer(answer))
-            .await
-            .unwrap_or(Err(Outcome::Deadline));
-        match read {
+        match self.answer(answer, until).await {
             Ok((usage, finish)) => {
                 writer.end();
                 self.finish_answer(usage, finish, attempt, report, (request.key, until))
@@ -684,8 +696,9 @@ impl Question<'_> {
         Some(bound.is_some())
     }
 
-    /// Reads the answer: every init through the start check, which opens the gate, then the text
-    /// and the end.
+    /// Reads the answer until `until`: every init through the start check, which opens the gate,
+    /// then the text and the end. Before an init passed, a broken or ended stdout and the deadline
+    /// are `Start` too: Claude Code didn't start correctly, however it ended.
     async fn answer(
         &self,
         Reading {
@@ -695,31 +708,53 @@ impl Question<'_> {
             tools,
             launch,
         }: Reading<'_>,
+        until: Instant,
     ) -> Result<(Option<crate::engines::Usage>, Finish), Outcome> {
         let mut started = false;
-        loop {
-            while let Some(line) = framer.next_line().map_err(Outcome::Stream)? {
-                match mapper.line(line).map_err(Outcome::Stream)? {
-                    Mapped::Init(facts) if audit::started(&facts, tools) => {
-                        started = true;
-                        launch.gate().pass();
-                    }
-                    Mapped::Ignored => {}
-                    Mapped::Init(_) | Mapped::Control(_) => return Err(Outcome::Start),
-                    _ if !started => return Err(Outcome::Start),
-                    Mapped::Event(event) => {
-                        if self.events.send(event).await.is_err() {
-                            return Err(Outcome::Clean);
+        let read = async {
+            loop {
+                while let Some(line) = framer.next_line().map_err(Outcome::Stream)? {
+                    match mapper.line(line).map_err(Outcome::Stream)? {
+                        Mapped::Init(facts) if audit::started(&facts, tools) => {
+                            started = true;
+                            launch.gate().pass();
                         }
+                        Mapped::Ignored => {}
+                        Mapped::Init(_) | Mapped::Control(_) => return Err(Outcome::Start),
+                        _ if !started => return Err(Outcome::Start),
+                        Mapped::Event(event) => {
+                            if self.events.send(event).await.is_err() {
+                                return Err(Outcome::Clean);
+                            }
+                        }
+                        Mapped::End { usage, finish } => return Ok((usage, finish)),
                     }
-                    Mapped::End { usage, finish } => return Ok((usage, finish)),
                 }
+                let Some(chunk) = pipes.stdout.recv().await else {
+                    return Err(Outcome::Eof);
+                };
+                framer.push(&chunk).map_err(Outcome::Stream)?;
             }
-            let Some(chunk) = pipes.stdout.recv().await else {
-                return Err(Outcome::Eof);
-            };
-            framer.push(&chunk).map_err(Outcome::Stream)?;
+        };
+        match tokio::time::timeout_at(until.into(), read)
+            .await
+            .unwrap_or(Err(Outcome::Deadline))
+        {
+            Err(Outcome::Eof | Outcome::Deadline | Outcome::Stream(_)) if !started => {
+                Err(unstarted(launch))
+            }
+            read => read,
         }
+    }
+}
+
+/// How a launch that ended before an init passed ended: `Launch` when Kumochi withdrew it itself,
+/// otherwise `Start`, since Claude Code didn't start correctly however it ended.
+fn unstarted(launch: &Launch) -> Outcome {
+    if launch.control().is_withdrawn() {
+        Outcome::Launch
+    } else {
+        Outcome::Start
     }
 }
 
@@ -776,6 +811,20 @@ fn expired(launch: &Launch, report: Report) -> Finish {
     launch.lease().revoke();
     report.report(Outcome::Deadline);
     failed(Outcome::Deadline)
+}
+
+/// The send or the seed was refused before the seed went out: `Start` when Claude Code's stdout
+/// had already ended and Kumochi didn't withdraw the launch, since it didn't start correctly;
+/// otherwise `Launch`, as for a picture grant Kumochi closed while the process ran.
+fn refused(launch: &Launch, report: Report) -> Finish {
+    let control = launch.control();
+    let outcome = if control.stdout_ended() && !control.is_withdrawn() {
+        Outcome::Start
+    } else {
+        Outcome::Launch
+    };
+    report.report(outcome);
+    failed(outcome)
 }
 
 /// How a round ends on `outcome`.

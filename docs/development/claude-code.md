@@ -579,15 +579,19 @@ hears the current list if it isn't empty, and nothing before Claude Code's first
   Kumochi's server is connected it hands the pipes, the writer, the framer, the mapper and the
   attempt's `Report` over through `ready`; the framer keeps any bytes after the last control
   answer, so nothing is read twice. It reports its own failures: `Refused` from a stuck or
-  closing lane, `Launch` for a launch that never ran, `Deadline` for a server still `pending`,
-  `Start` for one that failed. Dropping the attempt aborts the task.
+  closing lane, `Launch` for a launch that never ran or a control line it couldn't write, and
+  `Start` for every other end of the wait: a server that failed or is still `pending`, a bad
+  answer or stream line, an ended stdout, or the time running out. A launch Kumochi withdrew
+  itself (the round or the core was done with it) is `Launch` instead, not a start failure.
+  Dropping the attempt aborts the task.
 - **The round.** In order, it:
   1. waits for `ready`;
   2. rechecks the warm expiry. A warm attempt that's ready only after its expiry is dropped, and
      one `Refresh` asks the core for a fresh attempt;
   3. binds the run, which fixes the question's deadline: `QUESTION` (120 s) from the bind, or
      the launch's deadline if that's sooner. The ask, the seed and the read all end at it, and
-     at it the launch is revoked and the attempt reports `Deadline`. A Grant or stdin room that's
+     at it the launch is revoked and the attempt reports `Deadline`, or `Start` once seeded if
+     no init has passed yet. A Grant or stdin room that's
      ready only once it has passed is refused the same way, since a timeout polls its work first;
   4. asks with `ask_held` for the launch's deadline plus `SETTLE` (a `Rebuild` writes nothing
      and spends no question);
@@ -600,7 +604,13 @@ hears the current list if it isn't empty, and nothing before Claude Code's first
 
   Then every `system:init` gets [the start check](#the-start-check). The gate passes at the first
   one that passes; an init that fails it, or a text or end line before one passed, fails the
-  question with `ClaudeCodeFailed`. Text is forwarded, and at the end the round closes stdin, then sends
+  question with `ClaudeCodeFailed`. So do an ended stdout, a stream failure and the deadline
+  before one passed: Claude Code didn't start correctly however it ended, so they report
+  `Start`, not a truncation or a stream failure. So does a send or seed refused before the seed
+  once Claude Code's stdout has ended. A launch Kumochi withdrew itself reports `Launch`
+  instead: the control's withdrawn flag tells it from a teardown that followed the process's
+  end. A seed Kumochi refused while the process ran, such as one whose picture grant closed,
+  stays `Launch` too. Text is forwarded, and at the end the round closes stdin, then sends
   `Usage` and `Finished`.
 - **One report per attempt.** `take` and `warm` make each attempt's one `Report`. The start
   task reports its own failures; otherwise the `Report` moves into the round, which reports
@@ -651,7 +661,7 @@ sequenceDiagram
     participant C as claude.exe
     B->>C: control_request initialize, mcp_status
     C-->>B: control answers (mcp_status asked again while pending)
-    Note over B: ServerWait: Ready, a Deadline, or the plain error
+    Note over B: ServerWait: Ready or the plain error
     B->>C: the seed (one user message)
     C-->>B: system:init
     Note over B: started passes, then AuditGate::pass
@@ -664,16 +674,16 @@ sequenceDiagram
   start-up and answers `pending` until it has, so while every `kumochi` entry reads `pending` the
   task asks `mcp_status` again every `ASK_AGAIN` (100 ms), each time with a fresh id
   (`k-mcp-status-1`, `-2`, …), and only the latest ask's answer counts. A server still `pending`
-  at `SERVER_WAIT` ends the launch like a late answer: `Deadline`, unseeded. An error answer, an
-  unknown or repeated id, a stream line, no `kumochi` entry, or one neither `connected` nor
-  `pending` fails the question with the plain error, unseeded. Nothing but `mcp_status` reaches
+  at `SERVER_WAIT`, a late, mistyped or error answer, an unknown or repeated id, a stream line,
+  an ended stdout, no `kumochi` entry, or one neither `connected` nor `pending` fails the
+  question with the plain error, unseeded. Nothing but `mcp_status` reaches
   stdin before the wait ends.
 - **The check, after the seed:** `started` passes when init lists at least one server named
   exactly `kumochi`, every such entry `connected`, and exactly the `mcp__kumochi__*` names the
   launch allows: any other tool, built-in or from another server, refuses it. `InitFacts` keeps
   only init's `tools` and `mcp_servers`, and a missing one reads as empty, so agents, plugins,
   skills, commands, the key source and analytics may change from version to version without
-  refusing anything, and a missing field gets the plain error rather than a stream failure. Every
+  refusing anything, and a missing or mistyped field (`status: null`) gets the plain error. Every
   init gets the check; one that fails, a text or end line before one passed, or a control line
   at any time after the seed fails the question with the plain `ClaudeCodeFailed` ("Claude Code
   didn't start correctly. Update Claude Code or try again."). Nothing is remembered about the
@@ -685,7 +695,7 @@ sequenceDiagram
   refused. Failing it neither kills the child nor reports an error.
 - **The stated limit:** the seed can reach the chosen model before init is checked, but no tool
   runs before the check.
-- **The log:** a server that failed to connect, and a failed check, are each logged as one fixed
+- **The log:** a launch that didn't start correctly before its seed, and a failed check, are each logged as one fixed
   warning, with nothing Claude Code sent.
 
 The brain's side of the pipe, and the launch that writes `mcp.json`, come with C4b and C5a.

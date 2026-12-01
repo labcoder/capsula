@@ -805,7 +805,7 @@ async fn pictured_child_loss_or_echo_retires_without_forwarding_a_picture() {
         ),
     ] {
         let mut script = offering_nothing();
-        script.user.insert(0, Value::String(action.to_owned()));
+        script.user.insert(1, Value::String(action.to_owned()));
         let mut rig = Rig::new("picture-output", &script).await;
         let mut jpeg = PICTURE_JPEG.to_vec();
         jpeg.resize(size, 0);
