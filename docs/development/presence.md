@@ -667,7 +667,8 @@ uncertain is never shown again. The two copies last until the GPUI shell is remo
 `retire`, `shown` and `hidden` go to the painter, and `bind`, `revoke` and `gone` go to the
 capture lease. It writes `Frames::shown` itself, so that flag is true exactly while `counted()`.
 The lease comes in fresh on every call as `Terms`, built from the exclusion's `Stand` by
-`Lease::of`, and the machine keeps only the generation each open was asked under.
+`Lease::of`. The machine keeps only generations: the one each open was asked under, and the one
+an open host is kept out of capture under.
 
 ```mermaid
 stateDiagram-v2
@@ -697,8 +698,13 @@ stateDiagram-v2
   answering none, `retire` answering false, or `stopped`. A visible sample then fails every time
   and nothing opens. A missed deadline isn't one of them: `overdue` retires an open or opening
   host, names a late retire once, and the host reopens after the late proof, as render does.
+  A retire refused from `Opening` drops the lease that open was asked under, so a later failed
+  open revokes nothing; the bound slot still holds captures back until the host is proved gone,
+  so it fails closed.
 - **Order.** A retire can queue behind an open, so a failed open while retiring stays retiring
-  and the retire's receipt decides. No open is sent before the last host is proved gone.
+  and the retire's receipt decides. No open is sent before the last host is proved gone. A
+  failed open that left no window returns to `Closed`, so each visible sample opens again with
+  no bound, as GPUI does, until a later rule bounds it.
 - **Departure from GPUI.** After a refused hide or a failed open that left a window, GPUI opens a
   fresh window at the next show. The renderer admits no second window before the first is proved
   gone, so the drawing host goes to `Lost` instead.
