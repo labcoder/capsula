@@ -700,8 +700,8 @@ sequenceDiagram
   outcome's kind: `Deadline`, `Eof`, `Launch`, `Refused` or the stream failure's kind) and an
   error result line.
 - **Every failure has a reason:** a question that ends on an error result, a broken stream or
-  an early end without its own reason tells the shell `ClaudeCodeFailed`, so no Claude Code run
-  ends `Failed` with no error. Only the turn cap stays untold.
+  an early end without its own reason tells the shell `ClaudeCodeFailed`. The turn cap, and a run
+  the coordinator ends itself (its deadline or its own limits), keep their own handling.
 
 The brain's side of the pipe, and the launch that writes `mcp.json`, come with C4b and C5a.
 On macOS the pipe would be a Unix socket in the owned folder (unverified).
