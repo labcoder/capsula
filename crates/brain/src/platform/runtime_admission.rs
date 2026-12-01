@@ -44,6 +44,14 @@ pub(crate) fn serve_speech() -> Result<(), kumochi_protocol::frame::FrameError> 
     Err(io::Error::from(io::ErrorKind::Unsupported).into())
 }
 
+#[cfg(windows)]
+pub(crate) use super::voice_worker::serve as serve_voice;
+
+#[cfg(not(windows))]
+pub(crate) fn serve_voice() -> Result<(), kumochi_protocol::frame::FrameError> {
+    Err(io::Error::from(io::ErrorKind::Unsupported).into())
+}
+
 #[cfg(test)]
 mod tests {
     use kumochi_protocol::constants::ProductIdentity;

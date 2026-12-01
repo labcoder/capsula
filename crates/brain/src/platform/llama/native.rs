@@ -300,24 +300,28 @@ impl std::fmt::Debug for Natives {
 }
 
 impl Natives {
-    /// The free and total memory of the first discrete GPU ggml reports, if any.
-    pub(crate) fn gpu_memory(&self) -> Option<Memory> {
+    /// The first discrete GPU ggml reports, if any: the one the voice loads onto and measures.
+    pub(crate) fn gpu(&self) -> Option<*mut RawDevice> {
         // SAFETY: `ggml_backend_dev_count(void)`; the registry is populated.
         let count = unsafe { (self.fns.dev_count)() };
         (0..count).find_map(|index| {
             // SAFETY: `index` is below the count just read.
             let device = unsafe { (self.fns.dev_get)(index) };
             // SAFETY: `device` is a registered device, checked non-null first.
-            if device.is_null() || unsafe { (self.fns.dev_type)(device) } != DEVICE_GPU {
-                return None;
-            }
-            let (mut free, mut total) = (0, 0);
-            // SAFETY: `device` is a registered device and both outputs are writable.
-            unsafe { (self.fns.dev_memory)(device, &raw mut free, &raw mut total) };
-            Some(Memory {
-                free: u64::try_from(free).ok()?,
-                total: u64::try_from(total).ok()?,
-            })
+            (!device.is_null() && unsafe { (self.fns.dev_type)(device) } == DEVICE_GPU)
+                .then_some(device)
+        })
+    }
+
+    /// The free and total memory of [`Natives::gpu`], if any.
+    pub(crate) fn gpu_memory(&self) -> Option<Memory> {
+        let device = self.gpu()?;
+        let (mut free, mut total) = (0, 0);
+        // SAFETY: `device` is a registered device and both outputs are writable.
+        unsafe { (self.fns.dev_memory)(device, &raw mut free, &raw mut total) };
+        Some(Memory {
+            free: u64::try_from(free).ok()?,
+            total: u64::try_from(total).ok()?,
         })
     }
 }
