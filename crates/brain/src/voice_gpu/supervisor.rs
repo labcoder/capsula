@@ -306,7 +306,7 @@ mod tests {
     };
     use crate::supervise::{self, Generation, Kind as _, fixture};
     use crate::test_support::Scratch;
-    use kumochi_protocol::voice::{GPU_NATIVE_FILES, VoicePart};
+    use kumochi_protocol::voice::VoicePart;
 
     /// The kind's limit is the one place the worker's one-process job is asked for.
     #[test]
