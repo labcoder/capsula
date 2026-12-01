@@ -238,7 +238,14 @@ impl Drawing {
             outcome => outcome,
         };
         step.laid = match outcome {
-            Prepared::Layout { layout, bytes } => Some((Arc::unwrap_or_clone(layout.0), bytes)),
+            Prepared::Layout {
+                layout,
+                bytes,
+                shortened,
+            } => {
+                step.shortened = shortened;
+                Some((Arc::unwrap_or_clone(layout.0), bytes))
+            }
             Prepared::Geometry => {
                 self.fail(
                     at,
@@ -418,6 +425,7 @@ impl PrepareJob {
             Ok(Some(after)) => Prepared::Layout {
                 bytes: after.resident_bytes(),
                 layout: Shared(Arc::new(after)),
+                shortened: measure.shortened(),
             },
             Ok(None) => Prepared::VerifiedUncounted,
             Err(error) => match Prepared::from(error) {
@@ -455,6 +463,8 @@ pub enum Prepared {
         layout: Shared<LayoutState>,
         /// Its resident bytes, counted off the coordinator thread.
         bytes: usize,
+        /// A label of it is taller than the shell's label page, which cuts it to fit.
+        shortened: bool,
     },
     /// Detached replay verified the geometry, but yields no live layout or paint charge.
     VerifiedUncounted,

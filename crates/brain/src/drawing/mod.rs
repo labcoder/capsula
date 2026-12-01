@@ -404,6 +404,8 @@ struct StepWait {
     /// The step's wide layout and its resident bytes, which the scene keeps once the write
     /// commits; `None` writes it uncounted.
     laid: Option<(LayoutState, usize)>,
+    /// A label of it is taller than the shell's label page, which cuts it to fit.
+    shortened: bool,
     /// Its run's authorship when the step was admitted, read once so the stored marker and the
     /// live stamp agree even when the run closes before the write is acknowledged; `revoke_private`
     /// may downgrade `Private` to `Unknown` while in flight.

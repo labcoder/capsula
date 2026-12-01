@@ -7,8 +7,9 @@ use std::time::Duration;
 use kumochi_scene::{
     display,
     limits::{
-        MAX_GLOBAL_FILL_VERTICES, MAX_GLOBAL_LIVE_OBJECTS, MAX_GLOBAL_OUTLINE_POINTS,
-        MAX_GLOBAL_PATH_SEGMENTS, MAX_LIVE_OBJECTS, MAX_TEXT_CHARS, MAX_VISIBLE_SCENES,
+        MAX_COORD, MAX_GLOBAL_FILL_VERTICES, MAX_GLOBAL_LIVE_OBJECTS, MAX_GLOBAL_OUTLINE_POINTS,
+        MAX_GLOBAL_PATH_SEGMENTS, MAX_LABEL_HEIGHT, MAX_LABEL_WIDTH, MAX_LIVE_OBJECTS,
+        MAX_TEXT_CHARS, MAX_VISIBLE_SCENES,
     },
 };
 use lyon::tessellation::{FillOptions, LineCap, LineJoin, StrokeOptions};
@@ -117,6 +118,20 @@ pub const MESH_PIECES: usize =
 pub const MAX_LABELS: usize = 4_096;
 /// The label page, `[width, height]` in pixels: every label of one geometry is rastered into it.
 pub const PAGE: [u16; 2] = [2048, 320];
+/// The widest a label lays out, in logical pixels: the scene's cap, the page's width less a cell's
+/// margin. Wider text wraps at it.
+pub const LABEL_WIDTH: f32 = MAX_LABEL_WIDTH;
+/// The tallest a label draws, in logical pixels: the scene's cap, the page's height less a cell's
+/// margin. Taller text is cut at its last whole line that fits.
+pub const LABEL_HEIGHT: f32 = MAX_LABEL_HEIGHT;
+/// The tallest line a label may have, in logical pixels: the scene's largest coordinate. A label
+/// of a taller line is refused, as the brain refuses it.
+pub const LABEL_LINE: f32 = MAX_COORD;
+#[expect(clippy::float_cmp, reason = "whole numbers, exact in f32")]
+const _: () = assert!(
+    LABEL_WIDTH == PAGE[0] as f32 - 2.0 && LABEL_HEIGHT == PAGE[1] as f32 - 2.0,
+    "a label's caps are the page less a cell's margin"
+);
 /// The label page's bytes, premultiplied BGRA at 4 a pixel. It is the only copy: a second one on
 /// the CPU doesn't fit under [`FIXED_CEILING_BYTES`], so the upload reads the page in place.
 #[expect(

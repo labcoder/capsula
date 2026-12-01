@@ -1,7 +1,7 @@
 //! The brain's text estimate for drawing admission, independent of the shell's font backend.
 
 use super::{MeasureError, TextMeasure, TextMetricsV1, TextStyle};
-use crate::limits::MAX_COORD;
+use crate::limits::{MAX_COORD, MAX_LABEL_HEIGHT, MAX_LABEL_WIDTH};
 
 /// Line height in ems. The shell's Segoe UI is 1.33.
 const LINE: f32 = 1.5;
@@ -18,6 +18,7 @@ const LINE: f32 = 1.5;
 /// but a space, once the line holds something besides spaces. When a line passes the width, it
 /// breaks at the last such place since the previous break, or else before the character that
 /// passed it.
+/// With no narrower width, a line wraps at [`MAX_LABEL_WIDTH`], as the shell's does.
 ///
 /// shortcut: advances come from Segoe UI and its bold, Segoe UI Symbol, Emoji and Historic,
 /// `Microsoft YaHei`, Yu Gothic, Malgun Gothic, Ebrima, Gadugi, Leelawadee UI, `MingLiU`, `SimSun`
@@ -51,6 +52,7 @@ impl TextMeasure for WideMeasure {
 pub struct ProfileMeasure {
     profile: Option<TextMetricsV1>,
     exceeded: bool,
+    shortened: bool,
 }
 
 impl ProfileMeasure {
@@ -59,12 +61,19 @@ impl ProfileMeasure {
         Self {
             profile: profile.filter(TextMetricsV1::valid),
             exceeded: false,
+            shortened: false,
         }
     }
 
     /// Whether a valid negotiated profile measured text beyond the scene geometry cap.
     pub fn geometry_exceeded(&self) -> bool {
         self.exceeded
+    }
+
+    /// Whether it measured a label taller than [`MAX_LABEL_HEIGHT`], which the shell cuts at its
+    /// last whole line that fits. Its lines are at least the shell's, so it never misses one.
+    pub fn shortened(&self) -> bool {
+        self.shortened
     }
 }
 
@@ -75,18 +84,21 @@ impl TextMeasure for ProfileMeasure {
         style: TextStyle,
         max_width: Option<f32>,
     ) -> Result<[f32; 2], MeasureError> {
-        let Some(profile) = self.profile.as_ref() else {
-            return WideMeasure.measure(text, style, max_width);
+        let size = match self.profile.as_ref() {
+            None => WideMeasure.measure(text, style, max_width)?,
+            Some(profile) => {
+                let size = dimensions(text, style, max_width, em(profile.line_height), |ch| {
+                    advance(ch, Some(profile))
+                })?;
+                if !within_geometry(size) {
+                    self.exceeded = true;
+                    return Err(MeasureError);
+                }
+                size
+            }
         };
-        let size = dimensions(text, style, max_width, em(profile.line_height), |ch| {
-            advance(ch, Some(profile))
-        })?;
-        if within_geometry(size) {
-            Ok(size)
-        } else {
-            self.exceeded = true;
-            Err(MeasureError)
-        }
+        self.shortened |= size[1] > MAX_LABEL_HEIGHT;
+        Ok(size)
     }
 }
 
@@ -113,7 +125,7 @@ fn dimensions(
     {
         return Err(MeasureError);
     }
-    let limit = max_width.map_or(f32::INFINITY, |width| width / style.size);
+    let limit = max_width.map_or(MAX_LABEL_WIDTH, |width| width.min(MAX_LABEL_WIDTH)) / style.size;
     let mut width = 0.0_f32;
     let mut lines = 0.0_f32;
     for line in text.split('\n') {
@@ -294,6 +306,27 @@ mod tests {
     }
 
     #[test]
+    fn a_label_past_the_label_width_wraps_and_one_past_its_height_is_shortened() {
+        assert_eq!(measure(&"W".repeat(400), None), [MAX_LABEL_WIDTH, 30.0]);
+        let mut custom = ProfileMeasure::new(Some(TextMetricsV1 {
+            advances: [8192; 95],
+            line_height: 4096,
+            range_maxima: [8192; 3],
+        }));
+        let style = TextStyle {
+            size: 79.5,
+            bold: false,
+        };
+        assert_eq!(
+            custom.measure("W", style, None),
+            Ok([636.0, MAX_LABEL_HEIGHT])
+        );
+        assert!(!custom.shortened());
+        assert_eq!(custom.measure("W\nW", style, None), Ok([636.0, 636.0]));
+        assert!(custom.shortened());
+    }
+
+    #[test]
     fn only_valid_negotiated_dimensions_can_signal_geometry_overflow() {
         let metrics = TextMetricsV1 {
             advances: [8192; 95],
@@ -306,12 +339,12 @@ mod tests {
             bold: true,
         };
         assert_eq!(
-            custom.measure(&"W".repeat(250), style, None),
-            Ok([MAX_COORD, 40.0])
+            custom.measure(&["W"; 500].join("\n"), style, None),
+            Ok([80.0, MAX_COORD])
         );
         assert!(!custom.geometry_exceeded());
         assert_eq!(
-            custom.measure(&"W".repeat(251), style, None),
+            custom.measure(&["W"; 501].join("\n"), style, None),
             Err(MeasureError)
         );
         assert!(custom.geometry_exceeded());

@@ -511,7 +511,13 @@ so no COM object crosses a thread. Its shaping is `Shaper` in
   a line, where GPUI's wrapper may break elsewhere. A recorded label that takes more lines here
   than the brain's charge is a stop, read in the text engine measurement.
 - **Bounds.** As the GPUI measure's: a size or wrap that isn't finite, positive and at most
-  `MAX_COORD` is refused, and so is a result past it.
+  `MAX_COORD` is refused, and so is a line past it.
+- **Fit.** Text wider than `limits::LABEL_WIDTH`, the page's width less a cell's margin, wraps at
+  it, and text taller than `LABEL_HEIGHT` keeps the whole lines that fit, the last ending in
+  DirectWrite's ellipsis. The measure is that cut size, so a label always fits the page. Trimming
+  turns off a plain wrap's breaks inside a word, so a wrapped layout uses emergency breaks, which
+  keep them. The caps are the scene's `MAX_LABEL_WIDTH` and `MAX_LABEL_HEIGHT`, which the
+  brain's measure wraps at and names in its result.
 - **Breaks.** Only `\n` breaks a line, as in the brain's measure and GPUI. CR, VT, FF, NEL,
   U+2028 and U+2029, where DirectWrite would break, and the tab, which it would take to a stop
   past the brain's charge, are measured as spaces. The map is `stage::units`, the one copy the
