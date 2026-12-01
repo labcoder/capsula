@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 
 fn request() -> Value {
     json!({"model":"claude-sonnet-5-5","messages":[{"role":"user","content":"hello"}],
-        "stream":true,"max_tokens":2048,
+        "stream":true,"max_tokens":8192,
         "system":[{"type":"text","text":"instructions","cache_control":{"type":"ephemeral"}}]})
 }
 
@@ -46,9 +46,9 @@ fn rejects_missing_mistyped_and_unsupported_fields() {
         ("messages", json!([{"role":"user","content":[{"type":7}]}])),
         ("stream", json!(false)),
         ("stream", json!("true")),
-        ("max_tokens", json!(2049)),
-        ("max_tokens", json!(2048.0)),
-        ("max_tokens", json!("2048")),
+        ("max_tokens", json!(8193)),
+        ("max_tokens", json!(8192.0)),
+        ("max_tokens", json!("8192")),
         ("store", json!(false)),
         ("thinking", json!({"type":"enabled"})),
         ("unknown", json!(true)),
@@ -186,7 +186,7 @@ fn serialized_request_bound_is_inclusive_and_debug_is_redacted() {
 
 #[test]
 fn json_is_checked_then_sent_as_written_up_to_the_bound() {
-    let written = br#"{"model":"claude-sonnet-5-5","stream":true,"max_tokens":2048,"system":[{"type":"text","text":"s","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"draw","input":{"n": 123456789012345678901234567890, "d": 0.10000000000000000000000001}}]},{"role":"user","content":"next"}]}"#;
+    let written = br#"{"model":"claude-sonnet-5-5","stream":true,"max_tokens":8192,"system":[{"type":"text","text":"s","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"draw","input":{"n": 123456789012345678901234567890, "d": 0.10000000000000000000000001}}]},{"role":"user","content":"next"}]}"#;
     let mut padded = written.to_vec();
     padded.resize(MAX_REQUEST_BYTES, b' ');
     let body = MessagesBody::from_json(Zeroizing::new(padded.clone())).expect("at the bound");
@@ -221,7 +221,7 @@ fn json_is_checked_then_sent_as_written_up_to_the_bound() {
         );
     }
 
-    let uncapped = String::from_utf8_lossy(written).replace("2048", "2049");
+    let uncapped = String::from_utf8_lossy(written).replace("8192", "8193");
     for refused in [uncapped.as_bytes(), &written[..written.len() - 1]] {
         assert!(matches!(
             MessagesBody::from_json(Zeroizing::new(refused.to_vec())),
@@ -234,7 +234,7 @@ fn json_is_checked_then_sent_as_written_up_to_the_bound() {
 fn json_is_read_as_written_with_no_name_repeated_at_any_depth() {
     let body = |messages: &str| {
         format!(
-            r#"{{"model":"claude-sonnet-5-5","stream":true,"max_tokens":2048,"system":[{{"type":"text","text":"s","cache_control":{{"type":"ephemeral"}}}}],"messages":{messages}}}"#
+            r#"{{"model":"claude-sonnet-5-5","stream":true,"max_tokens":8192,"system":[{{"type":"text","text":"s","cache_control":{{"type":"ephemeral"}}}}],"messages":{messages}}}"#
         )
         .into_bytes()
     };

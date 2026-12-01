@@ -186,7 +186,7 @@ impl Harness {
         Self {
             client: ModelClient::new(Peer(Arc::clone(&state))),
             state,
-            body: MessagesBody::new(&json!({"model":"claude-sonnet-5-5", "messages":[{"role":"user","content":"SYNTHETIC_PROMPT"}], "max_tokens":2048,"stream":true,"system":[{"type":"text","text":"synthetic","cache_control":{"type":"ephemeral"}}]})).expect("synthetic request"),
+            body: MessagesBody::new(&json!({"model":"claude-sonnet-5-5", "messages":[{"role":"user","content":"SYNTHETIC_PROMPT"}], "max_tokens":8192,"stream":true,"system":[{"type":"text","text":"synthetic","cache_control":{"type":"ephemeral"}}]})).expect("synthetic request"),
             key: AnthropicKey::parse(Secret::new(Zeroizing::new(b"sk-ant-api-SYNTHETIC_KEY".to_vec()))).expect("synthetic key"),
         }
     }

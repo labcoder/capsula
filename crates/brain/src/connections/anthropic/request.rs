@@ -239,6 +239,12 @@ impl<'de> Visitor<'de> for Literally {
     }
 }
 
+/// Every request's output cap, thinking included. Sized from recordings, not bounded: room for the
+/// longest thinking seen before a drawing (1,966 tokens, cut off by the old 2,048 cap) and several
+/// times the largest drawing seen (1,128 tokens). Replies are billed for the tokens they generate,
+/// so only a reply that would have run past 2,048 can now cost more, up to four times as much.
+pub(crate) const MAX_TOKENS: u64 = 8192;
+
 fn check(request: &Value) -> Result<(), Failure> {
     let object = request.as_object().ok_or(Failure::Request)?;
     if object.keys().any(|key| {
@@ -247,7 +253,7 @@ fn check(request: &Value) -> Result<(), Failure> {
             "model" | "messages" | "max_tokens" | "stream" | "system" | "tools" | "output_config"
         )
     }) || request["stream"] != true
-        || request["max_tokens"].as_u64() != Some(2048)
+        || request["max_tokens"].as_u64() != Some(MAX_TOKENS)
     {
         return Err(Failure::Request);
     }

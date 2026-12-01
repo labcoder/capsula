@@ -119,7 +119,7 @@ fn a_text_turn_is_the_tools_one_cached_system_block_and_the_message() {
         built(&request(vec![message(Role::User, "hello")])),
         json!({
             "model": "claude-sonnet-5-5",
-            "max_tokens": 2048,
+            "max_tokens": 8192,
             "stream": true,
             "system": [{"type": "text", "text": "rules", "cache_control": {"type": "ephemeral"}}],
             "tools": [{"name": "draw", "description": "Draws.",
@@ -128,6 +128,25 @@ fn a_text_turn_is_the_tools_one_cached_system_block_and_the_message() {
             "output_config": {"effort": "low"},
         })
     );
+}
+
+#[test]
+fn the_output_cap_fits_recorded_thinking_and_the_largest_recorded_drawing() {
+    let recorded: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/anthropic/draw-output-usage.json"
+    ))
+    .expect("recorded usage");
+    let thinking = &recorded["cut_off"]["usage"]["output_tokens_details"]["thinking_tokens"];
+    let drawing = &recorded["largest_drawing"]["usage"];
+    let needed = thinking.as_u64().expect("thinking tokens")
+        + drawing["output_tokens"].as_u64().expect("output tokens")
+        - drawing["output_tokens_details"]["thinking_tokens"]
+            .as_u64()
+            .expect("its thinking tokens");
+    let cap = built(&request(vec![message(Role::User, "draw it")]))["max_tokens"]
+        .as_u64()
+        .expect("a cap");
+    assert!(cap >= needed, "{cap} < {needed}");
 }
 
 #[test]

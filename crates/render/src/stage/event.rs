@@ -12,7 +12,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kumochi_protocol::{geometry::WindowRef, message::SceneId};
+use kumochi_protocol::{
+    geometry::WindowRef,
+    message::{LeaseGeneration, SceneId},
+};
 
 use super::{BuildInput, FrameBuf, Outcome, Swap};
 use crate::limits::{CONTROL_SLOTS, FRAME_BUFFERS, PICTURES};
@@ -87,6 +90,8 @@ pub enum HostFailure {
     Device,
     /// The window could not be placed in the order asked, or a read-back disagreed.
     Stack,
+    /// The window could not be kept out of capture under the lease, or a read-back disagreed.
+    Exclusion,
 }
 
 /// Where a host opens. The presence owner fills it in.
@@ -94,6 +99,8 @@ pub enum HostFailure {
 pub struct Open {
     /// The window the host sits directly behind; none puts it topmost.
     pub behind: Option<WindowRef>,
+    /// The lease the host is kept out of capture under before it shows; none shows it uncovered.
+    pub lease: Option<LeaseGeneration>,
 }
 
 /// Whether an anchor was given, never the window's value.
@@ -101,6 +108,7 @@ impl fmt::Debug for Open {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Open")
             .field("anchored", &self.behind.is_some())
+            .field("lease", &self.lease)
             .finish()
     }
 }
@@ -132,6 +140,8 @@ pub struct Opened {
     pub scale: f32,
     /// The display's size in physical pixels.
     pub size: [u32; 2],
+    /// The lease the host was kept out of capture under before it showed.
+    pub excluded: Option<LeaseGeneration>,
 }
 
 /// Why a host ended without being asked to.
@@ -193,6 +203,28 @@ pub enum Report {
         host: HostId,
         /// Where the host reads as now.
         stack: Stack,
+    },
+    /// An exclude was taken.
+    Excluded {
+        /// The exclude's request.
+        request: RequestId,
+        /// The host it was for.
+        host: HostId,
+        /// The lease it was for.
+        lease: LeaseGeneration,
+        /// Whether the host reads as kept out of capture under the lease.
+        ok: bool,
+    },
+    /// A restore was taken.
+    Restored {
+        /// The restore's request.
+        request: RequestId,
+        /// The host it was for.
+        host: HostId,
+        /// The lease it was for.
+        lease: LeaseGeneration,
+        /// Whether nothing of the lease's cover is left on the window.
+        ok: bool,
     },
     /// A retire was taken.
     Retired {
@@ -400,6 +432,18 @@ pub(crate) enum Control {
         request: RequestId,
         host: HostId,
         to: Open,
+    },
+    /// Keep the held host out of capture under `lease`.
+    Exclude {
+        request: RequestId,
+        host: HostId,
+        lease: LeaseGeneration,
+    },
+    /// Put back what the held host's cover under `lease` replaced.
+    Restore {
+        request: RequestId,
+        host: HostId,
+        lease: LeaseGeneration,
     },
     /// Blank, hide, destroy and check the host's window.
     Retire { request: RequestId, host: HostId },

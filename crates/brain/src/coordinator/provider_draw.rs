@@ -41,8 +41,18 @@ pub(super) struct ProviderDraw {
     owner: Option<usize>,
     ready: bool,
     pub(super) registered: bool,
+    /// How the streamed arguments stopped being read before they were ready.
+    tail: Tail,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tail {
+    /// Still reading, or read to the end.
+    Open,
     /// Text followed the closed records array; it is never read.
-    after_records: bool,
+    AfterRecords,
+    /// The records value opened as a string, so the arguments are read whole once ready.
+    Quoted,
 }
 
 impl fmt::Debug for DrawCall {
@@ -57,6 +67,15 @@ impl ProviderDraw {
     /// The call this stream owns drew cleanly; a stream that owns none never did.
     pub(super) fn clean(&self, draw_calls: &[DrawCall]) -> bool {
         self.owner.is_some_and(|at| draw_calls[at].clean)
+    }
+
+    /// The malformed byte at `at` is the quote opening a string `records` value.
+    fn opens_string(&self, at: usize) -> bool {
+        self.raw.get(at) == Some(&b'"')
+            && self.raw[..at]
+                .iter()
+                .filter(|byte| !byte.is_ascii_whitespace())
+                .eq(br#"{"records":"#)
     }
 }
 
@@ -184,7 +203,7 @@ impl Coordinator {
             owner,
             ready: false,
             registered,
-            after_records: false,
+            tail: Tail::Open,
         });
         if let Dispatch::Answered(output) = dispatch {
             run.tools.answer(call, output);
@@ -241,7 +260,13 @@ impl Coordinator {
                 Ok(Some(record)) => record,
                 Ok(None) => break,
                 Err(TokenError::AfterRecords) => {
-                    self.current(run)?.provider_draw(call)?.after_records = true;
+                    self.current(run)?.provider_draw(call)?.tail = Tail::AfterRecords;
+                    break;
+                }
+                Err(TokenError::Malformed { at })
+                    if self.current(run)?.provider_draw(call)?.opens_string(at) =>
+                {
+                    self.current(run)?.provider_draw(call)?.tail = Tail::Quoted;
                     break;
                 }
                 Err(error) => {
@@ -303,6 +328,23 @@ impl Coordinator {
         args: &str,
         effects: &mut Vec<Effect>,
     ) -> Result<(), Stale> {
+        let repaired = {
+            let p = self.current(run)?.provider_draw(call)?;
+            (p.tail == Tail::Quoted && !p.ready && p.raw == args.as_bytes())
+                .then(|| crate::dispatch::string_records(args.as_bytes()))
+                .flatten()
+        };
+        let args = match &repaired {
+            Some(repaired) => {
+                let p = self.current(run)?.provider_draw(call)?;
+                p.raw.clear();
+                p.tokenizer = Tokenizer::new();
+                p.tail = Tail::Open;
+                self.provider_delta::<false>(run, call, repaired, effects)?;
+                repaired.as_str()
+            }
+            None => args,
+        };
         let (owner, validation) = {
             let current = self.current(run)?;
             let p = current.provider_draw(call)?;
@@ -469,7 +511,7 @@ impl Coordinator {
             .filter_map(|open| {
                 let p = open.provider.as_ref()?;
                 let at = p.owner?;
-                Some((open.call.clone(), at, p.after_records))
+                Some((open.call.clone(), at, p.tail == Tail::AfterRecords))
             })
             .collect();
         for (call, at, after_records) in calls {

@@ -6,7 +6,8 @@ request encoding and activation. A3a adds bounded block/tool assembly and litera
 without activating an engine or promising thinking replay; this transport cannot fetch a key.
 
 `MessagesBody` requires a model slug, nonempty user/assistant messages, `stream: true` and
-`max_tokens: 2048`. It retains structured content and tools without interpreting arguments.
+`max_tokens: 8192` (`request::MAX_TOKENS`). It retains structured content and tools without
+interpreting arguments.
 Only the supported top-level fields are accepted. Optional effort belongs in
 `output_config.effort`. Tools are client tools only: absent or `custom` type; server-tool
 discriminators are refused. Both request and streamed-error JSON are length-counted without
@@ -168,13 +169,21 @@ in A3a. Those integration decisions belong to A3b.
 
 `engines::anthropic::encode::body` turns the store's `ModelRequest` into a `MessagesBody`, whose
 envelope check (`MessagesBody::from_json`) runs on the exact bytes it sends, and the run's
-`Conversation`, the exact request a tool round continues. The body holds: `model`, `max_tokens` 2048 (the envelope's cap, including
-thinking), `stream: true`, `output_config.effort`, the tools as `name`, `description` and
-`input_schema`, and the instructions as the one system block. That block carries the only
-`cache_control` breakpoint, so the tools and the instructions are the cached prefix and stay
-identical across turns. The body has no `thinking` field. On Claude Sonnet 5.5 that means
-adaptive thinking, which can't be turned off (`disabled` is a 400), so a reply can carry signed
-thinking blocks, usually with empty text, before its calls.
+`Conversation`, the exact request a tool round continues. The body holds: `model`, `max_tokens`
+8192 (the envelope's cap, including thinking), `stream: true`, `output_config.effort`, the tools
+as `name`, `description` and `input_schema`, and the instructions as the one system block. That
+block carries the only `cache_control` breakpoint, so the tools and the instructions are the
+cached prefix and stay identical across turns. The body has no `thinking` field. On Claude
+Sonnet 5.5 that means adaptive thinking, which can't be turned off (`disabled` is a 400), so a
+reply can carry signed thinking blocks, usually with empty text, before its calls.
+
+The cap is sized from recorded replies, not derived from a bound. At 2,048, Haiku 5.5 spent up to
+1,966 tokens thinking and was cut off before or while writing its `draw` call; the largest drawing
+recorded took 1,128 tokens. 8,192 is about 2.6 times the two together. Messages bills the
+tokens a reply generates, so a reply that ends on its own costs the same; only one that would have
+run past 2,048 can cost more, up to four times as much. The envelope accepts one value, so the cap
+is the same for every request, including ones with no tools. A reply that still reaches the cap
+ends as `Exhausted`.
 
 Input items become content blocks, and neighbouring blocks of one role merge into one message,
 since Messages wants roles to alternate:

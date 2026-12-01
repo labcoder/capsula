@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 
 use super::{Mapper, Reply};
 use crate::connections::anthropic::messages::MessagesBody;
-use crate::connections::anthropic::request::{literal, members, object_within_depth};
+use crate::connections::anthropic::request::{MAX_TOKENS, literal, members, object_within_depth};
 use crate::connections::anthropic::sse_map::Capture;
 use crate::connections::model::MAX_REQUEST_BYTES;
 use crate::context::{BOUND, ConnectionTag, InputItem, Jpeg, ModelRequest, Role};
@@ -22,8 +22,6 @@ use crate::engines::responses::effort;
 use crate::engines::{CallId, DRAW, Opaque};
 use crate::screen::JPEG_CAP;
 
-/// Every request's output cap, including thinking; the transport's envelope requires it.
-const MAX_TOKENS: u64 = 2048;
 /// What a developer line starts with, since Messages has no developer role. A label for the
 /// model, never an authority: a user who types it is still the user.
 const NOTE: &str = "Kumochi note:\n";

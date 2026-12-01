@@ -11,7 +11,11 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use kumochi_protocol::{constants::OBJECT_PREFIX, geometry::WindowRef, message::SceneId};
+use kumochi_protocol::{
+    constants::OBJECT_PREFIX,
+    geometry::WindowRef,
+    message::{LeaseGeneration, SceneId},
+};
 
 use crate::{
     limits::{FRAME_BUFFERS, PICTURES},
@@ -96,6 +100,8 @@ pub struct Renderer {
     waiting: Option<Cut>,
     restacking: Option<RequestId>,
     restack: Option<(HostId, WindowRef)>,
+    excluding: Option<RequestId>,
+    restoring: Option<RequestId>,
     tick: bool,
     start: Option<Start>,
     thread: Option<JoinHandle<()>>,
@@ -214,6 +220,8 @@ impl Renderer {
             waiting: None,
             restacking: None,
             restack: None,
+            excluding: None,
+            restoring: None,
             tick: false,
             start: None,
             thread: None,
@@ -413,10 +421,52 @@ impl Renderer {
         let request = RequestId::next();
         let to = Open {
             behind: Some(behind),
+            lease: None,
         };
         let control = Control::Restack { request, host, to };
         self.send(|queues| &queues.controls, control).ok()?;
         self.restacking = Some(request);
+        Some(request)
+    }
+
+    /// The host not yet proved gone, from the moment its open is sent: the one a snapshot of the
+    /// drawing surface answers for, even before `Opened` arrives.
+    pub fn unproved(&self) -> Option<HostId> {
+        self.unproved
+    }
+
+    /// Keeps `host` out of capture under `lease`. Some when it was sent; none while another
+    /// exclude is out or for a host not unproved.
+    pub fn exclude(&mut self, host: HostId, lease: LeaseGeneration) -> Option<RequestId> {
+        if self.unproved != Some(host) || self.excluding.is_some() {
+            return None;
+        }
+        let request = RequestId::next();
+        let control = Control::Exclude {
+            request,
+            host,
+            lease,
+        };
+        self.send(|queues| &queues.controls, control).ok()?;
+        self.excluding = Some(request);
+        Some(request)
+    }
+
+    /// Puts back what `host`'s cover under `lease` replaced. Some when it was sent; none while
+    /// another restore is out or for a host not unproved, so it still reaches a host whose retire
+    /// left a window.
+    pub fn restore(&mut self, host: HostId, lease: LeaseGeneration) -> Option<RequestId> {
+        if self.unproved != Some(host) || self.restoring.is_some() {
+            return None;
+        }
+        let request = RequestId::next();
+        let control = Control::Restore {
+            request,
+            host,
+            lease,
+        };
+        self.send(|queues| &queues.controls, control).ok()?;
+        self.restoring = Some(request);
         Some(request)
     }
 
@@ -460,6 +510,12 @@ impl Renderer {
                     .restack
                     .take()
                     .and_then(|(host, behind)| self.restack(host, behind));
+            }
+            Report::Excluded { request, .. } if self.excluding == Some(request) => {
+                self.excluding = None;
+            }
+            Report::Restored { request, .. } if self.restoring == Some(request) => {
+                self.restoring = None;
             }
             Report::Opened {
                 request,
