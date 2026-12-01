@@ -8,14 +8,13 @@
     expect(dead_code, reason = "only the Windows x64 worker loads the voice")
 )]
 pub(crate) mod memory;
-mod supervisor;
+pub(crate) mod supervisor;
 
 use kumochi_protocol::frame::FrameError;
 
 use crate::platform::{self, Mode};
 
 pub use crate::platform::voice_wire::{GpuVoiceError, LoadFailure, Ready};
-pub(crate) use supervisor::GpuVoice;
 pub use supervisor::{DEADLINES, Deadlines, GpuVoiceHandle, GpuVoiceSupervisor};
 
 /// Serves stdin/stdout after the caller initializes content-free logging.
