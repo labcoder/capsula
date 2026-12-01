@@ -135,7 +135,11 @@ fn link(
     bins: &[PathBuf],
 ) -> Result<Vec<PathBuf>> {
     let mut plan = Vec::new();
-    for file in MODEL_FILES {
+    // The dormant GPU part has no S5 copy, and its natives come out of its own archive.
+    for file in MODEL_FILES
+        .iter()
+        .filter(|file| file.part != VoicePart::SpokenRepliesGpu)
+    {
         let source = models.join(s5_path(file)?);
         verify(&source, file.bytes, file.sha256)?;
         plan.push(Placement {
@@ -307,7 +311,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use kumochi_protocol::voice::MODEL_FILES;
+    use kumochi_protocol::voice::{MODEL_FILES, VoicePart};
 
     use super::{Placement, S5_LAYOUT, install, link, publish, refuse_override, s5_path, verify};
     use crate::scratch::Scratch;
@@ -345,7 +349,11 @@ mod tests {
 
     #[test]
     fn every_manifest_file_has_exactly_one_s5_path() {
-        for file in MODEL_FILES {
+        let linked = MODEL_FILES
+            .iter()
+            .filter(|file| file.part != VoicePart::SpokenRepliesGpu)
+            .collect::<Vec<_>>();
+        for file in &linked {
             let matches = S5_LAYOUT
                 .iter()
                 .filter(|(part, name, _)| *part == file.part && *name == file.name)
@@ -353,7 +361,7 @@ mod tests {
             assert_eq!(matches, 1, "{}", file.name);
             assert!(s5_path(file).is_ok(), "{}", file.name);
         }
-        assert_eq!(S5_LAYOUT.len(), MODEL_FILES.len(), "no stray S5 entries");
+        assert_eq!(S5_LAYOUT.len(), linked.len(), "no stray S5 entries");
         let juniper = MODEL_FILES
             .iter()
             .find(|file| file.name == "juniper.safetensors")

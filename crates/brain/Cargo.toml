@@ -48,6 +48,8 @@ unic-langid.workspace = true
 url = "2"
 webbrowser = "1"
 xn = { version = "=0.2.13", default-features = false }
+# The GPU voice's natives, out of their pinned llama.cpp release archive.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }

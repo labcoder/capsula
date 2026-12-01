@@ -479,6 +479,7 @@ mod tests {
             (8, SettingsOp::SetSttUnload(SttUnload::After1Hour)),
             (9, SettingsOp::InstallVoice(VoicePart::SpeechInput)),
             (9, SettingsOp::InstallVoice(VoicePart::SpokenReplies)),
+            (9, SettingsOp::InstallVoice(VoicePart::SpokenRepliesGpu)),
             (10, SettingsOp::RemoveVoice(VoicePart::SpeechInput)),
             (10, SettingsOp::RemoveVoice(VoicePart::SpokenReplies)),
             (11, SettingsOp::CancelVoiceInstall),
@@ -509,7 +510,7 @@ mod tests {
         assert!(postcard::from_bytes::<SettingsOp>(&[14, 2]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[15]).is_err());
         assert!(postcard::from_bytes::<SettingsOp>(&[8, 3]).is_err());
-        assert!(postcard::from_bytes::<SettingsOp>(&[9, 2]).is_err());
+        assert!(postcard::from_bytes::<SettingsOp>(&[9, 3]).is_err());
         assert_eq!(SttUnload::default(), SttUnload::Kept);
     }
 

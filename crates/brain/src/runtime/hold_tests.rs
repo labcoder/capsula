@@ -139,13 +139,13 @@ fn install_input(
         scratch.dir().join("models"),
         &[],
         (Some(stt), None),
-        [heard, tts],
+        [heard, tts, Reports::new().1],
         Arc::<super::voice::HeldFetch>::clone(&fetch),
     );
     let (installed, effects) = Installer::start(
-        [Durable::Installed, Durable::Absent],
-        [Ok(true); 2],
-        [true, false],
+        [Durable::Installed, Durable::Absent, Durable::Absent],
+        [Ok(true); 3],
+        [true, false, false],
         &[],
         true,
     );

@@ -127,7 +127,14 @@ fn start_voice(
         })
         .ok();
     let fetcher = Arc::new(voice::download::Online(models.clone()));
-    brain.attach_voice(models, stuck, (stt, tts), [stt_heard, tts_heard], fetcher);
+    let (_, gpu_heard) = Reports::new();
+    brain.attach_voice(
+        models,
+        stuck,
+        (stt, tts),
+        [stt_heard, tts_heard, gpu_heard],
+        fetcher,
+    );
 }
 
 #[cfg(windows)]

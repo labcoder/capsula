@@ -1,17 +1,18 @@
 //! Bounded, resumable model downloads against the pinned voice manifest.
 
+mod archive;
 #[cfg(test)]
 mod tests;
 
 use std::fs::File;
 use std::future::Future;
 use std::io::{Read, Seek, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::Duration;
 
 use kumochi_protocol::constants;
-use kumochi_protocol::voice::{ModelFile, VoicePart};
+use kumochi_protocol::voice::{GPU_NATIVE_ARCHIVE, ModelFile, NativeFile, VoicePart};
 use reqwest::header::{ACCEPT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, RANGE};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
@@ -136,8 +137,9 @@ impl Rules {
         match self {
             Self::Production => {
                 url.port_or_known_default() == Some(443)
-                    && matches!(url.host(), Some(Host::Domain(host))
+                    && (matches!(url.host(), Some(Host::Domain(host))
                     if host == "huggingface.co" || host.ends_with(".hf.co"))
+                        || url.as_str() == GPU_NATIVE_ARCHIVE.url)
             }
             #[cfg(test)]
             Self::Fixture { port, hosts } => {
@@ -147,6 +149,19 @@ impl Rules {
                         .is_some_and(|host| hosts.iter().any(|h| h == host))
             }
         }
+    }
+
+    /// Whether a redirect from a request that began at `first` may go to `url`: anywhere a request
+    /// may start, and to GitHub's release asset host only from the pinned natives archive.
+    fn follows(&self, first: Option<&Url>, url: &Url) -> bool {
+        self.accepts(url)
+            || (matches!(self, Self::Production)
+                && first.is_some_and(|first| first.as_str() == GPU_NATIVE_ARCHIVE.url)
+                && url.scheme() == "https"
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.port_or_known_default() == Some(443)
+                && url.host_str() == Some("release-assets.githubusercontent.com"))
     }
 }
 
@@ -195,7 +210,9 @@ impl Downloader {
                 env!("CARGO_PKG_VERSION")
             ))
             .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-                if attempt.previous().len() > 5 || !redirects.accepts(attempt.url()) {
+                if attempt.previous().len() > 5
+                    || !redirects.follows(attempt.previous().first(), attempt.url())
+                {
                     attempt.error("model redirect refused")
                 } else {
                     attempt.follow()
@@ -223,8 +240,169 @@ impl Downloader {
         progress: &watch::Sender<Progress>,
         cancel: &watch::Receiver<bool>,
     ) -> Result<(), DownloadError> {
-        self.fetch_files(&part.files().collect::<Vec<_>>(), progress, cancel)
+        let files = part.files().collect::<Vec<_>>();
+        self.fetch_with(
+            &files,
+            part.natives(),
+            &GPU_NATIVE_ARCHIVE,
+            progress,
+            cancel,
+        )
+        .await
+    }
+
+    /// Fetches `files`, then replaces `natives` from `archive` unless every one is already
+    /// published at its pinned size and SHA-256. Space for the natives is checked up front.
+    async fn fetch_with(
+        &self,
+        files: &[&'static ModelFile],
+        natives: &'static [NativeFile],
+        archive: &'static ModelFile,
+        progress: &watch::Sender<Progress>,
+        cancel: &watch::Receiver<bool>,
+    ) -> Result<(), DownloadError> {
+        let mut files = files.to_vec();
+        let unpack = !natives.is_empty() && !self.published(archive, natives, cancel).await?;
+        let mut reserve = 0;
+        if unpack {
+            files.push(archive);
+            reserve = natives.iter().map(|native| native.bytes).sum();
+        }
+        self.fetch_files(&files, reserve, progress, cancel).await?;
+        if !unpack {
+            return Ok(());
+        }
+        self.unpack(archive, natives, cancel).await
+    }
+
+    /// Whether each of `natives` is published beside `archive` at its pinned size and SHA-256. With
+    /// the set whole, an `archive` a crash left behind is deleted.
+    async fn published(
+        &self,
+        archive: &ModelFile,
+        natives: &[NativeFile],
+        cancel: &watch::Receiver<bool>,
+    ) -> Result<bool, DownloadError> {
+        let dir = self.models.join(archive.part.dir());
+        let mut held = create_model_dir(&self.models).map_err(path_error)?;
+        held.extend(create_model_dir(&dir).map_err(path_error)?);
+        for native in natives {
+            let Some(mut file) = optional_file(model_final(&dir.join(native.name)))? else {
+                return Ok(false);
+            };
+            if file.metadata().map_err(|_| DownloadError::Io)?.len() != native.bytes
+                || !hash_matches(hash_file(&mut file, cancel).await?.0, native.sha256)
+            {
+                return Ok(false);
+            }
+        }
+        let leftover = dir.join(archive.name);
+        if let Some(file) = optional_file(model_final(&leftover))? {
+            let parent = held.last().expect("the part's folder is held");
+            discard_model(file, parent, &leftover).map_err(|_| DownloadError::Io)?;
+        }
+        Ok(true)
+    }
+
+    /// Replaces the part's `natives` with those in its published `archive`, all or none, and
+    /// deletes the archive whether or not that worked.
+    async fn unpack(
+        &self,
+        archive: &'static ModelFile,
+        natives: &'static [NativeFile],
+        cancel: &watch::Receiver<bool>,
+    ) -> Result<(), DownloadError> {
+        let dir = self.models.join(archive.part.dir());
+        let mut held = create_model_dir(&self.models).map_err(path_error)?;
+        held.extend(create_model_dir(&dir).map_err(path_error)?);
+        let parent = held.last().expect("the part's folder is held");
+        let path = dir.join(archive.name);
+        let file = model_final(&path).map_err(path_error)?;
+        let unpacked = self
+            .unpack_from(&file, archive, natives, &dir, parent, cancel)
+            .await;
+        let removed = discard_model(file, parent, &path).map_err(|_| DownloadError::Io);
+        if let Err(error) = unpacked {
+            tracing::warn!(?error, "voice natives not installed");
+        }
+        unpacked.and(removed)
+    }
+
+    async fn unpack_from(
+        &self,
+        file: &File,
+        archive: &'static ModelFile,
+        natives: &'static [NativeFile],
+        dir: &Path,
+        parent: &File,
+        cancel: &watch::Receiver<bool>,
+    ) -> Result<(), DownloadError> {
+        let creation = hold_model_creation(&self.models).map_err(path_error)?;
+        self.check_space(natives.iter().map(|native| native.bytes).sum(), &creation)?;
+        let mut partials = Vec::with_capacity(natives.len());
+        for native in natives {
+            let path = dir.join(format!("{}.part", native.name));
+            let opened = match optional_file(open_model_write(&path)) {
+                Ok(Some(file)) => resume_model_write(file, &path).map_err(path_error),
+                Ok(None) => create_model_write(&path).map_err(path_error),
+                Err(error) => Err(error),
+            };
+            match opened.and_then(|file| {
+                file.set_len(0)
+                    .map(|()| file)
+                    .map_err(|_| DownloadError::Io)
+            }) {
+                Ok(file) => partials.push((path, file)),
+                Err(error) => {
+                    discard_all(partials, parent);
+                    return Err(error);
+                }
+            }
+        }
+        drop(creation);
+        let ready = extract(file, archive, natives, &partials, cancel)
             .await
+            .and_then(|()| {
+                natives.iter().try_for_each(|native| {
+                    let target = dir.join(native.name);
+                    match optional_file(model_final(&target))? {
+                        Some(old) => {
+                            discard_model(old, parent, &target).map_err(|_| DownloadError::Io)
+                        }
+                        None => Ok(()),
+                    }
+                })
+            });
+        if let Err(error) = ready {
+            discard_all(partials, parent);
+            return Err(error);
+        }
+        let mut partials = partials.into_iter().zip(natives).enumerate();
+        while let Some((index, ((partial, file), native))) = partials.next() {
+            let target = dir.join(native.name);
+            #[cfg(all(test, windows))]
+            crate::platform::paused(&target);
+            if publish_model(file, parent, &target).is_err() {
+                let failed = optional_file(open_model_write(&partial)).ok().flatten();
+                let rest = partials.map(|(_, (partial, _))| partial);
+                discard_all(
+                    failed
+                        .map(|file| (partial, file))
+                        .into_iter()
+                        .chain(rest)
+                        .collect(),
+                    parent,
+                );
+                for done in &natives[..index] {
+                    let done = dir.join(done.name);
+                    if let Ok(published) = model_final(&done) {
+                        discard_all(vec![(done, published)], parent);
+                    }
+                }
+                return Err(DownloadError::Io);
+            }
+        }
+        Ok(())
     }
 
     #[expect(
@@ -234,6 +412,7 @@ impl Downloader {
     async fn fetch_files(
         &self,
         files: &[&ModelFile],
+        reserve: u64,
         progress: &watch::Sender<Progress>,
         cancel: &watch::Receiver<bool>,
     ) -> Result<(), DownloadError> {
@@ -297,7 +476,7 @@ impl Downloader {
             missing += model.bytes - if length <= model.bytes { length } else { 0 };
             pending.push((model, path, partial, final_file, existing));
         }
-        self.check_space(missing, &root_creation)?;
+        self.check_space(missing + reserve, &root_creation)?;
         let mut acquired = Vec::new();
         for (model, path, partial, final_file, existing) in pending {
             check_cancel(cancel)?;
@@ -463,6 +642,47 @@ impl Downloader {
             }
             file.flush().map_err(|_| DownloadError::Io)?;
             return file.sync_all().map_err(|_| DownloadError::Io);
+        }
+    }
+}
+
+/// Extracts off the async thread, through duplicates of the held handles.
+async fn extract(
+    file: &File,
+    archive: &'static ModelFile,
+    natives: &'static [NativeFile],
+    partials: &[(PathBuf, File)],
+    cancel: &watch::Receiver<bool>,
+) -> Result<(), DownloadError> {
+    let mut reader = file.try_clone().map_err(|_| DownloadError::Io)?;
+    let mut writers = partials
+        .iter()
+        .map(|(_, file)| file.try_clone())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| DownloadError::Io)?;
+    let cancel = cancel.clone();
+    tokio::task::spawn_blocking(move || {
+        archive::extract(
+            &mut reader,
+            (archive.bytes, archive.sha256),
+            natives,
+            &mut writers,
+            &cancel,
+        )?;
+        writers
+            .iter()
+            .try_for_each(File::sync_all)
+            .map_err(|_| DownloadError::Io)
+    })
+    .await
+    .unwrap_or(Err(DownloadError::Io))
+}
+
+/// Deletes each partial, logging only that one stayed.
+fn discard_all(partials: Vec<(PathBuf, File)>, parent: &File) {
+    for (path, file) in partials {
+        if discard_model(file, parent, &path).is_err() {
+            tracing::warn!("a voice native file wasn't removed");
         }
     }
 }

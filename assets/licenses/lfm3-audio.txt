@@ -1,0 +1,7 @@
+LFM3-Audio 2B by Liquid AI, LFM Open License v1.0.
+Source: https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF
+The pinned Q4_K_M GGUF model and its Q8_0 audio projector are downloaded unchanged, only when
+the user installs them. Section 5 of the license conditions Commercial Use on the user's Legal
+Entity staying under the Threshold, annual revenue of 10 million US dollars; Commercial Use by an
+entity at or above it is not licensed. Qualified non-profit organizations are exempt for
+non-commercial or research purposes.

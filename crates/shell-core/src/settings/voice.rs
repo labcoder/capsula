@@ -1,5 +1,5 @@
 use kumochi_protocol::message::{ErrorKey, PartState, SttUnload, UserError, VoiceView};
-use kumochi_protocol::voice::VoicePart::{self, SpeechInput, SpokenReplies};
+use kumochi_protocol::voice::VoicePart::{self, SpeechInput, SpokenReplies, SpokenRepliesGpu};
 
 use super::{Pending, Settings, SettingsOp, Slot};
 use crate::link::output::Denied;
@@ -22,8 +22,8 @@ pub enum VoiceAction {
 impl VoiceIntent {
     pub fn label(self) -> Text {
         match (self.part, self.action) {
-            (SpokenReplies, VoiceAction::Install) => Text::SpokenRepliesInstall,
-            (SpokenReplies, VoiceAction::Retry) => Text::SpokenRepliesRetry,
+            (SpokenReplies | SpokenRepliesGpu, VoiceAction::Install) => Text::SpokenRepliesInstall,
+            (SpokenReplies | SpokenRepliesGpu, VoiceAction::Retry) => Text::SpokenRepliesRetry,
             (SpeechInput, VoiceAction::Install) => Text::VoiceInstallModel,
             (SpeechInput, VoiceAction::Retry) => Text::VoiceRetryModel,
             (_, VoiceAction::Reload) => Text::VoiceLoadModel,
@@ -49,6 +49,7 @@ pub(super) const fn part_index(part: VoicePart) -> usize {
     match part {
         SpeechInput => 0,
         SpokenReplies => 1,
+        SpokenRepliesGpu => 2,
     }
 }
 
@@ -247,10 +248,11 @@ impl Settings {
 
     fn voice_part_state(&self, part: VoicePart) -> Option<PartState> {
         let (_, view) = self.voice?;
-        Some(match part {
-            SpeechInput => view.speech_input,
-            SpokenReplies => view.spoken_replies,
-        })
+        match part {
+            SpeechInput => Some(view.speech_input),
+            SpokenReplies => Some(view.spoken_replies),
+            SpokenRepliesGpu => None,
+        }
     }
 
     /// Whether the brain reported `part` ready on this exact session.
@@ -377,12 +379,18 @@ impl Settings {
                     installed: false, ..
                 }),
             ) => Text::VoiceNotInstalledFailed,
-            (SpokenReplies, None) => Text::SpokenRepliesUnknown,
-            (SpokenReplies, Some(PartState::Verifying)) => Text::SpokenRepliesVerifying,
-            (SpokenReplies, Some(PartState::Downloading { .. })) => Text::SpokenRepliesDownloading,
-            (SpokenReplies, Some(PartState::Loading)) => Text::SpokenRepliesLoading,
+            (SpokenReplies | SpokenRepliesGpu, None) => Text::SpokenRepliesUnknown,
+            (SpokenReplies | SpokenRepliesGpu, Some(PartState::Verifying)) => {
+                Text::SpokenRepliesVerifying
+            }
+            (SpokenReplies | SpokenRepliesGpu, Some(PartState::Downloading { .. })) => {
+                Text::SpokenRepliesDownloading
+            }
+            (SpokenReplies | SpokenRepliesGpu, Some(PartState::Loading)) => {
+                Text::SpokenRepliesLoading
+            }
             (
-                SpokenReplies,
+                SpokenReplies | SpokenRepliesGpu,
                 Some(
                     PartState::Unavailable
                     | PartState::Failed {
@@ -392,13 +400,13 @@ impl Settings {
                 ),
             ) => Text::SpokenRepliesRestartRequired,
             (
-                SpokenReplies,
+                SpokenReplies | SpokenRepliesGpu,
                 Some(PartState::Failed {
                     installed: true, ..
                 }),
             ) => Text::SpokenRepliesInstalledFailed,
             (
-                SpokenReplies,
+                SpokenReplies | SpokenRepliesGpu,
                 Some(PartState::Failed {
                     installed: false, ..
                 }),
