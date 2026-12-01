@@ -12,7 +12,7 @@ use kumochi_protocol::message::{ClaudeVersion, Effort, PolicyFailed, Unsupported
 
 use super::audit::AuditSchema;
 use super::stream::MAX_NATIVE_TURNS;
-use crate::platform::{ManagedPresence, Presence};
+use crate::platform::{ManagedPresence, Presence, UserFolders};
 
 /// One reviewed Claude Code version: its launch policy and the facts its audit expects.
 #[derive(Debug)]
@@ -187,8 +187,8 @@ pub(crate) enum EntryPoint<'a> {
     Version,
     /// `auth status --json`.
     Status,
-    /// `auth login`; C2 runs it with a console.
-    Login,
+    /// `auth login`; C2 runs it with a console, giving it the user's own folders.
+    Login { user: &'a UserFolders },
     /// `auth logout`.
     Logout,
     /// One question.
@@ -251,8 +251,9 @@ const SWITCHES: [(&str, &str); 9] = [
     ("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "0"),
 ];
 
-/// The arguments and environment for `entry`. `system` is `platform::system_env()`: the only
-/// values not owned by Kumochi, read from the OS and never from the brain's environment.
+/// The arguments and environment for `entry`. `system` is `platform::system_env()` and a
+/// sign-in's user folders are `platform::user_folders()`: the only values not owned by Kumochi,
+/// read from the OS and never from the brain's environment.
 pub(crate) fn launch_data(
     folders: &OwnedFolders,
     system: &[(OsString, OsString)],
@@ -262,7 +263,7 @@ pub(crate) fn launch_data(
     let args = match *entry {
         EntryPoint::Version => words(&["--version"]),
         EntryPoint::Status => words(&["auth", "status", "--json"]),
-        EntryPoint::Login => words(&["auth", "login"]),
+        EntryPoint::Login { .. } => words(&["auth", "login"]),
         EntryPoint::Logout => words(&["auth", "logout"]),
         EntryPoint::Question {
             mcp_config,
@@ -309,12 +310,17 @@ pub(crate) fn launch_data(
             args
         }
     };
+    // The browser sign-in opens inherits these, so it must find the user's real profile there.
+    let (profile, appdata, local_appdata) = match *entry {
+        EntryPoint::Login { user } => (&user.profile, &user.appdata, &user.local_appdata),
+        _ => (&folders.profile, &folders.appdata, &folders.local_appdata),
+    };
     let owned = [
         ("CLAUDE_CONFIG_DIR", &folders.config),
-        ("USERPROFILE", &folders.profile),
+        ("USERPROFILE", profile),
         ("HOME", &folders.profile),
-        ("APPDATA", &folders.appdata),
-        ("LOCALAPPDATA", &folders.local_appdata),
+        ("APPDATA", appdata),
+        ("LOCALAPPDATA", local_appdata),
         ("TEMP", &folders.tmp),
         ("TMP", &folders.tmp),
         ("CLAUDE_CODE_TMPDIR", &folders.tmp),

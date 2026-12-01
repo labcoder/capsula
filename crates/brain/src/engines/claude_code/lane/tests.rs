@@ -870,24 +870,29 @@ async fn while_the_marked_folder_cant_be_deleted_nothing_starts() {
 }
 
 #[tokio::test]
-async fn a_reparse_point_in_the_folder_is_refused_and_its_target_kept() {
-    let base = Base::new("marked-reparse");
-    marked(&base);
+async fn a_junction_in_the_folder_is_deleted_as_a_link_and_disconnect_finishes() {
+    let base = Base::new("disconnect-junction");
     let outside = base.0.join("outside");
     fs::create_dir(&outside).expect("outside");
     let kept = outside.join("kept.txt");
     fs::write(&kept, b"kept").expect("a file outside");
-    let link = base.owned().join("config").join("link");
-    fs::create_dir(&link).expect("an empty folder");
-    set_junction(&link, &outside).expect("a junction out of the folder");
     let (host, _switches) = host(&base, "out");
     let mut lane = Lane::start(host).expect("lane");
-    assert_eq!(call(&mut lane, Work::Version).await, Err(Failure::Cleanup));
+    assert_eq!(
+        call(&mut lane, Work::Version).await,
+        Ok(Outcome::Version(V))
+    );
+    let link = base.owned().join("config").join("sub").join("link");
+    fs::create_dir_all(&link).expect("an empty folder");
+    set_junction(&link, &outside).expect("a junction out of the folder");
+    assert_eq!(
+        call(&mut lane, Work::Disconnect { logout: true }).await,
+        Ok(Outcome::Removed)
+    );
     assert!(lane.close(soon()).await);
     assert_eq!(fs::read(&kept).expect("still there"), b"kept");
-    assert!(link.exists(), "refused, not removed");
-    assert!(base.marker().exists());
-    assert_eq!(base.calls(), Vec::<String>::new());
+    assert!(!base.owned().exists(), "the folder is gone");
+    assert!(!base.marker().exists(), "the marker cleared");
 }
 
 /// What a scratch file outside Kumochi's folder holds.
@@ -933,19 +938,29 @@ async fn a_folder_swapped_for_a_junction_once_checked_is_never_followed() {
     );
     let (host, _switches) = host(&base, "out");
     let mut lane = Lane::start(host).expect("lane");
-    assert_eq!(call(&mut lane, Work::Version).await, Err(Failure::Cleanup));
+    assert_eq!(
+        call(&mut lane, Work::Version).await,
+        Ok(Outcome::Version(V))
+    );
     assert!(lane.close(soon()).await);
     assert_eq!(fs::read(&kept).expect("still there"), KEPT);
     assert!(
         !renamed.load(Ordering::SeqCst),
         "the checked folder kept its name"
     );
-    assert!(base.marker().exists(), "the deletion waits");
-    assert_eq!(base.calls(), Vec::<String>::new());
+    assert_eq!(
+        fs::read_dir(base.owned().join("config"))
+            .expect("made again")
+            .count(),
+        0,
+        "the old folder and the junction went"
+    );
+    assert!(!base.marker().exists());
+    assert_eq!(base.calls(), ["--version"]);
 }
 
 #[tokio::test]
-async fn a_nested_folder_others_can_change_stops_the_deletion_before_its_listed() {
+async fn a_nested_folder_others_can_change_is_deleted_and_never_swapped() {
     let base = Base::new("writable");
     marked(&base);
     let deep = base.owned().join("config").join("deep");
@@ -963,12 +978,15 @@ async fn a_nested_folder_others_can_change_stops_the_deletion_before_its_listed(
     );
     let (host, _switches) = host(&base, "out");
     let mut lane = Lane::start(host).expect("lane");
-    assert_eq!(call(&mut lane, Work::Version).await, Err(Failure::Cleanup));
+    assert_eq!(
+        call(&mut lane, Work::Version).await,
+        Ok(Outcome::Version(V))
+    );
     assert!(lane.close(soon()).await);
     assert_eq!(fs::read(&kept).expect("still there"), KEPT);
-    assert!(deep.join("left.json").exists(), "refused, not emptied");
-    assert!(base.marker().exists(), "the deletion waits");
-    assert_eq!(base.calls(), Vec::<String>::new());
+    assert!(!deep.exists(), "deleted");
+    assert!(!base.marker().exists());
+    assert_eq!(base.calls(), ["--version"]);
 }
 
 /// Kumochi's folder and its `config` folder made before the lane runs, the folder readable by this
@@ -1008,20 +1026,35 @@ async fn a_reused_config_folder_whose_new_files_another_account_may_read_is_refu
     assert_eq!(base.starts(), Vec::<String>::new());
 }
 
+/// After Kumochi made its folders, a browser that sign-in opened left a cache file granting its
+/// sandbox, an `AppContainer` capability, Modify.
 #[tokio::test]
-async fn a_retained_file_another_account_may_read_is_refused() {
-    let base = Base::new("config-file-readable");
-    let config = base.owned().join("config");
-    fs::create_dir_all(&config).expect("the folders");
-    let kept = config.join("kept.json");
-    fs::write(&kept, b"{}").expect("a file left in it");
-    set_dacl(&kept, |user| format!("D:P(A;;FA;;;{user})(A;;FR;;;WD)"));
+async fn a_file_a_browser_shares_with_its_sandbox_still_lets_claude_code_start() {
+    let base = Base::new("appdata-sandboxed");
+    let (host, _switches) = host(&base, "out");
+    let mut lane = Lane::start(host).expect("lane");
     assert_eq!(
-        version_with_config(&base, "(A;OICI;FA;;;SY)").await,
-        Err(Failure::Folders)
+        call(&mut lane, Work::Version).await,
+        Ok(Outcome::Version(V))
     );
-    assert_eq!(fs::read(&kept).expect("left alone"), b"{}");
-    assert_eq!(base.starts(), Vec::<String>::new());
+    let cache = base.owned().join("appdata").join("Browser").join("Cache");
+    fs::create_dir_all(&cache).expect("the browser's folders");
+    let file = cache.join("data_0");
+    fs::write(&file, b"cache").expect("a cache file");
+    set_dacl(&file, |user| {
+        format!("D:P(A;;FA;;;{user})(A;;0x1301bf;;;S-1-15-3-1024-1-2-3-4-5-6-7-8)")
+    });
+    assert_eq!(call(&mut lane, Work::Status).await, Ok(SIGNED_OUT));
+    assert_eq!(
+        call(&mut lane, Work::Version).await,
+        Ok(Outcome::Version(V))
+    );
+    assert!(lane.close(soon()).await);
+    assert_eq!(
+        base.calls(),
+        ["--version", "auth status --json", "--version"]
+    );
+    assert_eq!(fs::read(&file).expect("left alone"), b"cache");
 }
 
 /// Asserts a config folder whose DACL adds `extra`, a grant of no read right, is refused and left
@@ -1061,40 +1094,38 @@ async fn a_reused_config_folder_whose_new_files_another_account_may_take_is_refu
 }
 
 #[tokio::test]
-async fn a_retained_file_another_account_may_re_acl_is_refused() {
-    let base = Base::new("config-file-write-dac");
-    let config = base.owned().join("config");
-    fs::create_dir_all(&config).expect("the folders");
-    let kept = config.join("kept.json");
-    fs::write(&kept, b"{}").expect("a file left in it");
-    set_dacl(&kept, |user| {
-        format!("D:P(A;;FA;;;{user})(A;;0x00040000;;;S-1-5-21-1-2-3-1002)")
-    });
-    let before = dacl_sddl(&kept);
-    assert_eq!(
-        version_with_config(&base, "(A;OICI;FA;;;SY)").await,
-        Err(Failure::Folders)
-    );
-    assert_eq!(dacl_sddl(&kept), before, "not re-secured");
-    assert_eq!(base.starts(), Vec::<String>::new());
+async fn a_reused_config_folder_whose_new_files_another_account_may_write_is_refused() {
+    assert_config_refused_unchanged(
+        "config-inherits-write-data",
+        "(A;OICIIO;0x2;;;S-1-5-21-1-2-3-1002)",
+    )
+    .await;
 }
 
 #[tokio::test]
-async fn a_retained_file_another_account_may_write_is_refused() {
-    let base = Base::new("config-file-data");
-    let config = base.owned().join("config");
-    fs::create_dir_all(&config).expect("the folders");
-    let kept = config.join("kept.json");
-    fs::write(&kept, b"{}").expect("a file left in it");
-    set_dacl(&kept, |user| {
-        format!("D:P(A;;FA;;;{user})(A;;0x00000002;;;S-1-5-21-1-2-3-1002)")
+async fn a_reused_config_folder_whose_new_files_another_account_may_delete_is_refused() {
+    assert_config_refused_unchanged(
+        "config-inherits-delete",
+        "(A;OICIIO;0x10000;;;S-1-5-21-1-2-3-1002)",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_reused_local_folder_everyone_may_read_is_refused() {
+    let base = Base::new("local-readable");
+    let local = base.owned().join("local");
+    fs::create_dir_all(&local).expect("the folders");
+    set_dacl(&base.owned(), |user| {
+        format!("D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)")
     });
-    let before = dacl_sddl(&kept);
-    assert_eq!(
-        version_with_config(&base, "(A;OICI;FA;;;SY)").await,
-        Err(Failure::Folders)
-    );
-    assert_eq!(dacl_sddl(&kept), before, "not re-secured");
+    set_dacl(&local, |user| {
+        format!("D:P(A;OICI;FA;;;{user})(A;OICI;0x1200a9;;;WD)")
+    });
+    let (host, _switches) = host(&base, "out");
+    let mut lane = Lane::start(host).expect("lane");
+    assert_eq!(call(&mut lane, Work::Version).await, Err(Failure::Folders));
+    assert!(lane.close(soon()).await);
     assert_eq!(base.starts(), Vec::<String>::new());
 }
 
@@ -1109,6 +1140,28 @@ async fn a_sign_in_the_fake_writes_gets_only_this_users_access() {
     );
     assert_eq!(call(&mut lane, Work::Login).await, Ok(Outcome::LoginEnded));
     assert!(lane.close(soon()).await);
+    let starts = base.starts();
+    let login = starts
+        .iter()
+        .find_map(|start| start.strip_prefix("auth login\t"))
+        .expect("the sign-in started");
+    let value = |name: &str| {
+        login
+            .split('\u{1f}')
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| PathBuf::from(value))
+    };
+    assert_eq!(
+        value("USERPROFILE"),
+        std::env::var_os("USERPROFILE").map(PathBuf::from),
+        "the browser it opens gets the user's own profile"
+    );
+    assert_eq!(value("HOME"), Some(base.owned().join("profile")));
+    assert_eq!(
+        value("CLAUDE_CONFIG_DIR"),
+        Some(base.owned().join("config"))
+    );
     let config = base.owned().join("config");
     assert_eq!(
         entries(&config),
@@ -1144,17 +1197,20 @@ fn entries(path: &Path) -> Vec<(bool, u32, u32, String)> {
 }
 
 #[tokio::test]
-async fn a_plain_file_others_can_change_stops_the_deletion() {
+async fn a_plain_file_others_can_change_is_deleted_with_the_folder() {
     let base = Base::new("marked-file-writable");
     let left = marked(&base);
     icacls(&left, &["/grant", "*S-1-1-0:(M)"]);
     let (host, _switches) = host(&base, "out");
     let mut lane = Lane::start(host).expect("lane");
-    assert_eq!(call(&mut lane, Work::Version).await, Err(Failure::Cleanup));
+    assert_eq!(
+        call(&mut lane, Work::Version).await,
+        Ok(Outcome::Version(V))
+    );
     assert!(lane.close(soon()).await);
-    assert_eq!(fs::read(&left).expect("refused, not deleted"), b"{}");
-    assert!(base.marker().exists(), "the deletion waits");
-    assert_eq!(base.calls(), Vec::<String>::new());
+    assert!(!left.exists(), "deleted");
+    assert!(!base.marker().exists());
+    assert_eq!(base.calls(), ["--version"]);
 }
 
 /// Asserts a fresh lane's Version and Cleanup both refuse the deletion an invalid marker at
