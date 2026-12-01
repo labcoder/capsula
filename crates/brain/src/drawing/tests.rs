@@ -3515,6 +3515,10 @@ fn snapshots_carry_whole_logs_in_checked_chunks() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "every drawing carrier in one sentinel"
+)]
 fn debug_and_display_never_carry_drawing_content() {
     const SECRET: &str = "sentinel";
     let Record::Step(step) = parse_record(

@@ -148,7 +148,7 @@ impl Drawing {
             loss_suppressed,
             interrupted,
             laid,
-            shortened,
+            fit,
             author,
         } = write;
         let begun = matches!(scene, Pend::New { .. });
@@ -156,7 +156,7 @@ impl Drawing {
             Pend::Held { scene, admitted } => {
                 let Some(at) = self.live(scene) else {
                     // Cleared meanwhile, but the step is durable, so it spends the run's budget.
-                    self.drew(run, &call, scene, &step, shortened);
+                    self.drew(run, &call, scene, &step, fit);
                     if let Some(error) = interrupted {
                         self.finish(run, &call, Some(error), out);
                     }
@@ -211,7 +211,7 @@ impl Drawing {
                     });
                 }
                 let Some((state, committed)) = installed else {
-                    self.drew(run, &call, id, &step, shortened);
+                    self.drew(run, &call, id, &step, fit);
                     if clear_requested {
                         self.clear_stored(vec![id], out);
                     }
@@ -259,7 +259,7 @@ impl Drawing {
             step: Step::clone(&step),
             speech: None,
         }));
-        self.drew(run, &call, scene, &step, shortened);
+        self.drew(run, &call, scene, &step, fit);
         if begun {
             self.began(thread, scene, out);
         }

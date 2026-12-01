@@ -15,7 +15,7 @@ use kumochi_scene::layout::{
 use kumochi_scene::theme::Theme;
 use kumochi_scene::{Begin, ErrorCode, FieldPath, SceneEvent, SceneState, StepError};
 
-use super::{CallError, Drawing, Input, Output, Pend, Pending, StepWait, Wait, Write};
+use super::{CallError, Drawing, Fit, Input, Output, Pend, Pending, StepWait, Wait, Write};
 use crate::coordinator::{Effect, Stale};
 
 /// The shell's drawing surface.
@@ -237,15 +237,9 @@ impl Drawing {
             }) if self.paint_metrics.is_some() => Prepared::Geometry,
             outcome => outcome,
         };
+        step.fit = outcome.fit();
         step.laid = match outcome {
-            Prepared::Layout {
-                layout,
-                bytes,
-                shortened,
-            } => {
-                step.shortened = shortened;
-                Some((Arc::unwrap_or_clone(layout.0), bytes))
-            }
+            Prepared::Layout { layout, bytes, .. } => Some((Arc::unwrap_or_clone(layout.0), bytes)),
             Prepared::Geometry => {
                 self.fail(
                     at,
@@ -478,6 +472,23 @@ pub enum Prepared {
     Refused(StepError),
     /// Validation could not finish. Without negotiated metrics the shell's guard checks the step.
     Failed,
+}
+
+impl Prepared {
+    /// Whether the shell cuts a label of the prepared layout to fit its label page.
+    fn fit(&self) -> Fit {
+        if matches!(
+            self,
+            Self::Layout {
+                shortened: true,
+                ..
+            }
+        ) {
+            Fit::Cut
+        } else {
+            Fit::Whole
+        }
+    }
 }
 
 impl From<PrepareError> for Prepared {

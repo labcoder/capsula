@@ -18,7 +18,7 @@ use kumochi_scene::record::Surface;
 use kumochi_scene::screen::without_boxes;
 
 use super::io::{Target, Write};
-use super::{Drawing, Job, LAYOUT_VERSION, Output, Pend, StepWait, Wait};
+use super::{Drawing, Fit, Job, LAYOUT_VERSION, Output, Pend, StepWait, Wait};
 use crate::coordinator::{Effect, Stale};
 use crate::dispatch::DrawRecords;
 use crate::engines::CallId;
@@ -857,7 +857,7 @@ impl Drawing {
             loss_suppressed,
             interrupted: None,
             laid: None,
-            shortened: false,
+            fit: Fit::Whole,
             author,
         };
         self.prepare_step(wait, write, out);
@@ -865,14 +865,7 @@ impl Drawing {
     }
 
     /// A step's write committed: the call drew it, in the scene it now holds.
-    pub(super) fn drew(
-        &mut self,
-        run: RunId,
-        id: &CallId,
-        scene: SceneId,
-        step: &Step,
-        shortened: bool,
-    ) {
+    pub(super) fn drew(&mut self, run: RunId, id: &CallId, scene: SceneId, step: &Step, fit: Fit) {
         if let Some(ledger) = self.runs.iter_mut().find(|ledger| ledger.run == run) {
             ledger.steps += 1;
         }
@@ -882,7 +875,7 @@ impl Drawing {
         if let Some(at) = self.open_call(run, id) {
             let call = &mut self.calls[at];
             call.drawn.push(step.id.clone());
-            if shortened {
+            if fit == Fit::Cut {
                 call.shortened.push(step.id.clone());
             }
             call.scene = Bound::Held(scene);

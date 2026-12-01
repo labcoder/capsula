@@ -127,7 +127,10 @@ pub const LABEL_HEIGHT: f32 = MAX_LABEL_HEIGHT;
 /// The tallest line a label may have, in logical pixels: the scene's largest coordinate. A label
 /// of a taller line is refused, as the brain refuses it.
 pub const LABEL_LINE: f32 = MAX_COORD;
-#[expect(clippy::float_cmp, reason = "whole numbers, exact in f32")]
+#[expect(
+    clippy::as_conversions,
+    reason = "`From` isn't const; a u16 is exact in f32"
+)]
 const _: () = assert!(
     LABEL_WIDTH == PAGE[0] as f32 - 2.0 && LABEL_HEIGHT == PAGE[1] as f32 - 2.0,
     "a label's caps are the page less a cell's margin"
