@@ -42,6 +42,7 @@ mod scene;
 mod screen;
 mod snapshot;
 mod swap;
+pub mod text_profile;
 mod timing;
 mod watch;
 mod window;

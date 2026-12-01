@@ -23,6 +23,9 @@ mod dock_line;
     expect(unsafe_code, reason = "loads the tray's system icon")
 )]
 mod tray;
+mod typing;
+#[path = "../typing.rs"]
+mod typing_view;
 
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -56,6 +59,9 @@ const REPORT: Report = Report::wired(&[Role::Surfaces]);
 
 /// The backstop's handle for the root, since props take only values the engine can decode.
 static BACKSTOP: OnceLock<Backstop> = OnceLock::new();
+
+/// When a Gate build's launch asked the typing panel to open, from the root's mount.
+static OPEN_TYPING: OnceLock<Duration> = OnceLock::new();
 
 /// The root's one prop: the milliseconds left of the deadline, if there is one, when the engine
 /// mounts the root, since props take numbers, not an `Instant`. The view's timer starts one
@@ -98,8 +104,16 @@ impl Component for EmptyApp {
                 ask();
             });
         }
+        if let Some(&after) = OPEN_TYPING.get() {
+            let natives = natives.clone();
+            spawn(async move {
+                timer(after).await;
+                natives.try_send(NativeEvent::OpenTyping).ok();
+            });
+        }
         let failed = link.is_none();
         let poster = natives.clone();
+        let panel = typing::Panel::new(natives.clone(), root);
         // Queued before the pump's first request, so the marker's end is told from the bind on.
         let watcher = natives.clone();
         drop(run_on_main_thread(move || binding::watch(watcher)));
@@ -110,7 +124,7 @@ impl Component for EmptyApp {
             // Detached: ending waits briefly on the output owner's lock, never on this thread.
             Act::End(link, session) => drop(blocking(move || {
                 link.end(&session);
-                tracing::warn!("the scene refusal was refused; ending the connection");
+                tracing::warn!("ending the connection");
             })),
             Act::Waiting => backstop.tell(Order::Offered(Instant::now())),
             Act::Retry(link) => drop(blocking(move || link.retry())),
@@ -124,6 +138,7 @@ impl Component for EmptyApp {
             move |next| match next {
                 Next::Post(next) => post(&next, &poster, root),
                 Next::Offer(id) => offer(id, &poster, root),
+                Next::Typing(ask) => panel.ask(ask),
                 Next::Note(note) => drop(blocking(move || tracing::warn!("{note}"))),
                 // From the blocking pool, since this crate writes no log on the engine thread.
                 Next::Bound(Verdict { kind, ms }) => drop(blocking(move || {
@@ -259,10 +274,14 @@ async fn retire(natives: &Sender<NativeEvent>) {
 pub(crate) fn start(
     launch: Result<Launch, LaunchError>,
 ) -> Result<(Launch, InstanceLock), ExitCode> {
-    startup::start(InstanceLock::admit_current_session, launch, || {
+    let (launch, lock) = startup::start(InstanceLock::admit_current_session, launch, || {
         logging::init(constants::SHELL_LOG)
     })
-    .map_err(Refused::exit_code)
+    .map_err(Refused::exit_code)?;
+    if let Some(after) = launch.open_typing_after {
+        OPEN_TYPING.set(after).ok();
+    }
+    Ok((launch, lock))
 }
 
 /// The main window, the dock: hidden until its first placement, frameless, never focused or

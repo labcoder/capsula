@@ -9,6 +9,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use kumochi_shell_core::platform::screen_watch;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM};
 use windows::Win32::System::RemoteDesktop::{
     NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
@@ -257,7 +258,7 @@ impl Keys {
         };
         at.defer_terminal = retiring != 0;
         // A rejected gesture make can still signal a foreign edit to the screen watch.
-        super::screen_watch::heard(event, id);
+        screen_watch::heard(event, id);
         if at.repeated_modifier && id.is_none() {
             return;
         }
@@ -288,7 +289,7 @@ impl Keys {
             if !self.escape_trusted() && !matches!(event, Event::Reset | Event::Escape) {
                 self.mark_coverage_boundary();
                 let reset = self.physical.borrow_mut().lose();
-                super::screen_watch::heard(reset, None);
+                screen_watch::heard(reset, None);
                 deadline = deliver.and_then(|deliver| deliver(reset, at));
             }
         }
@@ -863,15 +864,19 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
+    use async_channel::Receiver;
+    use kumochi_shell_core::platform::screen_watch::{self, Changed};
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WM_HOTKEY, WS_POPUP,
+        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WM_HOTKEY, WM_INPUT, WM_WTSSESSION_CHANGE,
+        WS_POPUP,
     };
     use windows::core::{PCWSTR, w};
 
     use super::{EscapeHotkey, key_event};
     use crate::escape::EscapeHold;
-    use crate::input::{Edge, Event, Key};
+    use crate::input::{Edge, Event, Key, TalkHeld};
+    use crate::platform::PresenceEvent;
 
     const BREAK: u16 = 1;
     const E0: u16 = 2;
@@ -2173,5 +2178,32 @@ mod tests {
     fn overruns_and_impossible_codes_reset() {
         assert_eq!(key_event(0xFF, 0), Event::Reset);
         assert_eq!(key_event(0x100, 0), Event::Reset);
+    }
+
+    #[test]
+    fn the_proxy_s_keyboard_arm_reaches_the_watch() {
+        let keys = super::Keys::default();
+        let proxy = |message| keys.on_message(HWND::default(), message, WPARAM(0), LPARAM(0));
+        // A watch armed through the shells' test export, with the wake GPUI's sources get.
+        let watch = || {
+            let (events, wakes) = async_channel::unbounded();
+            let bit = Changed::default();
+            let wake = super::super::screen_wake(events);
+            screen_watch::arm(bit.clone(), wake, TalkHeld::default());
+            (bit, wakes)
+        };
+        let seen = |bit: &Changed, wakes: &Receiver<PresenceEvent>| {
+            (wakes.try_recv(), wakes.is_empty(), !bit.set())
+        };
+        let woke = (Ok(PresenceEvent::ScreenWoke), true, true);
+        // A session change as the proxy receives it: a reset, which counts whatever is in front.
+        let (bit, wakes) = watch();
+        assert!(!proxy(WM_WTSSESSION_CHANGE));
+        assert_eq!(seen(&bit, &wakes), woke);
+        // A keyboard record that can't be read may have been typed anywhere.
+        let (bit, wakes) = watch();
+        assert!(!proxy(WM_INPUT));
+        assert_eq!(seen(&bit, &wakes), woke);
+        screen_watch::disarm();
     }
 }

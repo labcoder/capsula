@@ -12,18 +12,17 @@
 
 use std::cell::RefCell;
 
-use async_channel::Sender;
-use kumochi_shell_core::platform::screen_watch::Changed;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
-use super::presence::{PresenceEvent, process_of, send};
+use super::presence::focus::process_of;
 use crate::input::{Edge, Event, PhysicalKey, TalkHeld};
+use crate::platform::screen_watch::{Changed, Wake};
 
 mod sources;
 
-pub(crate) use sources::ScreenSources;
+pub use sources::ScreenSources;
 
 thread_local! {
     /// The UI thread's half of the running watch. The proxy's arms and the foreground hook
@@ -33,8 +32,8 @@ thread_local! {
 
 #[derive(Default)]
 struct Ui {
-    /// The running watch's bit and where its wake goes; none while stopped.
-    armed: Option<(Changed, Sender<PresenceEvent>)>,
+    /// The running watch's bit and its wake; none while stopped.
+    armed: Option<(Changed, Wake)>,
     /// The talk keys still down from the hold that was released.
     held: TalkHeld,
 }
@@ -43,10 +42,10 @@ impl Ui {
     /// Something may have changed the screen. Setting the bit queues a wake, which happens
     /// once while a watch listens: the presenter's read of a set bit stops the watch.
     fn change(&self) {
-        if let Some((changed, events)) = &self.armed
+        if let Some((changed, wake)) = &self.armed
             && changed.set()
         {
-            send(events, PresenceEvent::ScreenWoke);
+            wake();
         }
     }
 
@@ -86,7 +85,7 @@ impl Ui {
 }
 
 /// A keyboard or lifecycle event the proxy heard, already reduced by the keyboard adapter.
-pub(super) fn heard(event: Event, modifier: Option<PhysicalKey>) {
+pub fn heard(event: Event, modifier: Option<PhysicalKey>) {
     UI.with_borrow_mut(|ui| {
         ui.key(event, modifier, || {
             // SAFETY: a plain query with no arguments.
@@ -96,30 +95,9 @@ pub(super) fn heard(event: Event, modifier: Option<PhysicalKey>) {
     });
 }
 
-/// `heard`, with another process's window in front.
-#[cfg(test)]
-fn heard_for_test(event: Event) {
-    UI.with_borrow_mut(|ui| ui.key(event, fixture_modifier(event), || true));
-}
-
-#[cfg(test)]
-fn fixture_modifier(event: Event) -> Option<PhysicalKey> {
-    match event {
-        Event::Key {
-            key: crate::input::Key::LeftControl,
-            ..
-        } => PhysicalKey::new(0x1D),
-        Event::Key {
-            key: crate::input::Key::LeftAlt,
-            ..
-        } => PhysicalKey::new(0x38),
-        _ => None,
-    }
-}
-
 /// The display or its scaling changed, or an input record couldn't be read: an answer a
 /// source can't get counts as a change.
-pub(super) fn changed() {
+pub fn changed() {
     UI.with_borrow(Ui::change);
 }
 
@@ -130,32 +108,68 @@ fn foreign(window: HWND) -> bool {
 }
 
 /// Arms the UI thread's half for a new watch, with the talk keys its hold still had down.
-fn arm(changed: Changed, events: Sender<PresenceEvent>, held: TalkHeld) {
+#[cfg_attr(
+    not(any(test, feature = "test-support")),
+    expect(unreachable_pub, reason = "exported only for the shells' tests")
+)]
+pub fn arm(changed: Changed, wake: Wake, held: TalkHeld) {
     UI.with_borrow_mut(|ui| {
-        ui.armed = Some((changed, events));
+        ui.armed = Some((changed, wake));
         ui.held = held;
     });
 }
 
 /// Makes the key, foreground and message arms inert at once.
-fn disarm() {
+#[cfg_attr(
+    not(any(test, feature = "test-support")),
+    expect(unreachable_pub, reason = "exported only for the shells' tests")
+)]
+pub fn disarm() {
     UI.with_borrow_mut(|ui| ui.armed = None);
 }
 
 #[cfg(test)]
 mod tests {
-    use async_channel::Receiver;
-    use kumochi_shell_core::platform::screen_watch::Changed;
-    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{WM_INPUT, WM_WTSSESSION_CHANGE};
+    use std::sync::Arc;
 
-    use super::{PresenceEvent, UI, arm, changed, disarm, fixture_modifier, heard_for_test};
+    use async_channel::Receiver;
+
+    use super::{UI, Wake, arm, changed, disarm};
     use crate::input::{Edge, Event, Key, PhysicalKey, TalkHeld};
+    use crate::platform::screen_watch::Changed;
+
+    /// `heard`, with another process's window in front.
+    pub(super) fn heard_for_test(event: Event) {
+        UI.with_borrow_mut(|ui| ui.key(event, fixture_modifier(event), || true));
+    }
+
+    pub(super) fn fixture_modifier(event: Event) -> Option<PhysicalKey> {
+        match event {
+            Event::Key {
+                key: crate::input::Key::LeftControl,
+                ..
+            } => PhysicalKey::new(0x1D),
+            Event::Key {
+                key: crate::input::Key::LeftAlt,
+                ..
+            } => PhysicalKey::new(0x38),
+            _ => None,
+        }
+    }
 
     const OTHER: Key = Key::Other(crate::input::PhysicalKey::new(0x1E).unwrap());
 
-    fn watch(held: TalkHeld) -> (Changed, Receiver<PresenceEvent>) {
+    /// A wake that queues one `()` for each call.
+    pub(super) fn wake() -> (Wake, Receiver<()>) {
         let (events, wakes) = async_channel::unbounded();
+        let wake = move || {
+            events.try_send(()).ok();
+        };
+        (Arc::new(wake), wakes)
+    }
+
+    fn watch(held: TalkHeld) -> (Changed, Receiver<()>) {
+        let (events, wakes) = wake();
         let bit = Changed::default();
         arm(bit.clone(), events, held);
         (bit, wakes)
@@ -168,10 +182,9 @@ mod tests {
 
     /// The wakes queued so far, and whether the bit is set. The bit is asked by setting it,
     /// so each bit is asked once.
-    fn seen(bit: &Changed, wakes: &Receiver<PresenceEvent>) -> (usize, bool) {
+    fn seen(bit: &Changed, wakes: &Receiver<()>) -> (usize, bool) {
         let mut count = 0;
-        while let Ok(event) = wakes.try_recv() {
-            assert_eq!(event, PresenceEvent::ScreenWoke);
+        while wakes.try_recv().is_ok() {
             count += 1;
         }
         (count, !bit.set())
@@ -251,7 +264,7 @@ mod tests {
         assert_eq!(seen(&bit, &wakes), (1, true));
 
         // The reset also gave the held key back: its next press is a fresh one.
-        let (events, wakes) = async_channel::unbounded();
+        let (events, wakes) = wake();
         let bit = Changed::default();
         UI.with_borrow_mut(|ui| ui.armed = Some((bit.clone(), events)));
         key(Key::LeftControl, Edge::Down);
@@ -274,21 +287,6 @@ mod tests {
             lifecycle(event);
             assert_eq!(seen(&bit, &wakes), expected, "{event:?}");
         }
-        disarm();
-    }
-
-    #[test]
-    fn the_proxy_s_keyboard_arm_reaches_the_watch() {
-        let keys = super::super::keyboard::Keys::default();
-        let proxy = |message| keys.on_message(HWND::default(), message, WPARAM(0), LPARAM(0));
-        // A session change as the proxy receives it: a reset, which counts whatever is in front.
-        let (bit, wakes) = watch(TalkHeld::default());
-        assert!(!proxy(WM_WTSSESSION_CHANGE));
-        assert_eq!(seen(&bit, &wakes), (1, true));
-        // A keyboard record that can't be read may have been typed anywhere.
-        let (bit, wakes) = watch(TalkHeld::default());
-        assert!(!proxy(WM_INPUT));
-        assert_eq!(seen(&bit, &wakes), (1, true));
         disarm();
     }
 

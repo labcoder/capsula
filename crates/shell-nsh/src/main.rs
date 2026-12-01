@@ -4,6 +4,14 @@
 //! deadline.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "nothing builds the drawing owner until the shell switches to it"
+    )
+)]
+mod drawing;
 mod launch;
 mod platform;
 #[cfg_attr(

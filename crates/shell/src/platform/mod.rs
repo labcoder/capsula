@@ -126,7 +126,7 @@ pub(crate) mod work_area_fixture {
 mod windows;
 
 #[cfg(windows)]
-pub(crate) use windows::ScreenSources;
+pub(crate) use windows::screen_sources;
 #[cfg(windows)]
 pub(crate) use windows::{
     Affinity, EscapeHotkey, Foreground, HostWatch, OverlayWindows, PresenceNative,

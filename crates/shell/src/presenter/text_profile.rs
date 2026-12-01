@@ -7,20 +7,16 @@ use std::{
 
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::{
-    App, FontWeight, Global, PlatformTextSystem, SharedString, TextRun, TextSystem,
+    App, Font, FontId, FontWeight, Global, PlatformTextSystem, SharedString, TextRun, TextSystem,
     WindowTextSystem, px,
 };
 use kumochi_protocol::message::TextMetricsV1;
 use kumochi_shell_core::link::DrawingText;
+use kumochi_shell_core::presenter::text_profile::{self, Shaper, Weight};
 
 use super::{drawing_font, resolve_font};
 
 const PROBE_BUDGET: Duration = Duration::from_millis(250);
-const PROBES: [&[&str]; 3] = [
-    &["中", "カ", "한", "Ｗ"],
-    &["Ω", "Ж", "م", "‰", "⸺"],
-    &["‱", "⸻", "🚀", "👍"],
-];
 
 pub(crate) struct PairFont {
     family: SharedString,
@@ -117,92 +113,57 @@ fn sample(
     family: &SharedString,
     deadline: Instant,
 ) -> Option<TextMetricsV1> {
-    let shaper = WindowTextSystem::new(text);
-    let mut advances = [0.0_f32; 95];
-    let mut line_em = 0.0_f32;
-    let mut ranges = [0.0_f32; 3];
-    let base = kumochi_scene::theme::Theme::default().font_size;
-    for weight in [FontWeight::NORMAL, FontWeight::BOLD] {
-        if Instant::now() >= deadline {
-            return None;
-        }
-        let font = drawing_font(family.clone(), weight);
-        let id = resolve_font(&shaper, Some(backend), &font).ok()?;
-        for size in [base, base - 2.0, base * 0.8] {
-            let size_px = px(size);
-            let line = shaper.ascent(id, size_px).abs() + shaper.descent(id, size_px).abs();
-            let height = f32::from(line) / size;
-            if !height.is_finite() || height <= 0.0 {
-                return None;
-            }
-            line_em = line_em.max(height);
-            let mut width = |text: &str| {
-                if Instant::now() >= deadline {
-                    return None;
-                }
-                let runs = [TextRun {
-                    len: text.len(),
-                    font: font.clone(),
-                    ..TextRun::default()
-                }];
-                let lines = shaper
-                    .shape_text(SharedString::new(text), size_px, &runs, None, None)
-                    .ok()?;
-                let line = lines.first()?;
-                let mut glyphs = line.runs().iter().flat_map(|run| &run.glyphs).peekable();
-                let width = f32::from(line.width()) / size;
-                if glyphs.peek().is_none()
-                    || glyphs.any(|glyph| glyph.id.0 == 0)
-                    || !width.is_finite()
-                    || width <= 0.0
-                {
-                    return None;
-                }
-                let height = f32::from(line.ascent().abs() + line.descent().abs()) / size;
-                if !height.is_finite() || height <= 0.0 {
-                    return None;
-                }
-                line_em = line_em.max(height);
-                Some(width)
-            };
-            for (byte, widest) in (b' '..=b'~').zip(&mut advances) {
-                let repeated = [byte; 4];
-                let text = std::str::from_utf8(&repeated).ok()?;
-                *widest = widest.max(width(text.get(..1)?)?).max(width(text)? / 4.0);
-            }
-            for (samples, widest) in PROBES.into_iter().zip(&mut ranges) {
-                for text in samples {
-                    *widest = widest.max(width(text)?);
-                }
-            }
-        }
-    }
-    let mut profile = TextMetricsV1 {
-        advances: [0; 95],
-        line_height: padded(line_em, 4096)?,
-        range_maxima: [1024, 1536, 2048],
+    let shaper = Pair {
+        shaper: WindowTextSystem::new(text),
+        backend,
+        family,
     };
-    for (value, measured) in profile.advances.iter_mut().zip(advances) {
-        *value = padded(measured, 8192)?;
-    }
-    for (floor, measured) in profile.range_maxima.iter_mut().zip(ranges) {
-        *floor = (*floor).max(padded(measured, 8192)?);
-    }
-    (Instant::now() < deadline && profile.valid()).then_some(profile)
+    text_profile::sample(&shaper, deadline)
 }
 
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "the rounded value is checked against a u16 range before conversion"
-)]
-fn padded(em: f32, max: u16) -> Option<u16> {
-    let units = (f64::from(em) * 1024.0 * 1.10).ceil();
-    if !(1.0..=f64::from(max)).contains(&units) {
-        return None;
+/// The paired font's family on GPUI's shaper, as the shared sample measures it.
+struct Pair<'a> {
+    shaper: WindowTextSystem,
+    backend: &'a dyn PlatformTextSystem,
+    family: &'a SharedString,
+}
+
+impl Shaper for Pair<'_> {
+    type Font = (Font, FontId);
+
+    fn font(&self, weight: Weight) -> Option<Self::Font> {
+        let weight = match weight {
+            Weight::Normal => FontWeight::NORMAL,
+            Weight::Bold => FontWeight::BOLD,
+        };
+        let font = drawing_font(self.family.clone(), weight);
+        let id = resolve_font(&self.shaper, Some(self.backend), &font).ok()?;
+        Some((font, id))
     }
-    Some(units as u16)
+
+    fn line(&self, (_, id): &Self::Font, size: f32) -> f32 {
+        let size_px = px(size);
+        f32::from(self.shaper.ascent(*id, size_px).abs() + self.shaper.descent(*id, size_px).abs())
+    }
+
+    fn shape(&self, (font, _): &Self::Font, text: &str, size: f32) -> Option<(f32, f32)> {
+        let runs = [TextRun {
+            len: text.len(),
+            font: font.clone(),
+            ..TextRun::default()
+        }];
+        let lines = self
+            .shaper
+            .shape_text(SharedString::new(text), px(size), &runs, None, None)
+            .ok()?;
+        let line = lines.first()?;
+        let mut glyphs = line.runs().iter().flat_map(|run| &run.glyphs).peekable();
+        if glyphs.peek().is_none() || glyphs.any(|glyph| glyph.id.0 == 0) {
+            return None;
+        }
+        let height = line.ascent().abs() + line.descent().abs();
+        Some((f32::from(line.width()), f32::from(height)))
+    }
 }
 
 #[cfg(test)]
