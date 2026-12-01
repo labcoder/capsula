@@ -4,6 +4,7 @@ use std::time::Instant;
 use kumochi_protocol::message::GestureId;
 
 use super::{Edge, Effect, Event, Gesture, Key};
+use crate::platform::delivery::EventTime;
 use crate::platform::microphone::{CollectionGate, Generation, MicError};
 
 #[derive(Debug)]
@@ -196,6 +197,61 @@ impl Fence {
     }
 }
 
+/// When the hold keys' current presses were queued, left Ctrl then left Alt, in keyboard ticks: a
+/// hold may start only once the link's voice was ready strictly before both.
+#[derive(Clone, Copy, Default)]
+pub struct HoldPresses([Option<u64>; 2]);
+
+// The ticks are input timing, so none is shown.
+impl std::fmt::Debug for HoldPresses {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HoldPresses").finish_non_exhaustive()
+    }
+}
+
+impl HoldPresses {
+    /// Before the gesture sees `event` at `at`: a hold key's fresh press keeps when it was
+    /// queued, and a reset or Esc forgets both.
+    pub fn record(&mut self, event: Event, at: &EventTime) {
+        if matches!(event, Event::Reset | Event::Escape) {
+            *self = Self::default();
+        } else if let Some((key, Edge::Down)) = hold_key(event)
+            && !at.repeated_modifier
+        {
+            self.0[key] = at.queued_press;
+        }
+    }
+
+    /// After the gesture saw `event`: a hold key's release forgets its press.
+    pub fn release(&mut self, event: Event) {
+        if let Some((key, Edge::Up)) = hold_key(event) {
+            self.0[key] = None;
+        }
+    }
+
+    /// Whether both presses are known and `ready_before` holds for the earlier one.
+    pub fn ready(self, ready_before: impl FnOnce(u64) -> bool) -> bool {
+        self.0[0]
+            .zip(self.0[1])
+            .is_some_and(|(control, alt)| ready_before(control.min(alt)))
+    }
+}
+
+/// The hold key `event` moves, as its place in [`HoldPresses`], and its edge.
+fn hold_key(event: Event) -> Option<(usize, Edge)> {
+    match event {
+        Event::Key {
+            key: Key::LeftControl,
+            edge,
+        } => Some((0, edge)),
+        Event::Key {
+            key: Key::LeftAlt,
+            edge,
+        } => Some((1, edge)),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicBool;
@@ -204,6 +260,100 @@ mod tests {
     use super::*;
     use crate::input::Edge;
     use crate::platform::microphone::Mode;
+
+    const CONTROL: Event = Event::Key {
+        key: Key::LeftControl,
+        edge: Edge::Down,
+    };
+    const ALT: Event = Event::Key {
+        key: Key::LeftAlt,
+        edge: Edge::Down,
+    };
+
+    /// A fresh press queued at `queued`.
+    fn fresh(queued: Option<u64>) -> EventTime {
+        let mut at = EventTime::new(Instant::now());
+        at.queued_press = queued;
+        at
+    }
+
+    /// A repeat of a held key, with the queue time Windows still reports.
+    fn repeat(queued: Option<u64>) -> EventTime {
+        let mut at = fresh(queued);
+        at.repeated_modifier = true;
+        at
+    }
+
+    /// The press the readiness check is asked about, if it is asked at all.
+    fn asked(presses: HoldPresses) -> Option<u64> {
+        let mut asked = None;
+        let ready = presses.ready(|press| {
+            asked = Some(press);
+            true
+        });
+        assert_eq!(ready, asked.is_some(), "ready exactly when it asked");
+        asked
+    }
+
+    #[test]
+    fn readiness_is_asked_about_the_earlier_of_both_fresh_presses() {
+        let mut presses = HoldPresses::default();
+        presses.record(CONTROL, &fresh(Some(20)));
+        assert_eq!(asked(presses), None, "one press is not enough");
+        presses.record(ALT, &fresh(Some(10)));
+        assert_eq!(asked(presses), Some(10));
+        assert!(
+            !presses.ready(|press| press > 10),
+            "the check's own answer decides"
+        );
+    }
+
+    #[test]
+    fn a_repeat_keeps_the_first_press_and_an_unqueued_press_clears_it() {
+        let mut presses = HoldPresses::default();
+        presses.record(CONTROL, &fresh(Some(10)));
+        presses.record(ALT, &fresh(Some(30)));
+        presses.record(CONTROL, &repeat(Some(40)));
+        assert_eq!(asked(presses), Some(10), "a repeat dates nothing");
+        presses.record(CONTROL, &fresh(None));
+        assert_eq!(asked(presses), None, "a fresh press with no queue time");
+    }
+
+    #[test]
+    fn a_release_reset_or_escape_forgets_presses_and_other_keys_dont() {
+        let both = || {
+            let mut presses = HoldPresses::default();
+            presses.record(CONTROL, &fresh(Some(10)));
+            presses.record(ALT, &fresh(Some(20)));
+            presses
+        };
+        let other = Key::Other(crate::input::PhysicalKey::new(0x1E).expect("the A key"));
+        let mut presses = both();
+        presses.record(
+            Event::Key {
+                key: other,
+                edge: Edge::Down,
+            },
+            &fresh(Some(5)),
+        );
+        presses.release(Event::Key {
+            key: other,
+            edge: Edge::Up,
+        });
+        assert_eq!(asked(presses), Some(10), "another key leaves both");
+        presses.release(Event::Key {
+            key: Key::LeftAlt,
+            edge: Edge::Up,
+        });
+        assert_eq!(asked(presses), None, "the Alt release forgets its press");
+        presses.record(ALT, &fresh(Some(30)));
+        assert_eq!(asked(presses), Some(10), "a new Alt press counts again");
+        for forget in [Event::Reset, Event::Escape] {
+            let mut presses = both();
+            presses.record(forget, &fresh(Some(50)));
+            assert_eq!(asked(presses), None);
+        }
+    }
 
     fn key(fence: &mut Fence, state: &mut Gesture, key: Key, edge: Edge, at: Instant) -> Delivery {
         fence.reduce(state, Event::Key { key, edge }, at, &Cell::new(false))
