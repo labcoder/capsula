@@ -9,7 +9,7 @@
 //! a marker of its own, which keeps its parent at the first `true` of its prop, once the panel's
 //! window has a state; that parent is the panel only while the same holds and it isn't the dock's.
 
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::thread::LocalKey;
@@ -61,7 +61,7 @@ struct Life {
 
 /// Whose window a marker names.
 #[derive(Clone, Copy)]
-enum Kind {
+pub(super) enum Kind {
     Dock,
     Panel,
 }
@@ -72,6 +72,30 @@ thread_local! {
     static PANEL: Cell<Option<Life>> = const { Cell::new(None) };
     /// Where the bound marker's end is told, once the root has handed it over.
     static NOTICES: OnceCell<Sender<NativeEvent>> = const { OnceCell::new() };
+    /// Each marker's destruction witness, a new one for each marker.
+    static DOCK_GONE: RefCell<Rc<Cell<bool>>> = RefCell::default();
+    static PANEL_GONE: RefCell<Rc<Cell<bool>>> = RefCell::default();
+}
+
+/// The destruction witness of the marker of `kind`, and so of the window it was adopted under,
+/// which Windows destroys its children with.
+// shortcut: the marker's owner's drop sets it too, while that window may live on, which leaves
+// a window covered then kept from capture; only the quit drops the dock's marker.
+fn witness(kind: Kind) -> &'static LocalKey<RefCell<Rc<Cell<bool>>>> {
+    match kind {
+        Kind::Dock => &DOCK_GONE,
+        Kind::Panel => &PANEL_GONE,
+    }
+}
+
+/// The dock's or the panel's window, as [`dock`] and [`panel`] read it, with its destruction
+/// witness, for a capture receipt.
+pub(super) fn witnessed(kind: Kind) -> Option<(HWND, Rc<Cell<bool>>)> {
+    let window = match kind {
+        Kind::Dock => dock(),
+        Kind::Panel => panel(),
+    }?;
+    Some((window, witness(kind).with_borrow(Rc::clone)))
 }
 
 /// The life of the one marker of `kind` on this thread.
@@ -250,6 +274,7 @@ impl Marker {
         }
         .ok();
         if made.is_some() {
+            witness(kind).set(Rc::default());
             life(kind).set(Some(Life {
                 window: made,
                 adopted: None,
@@ -330,6 +355,7 @@ extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
         && let Some(life) = LIFE.get()
         && life.window == Some(hwnd)
     {
+        DOCK_GONE.with_borrow(|gone| gone.set(true));
         super::dock::forget();
         if let Some(surface) = life.bound {
             tell(NativeEvent::Destroyed(surface));
@@ -344,6 +370,7 @@ extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
         && let Some(life) = PANEL.get()
         && life.window == Some(hwnd)
     {
+        PANEL_GONE.with_borrow(|gone| gone.set(true));
         PANEL.set(Some(Life {
             window: None,
             ..life

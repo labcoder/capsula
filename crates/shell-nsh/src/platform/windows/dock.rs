@@ -6,7 +6,7 @@
 //! can run inside a placement. Each turn takes the dock out for its duration, and a request that
 //! finds it out answers or marks the turn instead of touching the dock.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use kumochi_shell_core::platform::presence::{self, Proxy, WindowError};
@@ -51,6 +51,9 @@ thread_local! {
     /// The dock between turns.
     static DOCK: Cell<Option<DockUi>> = const { Cell::new(None) };
     static TURN: Cell<Turn> = const { Cell::new(Turn::Idle) };
+    /// The proxy's window and destruction witness while its dock lives, for capture receipts,
+    /// which a dock turn doesn't hold up.
+    pub(super) static PROXY: RefCell<Option<(HWND, Rc<Cell<bool>>)>> = const { RefCell::new(None) };
 }
 
 impl DockUi {
@@ -81,6 +84,7 @@ impl DockUi {
         };
         let proxy = Proxy::new(slot(scale), Rc::clone(&destroyed), messages)?;
         tray.install(proxy.hwnd());
+        PROXY.set(Some((proxy.hwnd(), Rc::clone(&destroyed))));
         Ok(Self {
             surface,
             keys,
@@ -99,6 +103,7 @@ impl Drop for DockUi {
             keys.disarm(self.proxy.hwnd());
         }
         self.tray.forget();
+        PROXY.set(None);
     }
 }
 
