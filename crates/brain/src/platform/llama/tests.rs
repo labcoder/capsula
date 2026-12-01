@@ -51,6 +51,7 @@ mod windows {
     use kumochi_protocol::voice::NativeFile;
     use sha2::{Digest as _, Sha256};
 
+    use super::super::native::check_loaded;
     use super::super::{LlamaError, verify};
     use crate::test_support::Scratch;
 
@@ -137,6 +138,31 @@ mod windows {
         fs::write(&target, b"rewritten").expect("released");
     }
 
+    #[test]
+    fn a_second_load_is_refused_even_after_a_failure() {
+        let scratch = Scratch::trusted("llama-again");
+        let dir = scratch.dir().join("natives");
+        fs::create_dir_all(&dir).expect("natives folder");
+        assert_eq!(super::super::load(&dir).err(), Some(LlamaError::Missing));
+        assert_eq!(super::super::load(&dir).err(), Some(LlamaError::Again));
+    }
+
+    #[test]
+    fn a_pinned_name_loaded_from_another_folder_refuses() {
+        let pins = [NativeFile {
+            name: "kernel32.dll",
+            bytes: 0,
+            sha256: "",
+        }];
+        let scratch = Scratch::trusted("llama-conflict");
+        assert_eq!(
+            check_loaded(scratch.dir(), &pins),
+            Err(LlamaError::Conflict)
+        );
+        let system = crate::platform::windows::system_dir().expect("system folder");
+        assert_eq!(check_loaded(&system, &pins), Ok(()));
+    }
+
     /// Rez only: copies the real twenty from `VOICE_GPU_NATIVES`, loads them and reads the GPU's
     /// memory. Don't run it while measuring.
     #[test]
@@ -154,5 +180,8 @@ mod windows {
         let memory = natives.gpu_memory();
         println!("gpu memory: {memory:?}");
         assert_eq!(super::super::load(&dir).err(), Some(LlamaError::Again));
+        // shortcut: the natives stay mapped until the process exits, so their copy stays in local app
+        // data as `*-llama-real-*`; delete it by hand after a run.
+        std::mem::forget(scratch);
     }
 }

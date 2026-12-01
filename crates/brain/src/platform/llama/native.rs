@@ -189,7 +189,7 @@ pub(super) fn load(
 /// Refuses when a module named like one of `pins` is loaded from anywhere but `dir`: Windows
 /// binds an import to a loaded module of that name whatever folder it came from. Modules the
 /// Vulkan loader brings in from the driver store aren't pins and aren't checked.
-fn check_loaded(dir: &Path, pins: &[NativeFile]) -> Result<(), LlamaError> {
+pub(super) fn check_loaded(dir: &Path, pins: &[NativeFile]) -> Result<(), LlamaError> {
     for path in modules().map_err(|_| LlamaError::Load)? {
         let Some(name) = path
             .file_name()
