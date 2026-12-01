@@ -479,7 +479,7 @@ impl Keys {
 /// One `Keys` per UI thread can be armed: Raw Input, the session watch and the desktop hook
 /// are the thread's and the process's, not the `Keys`'. `hwnd` is a live window of the calling
 /// thread, the one whose window procedure calls [`Keys::on_message`], and [`disarm`] runs before
-/// it is destroyed.
+/// it is destroyed; a window destroyed first only fails the calls `disarm` makes.
 ///
 /// # Errors
 /// Fails when it or another `Keys` on this thread is already armed, or Windows refuses Raw Input
@@ -538,7 +538,7 @@ fn watch(hwnd: HWND, keys: &Keys) -> Result<(), KeysError> {
 }
 
 /// Stops what `arm` started, on the thread that armed it, with `hwnd`, the window it armed, still
-/// alive: before that window is destroyed.
+/// alive: before that window is destroyed. Once it is gone, the calls made with `hwnd` only fail.
 pub fn disarm(hwnd: HWND, keys: &Keys) {
     keys.forward(hwnd, Event::Reset, None, EventTime::new(Instant::now()));
     if let Some(hook) = keys.desktop.take() {

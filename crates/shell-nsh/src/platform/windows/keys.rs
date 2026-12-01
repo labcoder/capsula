@@ -124,12 +124,16 @@ impl Hold {
         state.deadline()
     }
 
-    /// Tells the pump `event`. A route that fails gives the talk Esc back, and the hold delivers
-    /// nothing more.
+    /// Tells the pump `event`. A route that fails loses the hold.
     fn send(&self, event: NativeEvent) {
         if self.lost.get() || self.route.try_send(event).is_ok() {
             return;
         }
+        self.lose();
+    }
+
+    /// Gives the talk Esc back; the hold delivers nothing more, and no later dock gets keys.
+    fn lose(&self) {
         self.lost.set(true);
         self.talk.borrow_mut().release();
     }
@@ -140,15 +144,19 @@ impl Hold {
 pub(super) struct KeysUi {
     keys: Rc<Keys>,
     hold: Rc<Hold>,
-    /// Told with every effect, so the pump drops an earlier dispatcher's.
+    /// Counts the `KeysUi` made on this thread; told with every effect, so the pump drops an
+    /// earlier one's.
     stamp: u64,
     armed: Cell<bool>,
 }
 
 impl KeysUi {
-    /// `None` until the root has handed over the link and the route.
+    /// `None` until the root has handed over the link and the route, and for good once the
+    /// hold is lost, so no later dock arms anything.
     pub(super) fn new() -> Option<Self> {
-        let hold = HOLD.with(|cell| cell.get().cloned())?;
+        let hold = HOLD
+            .with(|cell| cell.get().cloned())
+            .filter(|hold| !hold.lost.get())?;
         let stamp = hold.stamp.get() + 1;
         hold.stamp.set(stamp);
         Some(Self {
@@ -179,6 +187,7 @@ impl KeysUi {
             self.armed.set(true);
         } else {
             self.hold.send(NativeEvent::KeysLost);
+            self.hold.lose();
         }
     }
 
@@ -210,7 +219,7 @@ pub(super) mod tests {
 
     use super::super::binding::tests::{Window, panel_under};
     use super::*;
-    use crate::platform::shell::KeyEffect::{Ended, Recognized};
+    use crate::platform::shell::KeyEffect::{Ended, OpenInput, Recognized};
 
     /// Far past any hold's deadline.
     const LATER: Duration = Duration::from_secs(5);
@@ -246,10 +255,15 @@ pub(super) mod tests {
     impl KeysUi {
         /// `event` as the armed dispatcher delivers it, for no window, so no Esc is registered.
         fn deliver(&self, event: Event, at: Instant) -> Option<Instant> {
+            self.deliver_queued(event, at, 2)
+        }
+
+        /// As `deliver`, with a chord key's make queued at keyboard tick `queued`.
+        fn deliver_queued(&self, event: Event, at: Instant, queued: u64) -> Option<Instant> {
             let keys = Rc::downgrade(&self.keys);
             // As `WM_INPUT` reads it: the chord can be read back after a reset.
             let at = EventTime::new(at)
-                .with_queued_press(2)
+                .with_queued_press(queued)
                 .with_keyboard_read(Ok);
             self.hold
                 .deliver(self.stamp, HWND::default(), &keys, event, at)
@@ -263,14 +277,28 @@ pub(super) mod tests {
     /// Left Ctrl and left Alt pressed at `from`, after the link's voice was ready, and held to
     /// their deadline, which this returns.
     pub(in crate::platform::windows) fn hold(keys: &KeysUi, from: Instant) -> Instant {
-        keys.deliver(key(Key::LeftControl, Edge::Down), from);
-        let due = keys.deliver(key(Key::LeftAlt, Edge::Down), from);
+        hold_queued(keys, from, 2)
+    }
+
+    /// As `hold`, with both makes queued at keyboard tick `queued`.
+    fn hold_queued(keys: &KeysUi, from: Instant, queued: u64) -> Instant {
+        keys.deliver_queued(key(Key::LeftControl, Edge::Down), from, queued);
+        let due = keys.deliver_queued(key(Key::LeftAlt, Edge::Down), from, queued);
         let due = due.expect("a hold's deadline");
         keys.deliver(Event::Deadline, due);
         due
     }
 
-    fn release(keys: &KeysUi, at: Instant) {
+    /// Both chord keys down and up at `at`, inside the hold's threshold.
+    fn tap(keys: &KeysUi, at: Instant) {
+        for edge in [Edge::Down, Edge::Up] {
+            for held in [Key::LeftControl, Key::LeftAlt] {
+                keys.deliver(key(held, edge), at);
+            }
+        }
+    }
+
+    pub(in crate::platform::windows) fn release(keys: &KeysUi, at: Instant) {
         keys.deliver(key(Key::LeftControl, Edge::Up), at);
         keys.deliver(key(Key::LeftAlt, Edge::Up), at);
     }
@@ -314,17 +342,57 @@ pub(super) mod tests {
         );
     }
 
-    #[test]
-    fn a_hold_on_a_link_not_ready_arms_nothing() {
-        let link = LinkHandle::detached();
+    /// A hold on `link` with its makes queued at `queued`: nothing is heard, its gate never arms
+    /// and it takes no Esc.
+    fn refused(link: LinkHandle, queued: u64) {
         let gate = link.microphone_gate();
         let told = wired(link);
         let keys = KeysUi::new().expect("wired");
-        let due = hold(&keys, Instant::now());
+        let due = hold_queued(&keys, Instant::now(), queued);
+        assert!(!talk_held());
         release(&keys, due);
         assert!(heard(&told).is_empty());
         assert_eq!(gate.latest(), 0, "never armed");
-        assert!(!talk_held());
+    }
+
+    #[test]
+    fn a_hold_on_a_link_not_ready_arms_nothing() {
+        refused(LinkHandle::detached(), 2);
+    }
+
+    #[test]
+    fn a_hold_pressed_at_the_readiness_tick_arms_nothing() {
+        // `ready()` was ready at tick 1: a make queued then may have come before it.
+        refused(ready(), 1);
+    }
+
+    #[test]
+    fn a_hold_on_a_quitting_link_arms_nothing() {
+        let link = ready();
+        assert!(link.begin_quit());
+        refused(link, 2);
+    }
+
+    #[test]
+    fn a_double_tap_is_told_once_and_nothing_once_the_route_is_lost() {
+        let told = wired(ready());
+        let keys = KeysUi::new().expect("wired");
+        let at = Instant::now();
+        tap(&keys, at);
+        tap(&keys, at + Duration::from_millis(100));
+        assert_eq!(heard(&told), [(1, OpenInput)]);
+        assert!(told.close());
+        tap(&keys, at + LATER);
+        tap(&keys, at + LATER + Duration::from_millis(100));
+        assert!(heard(&told).is_empty());
+        let down = key(Key::LeftControl, Edge::Down);
+        keys.deliver(down, at + LATER * 2);
+        let alt = key(Key::LeftAlt, Edge::Down);
+        assert_eq!(
+            keys.deliver(alt, at + LATER * 2),
+            None,
+            "the lost send lost the hold"
+        );
     }
 
     #[test]
@@ -343,6 +411,11 @@ pub(super) mod tests {
         keys.deliver(Event::Deadline, later + LATER);
         assert_eq!(gate.latest(), 1, "no later hold arms");
         assert!(!talk_held());
+        assert!(KeysUi::new().is_none(), "no later dock gets keys to arm");
+        assert!(
+            gate.arm(GestureId(2)).is_ok(),
+            "the first hold's gate was retired"
+        );
     }
 
     #[test]
@@ -368,7 +441,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn only_the_typing_panel_in_front_owns_a_plain_escape() {
+    fn no_panel_and_a_panel_not_in_front_own_no_plain_escape() {
         assert!(!panel_owns_escape(), "no panel");
         let panel = Window::top_level();
         let _marker = panel_under(panel.0);

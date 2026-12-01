@@ -314,7 +314,7 @@ pub(super) fn retire(window: Option<HWND>) {
 #[cfg(test)]
 pub(super) mod tests {
     use std::sync::{Mutex, MutexGuard, PoisonError};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use async_channel::TryRecvError;
     use kumochi_protocol::message::GestureId;
@@ -516,6 +516,36 @@ pub(super) mod tests {
             [
                 (1, KeyEffect::Recognized(GestureId(1))),
                 (1, KeyEffect::Ended(GestureId(1)))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rebuilt_docks_holds_stay_newer_under_its_own_stamp() {
+        let _turn = turn();
+        let told = keys::wired(keys::ready());
+        made(DOCK_SURFACE);
+        let first = DOCK.take().expect("made");
+        let first_keys = first.keys.as_deref().expect("wired");
+        let due = keys::hold(first_keys, Instant::now());
+        keys::release(first_keys, due);
+        drop(first);
+        made(DOCK_SURFACE);
+        let second = DOCK.take().expect("made");
+        keys::hold(
+            second.keys.as_deref().expect("wired"),
+            due + Duration::from_secs(5),
+        );
+        drop(second);
+        // The fence ends its last hold again on each reset, the first dock's disarm included.
+        assert_eq!(
+            keys::heard(&told),
+            [
+                (1, KeyEffect::Recognized(GestureId(1))),
+                (1, KeyEffect::Ended(GestureId(1))),
+                (1, KeyEffect::Ended(GestureId(1))),
+                (2, KeyEffect::Recognized(GestureId(2))),
+                (2, KeyEffect::Ended(GestureId(2)))
             ]
         );
     }

@@ -93,7 +93,7 @@ pub(crate) enum NativeEvent {
     OpenTyping,
     /// The typing panel reported on one of its openings.
     Typing(TypingEvent),
-    /// The dock's keys, from the dispatcher armed `stamp`th.
+    /// The dock's keys, from the `stamp`th keys made on the UI thread.
     Keys { stamp: u64, effect: KeyEffect },
     /// The dock's keys couldn't be armed.
     KeysLost,
@@ -111,9 +111,12 @@ pub(crate) enum KeyEffect {
 }
 
 /// The dock's keys as the pump follows them.
+// shortcut: `current` and the stamp's restart have no reader until this shell has a voice owner,
+// and one UI thread's FIFO route never brings an older stamp after a newer one; the owner that
+// collects a hold reads them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct KeysRole {
-    /// The newest dispatcher heard from; an older one's effects are stale.
+    /// The newest keys heard from; an older one's effects are stale.
     stamp: u64,
     /// Its hold whose keys are down.
     current: Option<GestureId>,
@@ -268,7 +271,7 @@ impl Shell {
     /// a backend for its role; otherwise nothing is asked, ever. Keys `report` has no backend for
     /// are failed.
     pub(crate) fn start(&mut self, report: Report, now: Instant) -> Option<Post> {
-        self.keys.failed = report.get(Role::Keys) != Capability::Available;
+        self.keys.failed |= report.get(Role::Keys) != Capability::Available;
         let request = self.dock.bind(report, now.checked_add(ANSWER)?).ok()?;
         self.asked = Some(now);
         Some(self.post(request))
@@ -430,7 +433,7 @@ impl Shell {
         self.owed.push(Owed::Next(Next::Typing(open)));
     }
 
-    /// An effect from the dispatcher armed `stamp`th: a newer one starts over, and an older one's
+    /// An effect from the `stamp`th keys made: newer keys start over, and an older one's
     /// is dropped. Nothing reaches the brain: a recognized hold collects nothing here.
     fn keyed(&mut self, stamp: u64, effect: KeyEffect) {
         if self.keys.failed || stamp < self.keys.stamp {
