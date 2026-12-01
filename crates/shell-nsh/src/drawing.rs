@@ -58,12 +58,15 @@ impl Drawings {
         }
     }
 
-    /// The owed cut, once: true when a cut came since the last take.
+    /// The owed cut, once: true when a cut came since the last take. The painter takes it once
+    /// after each dispatch, `ended`'s included, before the next event, so an owed cut can't
+    /// follow a paint of newer content.
     pub(crate) fn take_cut(&mut self) -> bool {
         std::mem::take(&mut self.cut)
     }
 
-    /// The queued preparations, oldest first.
+    /// The queued preparations, oldest first. Taken every turn, after `ended` too: a queued job
+    /// holds one of the presenter's worker slots until it runs.
     pub(crate) fn take_work(&mut self) -> Vec<Work> {
         std::mem::take(&mut self.work)
     }
@@ -114,7 +117,8 @@ impl Driver<'_> {
     }
 
     /// One scene frame, stale ones included, so the presenter drops them: it earns what the
-    /// presenter credits.
+    /// presenter credits. Every frame is a live run's until this shell records stopped runs
+    /// (PR 11), so a stopped run's late commit is still prepared.
     pub(crate) fn scene(&mut self, generation: u64, frame: Deferred<DataToShell>, bytes: u32) {
         let effects = self
             .drawings
@@ -205,7 +209,8 @@ impl Port for Driver<'_> {
         self.drawings.work.push(Box::new(run));
     }
 
-    /// Nothing to place until the dock's geometry reaches the engine.
+    /// Nothing to place until the dock's geometry reaches the engine. When it does, `scene` must
+    /// place before a current frame and `connected` must clear the stage, as the GPUI shell does.
     fn place(&mut self) {}
 
     fn publish_plain_escape(&mut self) {}
@@ -219,6 +224,9 @@ impl Port for Driver<'_> {
 
     fn follow_drawn(&mut self) {}
 
+    /// Records the sample and answers `Ok` while nothing is shown. A drawing no host can show is
+    /// refused through `host_overdue` instead, which keeps the trait's default until the host
+    /// lands (8d).
     fn sync(&mut self, sample: Sample) -> Result<(), Infallible> {
         self.drawings.sample = Some(sample);
         Ok(())
