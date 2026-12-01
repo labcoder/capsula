@@ -8,6 +8,7 @@ use kumochi_scene::{
     limits::MAX_COORD,
     limits::MAX_TEXT_CHARS,
 };
+use kumochi_shell_core::presenter::text_profile;
 
 use crate::stage::{Shaper, Weight};
 
@@ -72,6 +73,46 @@ impl TextMeasure for Measure {
         measured
             .filter(|size| size.iter().all(|value| (0.0..=MAX_COORD).contains(value)))
             .ok_or(MeasureError)
+    }
+}
+
+/// The text profile's shaper: the measure itself, in the family it was made on, missing a glyph
+/// wherever the system's fallback maps no font.
+impl text_profile::Shaper for Measure {
+    type Font = text_profile::Weight;
+
+    /// The weight: the family was found when the measure was made.
+    fn font(&mut self, weight: text_profile::Weight) -> Option<Self::Font> {
+        Some(weight)
+    }
+
+    fn line(&mut self, weight: &Self::Font, size: f32) -> f32 {
+        self.shaper.line(face(*weight), size)
+    }
+
+    /// The measure's size of `text` unwrapped, once every character has a font.
+    fn shape(&mut self, weight: &Self::Font, text: &str, size: f32) -> Option<(f32, f32)> {
+        self.text16.clear();
+        self.text16.reserve(text.len());
+        self.text16.extend(text.encode_utf16());
+        let covered = self.shaper.covers(&self.text16, face(*weight));
+        self.text16.fill(0);
+        let style = TextStyle {
+            size,
+            bold: *weight == text_profile::Weight::Bold,
+        };
+        let [width, height] = covered
+            .then(|| TextMeasure::measure(self, text, style, None).ok())
+            .flatten()?;
+        Some((width, height))
+    }
+}
+
+/// The profile's weight as the shaper's.
+fn face(weight: text_profile::Weight) -> Weight {
+    match weight {
+        text_profile::Weight::Normal => Weight::Regular,
+        text_profile::Weight::Bold => Weight::Bold,
     }
 }
 

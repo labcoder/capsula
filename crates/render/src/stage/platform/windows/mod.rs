@@ -3,6 +3,12 @@
 //! removal wgpu doesn't wrap.
 
 mod host;
+#[expect(
+    clippy::inline_always,
+    clippy::ref_as_ptr,
+    reason = "what windows-rs's `#[implement]` expands to"
+)]
+mod source;
 mod text;
 
 use std::fmt;
@@ -21,6 +27,8 @@ use windows::{
 #[cfg(test)]
 pub(crate) use self::host::probe;
 pub(crate) use self::host::{Signal, Timer, Window, dispatch, refresh, wait};
+#[cfg(test)]
+pub(crate) use self::source::read_source;
 pub(crate) use self::text::Shaper;
 
 /// A live compositor visual of this thread, with the compositor device that made it and, once

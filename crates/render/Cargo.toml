@@ -35,6 +35,8 @@ windows = { version = "0.62", features = [
     "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# What `#[implement]` expands to names this crate: the fallback check's text source.
+windows-core = { version = "0.62", default-features = false }
 
 [dev-dependencies]
 # The presenter fixtures the painter's tests drive.

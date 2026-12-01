@@ -19,7 +19,7 @@ pub(crate) use self::windows::{Shaper, Visual, removed, surface};
 #[cfg(windows)]
 pub(crate) use self::windows::{Signal, Timer, Window, dispatch, refresh, wait};
 #[cfg(all(test, windows))]
-pub(crate) use self::windows::{probe, remove, swap_chain};
+pub(crate) use self::windows::{probe, read_source, remove, swap_chain};
 
 /// What woke the stage thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +62,16 @@ impl Shaper {
     /// None: this system has no shaper.
     pub(crate) fn new(_: &str) -> Option<Self> {
         None
+    }
+
+    /// Never reached: no shaper exists.
+    pub(crate) fn line(&self, _: Weight, _: f32) -> f32 {
+        match *self {}
+    }
+
+    /// Never reached: no shaper exists.
+    pub(crate) fn covers(&self, _: &[u16], _: Weight) -> bool {
+        match *self {}
     }
 
     /// Never reached: no shaper exists.

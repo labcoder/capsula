@@ -21,6 +21,8 @@ mod gpu;
 mod host;
 mod measure;
 mod painter;
+#[cfg(windows)]
+mod profile;
 mod show;
 mod stack;
 mod transport;
