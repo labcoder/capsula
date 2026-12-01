@@ -232,6 +232,11 @@ fn a_second_geometry_starts_on_an_empty_sheet_after_a_finished_one() {
         assert_eq!(input.add(labels, Cursor::START), Ok(None));
         let part = input.part(labels.id()).expect("its part");
         sheet.begin(labels.id());
+        assert_eq!(
+            sheet.geometry(),
+            None,
+            "nothing is finished while it builds"
+        );
         sheet
             .extend(&input, part, |sheet: &mut Sheet, prim: u32, _: Shape| {
                 sheet.place(prim, [100, 10], ink()).map(drop)
