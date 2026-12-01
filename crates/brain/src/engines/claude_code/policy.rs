@@ -1,4 +1,4 @@
-//! Claude Code's reviewed versions and what each entry point gets on its command line and in its
+//! Claude Code's models and what each entry point gets on its command line and in its
 //! environment. Pure data and functions: C2 and C5a start the processes, own the jobs and keep
 //! [`LaunchData`] alive.
 
@@ -7,36 +7,21 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use kumochi_protocol::constants::{CLAUDE_ONE_TURN_ENV, GATE_IDENTITY};
-use kumochi_protocol::message::{ClaudeVersion, Effort, Unsupported};
+use kumochi_protocol::message::Effort;
 
 use super::stream::MAX_NATIVE_TURNS;
 use crate::platform::UserFolders;
 
-/// One reviewed Claude Code version and its models.
+/// One alias a run may name, with the name the picker shows. It takes text and pictures on every
+/// version; a CLI that refuses a picture fails that question.
 #[derive(Debug)]
-pub(crate) struct Reviewed {
-    pub(crate) version: ClaudeVersion,
-    /// The aliases a run may name on this version, with the names the picker shows, in the
-    /// order it lists them. Only these reach `--model`.
-    pub(crate) models: &'static [ReviewedModel],
-    /// The aliases in `models` this version's own probe showed taking a picture on its input, or,
-    /// in a Gate-identity build only, the alias the owner's desk check is probing. One alias's
-    /// evidence says nothing about another, so an unprobed alias isn't here.
-    pub(crate) images: &'static [&'static str],
-    /// The alias a profile with only Claude Code starts on, at `Low`; one of `models`, named here
-    /// so their order decides nothing.
-    pub(crate) default_model: &'static str,
-}
-
-#[derive(Debug)]
-pub(crate) struct ReviewedModel {
+pub(crate) struct ClaudeModel {
     pub(crate) alias: &'static str,
     pub(crate) name: &'static str,
     pub(crate) efforts: &'static [Effort],
 }
 
-const EFFORTS_2_1_306: &[Effort] = &[
+const EFFORTS: &[Effort] = &[
     Effort::Low,
     Effort::Medium,
     Effort::High,
@@ -44,72 +29,33 @@ const EFFORTS_2_1_306: &[Effort] = &[
     Effort::Max,
 ];
 
-/// The owner's list (OSC-742), unchanged since 2.1.306. P0's `default` alias is left out: it
-/// names no fixed model.
-const MODELS: &[ReviewedModel] = &[
-    ReviewedModel {
+/// The owner's list (OSC-742), the same for every version, in the order the picker lists it. Only
+/// these reach `--model`. P0's `default` alias is left out: it names no fixed model.
+pub(crate) const MODELS: &[ClaudeModel] = &[
+    ClaudeModel {
         alias: "sonnet",
         name: "Sonnet",
-        efforts: EFFORTS_2_1_306,
+        efforts: EFFORTS,
     },
-    ReviewedModel {
+    ClaudeModel {
         alias: "opus",
         name: "Opus",
-        efforts: EFFORTS_2_1_306,
+        efforts: EFFORTS,
     },
-    ReviewedModel {
+    ClaudeModel {
         alias: "haiku",
         name: "Haiku",
-        efforts: EFFORTS_2_1_306,
+        efforts: EFFORTS,
     },
-    ReviewedModel {
+    ClaudeModel {
         alias: "fable",
         name: "Fable",
-        efforts: EFFORTS_2_1_306,
+        efforts: EFFORTS,
     },
 ];
 
-/// Adding a version is a reviewed PR that adds a row here, from that version's probe.
-pub(crate) static REVIEWED_CLAUDE_CODE: &[Reviewed] = &[
-    Reviewed {
-        // P0, 2026-11-04: handoffs/CAPS-158/claude-code-2.1.306.md.
-        version: ClaudeVersion {
-            major: 2,
-            minor: 1,
-            patch: 306,
-        },
-        models: MODELS,
-        // No alias is probed for pictures on this version.
-        images: &[],
-        // The owner's default (OSC-742).
-        default_model: "haiku",
-    },
-    Reviewed {
-        // P0, 2026-11-30: handoffs/CAPS-183/claude-code-2.1.332.md. The switches, models, efforts
-        // and the eight-turn cap are unchanged.
-        version: ClaudeVersion {
-            major: 2,
-            minor: 1,
-            patch: 332,
-        },
-        models: MODELS,
-        // Haiku only in a Gate-identity build until the owner's desk check passes (OSC-1007).
-        images: if GATE_IDENTITY { &["haiku"] } else { &[] },
-        default_model: "haiku",
-    },
-];
-
-/// The reviewed entry for `version`. Every other version is refused, with no override: D2a's
-/// synthetic maintenance probe has its own path to an unknown version's facts.
-///
-/// # Errors
-/// [`Unsupported::Unreviewed`] for a version with no row.
-pub(crate) fn reviewed(version: ClaudeVersion) -> Result<&'static Reviewed, Unsupported> {
-    REVIEWED_CLAUDE_CODE
-        .iter()
-        .find(|row| row.version == version)
-        .ok_or(Unsupported::Unreviewed(version))
-}
+/// The alias a profile with only Claude Code starts on, at `Low`: the owner's default (OSC-742).
+pub(crate) const DEFAULT_MODEL: &str = "haiku";
 
 /// Kumochi's folders under its Claude Code folder; C2 creates them and Disconnect removes them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -144,21 +90,7 @@ pub(crate) enum EntryPoint<'a> {
         model: &'a str,
         /// From C5b's snapshot; `None` leaves Claude Code's default.
         effort: Option<&'a str>,
-        /// [`native_turns`]: `--max-turns`; 1 also drops the allow list and adds `dontAsk`.
-        max_turns: u8,
     },
-}
-
-/// Claude Code's `--max-turns` for every launch, title jobs included: [`MAX_NATIVE_TURNS`], or 1 in
-/// a dev build whose environment sets [`CLAUDE_ONE_TURN_ENV`], to request one native turn for the
-/// desk's picture check. It doesn't bound provider requests: one native turn can retry its request
-/// (`fixtures/claude-code/retry.jsonl`). Release builds and unflagged dev builds keep the stock 8.
-pub(crate) fn native_turns() -> u8 {
-    if cfg!(debug_assertions) && std::env::var_os(CLAUDE_ONE_TURN_ENV).is_some() {
-        1
-    } else {
-        MAX_NATIVE_TURNS
-    }
 }
 
 /// A launch's arguments and whole environment, owned, so the caller can borrow them into
@@ -213,7 +145,6 @@ pub(crate) fn launch_data(
             allowed_tools,
             model,
             effort,
-            max_turns,
         } => {
             // P0's order: `--allowedTools` takes every value up to the next switch.
             let mut args = words(&["-p", "--restricted", "--strict-mcp-config", "--mcp-config"]);
@@ -224,11 +155,7 @@ pub(crate) fn launch_data(
                 "",
                 "--no-session-persistence",
             ]));
-            // One turn can't carry a tool's result back, so the one-turn check passes no allow list
-            // and asks Claude Code to deny prompts.
-            if max_turns == 1 {
-                args.extend(words(&["--permission-mode", "dontAsk"]));
-            } else if !allowed_tools.is_empty() {
+            if !allowed_tools.is_empty() {
                 args.push("--allowedTools".into());
                 args.extend(allowed_tools.iter().map(OsString::from));
             }
@@ -241,7 +168,7 @@ pub(crate) fn launch_data(
                 "--include-partial-messages",
                 "--max-turns",
             ]));
-            args.push(max_turns.to_string().into());
+            args.push(MAX_NATIVE_TURNS.to_string().into());
             args.extend(words(&[
                 "--exclude-dynamic-system-prompt-sections",
                 "--model",

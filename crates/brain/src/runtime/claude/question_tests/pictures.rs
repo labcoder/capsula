@@ -60,7 +60,6 @@ async fn receipt(played: &mut Played, decision: fn(LeaseId) -> Input) {
 }
 
 async fn start_screen_picture(brain: &mut Brain) -> (LeaseId, Vec<Effect>) {
-    brain.claude.fixture_picture = Some(ModelSlug::new("haiku").expect("alias"));
     let screen = Screen::Picture(
         ScreenContext::fixture(PICTURE_JPEG).into_jpeg(),
         None,
@@ -493,7 +492,6 @@ async fn a_bound_find_keeps_the_round_until_its_picture_settles_unsent() {
     let mut rig = Rig::new("picture-bound-find", &script).await;
     let scratch = Scratch::new("picture-bound-find");
     let mut brain = brain_on(&mut rig, &scratch);
-    brain.claude.fixture_picture = Some(ModelSlug::new("haiku").expect("alias"));
     let (coordinator, effects) = pictured_claude_run(
         brain.claude.availability(),
         Screen::Picture(
@@ -670,7 +668,6 @@ async fn a_generation_move_before_the_grant_refuses_the_picture_and_rebuilds_tex
     let mut rig = Rig::new("picture-pregrant-find", &script).await;
     let scratch = Scratch::new("picture-pregrant-find");
     let mut brain = brain_on(&mut rig, &scratch);
-    brain.claude.fixture_picture = Some(ModelSlug::new("haiku").expect("alias"));
     let (coordinator, effects) = pictured_claude_run(
         brain.claude.availability(),
         Screen::Picture(
@@ -808,7 +805,7 @@ async fn pictured_child_loss_or_echo_retires_without_forwarding_a_picture() {
         ),
     ] {
         let mut script = offering_nothing();
-        script.user.insert(0, Value::String(action.to_owned()));
+        script.user.insert(1, Value::String(action.to_owned()));
         let mut rig = Rig::new("picture-output", &script).await;
         let mut jpeg = PICTURE_JPEG.to_vec();
         jpeg.resize(size, 0);

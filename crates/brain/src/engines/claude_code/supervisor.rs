@@ -354,6 +354,17 @@ impl Control {
         revoked
     }
 
+    /// Kumochi withdrew it: the round or the core was done with it. A teardown's own revocation,
+    /// once the process ended, isn't a withdrawal.
+    pub(crate) fn is_withdrawn(&self) -> bool {
+        self.released.load(Ordering::Acquire)
+    }
+
+    /// Claude Code's stdout ended or broke: the process is gone or going.
+    pub(crate) fn stdout_ended(&self) -> bool {
+        self.output_closed.load(Ordering::Acquire)
+    }
+
     pub(crate) fn is_revoked(&self) -> bool {
         self.state.load(Ordering::Acquire) >= REVOKED
     }
@@ -504,6 +515,11 @@ pub(crate) struct Launch {
 impl Launch {
     pub(crate) fn lease(&self) -> &RunLease {
         &self.lease
+    }
+
+    /// Its control, for a task that outlives a borrow of the launch.
+    pub(crate) fn control(&self) -> Arc<Control> {
+        Arc::clone(&self.lease.0)
     }
 
     /// Drawn at admission.
@@ -800,7 +816,6 @@ fn begin(
             allowed_tools: &allowed,
             model: &question.model,
             effort: question.effort.as_deref(),
-            max_turns: policy::native_turns(),
         },
     );
     let args: Vec<OsString> = program.prefix.iter().cloned().chain(data.args).collect();

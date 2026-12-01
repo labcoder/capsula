@@ -27,7 +27,7 @@ use crate::engines::claude_code::launch::WARM;
 use crate::engines::claude_code::launch::{
     self, Attempt, ClaudeQuestion, Clock, LaunchSnapshot, Note, Offer, Refresh, Report,
 };
-use crate::engines::claude_code::policy::{self, Reviewed, ReviewedModel};
+use crate::engines::claude_code::policy::{self, ClaudeModel};
 use crate::engines::claude_code::supervisor::{
     self, Control, Launch, LaunchRefused, MAX_LAUNCH, Question,
 };
@@ -96,7 +96,7 @@ pub(crate) struct Claude {
     epoch: Option<Epoch>,
     /// The last epoch's tag.
     epochs: u64,
-    /// The models runs may name now: the reviewed row's while a launch would be admitted.
+    /// The models runs may name now: every model while a launch would be admitted.
     models: Vec<ModelInfo>,
     /// The list a shell hasn't heard yet.
     owed: Option<Vec<ModelInfo>>,
@@ -109,8 +109,6 @@ pub(crate) struct Claude {
     /// The generation moved since the brain last looked, so every picture held for Claude Code
     /// that wasn't granted is lost.
     picture_loss: bool,
-    #[cfg(test)]
-    fixture_picture: Option<ModelSlug>,
 }
 
 /// Runs bound under one epoch go on through a Find; a sign-out, a Disconnect, a stuck lane or
@@ -210,8 +208,6 @@ impl Claude {
             asked: None,
             pictures: Vec::new(),
             picture_loss: false,
-            #[cfg(test)]
-            fixture_picture: None,
         }
     }
 
@@ -353,7 +349,7 @@ impl Claude {
         }
         let recheck = self.recheck.take();
         let automatic = recheck.is_some();
-        if automatic && !self.confirmed_sign_out(&result) {
+        if automatic && !self.confirmed_sign_out(result) {
             self.out = None;
             return (false, None);
         }
@@ -444,10 +440,11 @@ impl Claude {
         Ok(launch)
     }
 
-    /// The version and its reviewed row while a question launch would be admitted: Ready under
-    /// the decided sign-in store, on, no Disconnect pending, a lane, and a reviewed version. [`launch`](Self::launch) and [`availability`](Self::availability)
-    /// both ask this, so a run is never bound to Claude Code while a launch would be refused.
-    fn admitted(&self) -> Option<(ClaudeVersion, &'static Reviewed)> {
+    /// The version while a question launch would be admitted: Ready under the decided sign-in
+    /// store, on, no Disconnect pending, and a lane. [`launch`](Self::launch) and
+    /// [`availability`](Self::availability) both ask this, so a run is never bound to Claude Code
+    /// while a launch would be refused.
+    fn admitted(&self) -> Option<ClaudeVersion> {
         let ClaudeCodeView::Ready { version, .. } = self.view else {
             return None;
         };
@@ -455,19 +452,16 @@ impl Claude {
             && self.finds
             && !self.cleaning
             && self.lane.is_some();
-        ready
-            .then(|| policy::reviewed(version).ok())
-            .flatten()
-            .map(|row| (version, row))
+        ready.then_some(version)
     }
 
-    /// Whether runs on Claude Code can be answered now: Ready under its epoch with the reviewed
-    /// version's models exactly when a launch would be admitted, else `Finding` while it's being
-    /// found (a typed turn waits for the next report), else the view's reason. The
-    /// runtime asks after every op and wake, the only ways the view changes, so an epoch is
-    /// never kept across a state that wasn't admitted.
+    /// Whether runs on Claude Code can be answered now: Ready under its epoch with every model,
+    /// each taking pictures, exactly when a launch would be admitted, else `Finding` while it's
+    /// being found (a typed turn waits for the next report), else the view's reason. The runtime
+    /// asks after every op and wake, the only ways the view changes, so an epoch is never kept
+    /// across a state that wasn't admitted.
     pub(crate) fn availability(&mut self) -> Availability {
-        let Some((version, row)) = self.admitted() else {
+        let Some(version) = self.admitted() else {
             self.epoch = None;
             self.offer(Vec::new());
             if self.view == ClaudeCodeView::Finding {
@@ -486,26 +480,16 @@ impl Claude {
             }
         };
         self.epoch = Some(epoch);
-        let models: Vec<ModelInfo> = row
-            .models
+        let models: Vec<ModelInfo> = policy::MODELS
             .iter()
             .map(|model| ModelInfo {
-                slug: ModelSlug::new(model.alias).expect("a reviewed alias is a valid slug"),
-                display_name: ModelName::new(model.name).expect("a reviewed name is valid"),
+                slug: ModelSlug::new(model.alias).expect("a listed alias is a valid slug"),
+                display_name: ModelName::new(model.name).expect("a listed name is valid"),
                 supported_efforts: EffortSet::new(model.efforts.iter().copied()),
             })
             .collect();
         self.offer(models.clone());
-        let images = models
-            .iter()
-            .filter(|model| row.images.contains(&model.slug.as_str()))
-            .map(|model| model.slug.clone())
-            .collect();
-
-        #[cfg(test)]
-        let mut images: Vec<_> = images;
-        #[cfg(test)]
-        images.extend(self.fixture_picture.iter().cloned());
+        let images = models.iter().map(|model| model.slug.clone()).collect();
         Availability::Ready(Ready {
             connection: ConnectionTag(epoch.tag),
             models,
@@ -558,24 +542,24 @@ impl Claude {
 
     /// The engine for one question on `request`'s Claude Code choice. A run's build offers the
     /// tools its request offers that MCP may call; a job offers none. The
-    /// model is the reviewed row's own alias, and only an effort listed for that alias reaches
-    /// the command line, mapped to the CLI's word.
+    /// model is one of [`policy::MODELS`], and only an effort listed for that alias reaches the
+    /// command line, mapped to the CLI's word.
     ///
     /// # Errors
     /// [`LaunchRefused::NotReady`] unless a launch would be admitted and the choice is a Claude
-    /// Code one whose model and effort the row lists together, or when no launch can be taken.
+    /// Code one whose model and effort the list holds together, or when no launch can be taken.
     pub(crate) fn question(
         &mut self,
         request: &RunRequest,
     ) -> Result<ClaudeQuestion, LaunchRefused> {
-        let (_, row) = self.admitted().ok_or(LaunchRefused::NotReady)?;
-        self.question_for(request, row.models)
+        self.admitted().ok_or(LaunchRefused::NotReady)?;
+        self.question_for(request, policy::MODELS)
     }
 
     fn question_for(
         &mut self,
         request: &RunRequest,
-        models: &[ReviewedModel],
+        models: &[ClaudeModel],
     ) -> Result<ClaudeQuestion, LaunchRefused> {
         let choice = request
             .request
@@ -595,12 +579,9 @@ impl Claude {
             Effort::XHigh => "xhigh",
             Effort::Max => "max",
         };
-        // The one-turn check offers no tool, so its allow list, start check and seed have none.
         let offer = match request.key {
-            SendKey::Build(_) if policy::native_turns() > 1 => {
-                Offer::authorized(request.origin, &request.request.tools)
-            }
-            SendKey::Build(_) | SendKey::Job(_) => Offer::Nothing,
+            SendKey::Build(_) => Offer::authorized(request.origin, &request.request.tools),
+            SendKey::Job(_) => Offer::Nothing,
         };
         let snapshot = self.snapshot(
             request.thread,
@@ -648,21 +629,20 @@ impl Claude {
     }
 
     /// Claude Code's half of the brain's repair of `default_model`, while a launch would be
-    /// admitted: the reviewed row's own default at `Low` when `current` is unset or a Claude Code
-    /// alias the row doesn't list. A choice on another connection is never moved.
+    /// admitted: [`policy::DEFAULT_MODEL`] at `Low` when `current` is unset or a Claude Code alias
+    /// [`policy::MODELS`] doesn't list. A choice on another connection is never moved.
     pub(crate) fn repaired_default(&self, current: Option<&ModelChoice>) -> Option<ModelChoice> {
-        let (_, row) = self.admitted()?;
+        self.admitted()?;
         if current.is_some_and(|choice| {
             choice.connection != ConnectionKind::ClaudeCode
-                || row
-                    .models
+                || policy::MODELS
                     .iter()
                     .any(|model| model.alias == choice.model.as_str())
         }) {
             return None;
         }
         Some(ModelChoice {
-            model: ModelSlug::new(row.default_model).expect("a reviewed alias is a valid slug"),
+            model: ModelSlug::new(policy::DEFAULT_MODEL).expect("a listed alias is a valid slug"),
             effort: Effort::Low,
             connection: ConnectionKind::ClaudeCode,
         })
@@ -674,7 +654,7 @@ impl Claude {
     pub(crate) fn refused(&self, refused: LaunchRefused) -> EngineFailure {
         EngineFailure::Claude(match refused {
             LaunchRefused::NotReady if self.admitted().is_none() => self.reason(),
-            // Admitted, so the row doesn't list the alias or the effort for it.
+            // Admitted, so the list doesn't hold the alias or the effort for it.
             LaunchRefused::NotReady => model_unavailable(),
             LaunchRefused::Busy => busy(),
             LaunchRefused::Identity | LaunchRefused::Lifetime => ErrorKey::RequestRefused.into(),
@@ -893,9 +873,9 @@ impl Claude {
         }
     }
 
-    fn confirmed_sign_out(&self, result: &Result<Outcome, Failure>) -> bool {
+    fn confirmed_sign_out(&self, result: Result<Outcome, Failure>) -> bool {
         matches!(result, Ok(Outcome::Status { version, signed_in: false })
-            if self.admitted().is_some_and(|(current, _)| current == *version))
+            if self.admitted() == Some(version))
     }
 
     /// An attempt's one report: a lane that refused it shows as unavailable.
@@ -1054,7 +1034,6 @@ fn failed(failure: Failure) -> ClaudeCodeView {
         Failure::Cleanup => ClaudeCodeView::CleanupPending,
         Failure::Find(FindError::NotFound) => ClaudeCodeView::NotFound,
         Failure::Find(FindError::Shim) => ClaudeCodeView::Unsupported(Unsupported::Shim),
-        Failure::Unsupported(unsupported) => ClaudeCodeView::Unsupported(unsupported),
         Failure::Deadline
         | Failure::Version
         | Failure::Folders
