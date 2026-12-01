@@ -5,7 +5,8 @@ drawings with, in place of the GPUI overlay's painter. It builds each view's geo
 mesh once and writes each frame as a list of small records, so a frame that animates uploads
 records and never tessellates. It draws those records with wgpu on Direct3D 12 into an image or
 presents them to a compositor surface from its own stage thread and host window, and rasters
-label text into a page no frame draws yet. No shell uses it, and nothing ships it.
+label text into a page whose used part each geometry's upload copies into a texture its labels
+are drawn from. No shell uses it, and nothing ships it.
 
 ## Two sides
 
@@ -174,7 +175,14 @@ stage side's one Direct3D 12 device. Only the stage side names wgpu.
   stages its vertices, indices and pieces for buffers created unmapped, each encoded field by
   field, through `Queue::write_buffer_with`, inside the same error scopes. The staged bytes are
   wgpu's own, outside the budget, and go to the GPU with the device's next submission. A write
-  wgpu refuses answers `Refused` when a scope caught why and `Lost` otherwise. A failure gives
+  wgpu refuses answers `Refused` when a scope caught why and `Lost` otherwise. A geometry with
+  labels also takes a `Page`: the sheet's placements and the label page, read in place. Its
+  atlas, a `Bgra8Unorm` texture of the part of the page the cells cover, is written by
+  `Queue::write_texture` straight from the page, and its 32-byte labels are staged like the
+  pieces; both are charged with the mesh in one reservation and released with it. wgpu copies
+  the atlas's rows, up to the page's 2,621,440 bytes, into an upload buffer of its own, as it
+  does a mesh's bytes: that copy is uncounted, can hold label pixels until the submission that
+  carries it retires, and isn't zeroed, as with any GPU upload. A failure gives
   the slot back at once and the charge as above. A `Built` is provisional: its buffers were
   created and its writes handed to wgpu with no error and no loss seen, not confirmed on the
   GPU. A device lost under a write reports nothing then; once the loss is latched every later
@@ -184,7 +192,8 @@ stage side's one Direct3D 12 device. Only the stage side names wgpu.
 - **Range tables.** An upload also copies the mesh's range tables into one of five reserved
   slots (`limits::UPLOADED`): one per picture of a frame and one more for a geometry uploading
   in place of a shown one. So the mesh can build the next geometry while this one stays, and
-  `Built::range` resolves a record as the mesh did when it was uploaded. With every slot held,
+  `Built::range` resolves a record as the mesh did when it was uploaded. A slot also keeps each
+  label's primitive, in order, so a record finds its labels. With every slot held,
   an upload answers `Budget`. `Gpu::release_built` gives the slot back at once and the charge
   as above; one from another device is handed back unreleased, so its own device can still take
   it. A `Built` dropped instead keeps both for the device's life.
@@ -204,11 +213,12 @@ stage side's one Direct3D 12 device. Only the stage side names wgpu.
   picture shows, a picture the frame doesn't list or a record outside its geometry is refused as
   `Mismatch` before any GPU command. `View` places the frame: its origin is subtracted once,
   then everything is scaled. The answer, `Drawn`, counts commands, not ink: pictures for which
-  an indexed draw was issued, built pictures that issued none (label text only, empty ranges,
-  or opacity 0 or not finite) and pictures whose geometry wasn't given. A stroke-only picture at a
-  reveal of 0 issues a draw and covers nothing. It is provisional, as a `Built` is: submitted with
-  no error and no loss seen, not confirmed on the GPU, and never presented. Text primitives keep
-  their range boundaries, so the label unit can draw them, and draw nothing here.
+  a draw was issued, of a range or of labels, built pictures that issued none (empty ranges
+  without labels, or opacity 0 or not finite) and pictures whose geometry wasn't given. A
+  stroke-only picture at a reveal of 0 issues a draw and covers nothing. It is provisional, as a
+  `Built` is: submitted with no error and no loss seen, not confirmed on the GPU, and never
+  presented. Text primitives keep their range boundaries and draw no triangles; their labels
+  are drawn as the next section says.
 
 The fragment stage runs per sample. `along`, `reveal` and `weight` are interpolated at each of
 the four samples, so the end of a reveal or a dash inside a pixel covers part of it, as an edge
@@ -839,6 +849,7 @@ and down by its ascent. A consumer rounds it and subtracts the baseline row to f
 cell's top goes.
 `Debug` on the sheet and on `Placed` prints no place and no colour.
 
+A page WIC won't lock for the upload fails the picture with `Label` too, with nothing uploaded.
 The painter takes `Failed(Label)` as it takes every failure but a stale `Budget`: the picture
 fails and isn't retried, since labels are shaped at their logical size and a new pose fails the
 same way.
@@ -875,11 +886,39 @@ Windows there is no raster, so every label fails the same way.
   anything was drawn on it since its last clear: after every upload, success or failure, when a
   build is cancelled (a host's end, a barrier, a failed part) and when a build begins. So the
   page is clear whenever a build starts, and a build a frame stopped listing keeps its ink only
-  until the next one begins. A label texture's upload, when one exists, reads the page before
-  the wipe that follows the mesh's upload.
+  until the next one begins. The upload reads the page in place, under a WIC read lock held for
+  that one call, before the wipe that follows it.
   Dropping the raster clears the page once more.
 
 Not checked: where the drawn ink falls against GPUI's text for the same label.
+
+## Drawing labels
+
+Each record draws its own labels right after its range, in the same pass, so a later record's
+geometry covers an earlier record's labels, as the painter's order does. A record whose range
+is empty, text alone, still draws its labels; reveal and dash don't apply to text, as in the
+painter. Within a record the painter keeps primitive order, so the two differ only where a
+paint item puts geometry after its text: a chart axis draws its baseline after its tick labels,
+and a table header its rule after the column titles. Neither touches its text, so both draw the
+same. A test checks that the three recorded drawings and the canvas graph fixture have no such
+item. A second pipeline reads the record's group and the geometry's own atlas group, six
+vertices a label:
+
+- **Upright on whole pixels.** The anchor goes through the record's pose to pixels and is
+  rounded half up, `floor(v + 0.5)`; the cell hangs from it upright, its baseline row on that
+  pixel. No recorded label sat at an exact half, so half up is a choice, which a test pins at
+  2.5 and 9.5. A turn or a mirror moves the label without turning or flipping it, and the
+  pose's area scales it, `sqrt(|det|)`. Words 10 and 11 of each record carry the target's
+  size for this.
+- **Scale.** The atlas is rastered at 96 dpi, so at any other zoom, a display scale included,
+  it is stretched bilinearly until that stretch is judged against GPUI's text at the same scale,
+  marked `shortcut:` in the shader.
+- **Colour.** The texel is premultiplied, so the label's and the record's opacity scale it once,
+  clamped to 1, and blending is premultiplied. An override replaces the colour of a label
+  without colour glyphs, `override × coverage`, and fades every label by its opacity.
+
+At the caps the five slots request about 52.4 MB of the device's budget: meshes of 32-byte GPU
+pieces, a full 2,621,440-byte atlas and 4,096 labels each, and the record buffer.
 
 ## What is charged and what is fixed
 
@@ -896,12 +935,12 @@ returns its sum, a constant (`limits::FIXED_BYTES`):
 | The stage's two lists | 5 pictures and 6,000 records each, for its one host | 2 × 384,352 |
 | One `BuildInput` batch | 1,500 objects, 27,449 primitive headers, 42,048 points, 262,144 bytes of text | 2,038,156 |
 | One `Mesh` | 165,120 28-byte vertices, 376,896 indices, 47,602 16-byte pieces | 7,008,928 |
-| Five geometry slots' range tables | 27,450 primitive starts and 1,500 object starts each | 5 × 115,848 |
+| Five geometry slots' range tables | 27,450 primitive starts, 1,500 object starts and 4,096 label primitives each | 5 × 132,256 |
 | lyon's working memory | an allowance, main's 2 MiB for the same tessellators | 2,097,152 |
 | One label `Sheet` | 4,096 32-byte placements | 131,144 |
 | The label page | 2,048 by 320 pixels, premultiplied BGRA | 2,621,440 |
 | The label raster's copy of one label | 1,600 UTF-16 units, its longest UTF-8 length | 3,200 |
-| Total | | 15,824,900 |
+| Total | | 15,906,940 |
 
 The range tables are reserved when a `Gpu` opens. The page and the label's copy are charged
 ahead of the label raster that reserves them. What the GPU's buffers and textures request is
@@ -927,7 +966,7 @@ its picture. lyon's tessellators grow their own working memory, which the mesh c
 allowance.
 
 The whole is held under a 16 MiB ceiling (`limits::FIXED_CEILING_BYTES`, a proposal, checked
-when the crate compiles), which leaves 952,316 bytes. The label page is its largest single
+when the crate compiles), which leaves 870,276 bytes. The label page is its largest single
 term, and a second CPU copy of it doesn't fit, so the GPU upload reads the page where it is
 rastered. The label list's 4,096 is a reservation, not a capacity: the page fills first.
 

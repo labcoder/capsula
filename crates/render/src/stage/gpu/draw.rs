@@ -1,9 +1,10 @@
 //! Drawing a frame's pictures into a target: the records written into the record buffer, then
-//! one indexed draw per record into a 4x multisampled image, resolved into the target.
+//! per record one indexed draw and one draw of its labels into a 4x multisampled image, resolved
+//! into the target.
 
 use std::{fmt, sync::atomic::Ordering};
 
-use super::{Built, FORMAT, Gpu, GpuFailure, SAMPLES, Target, bytes, channels, scoped};
+use super::{Built, FORMAT, Gpu, GpuFailure, SAMPLES, Target, bytes, channels, label, scoped};
 use crate::limits::DASH;
 use crate::stage::{FrameBuf, Picture, Record};
 
@@ -37,12 +38,12 @@ impl fmt::Debug for View {
 /// latched, when every later call answers `Lost`. Nothing is presented.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Drawn {
-    /// Pictures for which at least one indexed draw was issued: a record with a range, a
+    /// Pictures for which at least one draw was issued: a record with a range or a label, a
     /// positive finite opacity and a finite reveal. That proves no visible ink: a stroke-only
     /// picture at a reveal of 0 issues a draw and covers nothing.
     pub drawn: u32,
-    /// Pictures whose geometry was given built but that issued no draw: text only, empty
-    /// ranges, or opacity 0 or not finite.
+    /// Pictures whose geometry was given built but that issued no draw: empty ranges without
+    /// labels, or opacity 0 or not finite.
     pub empty: u32,
     /// Pictures whose geometry wasn't given built.
     pub unbuilt: u32,
@@ -173,12 +174,22 @@ impl Gpu {
                 pass.set_index_buffer(built.indices.slice(..), wgpu::IndexFormat::Uint32);
                 let mut any = false;
                 for (at, record) in (picture.first..).zip(frame.records(picture)) {
-                    let range = built.range(record).unwrap_or_default();
                     let shown = record.opacity.is_finite()
                         && record.opacity > 0.0
                         && record.draw.is_finite();
-                    if shown && !range.is_empty() {
+                    if !shown {
+                        continue;
+                    }
+                    let range = built.range(record).unwrap_or_default();
+                    if !range.is_empty() {
                         pass.draw_indexed(range, 0, at..at + 1);
+                        any = true;
+                    }
+                    if let Some((atlas, vertices)) = built.labels(record) {
+                        pass.set_pipeline(&self.labels.pipeline);
+                        pass.set_bind_group(1, atlas, &[]);
+                        pass.draw(vertices, at..at + 1);
+                        pass.set_pipeline(&self.pipeline);
                         any = true;
                     }
                 }
@@ -234,7 +245,7 @@ impl Gpu {
 
 /// A record as the shader reads it: its pose taken to clip space through `view` and the
 /// target's size, the origin subtracted once and then scaled; opacity, reveal and dash phase;
-/// the colour override and whether there is one.
+/// whether there is a colour override, the target's size for placing labels, and the override.
 #[expect(
     clippy::as_conversions,
     clippy::cast_precision_loss,
@@ -261,8 +272,8 @@ fn record_words(record: &Record, view: View, [width, height]: [u32; 2]) -> [u32;
         record.draw,
         phase,
         over,
-        0.0,
-        0.0,
+        width as f32,
+        height as f32,
         red,
         green,
         blue,
@@ -271,11 +282,17 @@ fn record_words(record: &Record, view: View, [width, height]: [u32; 2]) -> [u32;
     .map(f32::to_bits)
 }
 
-/// The record buffer, its bind group layout and the pipeline every draw uses.
+/// The record buffer, its bind group layout, the pipeline every geometry draws with and the
+/// one every label draws with.
 pub(super) fn pipeline(
     device: &wgpu::Device,
     records_bytes: u64,
-) -> (wgpu::Buffer, wgpu::BindGroupLayout, wgpu::RenderPipeline) {
+) -> (
+    wgpu::Buffer,
+    wgpu::BindGroupLayout,
+    wgpu::RenderPipeline,
+    label::Labels,
+) {
     let records = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: records_bytes,
@@ -351,7 +368,8 @@ pub(super) fn pipeline(
         multiview_mask: None,
         cache: None,
     });
-    (records, layout, pipeline)
+    let labels = label::pipeline(device, &layout, &shader, options);
+    (records, layout, pipeline, labels)
 }
 
 /// A geometry's bind group: the shared records and its own pieces.

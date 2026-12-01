@@ -1502,6 +1502,42 @@ fn a_label_the_page_cannot_hold_fails_its_picture_and_its_restart_the_same_way()
 
 #[cfg(windows)]
 #[test]
+fn a_page_that_cannot_be_read_fails_its_picture_and_takes_no_slot_or_charge() {
+    let (mut rig, host, _) = opened();
+    let first = super::cache(3, 1, &[super::label("a")]);
+    rig.list(host, &[(3, &first, None)], Some(rig.batch(&[&first])));
+    rig.turn();
+    let (gpu, _, slots) = rig.stage.direct();
+    let (charged, held) = (gpu.charged(), slots.iter().flatten().count());
+    assert_eq!(held, 1, "the readable page uploaded");
+    rig.stage.refuse_lock();
+    let next = super::cache(4, 1, &[super::label("b")]);
+    rig.list(
+        host,
+        &[(3, &first, None), (4, &next, None)],
+        Some(rig.batch(&[&next])),
+    );
+    rig.turn();
+    let (gpu, _, slots) = rig.stage.direct();
+    assert_eq!(gpu.charged(), charged, "nothing charged");
+    assert_eq!(slots.iter().flatten().count(), 1, "no slot taken");
+    let (sheet, page) = rig.stage.label_page();
+    assert!(sheet.placed().is_empty(), "the labels are dropped");
+    assert!(page.expect("a page").iter().all(|byte| *byte == 0));
+    assert_eq!(
+        answers(&rig.reports()),
+        [
+            (earned(&[Outcome::Presented]), Some(1)),
+            (
+                earned(&[Outcome::Presented, Outcome::Failed(Failure::Label)]),
+                Some(0)
+            ),
+        ]
+    );
+}
+
+#[cfg(windows)]
+#[test]
 fn a_wipe_with_no_label_drawn_makes_no_raster() {
     let (mut rig, host, _) = opened();
     let plain = shape(1);

@@ -20,10 +20,11 @@ pub use event::{
 };
 pub(crate) use event::{Control, Inbox, Submission, fresh, queues};
 pub use frame::{FrameBuf, Picture, Record, Swap};
-pub use gpu::{Built, Drawn, Gpu, GpuFailure, Released, Surface, Target, View};
+pub use gpu::{Built, Drawn, Gpu, GpuFailure, Page, Released, Surface, Target, View};
 pub use input::{Align, BuildInput, Object, Part, Shape, Span};
 #[cfg(any(windows, test))]
 pub(crate) use label::colour_glyphs;
+pub(crate) use label::extent;
 pub use label::{Label, Placed, Sheet};
 #[cfg(test)]
 pub(crate) use mesh::earliest;
@@ -96,8 +97,9 @@ pub enum Failure {
     /// builds it only from its first primitive again.
     #[error("a drawing's geometry passes the GPU budget")]
     Budget,
-    /// The geometry has more labels than its sheet reserves, or a label the page can't hold.
-    /// Labels are shaped at their logical size, so a later pose fails the same way.
+    /// The geometry has more labels than its sheet reserves, a label the page can't hold, or a
+    /// page that couldn't be read for its upload. Labels are shaped at their logical size, so a
+    /// later pose fails the same way.
     #[error("a drawing's labels don't fit its sheet")]
     Label,
 }
