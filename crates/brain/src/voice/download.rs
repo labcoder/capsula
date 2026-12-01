@@ -240,16 +240,62 @@ impl Downloader {
         progress: &watch::Sender<Progress>,
         cancel: &watch::Receiver<bool>,
     ) -> Result<(), DownloadError> {
-        let mut files = part.files().collect::<Vec<_>>();
-        let natives = part.natives();
-        if !natives.is_empty() {
-            files.push(&GPU_NATIVE_ARCHIVE);
+        let files = part.files().collect::<Vec<_>>();
+        self.fetch_with(
+            &files,
+            part.natives(),
+            &GPU_NATIVE_ARCHIVE,
+            progress,
+            cancel,
+        )
+        .await
+    }
+
+    /// Fetches `files`, then replaces `natives` from `archive` unless every one is already
+    /// published at its pinned size and SHA-256. Space for the natives is checked up front.
+    async fn fetch_with(
+        &self,
+        files: &[&'static ModelFile],
+        natives: &'static [NativeFile],
+        archive: &'static ModelFile,
+        progress: &watch::Sender<Progress>,
+        cancel: &watch::Receiver<bool>,
+    ) -> Result<(), DownloadError> {
+        let mut files = files.to_vec();
+        let unpack = !natives.is_empty() && !self.published(archive.part, natives, cancel).await?;
+        let mut reserve = 0;
+        if unpack {
+            files.push(archive);
+            reserve = natives.iter().map(|native| native.bytes).sum();
         }
-        self.fetch_files(&files, progress, cancel).await?;
-        if natives.is_empty() {
+        self.fetch_files(&files, reserve, progress, cancel).await?;
+        if !unpack {
             return Ok(());
         }
-        self.unpack(&GPU_NATIVE_ARCHIVE, natives, cancel).await
+        self.unpack(archive, natives, cancel).await
+    }
+
+    /// Whether each of `natives` is published in `part`'s folder at its pinned size and SHA-256.
+    async fn published(
+        &self,
+        part: VoicePart,
+        natives: &[NativeFile],
+        cancel: &watch::Receiver<bool>,
+    ) -> Result<bool, DownloadError> {
+        let dir = self.models.join(part.dir());
+        let mut held = create_model_dir(&self.models).map_err(path_error)?;
+        held.extend(create_model_dir(&dir).map_err(path_error)?);
+        for native in natives {
+            let Some(mut file) = optional_file(model_final(&dir.join(native.name)))? else {
+                return Ok(false);
+            };
+            if file.metadata().map_err(|_| DownloadError::Io)?.len() != native.bytes
+                || !hash_matches(hash_file(&mut file, cancel).await?.0, native.sha256)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Replaces the part's `natives` with those in its published `archive`, all or none, and
@@ -285,12 +331,6 @@ impl Downloader {
         parent: &File,
         cancel: &watch::Receiver<bool>,
     ) -> Result<(), DownloadError> {
-        for native in natives {
-            let target = dir.join(native.name);
-            if let Some(old) = optional_file(model_final(&target))? {
-                discard_model(old, parent, &target).map_err(|_| DownloadError::Io)?;
-            }
-        }
         let creation = hold_model_creation(&self.models).map_err(path_error)?;
         self.check_space(natives.iter().map(|native| native.bytes).sum(), &creation)?;
         let mut partials = Vec::with_capacity(natives.len());
@@ -314,13 +354,39 @@ impl Downloader {
             }
         }
         drop(creation);
-        let extracted = extract(file, archive, natives, &partials, cancel).await;
-        if let Err(error) = extracted {
+        let ready = extract(file, archive, natives, &partials, cancel)
+            .await
+            .and_then(|()| {
+                natives.iter().try_for_each(|native| {
+                    let target = dir.join(native.name);
+                    match optional_file(model_final(&target))? {
+                        Some(old) => {
+                            discard_model(old, parent, &target).map_err(|_| DownloadError::Io)
+                        }
+                        None => Ok(()),
+                    }
+                })
+            });
+        if let Err(error) = ready {
             discard_all(partials, parent);
             return Err(error);
         }
-        for (index, (_, file)) in partials.into_iter().enumerate() {
-            if publish_model(file, parent, &dir.join(natives[index].name)).is_err() {
+        let mut partials = partials.into_iter().zip(natives).enumerate();
+        while let Some((index, ((partial, file), native))) = partials.next() {
+            let target = dir.join(native.name);
+            #[cfg(all(test, windows))]
+            crate::platform::paused(&target);
+            if publish_model(file, parent, &target).is_err() {
+                let failed = optional_file(open_model_write(&partial)).ok().flatten();
+                let rest = partials.map(|(_, (partial, _))| partial);
+                discard_all(
+                    failed
+                        .map(|file| (partial, file))
+                        .into_iter()
+                        .chain(rest)
+                        .collect(),
+                    parent,
+                );
                 for done in &natives[..index] {
                     let done = dir.join(done.name);
                     if let Ok(published) = model_final(&done) {
@@ -340,6 +406,7 @@ impl Downloader {
     async fn fetch_files(
         &self,
         files: &[&ModelFile],
+        reserve: u64,
         progress: &watch::Sender<Progress>,
         cancel: &watch::Receiver<bool>,
     ) -> Result<(), DownloadError> {
@@ -403,7 +470,7 @@ impl Downloader {
             missing += model.bytes - if length <= model.bytes { length } else { 0 };
             pending.push((model, path, partial, final_file, existing));
         }
-        self.check_space(missing, &root_creation)?;
+        self.check_space(missing + reserve, &root_creation)?;
         let mut acquired = Vec::new();
         for (model, path, partial, final_file, existing) in pending {
             check_cancel(cancel)?;

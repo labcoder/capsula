@@ -114,6 +114,9 @@ Imports beyond Windows and the VC++ runtime, read with `objdump -p` on 2026-11-3
 |---|---|---|---|
 | llama.cpp, ggml | every DLL but `libomp.dll` | MIT | the upstream `LICENSE` at tag b12774 |
 | LLVM OpenMP | `libomp.dll` | Apache-2.0 WITH LLVM-exception | the archive's `LICENSE-LLVM-OpenMP` |
+| stb_image | `mtmd.dll` | MIT or public domain | seen by string search |
+| llamafile's matrix code (Mozilla Foundation) | `ggml-cpu-*.dll` | MIT | seen by string search |
+| Vulkan-Hpp | `ggml-vulkan.dll` | Apache-2.0 | seen by string search |
 
 A string search of all twenty DLLs found no GPL, LGPL or AGPL license text. As with the CPU
 runtime, that and the import tables don't prove nothing else is statically linked. The module

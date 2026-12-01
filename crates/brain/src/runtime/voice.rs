@@ -370,6 +370,7 @@ impl Brain {
                                 pump.tts().load(dir, ask);
                             }
                         }
+                        // PR 5's GPU worker owns this; until then the part is never available.
                         VoicePart::SpokenRepliesGpu => {}
                     }
                 }
@@ -384,6 +385,7 @@ impl Brain {
                             pump.tts().unload(ask);
                         }
                     }
+                    // PR 5's GPU worker owns this; until then the part is never available.
                     VoicePart::SpokenRepliesGpu => {}
                 },
                 Effect::Activate { part, token } => self.settings_ops.push_back(Queued {

@@ -159,9 +159,12 @@ are coalesced to at most four updates a second, so a part that's already whole n
 
 ### The natives archive
 
-The GPU part's fetch adds `GPU_NATIVE_ARCHIVE` (llama.cpp b12774's Windows Vulkan x64 zip) to its
-two weights, so it shares their margin, resume and verification. After the fetch the brain treats
-the archive as untrusted input:
+The GPU part's fetch first checks the twenty published libraries in place, each against its pinned
+size and SHA-256, as a weight's final file is checked. When all twenty match, it fetches only the
+weights. Otherwise it adds `GPU_NATIVE_ARCHIVE` (llama.cpp b12774's Windows Vulkan x64 zip) to its
+two weights, so the archive shares their resume and verification, and the space check before the
+first request counts the libraries' 75 MB too. After the fetch the brain treats the archive as
+untrusted input:
 
 1. It checks the archive's size and SHA-256 again, from the published file, before opening it.
 2. It refuses an archive with duplicate entry names.
@@ -170,11 +173,15 @@ the archive as untrusted input:
 4. Each pinned entry must be a file of its pinned size. Its data is read through a limit of the pin
    plus one byte into a fresh `.part` file, then checked for its exact length and SHA-256. A
    missing pin refuses the whole run.
-5. Only when every pin has passed are the `.part` files published under their names. If one publish
-   fails, the ones already published are removed, so the worker never sees a partial set.
+5. Only when every pin has passed is the old set deleted and are the `.part` files published under
+   their names. If one publish fails, the ones already published and every `.part` left are
+   removed. So the set is all or none within one run. A crash partway through publishing can still
+   leave a partial set: start-up doesn't count it whole, and the worker that loads the libraries
+   must verify all twenty itself before it loads any.
 
-The archive is deleted when extraction succeeds and when it fails. Start-up counts the part whole
-only when its weights and all twenty libraries have their pinned sizes.
+The archive is deleted when extraction succeeds and when it fails, a cancel or a full disk during
+extraction included, so the next attempt downloads it again. Start-up counts the part whole only
+when its weights and all twenty libraries have their pinned sizes.
 
 ## Spoken replies
 

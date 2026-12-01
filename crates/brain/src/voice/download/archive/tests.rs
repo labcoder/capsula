@@ -3,11 +3,14 @@ use std::io::Cursor;
 
 use super::*;
 
-/// One entry of a hand-built archive: its raw name, its bytes, and the size its headers claim.
+/// One entry of a hand-built archive: its raw name, its bytes, the size its headers claim, whether
+/// it's deflated, and the Unix mode it records, if any.
 pub(in crate::voice::download) struct Entry {
     name: &'static str,
     data: Vec<u8>,
     claimed: u32,
+    deflated: bool,
+    mode: Option<u32>,
 }
 
 pub(in crate::voice::download) fn entry(name: &'static str, data: &[u8]) -> Entry {
@@ -15,6 +18,16 @@ pub(in crate::voice::download) fn entry(name: &'static str, data: &[u8]) -> Entr
         name,
         data: data.to_vec(),
         claimed: u32::try_from(data.len()).expect("a small entry"),
+        deflated: false,
+        mode: None,
+    }
+}
+
+/// As [`entry`], compressed with deflate as one stored block, the way the real archive is deflated.
+pub(in crate::voice::download) fn deflated(name: &'static str, data: &[u8]) -> Entry {
+    Entry {
+        deflated: true,
+        ..entry(name, data)
     }
 }
 
@@ -33,7 +46,7 @@ fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
-/// A stored (uncompressed) archive with exactly these entries, names written as given.
+/// An archive with exactly these entries, names written as given.
 pub(in crate::voice::download) fn archive(entries: &[Entry]) -> Vec<u8> {
     let mut bytes = Vec::new();
     let mut central = Vec::new();
@@ -41,12 +54,20 @@ pub(in crate::voice::download) fn archive(entries: &[Entry]) -> Vec<u8> {
         let offset = u32::try_from(bytes.len()).expect("a small archive");
         let name = entry.name.as_bytes();
         let name_len = u16::try_from(name.len()).expect("a short name");
-        let stored = u32::try_from(entry.data.len()).expect("a small entry");
+        let mut payload = Vec::new();
+        if entry.deflated {
+            let length = u16::try_from(entry.data.len()).expect("one stored block");
+            payload.push(1);
+            payload.extend_from_slice(&length.to_le_bytes());
+            payload.extend_from_slice(&(!length).to_le_bytes());
+        }
+        payload.extend_from_slice(&entry.data);
+        let stored = u32::try_from(payload.len()).expect("a small entry");
         let crc = crc32(&entry.data);
         let mut fields = Vec::new();
         fields.extend_from_slice(&20_u16.to_le_bytes());
         fields.extend_from_slice(&0_u16.to_le_bytes());
-        fields.extend_from_slice(&0_u16.to_le_bytes());
+        fields.extend_from_slice(&(u16::from(entry.deflated) * 8).to_le_bytes());
         fields.extend_from_slice(&0_u32.to_le_bytes());
         fields.extend_from_slice(&crc.to_le_bytes());
         fields.extend_from_slice(&stored.to_le_bytes());
@@ -56,11 +77,13 @@ pub(in crate::voice::download) fn archive(entries: &[Entry]) -> Vec<u8> {
         bytes.extend_from_slice(&0x0403_4b50_u32.to_le_bytes());
         bytes.extend_from_slice(&fields);
         bytes.extend_from_slice(name);
-        bytes.extend_from_slice(&entry.data);
+        bytes.extend_from_slice(&payload);
         central.extend_from_slice(&0x0201_4b50_u32.to_le_bytes());
-        central.extend_from_slice(&20_u16.to_le_bytes());
+        let made_by: u16 = if entry.mode.is_some() { 0x0314 } else { 20 };
+        central.extend_from_slice(&made_by.to_le_bytes());
         central.extend_from_slice(&fields);
-        central.extend_from_slice(&[0; 10]);
+        central.extend_from_slice(&[0; 6]);
+        central.extend_from_slice(&(entry.mode.unwrap_or(0) << 16).to_le_bytes());
         central.extend_from_slice(&offset.to_le_bytes());
         central.extend_from_slice(name);
     }
@@ -155,6 +178,50 @@ fn an_archive_of_the_wrong_size_or_hash_or_truncated_is_refused_unopened() {
 }
 
 #[test]
+fn a_deflated_entry_comes_out_byte_for_byte() {
+    let bytes = archive(&[deflated("a.dll", A), entry("b.dll", B)]);
+    assert_eq!(
+        run(&bytes, &[pin("a.dll", A), pin("b.dll", B)]),
+        (Ok(()), vec![A.to_vec(), B.to_vec()])
+    );
+}
+
+#[test]
+fn a_cancelled_extraction_ends_with_nothing_written() {
+    let bytes = archive(&[entry("a.dll", A)]);
+    let length = u64::try_from(bytes.len()).expect("a small archive");
+    let (_cancel, cancel) = watch::channel(true);
+    let mut writers = vec![Vec::new()];
+    assert_eq!(
+        extract(
+            &mut Cursor::new(&bytes),
+            (length, &hex(&bytes)),
+            &[pin("a.dll", A)],
+            &mut writers,
+            &cancel,
+        ),
+        Err(DownloadError::Cancelled)
+    );
+    assert_eq!(writers, [Vec::<u8>::new()]);
+}
+
+#[test]
+fn a_pinned_name_that_isnt_a_plain_file_is_never_read() {
+    let link = Entry {
+        mode: Some(0o120_777),
+        ..entry("a.dll", A)
+    };
+    assert_eq!(
+        run(&archive(&[link]), &[pin("a.dll", A)]),
+        (Err(DownloadError::Size), vec![Vec::new()])
+    );
+    assert_eq!(
+        run(&archive(&[entry("a.dll/", b"")]), &[pin("a.dll", A)]),
+        (Err(DownloadError::Hash), vec![Vec::new()])
+    );
+}
+
+#[test]
 fn a_missing_pinned_entry_is_refused() {
     let bytes = archive(&[entry("a.dll", A)]);
     let (result, _) = run(&bytes, &[pin("a.dll", A), pin("b.dll", B)]);
@@ -179,13 +246,13 @@ fn an_entry_of_the_wrong_size_or_hash_is_refused() {
     );
 }
 
+/// A canary on zip's own declared-size limit, which stops this entry before the writer sees a byte.
 #[test]
 fn an_entry_longer_than_its_pin_is_refused_before_anything_is_written() {
     let long = vec![7_u8; 4096];
     let bytes = archive(&[Entry {
-        name: "a.dll",
-        data: long.clone(),
         claimed: 13,
+        ..entry("a.dll", &long)
     }]);
     let short = NativeFile {
         bytes: 13,

@@ -194,6 +194,8 @@ pub const NATIVE_ARCHIVE_SHA256: &str =
 
 /// The llama.cpp release archive the GPU voice's natives come from. It's downloaded with that
 /// part's weights, checked by size and hash, and deleted once [`GPU_NATIVE_FILES`] are out of it.
+/// Unlike a Hugging Face revision, the release isn't immutable upstream: a replaced or removed asset
+/// fails closed against this pin, and every GPU install fails until a new pin ships.
 pub const GPU_NATIVE_ARCHIVE: ModelFile = ModelFile {
     part: VoicePart::SpokenRepliesGpu,
     name: "llama-b12774-bin-win-vulkan-x64.zip",
@@ -204,7 +206,9 @@ pub const GPU_NATIVE_ARCHIVE: ModelFile = ModelFile {
 
 /// The import closure of llama.cpp's multimodal library beyond Windows and the graphics driver's
 /// `vulkan-1.dll`, each a top-level entry of [`GPU_NATIVE_ARCHIVE`]. Nothing else in it is
-/// extracted. The audit is in `docs/development/voice-natives.md`.
+/// extracted. Every library but `libomp.dll` also needs the Visual C++ runtime: `MSVCP140.dll`,
+/// `VCRUNTIME140.dll` and, for three of them, `VCRUNTIME140_1.dll`. The audit is in
+/// `docs/development/voice-natives.md`.
 pub const GPU_NATIVE_FILES: &[NativeFile] = &[
     NativeFile {
         name: "mtmd.dll",
@@ -393,11 +397,25 @@ mod tests {
         assert_eq!(GPU_NATIVE_FILES.len(), 20);
         assert_eq!(GPU_NATIVE_ARCHIVE.part, VoicePart::SpokenRepliesGpu);
         assert!(is_sha256(GPU_NATIVE_ARCHIVE.sha256), "archive hash");
-        assert!(
-            GPU_NATIVE_ARCHIVE
-                .url
-                .starts_with("https://github.com/ggml-org/llama.cpp/releases/download/b12774/")
+        assert_eq!(
+            GPU_NATIVE_ARCHIVE.url,
+            "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-win-vulkan-x64.zip"
         );
+        assert!(is_plain_name(GPU_NATIVE_ARCHIVE.name), "archive name");
+        let neighbours = VoicePart::SpokenRepliesGpu
+            .files()
+            .map(|file| file.name)
+            .chain([GPU_NATIVE_ARCHIVE.name])
+            .collect::<Vec<_>>();
+        for native in GPU_NATIVE_FILES {
+            assert!(
+                !neighbours
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(native.name)),
+                "{} shares a name with a model or the archive",
+                native.name
+            );
+        }
     }
 
     #[test]

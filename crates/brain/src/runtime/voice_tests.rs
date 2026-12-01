@@ -1309,6 +1309,59 @@ async fn a_report_that_came_before_a_connection_is_in_its_opening_view() {
     drop(forward);
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn the_dormant_gpu_part_ignores_an_install_and_never_fetches() {
+    let scratch = Scratch::trusted("voice-gpu-dormant");
+    let models = seeded(&scratch, "", 0);
+    let (fetch, _results) = held_fetch();
+    let (mut brain, _release, loads) =
+        attached_at(&scratch, Some(models), Arc::<HeldFetch>::clone(&fetch));
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::from_env();
+    let client = async {
+        opening(&mut shell).await;
+        for op in [
+            SettingsOp::InstallVoice(VoicePart::SpokenRepliesGpu),
+            SettingsOp::SetTalkBack(false),
+        ] {
+            shell.send(&ControlToBrain::Settings(op)).await;
+            loop {
+                match shell
+                    .next_control()
+                    .await
+                    .expect("readable")
+                    .expect("session remains open")
+                {
+                    ControlToShell::Settings { answer: true, .. } => break,
+                    ControlToShell::Voice(view) => panic!("unexpected voice frame {view:?}"),
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(500),
+                fetch.started.notified()
+            )
+            .await
+            .is_err(),
+            "no fetch starts"
+        );
+        drop(shell);
+    };
+    let (ended, ()) = tokio::time::timeout(super::PATIENCE, async {
+        tokio::join!(brain.serve(control, data, &mut tap), client)
+    })
+    .await
+    .expect("voice session completes in time");
+    assert_eq!(ended, Ended::Lost);
+    assert_eq!(brain.config.installed(), []);
+    brain.close().await;
+    assert_eq!(fetch.begun.load(Ordering::SeqCst), 0);
+    assert_eq!(loads.load(Ordering::SeqCst), 0);
+}
+
 fn install() -> ControlToBrain {
     ControlToBrain::Settings(SettingsOp::InstallVoice(VoicePart::SpokenReplies))
 }

@@ -248,7 +248,7 @@ async fn fetch(downloader: &Downloader) -> (Result<(), DownloadError>, Progress)
         total: 0,
     });
     let result = downloader
-        .fetch_files(&[&MODEL], &progress, &receiver)
+        .fetch_files(&[&MODEL], 0, &progress, &receiver)
         .await;
     let value = *progress.borrow();
     (result, value)
@@ -362,7 +362,7 @@ async fn model_review_acquisition_refusal_preserves_an_earlier_invalid_final() {
     });
     assert_eq!(
         downloader
-            .fetch_files(&[&MODEL, &second], &progress, &receiver)
+            .fetch_files(&[&MODEL, &second], 0, &progress, &receiver)
             .await,
         Err(DownloadError::Io)
     );
@@ -569,7 +569,7 @@ async fn model_paths_preflight_the_whole_attempt_before_removing_an_earlier_bad_
     });
     assert_eq!(
         downloader
-            .fetch_files(&[&MODEL, &second], &progress, &cancel)
+            .fetch_files(&[&MODEL, &second], 0, &progress, &cancel)
             .await,
         Err(DownloadError::ModelPath)
     );
@@ -871,7 +871,7 @@ async fn corrupt_final_is_removed_before_request_and_hash_failures_delete_partia
         done: 0,
         total: 0,
     });
-    let future = downloader.fetch_files(&[&MODEL], &progress, &receiver);
+    let future = downloader.fetch_files(&[&MODEL], 0, &progress, &receiver);
     tokio::pin!(future);
     tokio::select! { result = &mut future => panic!("unexpected finish: {result:?}"), request = server.requests.recv() => { request.expect("valid voice fixture"); } }
     assert!(
@@ -980,7 +980,7 @@ async fn part_space_and_progress_are_aggregated_before_the_first_request() {
     downloader.space = Some(13);
     assert_eq!(
         downloader
-            .fetch_files(&[&MODEL, &second], &progress, &receiver)
+            .fetch_files(&[&MODEL, &second], 0, &progress, &receiver)
             .await,
         Err(DownloadError::NoSpace { needed: 14 }),
         "whole part plus ten percent rounded up"
@@ -993,7 +993,7 @@ async fn part_space_and_progress_are_aggregated_before_the_first_request() {
     downloader.space = Some(14);
     assert_eq!(
         downloader
-            .fetch_files(&[&MODEL, &second], &progress, &receiver)
+            .fetch_files(&[&MODEL, &second], 0, &progress, &receiver)
             .await,
         Ok(()),
         "exact aggregate need"
@@ -1015,7 +1015,7 @@ async fn part_space_and_progress_are_aggregated_before_the_first_request() {
     downloader.space = Some(0);
     assert_eq!(
         downloader
-            .fetch_files(&[&MODEL, &second], &progress, &receiver)
+            .fetch_files(&[&MODEL, &second], 0, &progress, &receiver)
             .await,
         Ok(()),
         "verified files need no download space"
@@ -1266,7 +1266,7 @@ async fn cancel_mid_file_keeps_prefix_and_next_fetch_resumes() {
         done: 0,
         total: 0,
     });
-    let future = downloader.fetch_files(&[&MODEL], &progress, &receiver);
+    let future = downloader.fetch_files(&[&MODEL], 0, &progress, &receiver);
     tokio::pin!(future);
     let partial = part_path(&downloader);
     tokio::select! { result = &mut future => panic!("unexpected finish: {result:?}"), () = wait_for_prefix(&partial) => {} }
@@ -1340,7 +1340,7 @@ async fn stalled_body_times_out_at_exactly_thirty_seconds() {
         done: 0,
         total: 0,
     });
-    let future = downloader.fetch_files(&[&MODEL], &progress, &receiver);
+    let future = downloader.fetch_files(&[&MODEL], 0, &progress, &receiver);
     tokio::pin!(future);
     let partial = part_path(&downloader);
     tokio::select! { result = &mut future => panic!("unexpected finish: {result:?}"), () = wait_for_prefix(&partial) => {} }
@@ -1522,7 +1522,7 @@ async fn connection_and_tls_handshake_have_a_thirty_second_deadline() {
         done: 0,
         total: 0,
     });
-    let future = downloader.fetch_files(&[&MODEL], &progress, &receiver);
+    let future = downloader.fetch_files(&[&MODEL], 0, &progress, &receiver);
     tokio::pin!(future);
     let _socket = tokio::select! {
         result = &mut future => panic!("unexpected finish: {result:?}"),
@@ -1652,10 +1652,39 @@ fn only_the_natives_archive_may_redirect_to_githubs_asset_host() {
     assert!(!rules.follows(Some(&archive), &url("https://example.com/a")));
 }
 
+/// A 200 carrying `bytes` whole, and their pin as the GPU part's archive.
+#[cfg(windows)]
+fn served_archive(bytes: &[u8]) -> (Reply, &'static ModelFile) {
+    let length = u64::try_from(bytes.len()).expect("valid voice fixture");
+    let mut wire =
+        format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n")
+            .into_bytes();
+    wire.extend_from_slice(bytes);
+    let zip = Box::leak(Box::new(ModelFile {
+        part: VoicePart::SpokenRepliesGpu,
+        name: "natives.zip",
+        url: "https://huggingface.co/natives.zip",
+        bytes: length,
+        sha256: Box::leak(super::archive::tests::hex(bytes).into_boxed_str()),
+    }));
+    (Reply { wire, hold: false }, zip)
+}
+
+/// The names in `dir`, sorted.
+#[cfg(windows)]
+fn listed(dir: &Path) -> Vec<std::ffi::OsString> {
+    let mut names = fs::read_dir(dir)
+        .expect("valid voice fixture")
+        .map(|entry| entry.expect("valid voice fixture").file_name())
+        .collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn natives_are_published_together_or_not_at_all_and_the_archive_always_goes() {
-    use super::archive::tests::{A, B, archive, entry, hex, pin};
+    use super::archive::tests::{A, B, archive, entry, pin};
 
     for broken in [false, true] {
         let bytes = archive(&[
@@ -1663,20 +1692,9 @@ async fn natives_are_published_together_or_not_at_all_and_the_archive_always_goe
             entry("LICENSE", b"text"),
             entry("b.dll", B),
         ]);
-        let length = u64::try_from(bytes.len()).expect("valid voice fixture");
-        let mut wire =
-            format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n")
-                .into_bytes();
-        wire.extend_from_slice(&bytes);
-        let server = Server::start(vec![Reply { wire, hold: false }]);
+        let (reply, zip) = served_archive(&bytes);
+        let server = Server::start(vec![reply]);
         let (_scratch, downloader) = server.downloader();
-        let zip: &'static ModelFile = Box::leak(Box::new(ModelFile {
-            part: VoicePart::SpokenRepliesGpu,
-            name: "natives.zip",
-            url: "https://huggingface.co/natives.zip",
-            bytes: length,
-            sha256: Box::leak(hex(&bytes).into_boxed_str()),
-        }));
         let second = if broken {
             pin("b.dll", b"second library, LONGER")
         } else {
@@ -1690,16 +1708,12 @@ async fn natives_are_published_together_or_not_at_all_and_the_archive_always_goe
             total: 0,
         });
         assert_eq!(
-            downloader.fetch_files(&[zip], &progress, &cancel).await,
+            downloader.fetch_files(&[zip], 0, &progress, &cancel).await,
             Ok(())
         );
         let result = downloader.unpack(zip, natives, &cancel).await;
         let dir = downloader.models.join(VoicePart::SpokenRepliesGpu.dir());
-        let mut names = fs::read_dir(&dir)
-            .expect("valid voice fixture")
-            .map(|entry| entry.expect("valid voice fixture").file_name())
-            .collect::<Vec<_>>();
-        names.sort();
+        let names = listed(&dir);
         if broken {
             assert_eq!(result, Err(DownloadError::Hash));
             assert!(names.is_empty(), "nothing published or left behind");
@@ -1710,4 +1724,125 @@ async fn natives_are_published_together_or_not_at_all_and_the_archive_always_goe
             assert_eq!(fs::read(dir.join("b.dll")).expect("valid voice fixture"), B);
         }
     }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_publish_that_fails_partway_leaves_no_library_and_no_partial() {
+    use super::archive::tests::{A, B, archive, entry, pin};
+
+    const C: &[u8] = b"third library";
+    let bytes = archive(&[entry("a.dll", A), entry("b.dll", B), entry("c.dll", C)]);
+    let (reply, zip) = served_archive(&bytes);
+    let server = Server::start(vec![reply]);
+    let (_scratch, downloader) = server.downloader();
+    let natives: &'static [NativeFile] = Box::leak(Box::new([
+        pin("a.dll", A),
+        pin("b.dll", B),
+        pin("c.dll", C),
+    ]));
+    let dir = downloader.models.join(VoicePart::SpokenRepliesGpu.dir());
+    let blocker = dir.join("b.dll");
+    crate::platform::pause_after_check(
+        blocker.clone(),
+        Box::new(move || fs::create_dir(&blocker).expect("valid voice fixture")),
+    );
+    let (_halt, cancel) = watch::channel(false);
+    let (progress, _) = watch::channel(Progress {
+        phase: FetchPhase::Verifying,
+        done: 0,
+        total: 0,
+    });
+    assert_eq!(
+        downloader.fetch_files(&[zip], 0, &progress, &cancel).await,
+        Ok(())
+    );
+    assert_eq!(
+        downloader.unpack(zip, natives, &cancel).await,
+        Err(DownloadError::Io)
+    );
+    assert_eq!(
+        listed(&dir),
+        ["b.dll"],
+        "only the folder that blocked the second publish"
+    );
+    assert!(dir.join("b.dll").is_dir());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_repair_whose_archive_fails_keeps_the_published_set() {
+    use super::archive::tests::{A, B, archive, entry, pin};
+
+    let bytes = archive(&[entry("a.dll", A), entry("b.dll", B)]);
+    let (first, zip) = served_archive(&bytes);
+    let (second, _) = served_archive(&bytes);
+    let server = Server::start(vec![first, second]);
+    let (_scratch, downloader) = server.downloader();
+    let good: &'static [NativeFile] = Box::leak(Box::new([pin("a.dll", A), pin("b.dll", B)]));
+    let broken: &'static [NativeFile] = Box::leak(Box::new([
+        pin("a.dll", A),
+        pin("b.dll", b"another library"),
+    ]));
+    let (_halt, cancel) = watch::channel(false);
+    let (progress, _) = watch::channel(Progress {
+        phase: FetchPhase::Verifying,
+        done: 0,
+        total: 0,
+    });
+    for (natives, result) in [(good, Ok(())), (broken, Err(DownloadError::Size))] {
+        assert_eq!(
+            downloader.fetch_files(&[zip], 0, &progress, &cancel).await,
+            Ok(())
+        );
+        assert_eq!(downloader.unpack(zip, natives, &cancel).await, result);
+    }
+    let dir = downloader.models.join(VoicePart::SpokenRepliesGpu.dir());
+    assert_eq!(listed(&dir), ["a.dll", "b.dll"]);
+    assert_eq!(fs::read(dir.join("a.dll")).expect("valid voice fixture"), A);
+    assert_eq!(fs::read(dir.join("b.dll")).expect("valid voice fixture"), B);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_whole_published_set_skips_the_archive_and_space_counts_the_libraries() {
+    use super::archive::tests::{A, B, archive, entry, pin};
+
+    let bytes = archive(&[entry("a.dll", A), entry("b.dll", B)]);
+    let (reply, zip) = served_archive(&bytes);
+    let server = Server::start(vec![reply]);
+    let (_scratch, mut downloader) = server.downloader();
+    let natives: &'static [NativeFile] = Box::leak(Box::new([pin("a.dll", A), pin("b.dll", B)]));
+    let (_halt, cancel) = watch::channel(false);
+    let (progress, _) = watch::channel(Progress {
+        phase: FetchPhase::Verifying,
+        done: 0,
+        total: 0,
+    });
+    let total = zip.bytes + natives.iter().map(|native| native.bytes).sum::<u64>();
+    let needed = total + total.div_ceil(10);
+    downloader.space = Some(needed - 1);
+    assert_eq!(
+        downloader
+            .fetch_with(&[], natives, zip, &progress, &cancel)
+            .await,
+        Err(DownloadError::NoSpace { needed }),
+        "the libraries count before the first request"
+    );
+    downloader.space = None;
+    for _ in 0..2 {
+        assert_eq!(
+            downloader
+                .fetch_with(&[], natives, zip, &progress, &cancel)
+                .await,
+            Ok(())
+        );
+    }
+    assert_eq!(
+        server.accepted.load(Ordering::SeqCst),
+        1,
+        "one archive download"
+    );
+    let dir = downloader.models.join(VoicePart::SpokenRepliesGpu.dir());
+    assert_eq!(listed(&dir), ["a.dll", "b.dll"]);
 }
