@@ -187,8 +187,10 @@ impl Port for Driver<'_> {
         sent.told()
     }
 
+    /// A stop whose local effect already happened: one refused on an open session seals it, as
+    /// `send_stop` does, since the brain kept what the shell dropped.
     fn tell(&mut self, message: ControlToBrain) {
-        if !self.send_control(message) {
+        if !self.send_stop(message) {
             tracing::warn!("no connection took the stop");
         }
     }

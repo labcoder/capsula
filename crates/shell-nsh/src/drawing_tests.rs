@@ -204,6 +204,19 @@ fn a_seal_ends_the_connection_once() {
 }
 
 #[test]
+fn a_refused_stop_seals_the_session_once() {
+    let mut rig = Rig::refusing();
+    let open = rig.session.clone().expect("a session");
+    let stop = || ControlToBrain::Stop {
+        run: RUN,
+        revealed: Vec::new(),
+    };
+    owner::stop_run(&mut rig.driver(), stop());
+    owner::stop_run(&mut rig.driver(), stop());
+    assert_eq!((rig.ended(), open.open()), (vec![1], false));
+}
+
+#[test]
 fn two_cuts_before_the_painter_takes_one_owe_one() {
     let mut rig = Rig::new();
     let failed = vec![Effect::Control(ControlToBrain::SceneFailed { scene: A })];
