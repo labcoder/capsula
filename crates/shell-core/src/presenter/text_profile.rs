@@ -110,3 +110,7 @@ fn padded(em: f32, max: u16) -> Option<u16> {
     }
     Some(units as u16)
 }
+
+#[cfg(test)]
+#[path = "text_profile_tests.rs"]
+mod tests;
