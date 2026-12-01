@@ -144,9 +144,9 @@ writes `mcp.json`, under a fresh `LaunchId`; it's never recreated for the same l
 
 ## What a launch gets
 
-`REVIEWED_CLAUDE_CODE` (`engines/claude_code/policy.rs`) holds one row per reviewed Claude Code
-version and its models. Any other version is
-`Unsupported::Unreviewed`, with no override. Adding a version is a reviewed PR with its probe.
+`engines/claude_code/policy.rs` holds one list of models for every version, `MODELS`, with
+`DEFAULT_MODEL`, and every alias takes text and pictures. Any version whose `--version` parses is
+run: there's no list of versions.
 
 - **Arguments.** `--version`, `auth status --json`, `auth login` and `auth logout` get only their
   subcommand. A question gets P0's argv: `-p --restricted --strict-mcp-config --mcp-config <file>
@@ -154,12 +154,7 @@ version and its models. Any other version is
   --input-format stream-json --output-format stream-json --verbose --include-partial-messages
   --max-turns 8 --exclude-dynamic-system-prompt-sections --model <model>`, then `--effort` when the
   snapshot names one. `--allowedTools` takes every value up to the next switch, so it never comes
-  last. A dev brain whose environment sets `KUMOCHI_CLAUDE_ONE_TURN` (`policy::native_turns`)
-  passes every Claude Code launch, title jobs included, `--max-turns 1` to request one native
-  turn, `--permission-mode dontAsk` in place of `--allowedTools`, and an empty tool offer, so its
-  MCP server, the start check and its seed expect no tool. That's for the desk's picture check;
-  release builds and unflagged dev builds launch as before. It doesn't bound provider requests:
-  one native turn can retry its request (`system:api_retry`).
+  last.
 - **Environment, built and never inherited.** `CLAUDE_CONFIG_DIR`, `USERPROFILE`, `HOME`,
   `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP` and `CLAUDE_CODE_TMPDIR` point at Kumochi's own
   folders, except that `auth login` gets the user's own `USERPROFILE`, `APPDATA` and
@@ -169,6 +164,8 @@ version and its models. Any other version is
   `ENABLE_CLAUDEAI_MCP_SERVERS` is `false`, so a claude.ai sign-in's connectors are never fetched
   and `--strict-mcp-config` with Kumochi's `mcp.json` offers only Kumochi's server; whatever
   else applies, the start check refuses an init whose tools aren't exactly the launch's set.
+  Every version found is run, so these switches are passed but not verified: an older Claude
+  Code may ignore some of them, and the exact-tool-set start check still refuses extra tools.
   `MCP_TOOL_TIMEOUT` is `300000`, above `MAX_LAUNCH`, which
   bounds every wait a call has, and `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` is `0`, which turns the
   idle check off (v2.1.187 and later): Claude Code can't time a call out while its launch lives, so
@@ -223,7 +220,7 @@ sequenceDiagram
     C-->>L: 2.1.306 (Claude Code)
     L-->>R: Done(n, Version)
     R->>L: Status (generation n)
-    Note over L: fence, the reviewed row, owned folders
+    Note over L: fence, owned folders
     L->>C: auth status --json
     C-->>L: loggedIn, configDirectory
     L-->>R: Done(n, Status)
@@ -231,14 +228,15 @@ sequenceDiagram
 
 - **Finding.** Only `CLAUDE_CODE_PATHS` under the user's profile, never `PATH`. A path that isn't
   a native `.exe`, or that runs through `node_modules`, is `Unsupported::Shim` before anything is
-  looked at. The version is `--version`'s first word, and it must have a reviewed row. That row
-  pins the model alias Kumochi requests, not the backend the CLI resolves on an internal retry.
+  looked at. The version is `--version`'s first word; any version that parses is run, and the
+  view shows it. Kumochi pins the model alias it requests, not the backend the CLI resolves on an
+  internal retry.
 - **Before every start.** Kumochi's `claude-code` folder sits in the brain's local root: the
   Known Folder in an ordinary build, never `LOCALAPPDATA`, and the override pair's local half in
   Gate and debug builds, so a gate run's lock and Claude Code folder land in that run's own
   folder. The lane needs this brain's own lock on `claude-code.lock`, beside the
   vault's, and takes it on its first call only while the account worker reports the vault lock
-  held. Every call after Version needs a reviewed version. Organization-managed Claude Code
+  held. Organization-managed Claude Code
   settings aren't looked for: they apply to Kumochi's questions as they do to the user's own
   Claude Code, and the Connect screen says so. Kumochi's folders under `claude-code` are made owner-only and
   held from the volume root. Each of those seven folders, and only those, must pass the held-path
@@ -251,8 +249,12 @@ sequenceDiagram
   lock refusal also makes no folder, but the check runs after missing standard folders
   are made, so they stay. When another brain
   holds the lock, or this one doesn't hold the vault's, the view is `InUse`.
-- **Signed in.** `auth status --json` must exit 0 or 1 and name exactly Kumochi's `config` folder
-  as `configDirectory`, byte for byte; anything else fails closed. Whatever sign-in the user
+- **Signed in.** `auth status --json` must exit 0 or 1 and print `loggedIn`. `configDirectory`
+  must name exactly Kumochi's `config` folder, byte for byte: any other folder is `OtherFolder`,
+  and a `null` or mistyped one is malformed, both failing closed. It's printed from 2.1.268
+  (`PRINTS_FOLDER`), so only a version found below that may leave it out; from 2.1.268 a status
+  without it is malformed, which keeps the check that Claude Code read Kumochi's own sign-in.
+  Whatever sign-in the user
   chose in Claude Code's own window counts: `authMethod` and `apiProvider` aren't judged, and the
   Connect text steers to the subscription.
 - **One job per process,** nested in the brain job. A call ends only when its root has exited, its
@@ -410,9 +412,9 @@ one at a time. A run whose choice names Claude Code starts one through `Claude::
   so at most 256 KiB of payload waits in the queue (the seed itself, the pump's buffer and the OS
   pipe come on top). A wait for room ends with `Deadline`, or `Revoked` once the revoked
   launch's pump lets go.
-- **Picture path, Gate builds only.** A Gate-identity build turns the Claude Code route's picture
-  fact on and lists Haiku as taking pictures on 2.1.332, for the owner's desk check (OSC-1007);
-  every other build and version keeps it off. The seed encoder budgets one validated capture's
+- **Picture path.** Every build turns the Claude Code route's picture fact on, and every alias
+  takes pictures on every version; a CLI that refuses a picture fails that question. The seed
+  encoder budgets one validated capture's
   JPEG and dimensions together (2 MiB and 1280×720), the encoded text-only line including LF
   (512 KiB), and the pictured line
   (4 MiB). A borrowed size precheck rejects oversized input before constructing text blocks.
@@ -431,7 +433,7 @@ one at a time. A run whose choice names Claude Code starts one through `Claude::
   the child and pumps have stopped. A first attempt counts even if the pipe accepted no bytes;
   control writes don't count.
   Picture chunks are zeroed on drop, including queued chunks the
-  pump discards. Outside a Gate build no alias fact or switch is enabled here. A Claude Code
+  pump discards. A Claude Code
   request never carries a protected drawing digest: the build hands the page reader no Claude
   Code picture model, so its text gets the off-screen drawings line, because its digest-only
   sends take no revocable grant.
@@ -529,8 +531,8 @@ What the sweep leaves, and why it stays small (seen on Rez by name and size only
 
 `engines/claude_code/launch.rs` runs one question on one launch. `runtime/claude.rs` owns the
 attempts. A run's round, or a title or summary job, whose choice names Claude Code asks one: the
-runtime's `Brain::owned_engine` calls `Claude::question` for both. It uses the reviewed row's own
-alias for `--model` and maps the chosen effort to its CLI word (`low`, `medium`, `high`, `xhigh`,
+runtime's `Brain::owned_engine` calls `Claude::question` for both. It uses one of `MODELS`'
+aliases for `--model` and maps the chosen effort to its CLI word (`low`, `medium`, `high`, `xhigh`,
 `max`) only if that alias lists it. It fixes the snapshot's tool offer and takes a fresh attempt. A
 refusal becomes a round that fails at once through `Unserved`: with Claude Code's own reason while
 no launch would be admitted, and otherwise with the refusal's: `ModelUnavailable` with Open
@@ -539,11 +541,10 @@ full, and `RequestRefused` for a launch id that couldn't be drawn or a lifetime 
 Never `Access(None)`, which reads as a `ChatGPT` sign-in. Nothing warms yet, so `Claude::warm`
 still has no production caller.
 
-The models and their supported efforts reach the shell as `Models` for `ClaudeCode`, from the same
-reviewed row that admits a launch, in its order (Sonnet, Opus, Haiku, Fable). The 2.1.306 and
-2.1.332 `initialize` probes listed all five efforts for each of those aliases; it isn't rerun to
-decide each question. 2.1.332's row keeps 2.1.306's switches and eight-turn cap, rechecked
-offline. The shell receives an empty list once a launch wouldn't be admitted.
+The models and their supported efforts reach the shell as `Models` for `ClaudeCode`, from
+`MODELS`, in its order (Sonnet, Opus, Haiku, Fable), while a launch would be admitted. The
+2.1.306 and 2.1.332 `initialize` probes listed all five efforts for each of those aliases; it
+isn't rerun to decide each question. The shell receives an empty list once a launch wouldn't be admitted.
 `Brain::claude_reported` records the
 list after every op and wake, and the shell hears it only when it changes. A shell that connects
 hears the current list if it isn't empty, and nothing before Claude Code's first report.
@@ -578,15 +579,19 @@ hears the current list if it isn't empty, and nothing before Claude Code's first
   Kumochi's server is connected it hands the pipes, the writer, the framer, the mapper and the
   attempt's `Report` over through `ready`; the framer keeps any bytes after the last control
   answer, so nothing is read twice. It reports its own failures: `Refused` from a stuck or
-  closing lane, `Launch` for a launch that never ran, `Deadline` for a server still `pending`,
-  `Start` for one that failed. Dropping the attempt aborts the task.
+  closing lane, `Launch` for a launch that never ran or a control line it couldn't write, and
+  `Start` for every other end of the wait: a server that failed or is still `pending`, a bad
+  answer or stream line, an ended stdout, or the time running out. A launch Kumochi withdrew
+  itself (the round or the core was done with it) is `Launch` instead, not a start failure.
+  Dropping the attempt aborts the task.
 - **The round.** In order, it:
   1. waits for `ready`;
   2. rechecks the warm expiry. A warm attempt that's ready only after its expiry is dropped, and
      one `Refresh` asks the core for a fresh attempt;
   3. binds the run, which fixes the question's deadline: `QUESTION` (120 s) from the bind, or
      the launch's deadline if that's sooner. The ask, the seed and the read all end at it, and
-     at it the launch is revoked and the attempt reports `Deadline`. A Grant or stdin room that's
+     at it the launch is revoked and the attempt reports `Deadline`, or `Start` once seeded if
+     no init has passed yet. A Grant or stdin room that's
      ready only once it has passed is refused the same way, since a timeout polls its work first;
   4. asks with `ask_held` for the launch's deadline plus `SETTLE` (a `Rebuild` writes nothing
      and spends no question);
@@ -599,7 +604,13 @@ hears the current list if it isn't empty, and nothing before Claude Code's first
 
   Then every `system:init` gets [the start check](#the-start-check). The gate passes at the first
   one that passes; an init that fails it, or a text or end line before one passed, fails the
-  question with `ClaudeCodeFailed`. Text is forwarded, and at the end the round closes stdin, then sends
+  question with `ClaudeCodeFailed`. So do an ended stdout, a stream failure and the deadline
+  before one passed: Claude Code didn't start correctly however it ended, so they report
+  `Start`, not a truncation or a stream failure. So does a send or seed refused before the seed
+  once Claude Code's stdout has ended. A launch Kumochi withdrew itself reports `Launch`
+  instead: the control's withdrawn flag tells it from a teardown that followed the process's
+  end. A seed Kumochi refused while the process ran, such as one whose picture grant closed,
+  stays `Launch` too. Text is forwarded, and at the end the round closes stdin, then sends
   `Usage` and `Finished`.
 - **One report per attempt.** `take` and `warm` make each attempt's one `Report`. The start
   task reports its own failures; otherwise the `Report` moves into the round, which reports
@@ -650,7 +661,7 @@ sequenceDiagram
     participant C as claude.exe
     B->>C: control_request initialize, mcp_status
     C-->>B: control answers (mcp_status asked again while pending)
-    Note over B: ServerWait: Ready, a Deadline, or the plain error
+    Note over B: ServerWait: Ready or the plain error
     B->>C: the seed (one user message)
     C-->>B: system:init
     Note over B: started passes, then AuditGate::pass
@@ -663,16 +674,16 @@ sequenceDiagram
   start-up and answers `pending` until it has, so while every `kumochi` entry reads `pending` the
   task asks `mcp_status` again every `ASK_AGAIN` (100 ms), each time with a fresh id
   (`k-mcp-status-1`, `-2`, …), and only the latest ask's answer counts. A server still `pending`
-  at `SERVER_WAIT` ends the launch like a late answer: `Deadline`, unseeded. An error answer, an
-  unknown or repeated id, a stream line, no `kumochi` entry, or one neither `connected` nor
-  `pending` fails the question with the plain error, unseeded. Nothing but `mcp_status` reaches
+  at `SERVER_WAIT`, a late, mistyped or error answer, an unknown or repeated id, a stream line,
+  an ended stdout, no `kumochi` entry, or one neither `connected` nor `pending` fails the
+  question with the plain error, unseeded. Nothing but `mcp_status` reaches
   stdin before the wait ends.
 - **The check, after the seed:** `started` passes when init lists at least one server named
   exactly `kumochi`, every such entry `connected`, and exactly the `mcp__kumochi__*` names the
   launch allows: any other tool, built-in or from another server, refuses it. `InitFacts` keeps
   only init's `tools` and `mcp_servers`, and a missing one reads as empty, so agents, plugins,
   skills, commands, the key source and analytics may change from version to version without
-  refusing anything, and a missing field gets the plain error rather than a stream failure. Every
+  refusing anything, and a missing or mistyped field (`status: null`) gets the plain error. Every
   init gets the check; one that fails, a text or end line before one passed, or a control line
   at any time after the seed fails the question with the plain `ClaudeCodeFailed` ("Claude Code
   didn't start correctly. Update Claude Code or try again."). Nothing is remembered about the
@@ -684,8 +695,13 @@ sequenceDiagram
   refused. Failing it neither kills the child nor reports an error.
 - **The stated limit:** the seed can reach the chosen model before init is checked, but no tool
   runs before the check.
-- **The log:** a server that failed to connect, and a failed check, are each logged as one fixed
-  warning, with nothing Claude Code sent.
+- **The log:** a launch that didn't start correctly before its seed, and a failed check, are each logged as one fixed
+  warning, with nothing Claude Code sent. So is a question that ends early any other way (its
+  outcome's kind: `Deadline`, `Eof`, `Launch`, `Refused` or the stream failure's kind) and an
+  error result line.
+- **Every failure has a reason:** a question that ends on an error result, a broken stream or
+  an early end without its own reason tells the shell `ClaudeCodeFailed`. The turn cap, and a run
+  the coordinator ends itself (its deadline or its own limits), keep their own handling.
 
 The brain's side of the pipe, and the launch that writes `mcp.json`, come with C4b and C5a.
 On macOS the pipe would be a Unix socket in the owned folder (unverified).

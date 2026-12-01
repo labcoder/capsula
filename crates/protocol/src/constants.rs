@@ -182,6 +182,8 @@ pub const BRAIN_LOG: &str = "kumochi-brain";
 pub const SCREEN_LOG: &str = "kumochi-screen";
 /// See [`BRAIN_LOG`]; the speech worker's own file.
 pub const SPEECH_LOG: &str = "kumochi-speech";
+/// See [`BRAIN_LOG`]; the GPU voice worker's own file.
+pub const VOICE_LOG: &str = "kumochi-voice";
 /// See [`BRAIN_LOG`]; Claude Code's MCP bridge, in the launch's own folder.
 pub const BRIDGE_LOG: &str = "kumochi-bridge";
 /// See [`BRAIN_LOG`].
@@ -398,10 +400,6 @@ pub const DRAW_NARRATED_ENV: &str = "KUMOCHI_DRAW_NARRATED";
 /// as one: a run's question, a compaction inside a run, and each title and compaction job. A value
 /// that isn't a count allows none.
 pub const CLAUDE_QUESTIONS_ENV: &str = "KUMOCHI_CLAUDE_QUESTIONS";
-/// Dev builds only: when set, to any value, every Claude Code launch, title jobs included, passes
-/// `--max-turns 1` to request one native turn, with `--permission-mode dontAsk` and no Kumochi
-/// tool, for the desk's picture check. It doesn't bound provider requests. Release builds ignore it.
-pub const CLAUDE_ONE_TURN_ENV: &str = "KUMOCHI_CLAUDE_ONE_TURN";
 
 /// Dev builds only: presence denies issue filing and recovery before either can start a job.
 #[cfg(debug_assertions)]
@@ -441,7 +439,7 @@ mod identity_tests;
 mod tests {
     use super::{
         BRAIN_LOG, CREDENTIAL_GENERATION_SEGMENT, CREDENTIAL_SERVICE, EDITION, GATE_EDITION,
-        SCREEN_LOG, SHELL_LOG, SPEECH_LOG, account_targets, generation_target,
+        SCREEN_LOG, SHELL_LOG, SPEECH_LOG, VOICE_LOG, account_targets, generation_target,
     };
 
     #[test]
@@ -481,7 +479,7 @@ mod tests {
 
     #[test]
     fn log_prefixes_dont_overlap() {
-        let logs = [BRAIN_LOG, SCREEN_LOG, SHELL_LOG, SPEECH_LOG];
+        let logs = [BRAIN_LOG, SCREEN_LOG, SHELL_LOG, SPEECH_LOG, VOICE_LOG];
         for (index, one) in logs.iter().enumerate() {
             for other in &logs[index + 1..] {
                 assert!(

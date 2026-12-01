@@ -18,6 +18,7 @@ mod binding;
 mod dock;
 #[path = "../dock.rs"]
 mod dock_line;
+mod keys;
 #[cfg_attr(
     not(test),
     expect(unsafe_code, reason = "loads the tray's system icon")
@@ -54,8 +55,8 @@ use crate::launch::{Launch, LaunchError};
 use crate::ui::theme::{self, Look};
 
 /// The roles this shell has a backend for, fixed before the app runs: the binding of its own
-/// windows. Every other role reports that it has none, and refuses.
-const REPORT: Report = Report::wired(&[Role::Surfaces]);
+/// windows, and the dock's keys. Every other role reports that it has none, and refuses.
+const REPORT: Report = Report::wired(&[Role::Surfaces, Role::Keys]);
 
 /// The backstop's handle for the root, since props take only values the engine can decode.
 static BACKSTOP: OnceLock<Backstop> = OnceLock::new();
@@ -114,9 +115,16 @@ impl Component for EmptyApp {
         let failed = link.is_none();
         let poster = natives.clone();
         let panel = typing::Panel::new(natives.clone(), root);
-        // Queued before the pump's first request, so the marker's end is told from the bind on.
+        // Queued before the pump's first request, so the marker's end is told from the bind on, and
+        // the dock's keys have their link and route before its first placement makes them.
         let watcher = natives.clone();
-        drop(run_on_main_thread(move || binding::watch(watcher)));
+        let keyed = link.clone().map(|link| (link, natives.clone()));
+        drop(run_on_main_thread(move || {
+            binding::watch(watcher);
+            if let Some((link, route)) = keyed {
+                keys::watch(link, route);
+            }
+        }));
         let acts = move |act: Act| match act {
             Act::Opened => backstop.tell(Order::Connected(Instant::now())),
             Act::Reconnecting => backstop.tell(Order::Reconnecting(Instant::now())),

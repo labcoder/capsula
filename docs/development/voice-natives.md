@@ -128,7 +128,8 @@ for completeness and have no notice of their own.
 
 ### The loader
 
-`platform::llama` loads the twenty libraries for the GPU voice worker. Nothing calls it yet. In
+`platform::llama` loads the twenty libraries for the GPU voice worker, its only caller (see
+[voice.md](voice.md#the-gpu-voice-worker)). In
 order, it stops at the first refusal, and the outcome holds for the process: a second call is
 refused. It takes the part's folder as an absolute path in the form the Known Folder gives,
 because it compares that path as text with the paths the Windows loader reports.

@@ -1,5 +1,5 @@
-//! Killable helper processes, one supervisor per kind: `kumochid --screen` and
-//! `kumochid --speech`. See `docs/development/processes.md`.
+//! Killable helper processes, one supervisor per kind: `kumochid --screen`, `kumochid --speech`
+//! and `kumochid --voice`. See `docs/development/processes.md`.
 //!
 //! A supervisor is one tokio task that owns its worker process, the pending requests, the request
 //! ids and the loss history. Two std threads per worker own the pipe ends. A loss fails everything
@@ -67,6 +67,9 @@ pub(crate) trait Kind: 'static {
     /// Serialized reply bytes per stream across all its messages, each still under its kind's cap
     /// [guess]. A single request keeps its kind's cap.
     const MAX_STREAM_BYTES: usize = 12 * 1024 * 1024;
+    /// Processes its worker may run at once, itself included, enforced by a job nested in the
+    /// brain's. `None` sets no limit.
+    const PROCESS_LIMIT: Option<u32> = None;
     type Request: Serialize + Send + 'static;
     type Reply: DeserializeOwned + Send + 'static;
     /// How its replies are read and put back together: [`Zeroed`] when they can carry the
@@ -511,6 +514,8 @@ struct Worker<K: Kind> {
     process: Option<Box<dyn Process>>,
     writes: blocking::SyncSender<(u64, K::Request)>,
     reads: mpsc::Receiver<Option<Chunk<K>>>,
+    /// The job that holds [`Kind::PROCESS_LIMIT`]; its close ends the worker too.
+    _limit: Option<Job>,
 }
 
 /// A reply frame as a kind's reassembly holds it.
@@ -528,7 +533,12 @@ enum SpawnFailure {
 
 impl<K: Kind> Worker<K> {
     fn spawn(exe: &Path, job: &Job) -> Result<Self, SpawnFailure> {
-        let (process, mut pipes) = Job::spawn_piped(exe, K::ARG, &[job]).map_err(|error| {
+        let limit = K::PROCESS_LIMIT
+            .map(Job::limited)
+            .transpose()
+            .map_err(SpawnFailure::Failed)?;
+        let jobs: Vec<&Job> = std::iter::once(job).chain(&limit).collect();
+        let (process, mut pipes) = Job::spawn_piped(exe, K::ARG, &jobs).map_err(|error| {
             if job.is_shut_down() {
                 SpawnFailure::ShutDown
             } else {
@@ -541,6 +551,7 @@ impl<K: Kind> Worker<K> {
             process: Some(Box::new(process)),
             writes,
             reads,
+            _limit: limit,
         };
         let errors = replies.clone();
         drop(

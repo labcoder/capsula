@@ -672,6 +672,112 @@ These tests use no models or audio. This standalone lock is upstream's snapshot,
 product lock, so its results do not replace validation of the brain's production dependency
 graph. Keep test artifacts in a separate target directory.
 
+## The GPU voice worker
+
+LFM3-Audio runs only in `kumochid --voice`, a third worker kind under the shared supervisor (see
+[processes.md](processes.md)). Nothing starts it yet: spoken replies still use the CPU voice. It
+runs on Windows x64 only. Elsewhere its entry refuses before dispatching, and on Windows for
+another processor a load gets `Unsupported`. The worker and the brain share the request, reply
+and content-free error types in `platform::voice_wire`.
+
+```mermaid
+flowchart LR
+  Handle["GpuVoiceHandle"] -->|"Load / Unload / Speak / Cancel, absolute deadline"| Sup["supervisor task"]
+  Sup -->|"frames, stdin"| Worker
+  Worker -->|"reply frames, stdout"| Sup
+  subgraph Limit["job with a one-process limit, nested in the brain job"]
+    Worker["kumochid --voice"]
+  end
+```
+
+- **The job.** The supervisor starts the worker in its own job with an active-process limit of 1,
+  nested in the brain job. `mtmd.dll` imports `CreateProcessW`; with the limit, nothing it starts
+  can run. Closing that job ends the worker too. The worker checks this itself before it loads any
+  native code: it reads its immediate job (`QueryInformationJobObject` with no handle), and unless
+  the active-process limit is 1 it refuses with `Failed(Unconfined)` and is used up.
+- **`Load { dir }`** takes the part folder, which holds the natives and both weight files. In
+  order, it stops at the first refusal:
+  1. The job check, then the natives through [the loader](voice-natives.md#the-loader), once per
+     process. Later loads reuse them. A folder holding a NUL is refused as `Failed(WeightPath)`
+     before either.
+  2. Both weight files, held as the natives are and checked through their handles for size and
+     SHA-256. The backbone's handle is rewound and handed to the C runtime as a `FILE*`, so llama
+     reads the bytes that were hashed. mtmd opens the projector by name, which the hold keeps
+     pinned: writers, deleters and renames are refused while the voice is loaded.
+  3. Admission: the first discrete GPU must have `GPU_VOICE_BYTES` (2 GiB) plus 256 MiB free, or
+     the reply is `NoRoom { free, total }`.
+  4. The backbone with every layer on that one GPU (`LLAMA_SPLIT_MODE_NONE`, its only device);
+     the projector on the same device, which must report LFM3-Audio with one channel and a rate
+     of at most 48 kHz, whose 30 s fits a stream's byte budget; a context of 1,536 tokens with
+     512-token batches and embeddings on; and a check that the projector lists the `female`
+     voice, which the prompt names (LFM3-Audio ignores a speaker reference). Without
+     the pin llama would split the layers across every discrete GPU and the checks would measure
+     one of them.
+  5. Two placement checks. ggml-vulkan reports free memory as this process's budget on the device
+     minus its own allocations there, never below zero, so each check shows something narrow:
+     - If free memory fell by less than `SPILL_FLOOR` (1,389 MiB), the model wasn't allocated in
+       the device's memory: `Failed(Spilled)`. A drop that large shows it was; it can't show where
+       Windows keeps it afterwards.
+     - If the load left less than `BUDGET_FLOOR` (64 MiB, a guess) free, this process is at its
+       budget, where Windows starts moving its memory to shared memory: `Failed(OverBudget)`.
+
+     Either way the voice is freed first.
+
+  Both values come from an RTX 3090 (24 GiB) with the pinned Vulkan natives: two loads in one
+  worker lowered free memory by about 1,852 and 1,849 MiB, and the second load after an unload
+  found the same free memory as the first. `SPILL_FLOOR` is three quarters of the larger drop.
+  `GPU_VOICE_BYTES` covers speaking: the worker's dedicated video memory (the per-process WDDM
+  counter, sampled each second) was 1,948,930,048 bytes after the load and peaked at 1,956,282,368
+  while it spoke a short sentence, which 2 GiB rounds up. The ignored `measure_real_voice` test
+  (`tests/voice_gpu.rs`) repeats the load and the speech from `VOICE_GPU_NATIVES` and
+  `VOICE_GPU_WEIGHTS`; the memory counter is read from outside it.
+
+  `Ready { rate, used, free, total }` gives the output rate and the memory the load took and left.
+  A load while loaded frees the old voice first.
+- **`Unload`** frees the voice and the context, then the projector and the backbone, then the
+  `FILE*` and the holds. The natives stay loaded until the worker exits.
+- **`Speak { seq, lang, text }`** streams the voice reading `text` (UTF-8, 1 to 960 bytes counting
+  a byte for each `<`, which the prompt escapes) as
+  `Pcm { seq, pcm }` replies, mono 16-bit little-endian at `Ready`'s rate, up to 96,000 bytes
+  each, then one `Done { seq, end }`. The worker renders the backbone's `tts` chat template in
+  Rust, fixed to English and the female voice; a test holds it to the pinned template's own
+  rendering. Every `<` in the text gets a space after it, so the text can't name any of the
+  backbone's 140 special tokens, which all start with `<`. The prompt decodes from position 0 and
+  each audio frame takes one more, and a full context is a native failure, so the bound is
+  provable: a token is at least a byte, and the template's 163 bytes, 960 of text and 413
+  frames (30 s at 12.5 Hz and about 3 s of codec delay, a guess) fit 1,536, checked at compile
+  time. There's no llama sampler chain: the pipeline samples with the projector's checkpoint
+  settings. It clears the context, decodes the prompt, then sends each window of samples as it
+  comes, clamped to full scale. `end` is:
+  - `Spoken` when the voice ends;
+  - `Capped` at 30 seconds of audio, or at 398 PCM replies, so the end fits the stream's queue;
+  - `Cancelled` by a `Cancel` for it;
+  - `Superseded` by any other request but a stale Speak, which runs next. Requests arrive on their own thread, so
+    the worker checks before every window.
+
+  A Speak whose `seq` isn't above every earlier one gets `Refused(Stale)`, and one that arrives
+  while another speaks leaves that one speaking; one with no voice
+  loaded, `Refused(NotLoaded)`; text out of bounds, `Refused(Text)`. A native failure while
+  speaking is `Refused(Native)` and uses the worker up, so every later Speak gets
+  `Refused(Spent)`. The handle's `Speech` treats a reply for another Speak, or PCM that's empty,
+  odd or over the cap, as a lost worker. Its queue holds every reply a Speak sends, so a reader
+  that starts late still gets them all; only the Speak's deadline ends it early. Dropping an
+  unfinished `Speech` sends a `Cancel` for it. On the RTX 3090 the first Speak it ever ran sent its
+  first PCM after 6.7 s; later a fresh worker's first Speak took 103 ms and its second 52 ms, and
+  each streamed faster than it plays.
+- **`Cancel { seq }`** answers `Cancelled { found }`: true when it ended that Speak, which gets
+  `Done { end: Cancelled }` first. The worker reads requests between windows, so a Cancel can wait
+  out a Speak's start; its 60 s budget covers the 6.7 s first Speak with a load's room to spare.
+- **Nothing native writes to stdout**, the reply pipe: the loader points llama's (and through it
+  ggml's), mtmd's and the mtmd helper's logging at a callback that drops it.
+- **A failure stays failed.** A native failure uses the worker up: every later load gets
+  `Failed(Spent)` without reaching the natives, and so does every load after `Unconfined`.
+  `NoRoom`, a weight refusal, `Spilled` and `OverBudget` don't, because no native call failed and
+  each load runs every check again. Replies carry kinds and numbers only.
+- **A reply that doesn't answer its request is a lost worker**: `Unloaded` to a `Load`, or
+  anything but `Unloaded` to an `Unload`. The handle returns `WorkerLost` and retires that
+  worker, so the supervisor ends it and starts a replacement with nothing loaded.
+
 ## Speech input
 
 `platform::sherpa` runs Parakeet through sherpa-onnx's C API, loaded at run time. Everything it

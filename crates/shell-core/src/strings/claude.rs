@@ -34,10 +34,6 @@ impl Strings {
                 let reason = match reason {
                     Unsupported::Shim => "shim",
                     Unsupported::SignInStore => "store",
-                    Unsupported::Unreviewed(version) => {
-                        args.set("version", version.to_string());
-                        "version"
-                    }
                 };
                 args.set("reason", reason);
                 "claude-status-unsupported"
@@ -103,12 +99,6 @@ mod tests {
             (
                 Some(ClaudeCodeView::Unsupported(Unsupported::SignInStore)),
                 "This build cannot use Claude Code’s sign-in store.",
-            ),
-            (
-                Some(ClaudeCodeView::Unsupported(Unsupported::Unreviewed(
-                    version,
-                ))),
-                "Claude Code 2.1.306 has not been reviewed for this build.",
             ),
             (
                 Some(ClaudeCodeView::Failed),

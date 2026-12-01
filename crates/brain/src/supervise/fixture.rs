@@ -53,6 +53,7 @@ pub(crate) fn start_at<K: Kind>(generation: Generation) -> Rig<K> {
     let worker = Worker {
         writes,
         reads,
+        _limit: None,
         process: Some(Box::new(Held {
             terminations: Arc::clone(&terminations),
             waiting,

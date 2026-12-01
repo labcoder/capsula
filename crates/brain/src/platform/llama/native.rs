@@ -26,7 +26,8 @@ macro_rules! opaque {
     )* };
 }
 opaque!(
-    RawModel, RawContext, RawSampler, RawMtmd, RawBitmap, RawGen, RawDevice, RawReg, CFile
+    RawModel, RawContext, RawMemory, RawSampler, RawMtmd, RawBitmap, RawGen, RawDevice, RawReg,
+    CFile
 );
 
 /// `ggml_log_callback`.
@@ -233,6 +234,8 @@ table! {
     context_free: llama c"llama_free" fn(*mut RawContext);
     n_batch: llama c"llama_n_batch" fn(*const RawContext) -> u32;
     embeddings_ith: llama c"llama_get_embeddings_ith" fn(*mut RawContext, i32) -> *mut f32;
+    memory: llama c"llama_get_memory" fn(*const RawContext) -> *mut RawMemory;
+    memory_clear: llama c"llama_memory_clear" fn(*mut RawMemory, bool);
     chain_init: llama c"llama_sampler_chain_init" fn(ChainParams) -> *mut RawSampler;
     chain_add: llama c"llama_sampler_chain_add" fn(*mut RawSampler, *mut RawSampler);
     top_k: llama c"llama_sampler_init_top_k" fn(i32) -> *mut RawSampler;
@@ -300,24 +303,28 @@ impl std::fmt::Debug for Natives {
 }
 
 impl Natives {
-    /// The free and total memory of the first discrete GPU ggml reports, if any.
-    pub(crate) fn gpu_memory(&self) -> Option<Memory> {
+    /// The first discrete GPU ggml reports, if any: the one the voice loads onto and measures.
+    pub(crate) fn gpu(&self) -> Option<*mut RawDevice> {
         // SAFETY: `ggml_backend_dev_count(void)`; the registry is populated.
         let count = unsafe { (self.fns.dev_count)() };
         (0..count).find_map(|index| {
             // SAFETY: `index` is below the count just read.
             let device = unsafe { (self.fns.dev_get)(index) };
             // SAFETY: `device` is a registered device, checked non-null first.
-            if device.is_null() || unsafe { (self.fns.dev_type)(device) } != DEVICE_GPU {
-                return None;
-            }
-            let (mut free, mut total) = (0, 0);
-            // SAFETY: `device` is a registered device and both outputs are writable.
-            unsafe { (self.fns.dev_memory)(device, &raw mut free, &raw mut total) };
-            Some(Memory {
-                free: u64::try_from(free).ok()?,
-                total: u64::try_from(total).ok()?,
-            })
+            (!device.is_null() && unsafe { (self.fns.dev_type)(device) } == DEVICE_GPU)
+                .then_some(device)
+        })
+    }
+
+    /// The free and total memory of [`Natives::gpu`], if any.
+    pub(crate) fn gpu_memory(&self) -> Option<Memory> {
+        let device = self.gpu()?;
+        let (mut free, mut total) = (0, 0);
+        // SAFETY: `device` is a registered device and both outputs are writable.
+        unsafe { (self.fns.dev_memory)(device, &raw mut free, &raw mut total) };
+        Some(Memory {
+            free: u64::try_from(free).ok()?,
+            total: u64::try_from(total).ok()?,
         })
     }
 }
@@ -385,6 +392,8 @@ pub(super) fn load(
     for library in [omp, base, ggml, llama, mtmd, ucrt, vulkan, cpu] {
         mem::forget(library);
     }
+    // stdout is the voice worker's reply pipe: `llama_log_set` also sets ggml's logger (b12774
+    // `src/llama-impl.cpp` `llama_log_set`), and mtmd and its helper keep their own.
     // SAFETY: `llama_log_set` takes a callback that ignores its arguments and a null user pointer.
     unsafe { (fns.log_set)(Some(quiet), std::ptr::null_mut()) };
     // SAFETY: as above, for `mtmd_log_set`.

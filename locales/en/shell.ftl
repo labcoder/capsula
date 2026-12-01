@@ -522,8 +522,7 @@ claude-status-unavailable = Claude Code is unavailable. Restart Kumochi before t
 claude-status-unsupported =
     { $reason ->
         [shim] This Claude Code installation is a wrapper or shim, not the native executable.
-        [store] This build cannot use Claude Code’s sign-in store.
-       *[version] Claude Code { $version } has not been reviewed for this build.
+       *[store] This build cannot use Claude Code’s sign-in store.
     }
 
 # Voice

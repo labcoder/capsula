@@ -87,8 +87,9 @@ to delete Kumochi's Claude Code folder, Kumochi still tries to finish that clean
 
 Settings → Accounts shows Claude Code beside ChatGPT. Looking for Claude Code means discovery
 is still running; **Connect…** becomes available only after an installation is found and signed
-out. **Look again** retries discovery. A version problem is shown with its reason. If
-Claude Code doesn't start correctly, the question says so; update Claude Code or try again.
+out. **Look again** retries discovery. An installation Kumochi can't use is shown with its
+reason. If Claude Code doesn't start correctly, the question says so; update Claude Code or try
+again.
 
 Choose **Connect…** to review the guidance without starting sign-in. Kumochi shows this notice:
 your Team or Enterprise organization's server-managed Claude Code settings, and any managed
@@ -120,12 +121,19 @@ that cleanup without another confirmation; Kumochi also retries at startup.
 **Look again**. **Unavailable** means Kumochi cannot start Claude Code work; restart Kumochi
 before trying again.
 
-## When Claude Code fails Kumochi's check
+## Pictures with Claude Code
 
-Before Kumochi sends Claude Code anything of yours, it checks how that Claude Code is set up. If
-the check fails, Kumochi stops using that version of Claude Code and remembers it, even after
-Disconnect, signing in again or a restart. Installing another version doesn't clear it: Kumochi
-keeps refusing that version even if you go back to it later.
+Kumochi works with any version of Claude Code you have installed, and every Claude Code model it
+lists can take pictures. With **Kumo can see what you see** on in **Settings → Privacy**,
+releasing a screen hold sends a picture of the display under your pointer with your words to the
+Claude Code model you chose. If your version of Claude Code can't take it, that question fails;
+update Claude Code or try again.
+
+The picture goes through Claude Code, a local process on your computer. Kumochi passes it on
+standard input, not on the command line, and doesn't save it in chat history. Claude Code may keep
+a copy in the question's private temporary folder, which Kumochi tries to remove once the process
+stops; that cleanup can be delayed or fail. Kumochi can't guarantee what copies Claude Code or its
+provider keep.
 
 ## Anthropic API key
 

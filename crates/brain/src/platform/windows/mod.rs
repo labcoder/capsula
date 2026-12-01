@@ -39,6 +39,8 @@ pub use fault::quiet_failures;
 pub use fault::raise_access_violation;
 pub use folders::{config_dir, data_dir, product_folder, session_lock_path};
 pub use fs::{free_space, links_unsupported, model_free_space, replace_file};
+#[cfg(target_arch = "x86_64")]
+pub(crate) use job::own_process_limit;
 pub use job::{Helper, Job};
 pub(super) use library::{
     Library, RawExport, missing_dependency, modules, open_locked, system_dir,
