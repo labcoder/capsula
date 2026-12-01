@@ -252,9 +252,9 @@ sequenceDiagram
   are made, so they stay. When another brain
   holds the lock, or this one doesn't hold the vault's, the view is `InUse`.
 - **Signed in.** `auth status --json` must exit 0 or 1 and name exactly Kumochi's `config` folder
-  as `configDirectory`, byte for byte; anything else fails closed. Signed in counts only with
-  `authMethod` `claude.ai` and `apiProvider` `firstParty`: a key, a token, another provider or a
-  missing field is `Malformed`. Signed out, neither field is judged.
+  as `configDirectory`, byte for byte; anything else fails closed. Whatever sign-in the user
+  chose in Claude Code's own window counts: `authMethod` and `apiProvider` aren't judged, and the
+  Connect text steers to the subscription.
 - **One job per process,** nested in the brain job. A call ends only when its root has exited, its
   job is terminated and confirmed empty, and both pipes have ended. If the job can't be confirmed
   empty the lane is stuck: it refuses everything, never lets the lock go, and shows `Unavailable`,

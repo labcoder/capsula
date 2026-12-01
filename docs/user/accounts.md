@@ -105,6 +105,9 @@ Code runs with your own Windows profile folders so it can open your browser, so 
 own logs or cache there, for example under `%LOCALAPPDATA%`. Disconnect removes only Kumochi's
 Claude Code folder.
 
+A Console or API-key sign-in chosen in Claude Code's window also works. It's kept inside
+Kumochi's Claude Code folder too, and Disconnect removes it.
+
 Sign-in stops after five minutes. **Cancel** stops it sooner; if a sign-in was already saved,
 Cancel does not sign it out. **Disconnect Claude Code** asks for confirmation, signs Claude Code
 out of Kumochi, and removes Kumochi's Claude Code folder. Your other apps' sign-ins are not
