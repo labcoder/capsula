@@ -13,8 +13,8 @@ use kumochi_protocol::message::{LeaseGeneration, SceneId};
 use super::{
     BuildInput, Built, Control, Cursor, Event, EventSink, Failure, FrameBuf, GeometryId, Gpu,
     GpuFailure, HostEnd, HostFailure, HostId, Inbox, Mesh, Open, OpenFailure, Opened, Outcome,
-    Part, Raster, Report, RequestId, Shape, Sheet, Show, Stack, Submission, Surface, Swap, Tick,
-    View,
+    Page, Part, Raster, Report, RequestId, Shape, Sheet, Show, Stack, Submission, Surface, Swap,
+    Tick, View, extent,
     platform::{Signal, Timer, Window, Woke, dispatch, refresh, wait},
     show::Geometry,
 };
@@ -775,12 +775,29 @@ impl Stage {
             if part.to.is_none() {
                 #[cfg(test)]
                 step(Step::Upload);
-                let uploaded = self.gpu.as_mut().map(|gpu| gpu.upload(&self.mesh));
+                let placed = self.sheet.placed();
+                let uploaded = self.gpu.as_mut().map(|gpu| match &self.raster {
+                    Labels::Ready(raster) if !placed.is_empty() => raster
+                        .page(extent(placed)[1], |pixels, stride| {
+                            let page = Page {
+                                placed,
+                                pixels,
+                                stride,
+                            };
+                            gpu.upload(&self.mesh, Some(page))
+                        })
+                        .ok_or(Failure::Label),
+                    _ => Ok(gpu.upload(&self.mesh, None)),
+                });
                 self.wipe_labels();
                 match uploaded {
-                    Some(Ok(built)) => self.slots[free] = Some(built),
-                    Some(Err(GpuFailure::Budget)) => {
+                    Some(Ok(Ok(built))) => self.slots[free] = Some(built),
+                    Some(Ok(Err(GpuFailure::Budget))) => {
                         took.failed = Some((id, Failure::Budget));
+                        break;
+                    }
+                    Some(Err(failure)) => {
+                        took.failed = Some((id, failure));
                         break;
                     }
                     _ => {
@@ -872,6 +889,13 @@ impl Stage {
             _ => None,
         };
         (&self.sheet, page)
+    }
+
+    /// Makes every later lock of the made raster's page answer a refusal.
+    pub(crate) fn refuse_lock(&mut self) {
+        if let Labels::Ready(raster) = &mut self.raster {
+            raster.refuse_lock();
+        }
     }
 
     /// The held host's window.

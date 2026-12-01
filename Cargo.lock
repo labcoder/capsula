@@ -4246,6 +4246,7 @@ dependencies = [
  "kumochi-scene",
  "kumochi-shell-core",
  "lyon",
+ "serde_json",
  "thiserror 2.0.21",
  "wgpu 29.0.4",
  "windows 0.62.2",
