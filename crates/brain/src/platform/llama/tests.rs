@@ -1,6 +1,8 @@
 use std::ffi::OsString;
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
-use super::{LlamaError, check_environment};
+use super::{LlamaError, check_environment, load_once};
 
 fn names(list: &[&str]) -> impl Iterator<Item = OsString> {
     list.iter()
@@ -12,7 +14,7 @@ fn names(list: &[&str]) -> impl Iterator<Item = OsString> {
 #[test]
 fn any_llama_cpp_or_openmp_variable_refuses_the_load() {
     assert_eq!(
-        check_environment(names(&["PATH", "LLAMACPP", "TEMP"])),
+        check_environment(names(&["PATH", "LLAMACPP", "TEMP", "VULKAN_SDK"])),
         Ok(())
     );
     for set in [
@@ -23,6 +25,9 @@ fn any_llama_cpp_or_openmp_variable_refuses_the_load() {
         "OMP_NUM_THREADS",
         "MTMD_DEBUG_EMBEDDINGS",
         "GGUF_X",
+        "LIBOMP_NUM_HIDDEN_HELPER_THREADS",
+        "INTEL_LIBITTNOTIFY64",
+        "VK_ICD_FILENAMES",
     ] {
         assert_eq!(
             check_environment(names(&["PATH", set])),
@@ -32,14 +37,25 @@ fn any_llama_cpp_or_openmp_variable_refuses_the_load() {
     }
 }
 
+#[test]
+fn the_environment_is_checked_after_the_attempt_is_used_up() {
+    let attempted = AtomicBool::new(false);
+    let dir = Path::new("natives");
+    assert_eq!(
+        load_once(&attempted, names(&["PATH", "OMP_NUM_THREADS"]), dir).err(),
+        Some(LlamaError::Environment)
+    );
+    assert_eq!(
+        load_once(&attempted, names(&[]), dir).err(),
+        Some(LlamaError::Again)
+    );
+}
+
 #[cfg(not(all(windows, target_arch = "x86_64")))]
 #[test]
 fn other_platforms_are_unsupported() {
-    let refused = super::load(std::path::Path::new("natives"));
-    assert!(matches!(
-        refused,
-        Err(LlamaError::Unsupported | LlamaError::Environment)
-    ));
+    let refused = load_once(&AtomicBool::new(false), names(&[]), Path::new("natives"));
+    assert_eq!(refused.err(), Some(LlamaError::Unsupported));
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -47,12 +63,14 @@ mod windows {
     use std::fmt::Write as _;
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::AtomicBool;
 
     use kumochi_protocol::voice::NativeFile;
     use sha2::{Digest as _, Sha256};
 
-    use super::super::native::check_loaded;
-    use super::super::{LlamaError, verify};
+    use super::super::native::{check_loaded, pick};
+    use super::super::{LlamaError, load_once, verify};
+    use super::names;
     use crate::test_support::Scratch;
 
     const A: &[u8] = b"first library";
@@ -143,8 +161,25 @@ mod windows {
         let scratch = Scratch::trusted("llama-again");
         let dir = scratch.dir().join("natives");
         fs::create_dir_all(&dir).expect("natives folder");
-        assert_eq!(super::super::load(&dir).err(), Some(LlamaError::Missing));
-        assert_eq!(super::super::load(&dir).err(), Some(LlamaError::Again));
+        let attempted = AtomicBool::new(false);
+        assert_eq!(
+            load_once(&attempted, names(&[]), &dir).err(),
+            Some(LlamaError::Missing)
+        );
+        assert_eq!(
+            load_once(&attempted, names(&[]), &dir).err(),
+            Some(LlamaError::Again)
+        );
+    }
+
+    #[test]
+    fn the_highest_positive_score_wins_and_the_first_wins_a_tie() {
+        assert_eq!(pick([3, 7, 5]), Ok(1));
+        assert_eq!(pick([4, 9, 9, 2]), Ok(1));
+        assert_eq!(pick([0, -2, 1]), Ok(2));
+        assert_eq!(pick([]), Err(LlamaError::NoCpu));
+        assert_eq!(pick([0, 0]), Err(LlamaError::NoCpu));
+        assert_eq!(pick([-1, -4]), Err(LlamaError::NoCpu));
     }
 
     #[test]
@@ -177,9 +212,19 @@ mod windows {
             fs::copy(source.join(pin.name), dir.join(pin.name)).expect("copied");
         }
         let natives = super::super::load(&dir).expect("the pinned natives load");
-        let memory = natives.gpu_memory();
+        let memory = natives.gpu_memory().expect("Rez has a discrete GPU");
+        let (cpu, score) = natives.cpu;
+        println!("gpu memory: {memory:?}; cpu variant: {cpu} scored {score}");
+        assert!(0 < memory.free && memory.free <= memory.total, "{memory:?}");
+        assert!(cpu.starts_with("ggml-cpu-"), "{cpu}");
+        assert!(
+            kumochi_protocol::voice::GPU_NATIVE_FILES
+                .iter()
+                .any(|pin| pin.name == cpu),
+            "{cpu}"
+        );
+        assert!(score > 0, "{score}");
         let defaults = natives.defaults;
-        println!("gpu memory: {memory:?}");
         println!(
             "model: n_gpu_layers {} split {} load {}; context: n_ctx {} n_batch {} embeddings {}",
             defaults.model.n_gpu_layers,
