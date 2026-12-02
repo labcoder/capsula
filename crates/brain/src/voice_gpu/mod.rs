@@ -32,16 +32,16 @@ pub(crate) fn forget_container() {
 }
 
 /// Serves stdin/stdout in the worker's container, with content-free logging in its folder. Outside
-/// an `AppContainer` with no capabilities it refuses first, before logging or anything native.
+/// an `AppContainer` with no capabilities it refuses, before logging or anything native.
 ///
 /// # Errors
-/// Returns `PermissionDenied` outside a container, an unsupported-runtime, logging, framing or
-/// transport failure, never request contents.
+/// Returns an unsupported-runtime failure, `PermissionDenied` outside a container, or a logging,
+/// framing or transport failure, never request contents.
 pub fn serve() -> Result<(), FrameError> {
+    platform::require_mode(Mode::Detached)?;
     if !Container::holds_this_process() {
         return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
     }
     crate::logging::init_contained(VOICE_LOG).map_err(io::Error::other)?;
-    platform::require_mode(Mode::Detached)?;
     platform::serve_voice()
 }

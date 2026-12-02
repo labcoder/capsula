@@ -32,8 +32,6 @@ use super::remove_tree;
 
 /// `HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)`.
 const ALREADY_EXISTS: HRESULT = 0x8007_00B7_u32.cast_signed();
-/// `HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)`: a missing profile has no folder.
-const NOT_FOUND: HRESULT = 0x8007_0002_u32.cast_signed();
 /// What the container may do with what it's granted: read and run it, never change it.
 pub(crate) const GRANTED: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
 
@@ -75,8 +73,9 @@ impl Container {
 
     /// Deletes the profile `name` and its folder; a missing profile is already deleted. What the
     /// container left in its folder goes first, each entry through [`remove_tree`], which deletes a
-    /// junction or link as itself and never follows it, so the profile's own delete finds nothing
-    /// that reaches outside the folder. A folder that can't be emptied keeps the profile.
+    /// junction or link as itself and never follows it. That is a second guard: the profile's own
+    /// delete didn't follow a junction either when tested. A folder that can't be emptied keeps the
+    /// profile; a folder the OS can't look up is left to the profile's own delete.
     ///
     /// # Errors
     /// Returns the OS's refusal, or `Other` when the folder couldn't be emptied.
@@ -85,10 +84,8 @@ impl Container {
         let mut sid: PSID = null_mut();
         // SAFETY: `name` is NUL-terminated and `sid` is writable.
         ok(unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &raw mut sid) })?;
-        match folder(&copied_sid(&OwnedSid(sid))?) {
-            Ok(folder) => empty(&folder)?,
-            Err(error) if error.raw_os_error() == Some(NOT_FOUND) => {}
-            Err(error) => return Err(error),
+        if let Ok(folder) = folder(&copied_sid(&OwnedSid(sid))?) {
+            empty(&folder)?;
         }
         // SAFETY: `name` is NUL-terminated.
         ok(unsafe { DeleteAppContainerProfile(name.as_ptr()) })
