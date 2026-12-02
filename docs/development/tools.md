@@ -147,7 +147,7 @@ flowchart flows down unless its header says LR, RL or BT. Nodes put in a step wi
 edges share one rank, so they stack across the flow and stay there when a later step joins
 them; the prompt asks for each edge in the same step as its nodes and for later nodes after
 the drawn ones, as its two-step example does. Claude
-Code's MCP list uses the overlay schema and omit the prompt's screen paragraph and example. Responses sends
+Code's MCP list uses the overlay schema and omits the prompt's screen paragraph and example. Responses sends
 `strict: false` specifically for this tool: optional scene fields remain optional.
 Fenced Mermaid text is not a tool call; diagrams use the Mermaid scene operation.
 

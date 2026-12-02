@@ -124,8 +124,8 @@ const SWITCHES: [(&str, &str); 10] = [
     // launch lives, and no idle check: a call waiting on the store sends no progress.
     ("MCP_TOOL_TIMEOUT", "300000"),
     ("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "0"),
-    // Above every MCP tool's description, which the seed no longer repeats (v2.1.280 and later;
-    // the default cuts at 4096).
+    // Above every MCP tool's description, which the seed no longer repeats. shortcut: versions
+    // before 2.1.280 ignore it and cut at 4096; trim `draw`'s description or set a minimum version.
     ("CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH", "16384"),
 ];
 

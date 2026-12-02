@@ -170,8 +170,9 @@ run: there's no list of versions.
   bounds every wait a call has, and `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` is `0`, which turns the
   idle check off (v2.1.187 and later): Claude Code can't time a call out while its launch lives, so
   it never repeats one under a new id after a timeout. `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH` is
-  `16384` (v2.1.280 and later; the default cuts a description at 4096), so `draw`'s whole
-  description reaches the model from the MCP list, the only place it's offered. `SystemRoot`,
+  `16384`, so `draw`'s whole description reaches the model from the MCP list, the only place
+  it's offered. Versions before 2.1.280 ignore it and cut a description at 4096 characters, which
+  loses the end of `draw`'s. `SystemRoot`,
   `SystemDrive` and `PATH` come from the OS (`platform::system_env`): `PATH` is the system folder
   then the Windows folder, never the brain's own `PATH`, and there's no `PATHEXT`. `auth login`
   gets the same environment, and Kumochi sets no `BROWSER`. Claude Code's opener runs as a child
