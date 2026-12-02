@@ -56,13 +56,17 @@ impl Profile {
         .expect("the worker starts")
     }
 
-    /// Deletes the profile, giving an ended worker's last handles in its folder up to 5 s to close.
+    /// Deletes the profile, giving an ended worker's last handles in its folder up to 5 s to close:
+    /// until then a file it still holds can't go, and neither can the folder the profile's delete
+    /// or the emptying before it (`Other`) finds it in.
     fn delete(&self) -> std::io::Result<()> {
         let until = Instant::now() + Duration::from_secs(5);
         loop {
             match Container::delete(&self.0) {
                 Err(error)
-                    if error.raw_os_error() == Some(SHARED_HRESULT) && Instant::now() < until =>
+                    if (error.raw_os_error() == Some(SHARED_HRESULT)
+                        || error.kind() == std::io::ErrorKind::Other)
+                        && Instant::now() < until =>
                 {
                     std::thread::sleep(Duration::from_millis(100));
                 }
