@@ -485,7 +485,7 @@ impl Engine for ClaudeQuestion {
                     };
                     round.play(attempt, &request).await
                 }
-                None => Some(Finish::Failed(EngineFailure::Provider)),
+                None => Some(failed(Outcome::Launch)),
             };
             drop(request);
             if let Some(mut finish) = finish {
@@ -533,7 +533,7 @@ impl Question<'_> {
         {
             drop(warmed);
             let Some(fresh) = self.refresh_attempt(attempt).await else {
-                return Some(Finish::Failed(EngineFailure::Provider));
+                return Some(failed(Outcome::Launch));
             };
             attempt = fresh;
             warmed = match attempt.ready().await {
@@ -555,7 +555,7 @@ impl Question<'_> {
             Some(false) => return None,
             None => {
                 report.report(Outcome::Launch);
-                return Some(Finish::Failed(EngineFailure::Provider));
+                return Some(failed(Outcome::Launch));
             }
         }
         let hold = (launch.deadline() + SETTLE).saturating_duration_since(Instant::now());
@@ -593,7 +593,7 @@ impl Question<'_> {
             Err(StdinRefused::Revoked) => return Some(refused(launch, report)),
             Err(_) => {
                 report.report(Outcome::Launch);
-                return Some(Finish::Failed(EngineFailure::Provider));
+                return Some(failed(Outcome::Launch));
             }
         }
         let answer = Reading {
@@ -819,6 +819,7 @@ fn expired(launch: &Launch, report: Report) -> Finish {
 fn refused(launch: &Launch, report: Report) -> Finish {
     let control = launch.control();
     let outcome = if control.stdout_ended() && !control.is_withdrawn() {
+        tracing::warn!("claude code didn't start correctly before its seed");
         Outcome::Start
     } else {
         Outcome::Launch
@@ -829,6 +830,9 @@ fn refused(launch: &Launch, report: Report) -> Finish {
 
 /// How a round ends on `outcome`.
 fn failed(outcome: Outcome) -> Finish {
+    if !matches!(outcome, Outcome::Clean | Outcome::Start) {
+        tracing::warn!(?outcome, "a claude code question ended early");
+    }
     match outcome {
         Outcome::Start => claude(ErrorKey::ClaudeCodeFailed),
         // A stuck or closing lane: the reason the stuck view gives (Unavailable).

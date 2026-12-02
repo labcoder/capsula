@@ -7,7 +7,7 @@ use gpui_kit::{
     WindowTextSystem, px,
 };
 use kumochi_scene::display::{MeasureError, TextMeasure, TextStyle};
-use kumochi_scene::limits::MAX_COORD;
+use kumochi_scene::limits::{MAX_COORD, MAX_LABEL_WIDTH};
 
 pub(crate) struct Measure {
     text: WindowTextSystem,
@@ -100,9 +100,11 @@ impl TextMeasure for Measure {
             font,
             ..TextRun::default()
         }];
+        // The brain wraps every label at the label width, so the shell does too.
+        let wrap = max_width.map_or(MAX_LABEL_WIDTH, |width| width.min(MAX_LABEL_WIDTH));
         let lines = self
             .text
-            .shape_text(text.to_owned().into(), size, &runs, max_width.map(px), None)
+            .shape_text(text.to_owned().into(), size, &runs, Some(px(wrap)), None)
             .map_err(|_| MeasureError)?;
         let mut measured = [0.0_f32, 0.0_f32];
         for line in lines {
@@ -305,6 +307,23 @@ mod tests {
         ] {
             let style = TextStyle { size: 10.0, bold };
             assert_eq!(measure().measure(text, style, width), Ok([12.0, 26.0]));
+        }
+    }
+
+    /// The no-op font's characters are 0.6 em and its line 1.3 em, so at 10 px 400 characters
+    /// wrap at the label width after 341 of 6 px, two 13 px lines.
+    #[test]
+    fn a_label_past_the_label_width_wraps_at_it() {
+        let style = TextStyle {
+            size: 10.0,
+            bold: false,
+        };
+        for width in [None, Some(3000.0)] {
+            assert_eq!(
+                measure().measure(&"x".repeat(400), style, width),
+                Ok([MAX_LABEL_WIDTH, 26.0]),
+                "{width:?}"
+            );
         }
     }
 

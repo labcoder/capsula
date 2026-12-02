@@ -1486,7 +1486,11 @@ fn a_build_a_frame_stops_listing_is_wiped_when_the_next_geometry_begins() {
 #[test]
 fn a_label_the_page_cannot_hold_fails_its_picture_and_its_restart_the_same_way() {
     let (mut rig, host, _) = opened();
-    let wide = super::cache(1, 1, &[super::label("a"), super::label(&"x".repeat(400))]);
+    let mut big = super::label(&"x".repeat(400));
+    if let Prim::Text { style, .. } = &mut big {
+        style.size = 100.0;
+    }
+    let wide = super::cache(1, 1, &[super::label("a"), big.clone(), big]);
     for _ in 0..2 {
         rig.list(host, &[(1, &wide, None)], Some(rig.batch(&[&wide])));
         rig.turn();
