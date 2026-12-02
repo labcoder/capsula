@@ -605,7 +605,7 @@ fn the_receipt_names_each_step_whose_label_the_shell_cuts() {
     );
     assert_eq!(
         out.calls[0].tool_text(),
-        "drawn: [tall, short]; labels cut to fit: [tall]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing",
+        "drawn: [tall, short]; labels cut to fit: [tall]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked",
         "three 150 px lines pass the page's 318 rows; one 22.5 px line doesn't"
     );
 }
@@ -632,7 +632,7 @@ fn a_complete_call_says_every_object_its_steps_put_was_accepted() {
     );
     assert_eq!(
         out.calls[0].tool_text(),
-        "drawn: [sky, sea]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing",
+        "drawn: [sky, sea]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked",
         "a sun and a cliff put in steps named sky and sea are accepted too"
     );
 }
@@ -3416,7 +3416,7 @@ fn a_refusal_says_whether_a_repair_follows_and_the_repair_reuses_the_unsaved_sce
     let repaired = store.run(&mut drawing, call(1, "c2", args("sky", &[text("a", "x")])));
     assert_eq!(
         repaired.calls[0].tool_text(),
-        "drawn: [a]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+        "drawn: [a]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked"
     );
     assert_eq!(store.scenes.len(), 1);
     store.run(&mut drawing, call(2, "c3", args("sea", &[refused()])));
@@ -3481,7 +3481,7 @@ fn a_refusal_after_the_run_s_last_step_says_no_further_step_while_replays_still_
     let replay = store.run(&mut drawing, call(2, "c6", args("t", &steps("b", 1))));
     assert_eq!(
         replay.calls[0].tool_text(),
-        "drawn: []; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing",
+        "drawn: []; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked",
         "a replay still runs"
     );
 }

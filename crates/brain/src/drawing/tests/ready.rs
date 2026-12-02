@@ -90,7 +90,7 @@ fn a_held_call_ends_once_at_its_last_step_ready_or_shown() {
         assert_eq!(
             texts(&store.run(&mut drawing, last)),
             [
-                "drawn: [a, b]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+                "drawn: [a, b]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked"
             ]
         );
         assert!(!drawing.holding());
@@ -121,7 +121,7 @@ fn a_streamed_call_whose_steps_were_ready_before_its_end_returns_at_once() {
     assert_eq!(
         texts(&finished),
         [
-            "drawn: [a, b]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+            "drawn: [a, b]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked"
         ]
     );
     assert!(!drawing.holding());
@@ -139,7 +139,7 @@ fn only_a_last_step_inside_the_ready_window_is_waited_for() {
             Vec::new()
         } else {
             vec![format!(
-                "drawn: [{}]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing",
+                "drawn: [{}]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked",
                 drawn.join(", ")
             )]
         };
@@ -158,7 +158,7 @@ fn the_wait_ends_after_a_whole_tick_with_no_answer_and_an_answer_restarts_it() {
     assert_eq!(
         texts(&store.run(&mut drawing, Input::ReadyWait)),
         [
-            "drawn: [a, b]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+            "drawn: [a, b]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked"
         ]
     );
     assert!(!drawing.holding());
@@ -211,7 +211,7 @@ fn an_evicted_scene_s_held_call_gets_its_result_and_the_newcomer_waits() {
     assert_eq!(
         texts(&fifth),
         [
-            "drawn: [a]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+            "drawn: [a]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked"
         ]
     );
     assert_eq!(fifth.calls[0].call, CallId::new("c1").expect("call id"));
@@ -245,7 +245,7 @@ fn a_second_call_in_the_held_scene_waits_for_its_own_step() {
     assert_eq!(
         texts(&first),
         [
-            "drawn: [a]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+            "drawn: [a]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked"
         ]
     );
     assert_eq!(first.calls[0].call, CallId::new("first").expect("call id"));
@@ -253,7 +253,7 @@ fn a_second_call_in_the_held_scene_waits_for_its_own_step() {
     assert_eq!(
         texts(&second),
         [
-            "drawn: [b]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+            "drawn: [b]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked"
         ]
     );
     assert!(!drawing.holding());
@@ -353,7 +353,7 @@ fn a_call_waits_for_its_own_last_step_not_a_later_call_s() {
     assert_eq!(
         texts(&first),
         [
-            "drawn: [a]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+            "drawn: [a]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked"
         ]
     );
     assert_eq!(first.calls[0].call, CallId::new("first").expect("call id"));
@@ -362,7 +362,7 @@ fn a_call_waits_for_its_own_last_step_not_a_later_call_s() {
     assert_eq!(
         texts(&store.run(&mut drawing, ready(1, 1))),
         [
-            "drawn: [b]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+            "drawn: [b]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked"
         ]
     );
 }
@@ -385,7 +385,7 @@ fn a_held_call_takes_no_late_record_or_second_finish() {
     assert_eq!(
         texts(&store.run(&mut drawing, ready(1, 0))),
         [
-            "drawn: [a]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+            "drawn: [a]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked"
         ]
     );
 }

@@ -335,7 +335,7 @@ fn text_after_the_records_array_completes_the_call_and_draws_nothing_more() {
             };
             assert_eq!(
                 result(&effects).output,
-                ToolOutput::Text("drawn: [s1]; text after the records array was ignored; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing".into())
+                ToolOutput::Text("drawn: [s1]; text after the records array was ignored; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".into())
             );
             assert_eq!(ends(&effects), [true]);
             assert_prefix(&store, &["s1"]);
@@ -372,7 +372,7 @@ fn a_closed_records_array_without_end_completes_the_call() {
         };
         assert_eq!(
             result(&effects).output,
-            ToolOutput::Text("drawn: [s1]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing".into())
+            ToolOutput::Text("drawn: [s1]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".into())
         );
         assert_eq!(ends(&effects), [true]);
         assert_prefix(&store, &["s1"]);
@@ -739,7 +739,7 @@ fn a_messages_start_object_without_fragments_streams_before_ready_and_draws() {
     assert_eq!(ends(&effects), [true]);
     assert_eq!(
         result(&effects).output,
-        ToolOutput::Text("drawn: [s1]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing".into())
+        ToolOutput::Text("drawn: [s1]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".into())
     );
     assert_prefix(&store, &["s1"]);
 }
@@ -773,7 +773,7 @@ fn recorded_desk_draws_without_a_version_draw_their_steps() {
         assert_eq!(
             result(&effects).output.json()["text"],
             format!(
-                "drawn: [{step}]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+                "drawn: [{step}]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked"
             ),
             "{name}"
         );
@@ -817,7 +817,7 @@ fn recorded_string_records_with_one_stray_brace_draw_their_steps() {
         let (_scratch, store, effects) = quoted_call(&deltas, args);
         assert_eq!(
             result(&effects).output,
-            ToolOutput::Text("drawn: [main, returns]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing".into())
+            ToolOutput::Text("drawn: [main, returns]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".into())
         );
         assert_eq!(ends(&effects), [true]);
         assert_prefix(&store, &["main", "returns"]);
@@ -912,7 +912,7 @@ fn the_recorded_water_cycle_draws_without_a_diagram_container() {
     effects.extend(send(&mut core, TurnEvent::Finished(Finish::Completed)));
     assert_eq!(
         result(&effects).output,
-        ToolOutput::Text("drawn: [cycle]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing".into())
+        ToolOutput::Text("drawn: [cycle]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".into())
     );
     assert_eq!(ends(&effects), [true]);
     assert_prefix(&store, &["cycle"]);
@@ -965,19 +965,19 @@ fn the_prompt_example_draws_two_steps_without_promising_an_overlay_canvas() {
             "prompt-screen",
             None,
             &["point"][..],
-            "drawn: [point]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; the marks' positions are not kept after this turn",
+            "drawn: [point]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked; the marks' positions are not kept after this turn",
         ),
         (
             "prompt-diagram",
             Some([600, 360]),
             &["cycle", "fall"][..],
-            "drawn: [cycle, fall]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing",
+            "drawn: [cycle, fall]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked",
         ),
         (
             "prompt-sine",
             Some([400, 300]),
             &["graph"][..],
-            "drawn: [graph]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing",
+            "drawn: [graph]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked",
         ),
     ];
     assert_eq!(examples.len(), cases.len());
@@ -1048,7 +1048,7 @@ fn overlay_lines_and_arrows_draw_but_the_screen_refuses_them() {
             if surface == "overlay" {
                 assert_eq!(
                     result(&effects).output.json()["text"],
-                    "drawn: [wire]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+                    "drawn: [wire]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked"
                 );
                 assert_eq!(ends(&effects), [true]);
                 assert_prefix(&store, &["wire"]);
@@ -1292,7 +1292,7 @@ fn provider_byte_and_record_bounds_keep_the_prefix_and_require_both_success_fenc
         assert_eq!(ends(&effects), [!over]);
         let result = result(&effects);
         let stopped = if !over {
-            "; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing".to_owned()
+            "; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".to_owned()
         } else if byte_bound {
             format!("; stopped: drawing exceeds byte limit{FULL}")
         } else {
@@ -1805,7 +1805,7 @@ fn a_streamed_inline_begin_is_refused_before_lookup_or_scene_work_and_overlay_re
     let completed = send(&mut core, TurnEvent::Finished(Finish::Completed));
     assert_eq!(ends(&completed), [true]);
     let repaired = result(&completed);
-    let expected_repair = ToolOutput::Text("drawn: [s1]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing".into());
+    let expected_repair = ToolOutput::Text("drawn: [s1]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".into());
     assert_eq!(repaired.output, expected_repair);
     assert_eq!(
         store
@@ -2494,7 +2494,7 @@ fn a_typed_key_turn_sent_a_protected_digest_stamps_what_it_authors() {
         "digest_copy_private",
         "key_title_private",
         "key_object_private",
-        "drawn: [d1]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing",
+        "drawn: [d1]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked",
     ] {
         assert!(!wire.contains(private), "{private}");
     }
@@ -3003,7 +3003,7 @@ fn a_claude_code_screen_call_over_mcp_is_stamped_with_its_run_s_picture() {
     let effects = drain(&mut core, &mut store, effects);
     assert_eq!(
         result(&effects).output,
-        ToolOutput::Text("drawn: [s1]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; the marks' positions are not kept after this turn".into())
+        ToolOutput::Text("drawn: [s1]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked; the marks' positions are not kept after this turn".into())
     );
     let scenes = store.drawing_scenes().expect("stored scene").scenes;
     assert_eq!(scenes.len(), 1);
@@ -4480,7 +4480,7 @@ fn a_digest_eligible_only_in_a_later_key_round_leaves_the_run_unmarked() {
         (next, "first-draw"),
         FIRST_KEY_OVERLAY,
     );
-    assert_eq!(call.output, ToolOutput::Text("drawn: [d1]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing".into()));
+    assert_eq!(call.output, ToolOutput::Text("drawn: [d1]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".into()));
     assert_eq!(store.commit_call(&call).unwrap(), Committed::Done);
     let effects = core
         .handle(Input::CallCommitted {
@@ -4534,7 +4534,7 @@ fn a_digest_eligible_only_in_a_later_key_round_leaves_the_run_unmarked() {
         (next, "later-draw"),
         LATER_KEY_OVERLAY,
     );
-    assert_eq!(call.output, ToolOutput::Text("drawn: [d2]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing".into()));
+    assert_eq!(call.output, ToolOutput::Text("drawn: [d2]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".into()));
     assert_eq!(store.commit_call(&call).unwrap(), Committed::Done);
     let effects = core
         .handle(Input::CallCommitted {
@@ -4732,7 +4732,7 @@ fn key_rounds_reusing_a_draw_id_draw_twice_and_a_same_round_retry_draws_once() {
     let mut store = store(&scratch);
     let mut core = key_offered();
     let first = String::from_utf8(args(None)).expect("JSON fixture");
-    let first_drawn = ToolOutput::Text("drawn: [s1, s2]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing".into());
+    let first_drawn = ToolOutput::Text("drawn: [s1, s2]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".into());
     let ended = key_draw_round(&mut core, &mut store, &first, &first_drawn);
     assert_eq!(
         round_calls(&ended),
@@ -4758,7 +4758,7 @@ fn key_rounds_reusing_a_draw_id_draw_twice_and_a_same_round_retry_draws_once() {
     );
 
     let second = r#"{"records":[{"begin":{"v":1,"scene":"diagram","surface":"overlay","alt":"second"}},{"step":{"id":"t1","put":[{"shape":{"id":"c","kind":"rect","box":[40,0,10,10]}}]}},{"end":{}}]}"#;
-    let second_drawn = ToolOutput::Text("drawn: [t1]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing".into());
+    let second_drawn = ToolOutput::Text("drawn: [t1]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".into());
     let ended = key_draw_round(&mut core, &mut store, second, &second_drawn);
     assert_eq!(
         round_calls(&ended),

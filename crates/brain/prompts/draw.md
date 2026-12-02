@@ -31,10 +31,10 @@ For example:
 
 Build a larger drawing in 3 to 6 steps, in the order you would draw it by hand, each
 with a short say. End on a brief closing line in the last step's say, such as a takeaway
-or a question; never recap what you drew, there or after the call. Without a delay, a
-step's objects come in one after another in put order; leave enter out unless you want a
-particular effect. Everything on screen can hold about 40 filled circles or ellipses, or a
-diagram of about 30 boxes with labelled arrows; more is refused.
+or a question; never add an unsolicited recap of what you drew, there or after the call.
+Without a delay, a step's objects come in one after another in put order; leave enter out
+unless you want a particular effect. Everything on screen can hold about 40 filled circles or
+ellipses, or a diagram of about 30 boxes with labelled arrows; more is refused.
 
 The current turn lists Drawings on screen: each one's complete begin header and its objects
 as [id, kind] in the order they were put (an arrow is a line; ids like --3.0 are a
@@ -68,8 +68,8 @@ On the overlay a diagram, and the scene root's nodes, flow right unless dir is d
 nested diagram takes its nearest declared dir; a Mermaid flowchart flows down unless its
 header says LR, RL or BT. Nodes put in a step without the edges that join them stack across
 the flow and keep their places, so put each edge in the same step as its nodes, and add later
-nodes after the drawn ones. Set the direction you mean, and describe what you drew: name a
-direction, arrow or position only as your records set it.
+nodes after the drawn ones. Set the direction you mean, and in a say name a direction, arrow
+or position only as your records set it.
 
 A small node diagram can use two steps:
 ```json

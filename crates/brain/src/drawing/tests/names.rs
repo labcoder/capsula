@@ -36,7 +36,7 @@ fn a_screen_name_does_not_change_an_overlay_draw_live_or_cleared() {
             let overlay = store.run(&mut drawing, call(1, "overlay", overlay));
             assert_eq!(
                 overlay.calls[0].tool_text(),
-                "drawn: [card]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing",
+                "drawn: [card]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked",
                 "screen name {screen_name}, cleared {cleared}"
             );
             assert_eq!(
@@ -60,7 +60,7 @@ fn a_screen_name_does_not_change_an_overlay_draw_live_or_cleared() {
             );
             assert_eq!(
                 continued.calls[0].tool_text(),
-                "drawn: [next]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+                "drawn: [next]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked"
             );
             assert_eq!(
                 trace(&continued),
