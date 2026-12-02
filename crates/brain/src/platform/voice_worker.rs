@@ -190,7 +190,7 @@ fn speak(
                 }
                 continue;
             }
-            Ok(Ok(Some((stale, VoiceRequest::Speak { seq: newer, .. })))) if newer <= seq => {
+            Ok(Ok(Some((stale, VoiceRequest::Speak { seq: other, .. })))) if other <= seq => {
                 reply_to(output, stale, &VoiceReply::Refused(SpeakFailure::Stale))?;
                 continue;
             }
