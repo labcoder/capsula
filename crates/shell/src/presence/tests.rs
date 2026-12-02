@@ -775,3 +775,20 @@ fn a_full_store_shows_its_own_text() {
         crate::strings::Text::StoreFull
     );
 }
+
+#[gpui::test]
+fn a_full_store_reveals_the_status(cx: &mut TestAppContext) {
+    use crate::link::LinkState;
+    use crate::presence::geometry::PanelVisibility;
+
+    let owner = test_fixture::presence(cx);
+    owner.update(cx, |this, cx| {
+        assert_eq!(this.panel_visibility, PanelVisibility::Hidden);
+        this.link_state(LinkState::Failed, cx);
+        assert_eq!(this.panel_visibility, PanelVisibility::Hidden, "a failure waits for a hover");
+        this.link_state(LinkState::StoreFull, cx);
+        assert_eq!(this.panel_visibility, PanelVisibility::Visible);
+        assert_eq!(this.panel.read(cx).state, LinkState::StoreFull);
+    });
+}
+

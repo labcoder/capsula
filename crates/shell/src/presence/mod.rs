@@ -819,6 +819,7 @@ impl Render for Panel {
                 .on_click(move |_, _, _| {
                     send(&events, PresenceEvent::Retry);
                 })
+                .debug_selector(|| "presence-retry".into())
         });
         let stop = self.stop.then(|| {
             let events = self.events.clone();
@@ -859,6 +860,7 @@ impl Render for Panel {
                         div().flex().items_center().gap_1p5().text_sm().child(
                             div()
                                 .id("presence-status")
+                                .debug_selector(|| "presence-status".into())
                                 .role(gpui_kit::Role::Status)
                                 .aria_label(status.clone())
                                 .child(status),

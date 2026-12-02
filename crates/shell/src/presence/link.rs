@@ -9,6 +9,7 @@ mod github_tests;
 #[cfg(all(windows, debug_assertions, test))]
 mod text_ready_tests;
 
+use super::geometry::PanelVisibility;
 use super::{Context, OpenError, Presence, Session, diagnostics};
 use crate::accounts::Receipt;
 use crate::chat_notice::Source;
@@ -931,7 +932,7 @@ impl Presence {
         }
     }
 
-    fn link_state(&mut self, state: LinkState, cx: &mut Context<'_, Self>) {
+    pub(super) fn link_state(&mut self, state: LinkState, cx: &mut Context<'_, Self>) {
         self.chat_notice.clear();
         self.end_selection(crate::presenter::overlay_input::ExitCause::BrainLost, cx);
         let lead = state.lead();
@@ -999,5 +1000,11 @@ impl Presence {
             panel.state = state;
             cx.notify();
         });
+        // Only the person can make room, so the peek shows how without waiting for a hover.
+        if state == LinkState::StoreFull
+            && let Err(error) = self.set_panel(PanelVisibility::Visible, cx)
+        {
+            tracing::error!(%error, "can't show the full credential store's status");
+        }
     }
 }
