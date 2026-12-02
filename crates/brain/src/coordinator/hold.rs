@@ -195,9 +195,11 @@ impl Coordinator {
             }
         }
         self.revoke_pictures();
+        // A Claude Code launch resends its written digest on every native turn, so it ends too.
         if let Some(run) = self.current.as_ref().filter(|run| {
-            matches!(run.screen, Some(crate::context::Screen::Withdrawn))
-                && (run.key_granted || self.code_picture_grants(run.id).next().is_some())
+            (matches!(run.screen, Some(crate::context::Screen::Withdrawn))
+                && (run.key_granted || self.code_picture_grants(run.id).next().is_some()))
+                || self.code_digest_grant(run.id)
         }) {
             self.fail_with(
                 run.id,
