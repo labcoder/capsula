@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::platform::credential::{CredentialStore, CredentialStoreError, SecretBytes};
+use crate::platform::credential::{
+    CredentialStore, CredentialStoreError, Owner, SecretBytes, Stamped,
+};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Fault {
@@ -44,6 +46,8 @@ pub(crate) struct FakeState {
     /// While set, each mutation first notes the marker the authority file there holds, so a
     /// trace shows which control state every store mutation ran under.
     pub(crate) note_markers: Option<(PathBuf, Vec<String>)>,
+    /// Each written name's comment, as Credential Manager keeps it beside the bytes.
+    pub(crate) comments: BTreeMap<String, String>,
     written: BTreeSet<String>,
 }
 
@@ -176,7 +180,40 @@ impl CredentialStore for FakeStore {
     }
 
     fn set(&self, target: &str, secret: &SecretBytes) -> Result<(), CredentialStoreError> {
-        self.mutate(target, Some(secret))
+        self.set_owned(target, secret, None)
+    }
+
+    fn set_owned(
+        &self,
+        target: &str,
+        secret: &SecretBytes,
+        owner: Option<&Owner>,
+    ) -> Result<(), CredentialStoreError> {
+        self.mutate(target, Some(secret))?;
+        let mut state = self.0.lock().expect("fake lock");
+        match owner {
+            Some(owner) => state
+                .comments
+                .insert(target.to_owned(), owner.stamp().to_owned()),
+            None => state.comments.remove(target),
+        };
+        Ok(())
+    }
+
+    fn owned(&self, prefix: &str) -> Result<Vec<Stamped>, CredentialStoreError> {
+        let state = self.0.lock().expect("fake lock");
+        Ok(state
+            .values
+            .keys()
+            .filter(|name| name.starts_with(prefix))
+            .map(|name| Stamped {
+                target: name.clone(),
+                owner: state
+                    .comments
+                    .get(name)
+                    .and_then(|stamp| Owner::parse(stamp)),
+            })
+            .collect())
     }
 
     fn delete(&self, target: &str) -> Result<(), CredentialStoreError> {

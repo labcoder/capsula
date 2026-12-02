@@ -1266,3 +1266,23 @@ fn a_lock_error_on_the_final_load_is_refused_for_retry() {
     assert_eq!(h.view(), &signed_out());
     assert_eq!(h.account(), Some(registration()));
 }
+
+#[test]
+fn a_finished_sign_out_logs_its_disposition_and_nothing_of_the_account() {
+    let captured = crate::test_support::Captured::default();
+    let guard = captured.install();
+    let mut h = boot(&store(false));
+    h.op(AccountOp::SignOut);
+    finish(&mut h, true, 0);
+    drop(guard);
+    let logs = captured.text();
+    assert!(
+        logs.lines()
+            .any(|line| line.contains(" INFO ")
+                && line.ends_with("signed out disposition=Some(Keep)")),
+        "{logs}"
+    );
+    for account in ["subject-1", "client-saved", "refresh-old"] {
+        assert!(!logs.contains(account), "{account} reached the log");
+    }
+}

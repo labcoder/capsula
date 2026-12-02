@@ -17,6 +17,8 @@ use crate::connections::records::Revocable;
 #[derive(Debug)]
 pub(super) struct Leaving {
     step: Step,
+    /// What the sign-out keeps, when this process promoted it or read it from the marker.
+    disposition: Option<Disposition>,
     /// The step was refused; it waits for Retry or the next start.
     stuck: Option<Cleanup>,
 }
@@ -68,6 +70,7 @@ impl AccountState {
         self.loaded.notice = true;
         self.leaving = Some(Leaving {
             step: Step::Promote(disposition),
+            disposition: Some(disposition),
             stuck: None,
         });
         self.step(Job::Marker(MarkerUpdate::Promote(disposition)));
@@ -86,6 +89,7 @@ impl AccountState {
         self.loaded.notice = true;
         self.leaving = Some(Leaving {
             step: Step::Settle,
+            disposition: Some(Disposition::Discard),
             stuck: None,
         });
     }
@@ -95,6 +99,7 @@ impl AccountState {
         let deleting = sign_out.phase == Phase::Deleting;
         self.leaving = Some(Leaving {
             step: if deleting { Step::Delete } else { Step::Settle },
+            disposition: Some(sign_out.disposition),
             stuck: None,
         });
         if deleting {
@@ -107,6 +112,7 @@ impl AccountState {
         tracing::warn!(%failure, "the sign-out marker can't be read; use stays fenced");
         self.leaving = Some(Leaving {
             step: Step::Read,
+            disposition: None,
             stuck: Some(Cleanup::Refused),
         });
         self.loaded = Loaded {
@@ -216,6 +222,7 @@ impl AccountState {
             // Use stays fenced until the reload brings back the registration Keep left, which
             // the next sign-in reuses.
             Done::SignedOut(Ok(())) => {
+                tracing::info!(disposition = ?leaving.disposition, "signed out");
                 leaving.step = Step::Read;
                 return self.reload();
             }

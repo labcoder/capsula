@@ -17,6 +17,7 @@ mod bounds;
 mod github;
 mod inventory;
 mod marker;
+mod orphans;
 mod staging;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

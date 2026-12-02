@@ -1156,3 +1156,45 @@ back or resurrect names, so those cases run offline.
 The vault reads and writes every record through the authority. It runs one sweep pass of 16
 generations (`SWEEP`) when it opens and after each commit or removal. Generations past a
 pass's 16, and any whose names come back, stay owed to later passes and opens.
+
+### Owner stamps and the orphan sweep (OSC-1252)
+
+A name says nothing about which profile wrote it, and only that profile's authority can retire
+it. So when a profile folder was deleted, wiped or reinstalled, its names stayed for good:
+`gen/host` always, and the account records when it was signed in. Throwaway Gate profiles left
+199 `gen/host` names on Rez, and with other apps' names they filled the per-user store
+(OSC-1253 shows that as its own message).
+
+Every generation write now stamps each name's Credential Manager comment with
+`kumochi-owner/1:<absolute authority path>`. The vault builds the stamp once, at open, from the
+lock's `authority_path`. A stamp longer than the comment's 256 UTF-16 units isn't written, and
+then the name is written unstamped, like every name from before stamps. The stamp never fails
+a write, and on macOS `set_owned` just calls `set`. Names keep their shape, so nothing
+migrates.
+
+After its own sweep, each open lists `<service>/gen/*` with the store's one enumeration,
+`CredentialStore::owned`. On Windows that is `CredEnumerateW`: it copies each generic name and
+its comment and nothing else, and it wipes every returned blob before `CredFree` on every exit.
+Other stores answer `Unsupported`, which turns the sweep off. Only a name of exactly
+`generation_target`'s shape counts. It's then judged in this order:
+
+1. A generation with a row in this profile's authority, in any state, is kept. Its own sweep
+   owns it.
+2. An unstamped name is kept and counted. That covers the owner's names from before stamps
+   (left to OSC-124's manual cleanup) and the shell's staged pastes, which carry no stamp.
+3. An unknown generation stamped with this profile's own path is an orphan. Its authority was
+   recreated, for example by a reinstall.
+4. Any other stamp is an orphan only when its path has the plain `X:\…` form on a
+   `DRIVE_FIXED` volume whose root exists, and its file is `NotFound`. Each distinct path is
+   checked once per open. A removable or network drive, any other path form, and any other
+   error all keep the name.
+
+An open deletes at most 64 orphaned names (`ORPHAN_LIMIT`), in name order, and tries at most
+as many refused deletes. The rest wait for the next open. It logs one line of counts:
+`orphans_seen`, `deleted`, `refused`, `kept_unstamped`.
+
+A live profile creates `credentials.db` before its first name, so its names are never orphans
+while its file exists. Two cases cost the user a sign-in. A profile restored from a backup taken
+before a sweep comes back signed out. A drive letter remapped to another fixed volume, where
+the stamped path doesn't exist, has the same effect. Both follow from "a deleted profile's
+credentials don't outlive it".

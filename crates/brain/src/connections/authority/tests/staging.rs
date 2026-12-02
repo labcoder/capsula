@@ -155,7 +155,7 @@ fn a_paste_plan_is_recorded_as_staged_and_never_activates() {
     let generation = paste.generation();
     assert_eq!(paste.store(), Store::Staging);
     assert_eq!(store_of(generation), "staging");
-    let verified = io::write(&setup.store, SERVICE, paste, &secret(3, 16)).expect("staged");
+    let verified = io::write(&setup.store, SERVICE, paste, &secret(3, 16), None).expect("staged");
     assert!(matches!(
         authority.activate(verified, None),
         Err(AuthorityError::Conflict)
