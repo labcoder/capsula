@@ -487,6 +487,32 @@ mod stamp_tests {
         assert!(Owner::new(Path::new(&long)).is_none(), "too long to stamp");
     }
 
+    /// A real local junction, which needs no admin rights, on the way to a missing file.
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_on_the_way_keeps_the_names() {
+        let scratch = crate::test_support::Scratch::new("authority-junction");
+        let target = scratch.dir().join("target");
+        std::fs::create_dir_all(&target).expect("the junction's target");
+        let link = scratch.dir().join("link");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .output()
+            .expect("cmd runs");
+        assert!(made.status.success(), "mklink /J made the junction");
+        let behind = Path::new("profile").join("credentials.db");
+        assert!(
+            super::authority_gone(&target.join(&behind)),
+            "the same missing child under plain folders is gone"
+        );
+        assert!(
+            !super::authority_gone(&link.join(&behind)),
+            "a junction on the way keeps the names"
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn only_a_missing_component_under_plain_directories_is_gone() {
