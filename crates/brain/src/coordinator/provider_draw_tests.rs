@@ -2864,7 +2864,7 @@ fn seed_private_overlay_only(
         Some(T),
     );
     let snapshot = hold.defaults.clone();
-    core.set_pictures(PictureRoutes::new(true, false));
+    core.set_pictures(PictureRoutes::new(true, true));
     core.submit_hold(
         hold,
         "seed overlay".into(),
@@ -3573,6 +3573,182 @@ fn stopping_a_run_closes_its_digest_grant() {
     );
 }
 
+/// The reason `run` failed with, when `effects` end it with one.
+fn failure_of(
+    effects: &[Effect],
+    run: kumochi_protocol::message::RunId,
+) -> Option<kumochi_protocol::message::UserError> {
+    use kumochi_protocol::message::{ControlToShell, Phase};
+
+    effects.iter().find_map(|effect| match effect {
+        Effect::Control(ControlToShell::RunState {
+            run: failed,
+            phase: Phase::Failed,
+            error,
+            ..
+        }) if *failed == run => error.clone(),
+        _ => None,
+    })
+}
+
+/// A typed Claude Code turn after a pictured one carries that turn's private overlay in its digest
+/// under a revocable grant. Turning showing the screen off ends the run and cancels its launch even
+/// once its seed was written, because the launch resends a written digest on every native turn.
+#[test]
+fn a_claude_code_digest_send_is_granted_and_screen_off_ends_its_run() {
+    use crate::connections::model::Lease as _;
+    use kumochi_protocol::message::{ConnectionKind::ClaudeCode, ErrorKey, RunId};
+
+    let scratch = Scratch::new("code-digest-screen-off");
+    let (mut core, mut store, snapshot, recipient, _) =
+        seed_private_overlay_only(&scratch, ClaudeCode);
+    let next = RunId(R.0 + 1);
+    let key = begin_typed_key_turn(&mut core, &mut store, next);
+    let request = built_key(
+        &store,
+        &snapshot,
+        next,
+        Some(&recipient),
+        &[],
+        core.drawing.digest(T),
+    );
+    let lease = grant_key_build(&mut core, key, &snapshot, request);
+    let grant = core
+        .picture_grant(lease)
+        .expect("a Claude Code digest send's grant");
+    let (inputs, _settled) = tokio::sync::mpsc::unbounded_channel();
+    let mut send = crate::engines::SendLease::new(lease, inputs).with_picture(Some(grant));
+    drop(send.admit().expect("an open grant admits"));
+    send.wrote();
+    let effects = core.handle(Input::ShowScreenOff).unwrap();
+    assert_eq!(
+        failure_of(&effects, next),
+        Some(ErrorKey::ScreenUnavailable.into())
+    );
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::CancelEngine { run } if *run == next)),
+        "the launch is cancelled"
+    );
+    assert!(send.admit().is_none());
+}
+
+/// The page reader builds a typed Claude Code turn from the coordinator's own build job: the
+/// private drawings line reaches the model and sign-in that drew it, and neither another
+/// picture-capable model on that route nor another sign-in.
+#[test]
+fn the_page_reader_gives_a_claude_code_private_line_only_to_its_author() {
+    use crate::coordinator::Arrived;
+    use crate::runtime::{Schedule, StoreThread};
+    use kumochi_protocol::message::{ConnectionKind::ClaudeCode, ModelSlug, RunId};
+
+    for reader in ["author", "other-model", "other-tag"] {
+        let scratch = Scratch::new(&format!("code-digest-page-reader-{reader}"));
+        let (mut core, mut store, defaults, recipient, _) =
+            seed_private_overlay_only(&scratch, ClaudeCode);
+        let next = RunId(R.0 + 1);
+        core.handle(Input::Turn {
+            turn: 2,
+            thread: Some(T),
+            text: "typed follow-up".into(),
+        })
+        .unwrap();
+        store.begin_turn(T, None, next, "typed follow-up").unwrap();
+        let mut job = core
+            .handle(Input::TurnStored { run: next })
+            .unwrap()
+            .into_iter()
+            .find_map(|effect| match effect {
+                Effect::Store(StoreOp::BuildContext(job)) => Some(job),
+                _ => None,
+            })
+            .expect("the typed turn's build");
+        // As the runtime seeds a run's first build: the default model, the tag read from arrival.
+        assert!(job.snapshot.is_none());
+        let mut snapshot = RunSnapshot {
+            connection: ConnectionTag(0),
+            ..defaults
+        };
+        let choice = snapshot.choice.as_mut().expect("the default model");
+        let mut route = recipient.route;
+        match reader {
+            "other-model" => choice.model = ModelSlug::new("n").unwrap(),
+            "other-tag" => {
+                route.tag = ConnectionTag(6);
+                job.arrived = Arrived::of(ClaudeCode, route.tag);
+            }
+            _ => {}
+        }
+        if reader != "author" {
+            job.picture_models.push((route, vec![choice.model.clone()]));
+        }
+        job.snapshot = Some(snapshot);
+        let (acks, mut replies) = tokio::sync::mpsc::unbounded_channel();
+        let custody = crate::test_support::custody(&store);
+        let thread = StoreThread::spawn(store, custody, acks, Schedule::default()).unwrap();
+        assert!(thread.send(StoreOp::BuildContext(job)));
+        let Some(Input::ContextBuilt(built)) = replies.blocking_recv() else {
+            panic!("a build: {reader}")
+        };
+        let request = built.result.expect("built").request;
+        let seed = String::from_utf8(crate::engines::claude_code::seed::encode(&request)).unwrap();
+        assert!(seed.contains("Drawings on screen: "), "{reader}");
+        assert_eq!(
+            seed.contains("digest_copy_private"),
+            reader == "author",
+            "{reader}"
+        );
+        thread.close().blocking_recv().unwrap();
+    }
+}
+
+/// A Claude Code digest grant a drawing change closes, not showing the screen, rebuilds when it
+/// wrote nothing and lets the run go on once its seed was written.
+#[test]
+fn a_drawing_change_rebuilds_an_unwritten_claude_code_digest_and_spares_a_written_one() {
+    use crate::connections::model::Lease as _;
+    use kumochi_protocol::message::{ConnectionKind::ClaudeCode, RunId};
+
+    for written in [false, true] {
+        let scratch = Scratch::new(&format!("code-digest-drawing-change-{written}"));
+        let (mut core, mut store, snapshot, recipient, _) =
+            seed_private_overlay_only(&scratch, ClaudeCode);
+        let next = RunId(R.0 + 1);
+        let key = begin_typed_key_turn(&mut core, &mut store, next);
+        let request = built_key(
+            &store,
+            &snapshot,
+            next,
+            Some(&recipient),
+            &[],
+            core.drawing.digest(T),
+        );
+        let lease = grant_key_build(&mut core, key, &snapshot, request);
+        let grant = core.picture_grant(lease).expect("digest grant");
+        let (inputs, _settled) = tokio::sync::mpsc::unbounded_channel();
+        let mut send = crate::engines::SendLease::new(lease, inputs).with_picture(Some(grant));
+        if written {
+            drop(send.admit().expect("an open grant admits"));
+            send.wrote();
+        }
+        core.handle(Input::ClearVisible).unwrap();
+        assert!(send.admit().is_none(), "written: {written}");
+        let settled = if written {
+            Input::SendSettled { lease }
+        } else {
+            Input::SendUnsent { lease }
+        };
+        let effects = core.handle(settled).unwrap();
+        let rebuilt = effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Store(StoreOp::BuildContext(_))));
+        assert_eq!(rebuilt, !written, "written: {written}");
+        assert_eq!(failure_of(&effects, next), None, "written: {written}");
+        assert!(core.current.is_some(), "written: {written}");
+    }
+}
+
 /// When a mixed picture+digest send is revoked solely because a drawing changed while the model
 /// still accepts pictures, settling unsent rebuilds without the stale digest and keeps the valid
 /// picture (no `ModelCantSee` notice or store row).
@@ -4172,9 +4348,9 @@ fn grant_key_build(
     mut request: crate::context::ModelRequest,
 ) -> crate::coordinator::LeaseId {
     use crate::coordinator::SendKey;
-    use kumochi_protocol::message::ConnectionKind;
 
-    let model = super::super::routes::choice(ConnectionKind::AnthropicKey, "m");
+    let kind = snapshot.choice.as_ref().unwrap().connection;
+    let model = super::super::routes::choice(kind, "m");
     let Input::ContextBuilt(mut built) = super::super::routes::built_for(key, &model) else {
         unreachable!()
     };
