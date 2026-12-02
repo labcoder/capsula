@@ -8,6 +8,8 @@
     reason = "the shared test allocator includes additional instrumentation"
 )]
 mod allocation;
+#[cfg(windows)]
+mod atlas;
 mod event;
 mod fixture;
 // Direct3D 12 exists on Windows only; elsewhere `Gpu::open` has its own test.

@@ -132,6 +132,9 @@ pub enum ErrorKey {
     LocalIncomplete,
     /// The local answer couldn't be read.
     LocalUnreadable,
+    /// Claude Code's model wrote a drawing out as text instead of drawing it, so the answer was
+    /// stopped.
+    ClaudeCodeDrawAsText,
 }
 
 macro_rules! catalog {
@@ -186,6 +189,7 @@ impl ErrorKey {
         ClaudeCodeCleanupPending,
         ClaudeCodeUnavailable,
         ClaudeCodeBusy,
+        ClaudeCodeDrawAsText,
 
         // Voice
         VoiceNoSpace,

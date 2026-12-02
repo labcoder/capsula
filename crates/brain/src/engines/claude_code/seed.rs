@@ -1,17 +1,22 @@
-//! The seed: a question's one `stream-json` user line, built from the request and the launch's
-//! frozen tools. Nothing goes on argv.
+//! The seed: a question's one `stream-json` user line, built from the request. Nothing goes on
+//! argv. Claude Code lists the launch's tools itself, from Kumochi's MCP server, so the seed never
+//! repeats them as text a model could copy into its reply.
 
 use serde_json::{Value, json};
 
-use crate::context::{InputItem, ModelRequest, Role, ToolSchema};
+use crate::context::{InputItem, ModelRequest, Role};
 
 pub(super) mod pictured;
 
-/// The question as one line and its line feed. Block 1 depends only on the instructions and the
-/// tools, so two questions on a thread share it byte for byte; then one text block per item.
-/// Another connection's native items are dropped. Its size is judged where it's written.
-pub(crate) fn encode(request: &ModelRequest, tools: &[ToolSchema]) -> Vec<u8> {
-    let mut blocks = vec![instructions(request, tools)];
+/// The rule block 1 ends with: an MCP tool runs only when it's called, and a records envelope in
+/// the reply ends the answer (`stream.rs`).
+const TOOL_RULE: &str = "Tools work only when you call them. Records written in your reply are never drawn, and they end the answer.";
+
+/// The question as one line and its line feed. Block 1 depends only on the instructions, so two
+/// questions on a thread share it byte for byte; then one text block per item. Another
+/// connection's native items are dropped. Its size is judged where it's written.
+pub(crate) fn encode(request: &ModelRequest) -> Vec<u8> {
+    let mut blocks = vec![instructions(request)];
     blocks.extend(request.input.iter().filter_map(input_text));
     let line = json!({
         "type": "user",
@@ -22,24 +27,8 @@ pub(crate) fn encode(request: &ModelRequest, tools: &[ToolSchema]) -> Vec<u8> {
     bytes
 }
 
-fn instructions(request: &ModelRequest, tools: &[ToolSchema]) -> Value {
-    let mut tools: Vec<&ToolSchema> = tools.iter().collect();
-    tools.sort_by_key(|tool| tool.name);
-    let tools: Vec<Value> = tools
-        .iter()
-        .map(|tool| {
-            json!({
-                "name": tool.name,
-                "description": tool.description,
-                "parameters": tool.parameters,
-            })
-        })
-        .collect();
-    text(&format!(
-        "{}\n\nTools:\n{}",
-        request.instructions,
-        Value::Array(tools)
-    ))
+fn instructions(request: &ModelRequest) -> Value {
+    text(&format!("{}\n\n{TOOL_RULE}", request.instructions))
 }
 
 fn input_text(item: &InputItem) -> Option<Value> {
