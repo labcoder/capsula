@@ -20,6 +20,7 @@ use crate::speaker::{Command, FAULT, RELEASED, Tail};
 use super::{HANDSHAKE_TIMEOUT, RETRY_DELAY};
 
 mod queued;
+pub use queued::ActiveRun;
 #[cfg(all(windows, debug_assertions))]
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(

@@ -1099,6 +1099,25 @@ impl LinkHandle {
         })
     }
 
+    /// Whether only `run`'s speech keeps a typed turn out of `session`'s queued pair now, so the
+    /// turn may stop that run and wait for its quiet. Never waits.
+    pub fn speech_blocks_text(&self, session: &Session, run: RunId) -> bool {
+        !self.try_admits_text(session)
+            && self.worker.is_some()
+            && !self.is_quitting()
+            && self.audio_session() != AudioSession::Legacy
+            && session.open()
+            && session.alive.load(Ordering::Acquire)
+            && self.shared.outbox.try_lock().is_ok_and(|outbox| {
+                outbox.as_ref().is_some_and(|outbox| {
+                    outbox.generation == session.generation
+                        && !outbox.pipe.is_aborted()
+                        && outbox.queued_input.hold.is_none()
+                        && self.shared.output.try_only_speech(session.generation, run)
+                })
+            })
+    }
+
     /// A queued key-down needs a strictly older readiness stamp; equal ticks are ambiguous.
     pub fn voice_ready_before(&self, press: u64) -> bool {
         let ready = self.shared.voice_ready_at.load(Ordering::Acquire);

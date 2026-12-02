@@ -3,6 +3,7 @@
 mod recovery;
 
 use std::rc::Rc;
+use std::time::Instant;
 
 use async_channel::Sender;
 use gpui_kit::component::input::{Escape as EscapeKey, Input, InputEvent};
@@ -306,6 +307,7 @@ impl Presence {
 }
 
 /// An Enter pressed before its pair admitted turns: what it would have sent, and where.
+#[derive(PartialEq)]
 pub(super) struct HeldSubmit {
     generation: u64,
     draft: SharedString,
@@ -316,51 +318,128 @@ pub(super) struct HeldSubmit {
 impl Presence {
     /// Sends the Enter held for pair `generation` once it admits turns, only while the draft and
     /// its destination are the ones that Enter saw; otherwise the draft waits for another Enter.
+    /// A pair that refuses turns then refuses it: it was no Enter on speech, so it cuts nothing.
     pub(super) fn send_held(&mut self, generation: u64, cx: &mut Context<'_, Self>) {
-        let Some(held) = self.held_submit.take() else {
-            return;
-        };
-        let draft = self.text.as_ref().map(|text| text.input.read(cx).value());
-        if held.generation != generation
-            || self.link.is_quitting()
-            || draft.as_ref() != Some(&held.draft)
-            || held.revision != self.runs.revision()
-            || held.target != self.runs.target()
-        {
+        let current = self.held_submit.as_ref().is_some_and(|held| {
+            held.generation == generation && self.held_opening(held, cx).is_some()
+        });
+        let admission = typing::admit(&self.link, self.session.as_ref());
+        if current && admission == Admission::Wait {
             return;
         }
-        if let Err(error) = self.submit(cx) {
-            tracing::error!(%error, "can't send the turn held for its pair");
+        self.held_submit = None;
+        if !current {
+            return;
+        }
+        match admission {
+            Admission::Proceed => {
+                if let Err(error) = self.accept_submit(cx) {
+                    tracing::error!(%error, "can't send the turn held for its pair");
+                }
+            }
+            Admission::Refused(text) => self.refuse_submit(text, cx),
+            Admission::Wait | Admission::Ignore => {}
         }
     }
 
     pub(super) fn submit(&mut self, cx: &mut Context<'_, Self>) -> Result<(), OpenError> {
         match typing::admit(&self.link, self.session.as_ref()) {
-            Admission::Ignore => return Ok(()),
+            Admission::Ignore => Ok(()),
             Admission::Wait => {
-                self.held_submit =
-                    self.session
-                        .as_ref()
-                        .zip(self.text.as_ref())
-                        .and_then(|(session, text)| {
-                            let draft = text.input.read(cx).value();
-                            (!draft.trim().is_empty()).then(|| HeldSubmit {
-                                generation: session.generation(),
-                                draft,
-                                revision: self.runs.revision(),
-                                target: self.runs.target(),
-                            })
-                        });
-                return Ok(());
+                self.held_submit = self.held_now(cx).map(|(held, _)| held);
+                Ok(())
             }
             Admission::Refused(text) => {
-                let previous_error = self.error.clone();
-                Submission::Refused(text).update_notice(&mut self.error, &mut self.refusal);
-                self.notices_changed(previous_error.as_ref(), cx);
-                return Ok(());
+                if !self.cut_submit(cx) {
+                    self.refuse_submit(text, cx);
+                }
+                Ok(())
             }
-            Admission::Proceed => self.held_submit = None,
+            Admission::Proceed => {
+                self.held_submit = None;
+                self.accept_submit(cx)
+            }
         }
+    }
+
+    /// An Enter its pair admits. A draft that would be accepted replaces a question waiting on
+    /// stopped speech, even if the send then fails.
+    fn accept_submit(&mut self, cx: &mut Context<'_, Self>) -> Result<(), OpenError> {
+        if self
+            .held_now(cx)
+            .is_some_and(|(held, _)| self.runs.check_draft(&held.draft).is_ok())
+        {
+            self.drop_cut_typed();
+        }
+        self.send_draft(cx)
+    }
+
+    /// What an Enter now would send, and where, with the composer opening that shows it.
+    fn held_now(&self, cx: &gpui_kit::App) -> Option<(HeldSubmit, u64)> {
+        let (session, text) = self.session.as_ref().zip(self.text.as_ref())?;
+        let draft = text.input.read(cx).value();
+        (!draft.trim().is_empty()).then(|| {
+            let held = HeldSubmit {
+                generation: session.generation(),
+                draft,
+                revision: self.runs.revision(),
+                target: self.runs.target(),
+            };
+            (held, text.typing.opening())
+        })
+    }
+
+    /// The composer opening that shows `held`, while it still is what Enter would send.
+    fn held_opening(&self, held: &HeldSubmit, cx: &gpui_kit::App) -> Option<u64> {
+        self.held_now(cx)
+            .filter(|(now, _)| now == held && !self.link.is_quitting())
+            .map(|(_, opening)| opening)
+    }
+
+    /// Whether `held` still is what Enter would send, in the visible composer opening that
+    /// showed it.
+    pub(super) fn held_unchanged(
+        &self,
+        held: &HeldSubmit,
+        opening: u64,
+        cx: &gpui_kit::App,
+    ) -> bool {
+        self.held_opening(held, cx) == Some(opening)
+            && self.text.as_ref().is_some_and(|text| text.typing.visible)
+    }
+
+    /// An Enter refused while the pair speaks a reply: a draft the pair would take stops that
+    /// reply and waits.
+    fn cut_submit(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        let Some(session) = self.session.clone() else {
+            return false;
+        };
+        let Some((held, opening)) = self
+            .held_now(cx)
+            .filter(|(held, _)| self.runs.check_draft(&held.draft).is_ok())
+        else {
+            return false;
+        };
+        let pair = session.generation();
+        let now = Instant::now();
+        let speech = self
+            .speech
+            .get()
+            .filter(|(at, _, until)| *at == pair && *until > now)
+            .map(|(_, run, _)| run);
+        // Without a run to cut, the question can only wait on this pair's stopped speech.
+        let run = speech.filter(|run| self.link.speech_blocks_text(&session, *run));
+        self.cut_text(pair, run, held, opening, cx)
+    }
+
+    pub(super) fn refuse_submit(&mut self, text: Text, cx: &mut Context<'_, Self>) {
+        let previous_error = self.error.clone();
+        Submission::Refused(text).update_notice(&mut self.error, &mut self.refusal);
+        self.notices_changed(previous_error.as_ref(), cx);
+    }
+
+    /// Sends the composer's draft on an admitted pair, clearing it only once it's sent.
+    pub(super) fn send_draft(&mut self, cx: &mut Context<'_, Self>) -> Result<(), OpenError> {
         self.cancel_voice(cx);
         self.voice.state.lost = None;
         let Some(text) = &self.text else {

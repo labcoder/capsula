@@ -37,6 +37,22 @@ pub(in crate::link) enum RefusedTail {
     Unavailable,
 }
 
+/// The run a speaking pair's queue holds, as an input that would cut its speech reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActiveRun {
+    Live(RunId),
+    /// Its terminal `RunState` came on control: only its audio may still play.
+    Ended(RunId),
+}
+
+impl ActiveRun {
+    pub fn run(self) -> RunId {
+        match self {
+            Self::Live(run) | Self::Ended(run) => run,
+        }
+    }
+}
+
 pub(in crate::link) enum NarratedReservation {
     Waiting,
     Reserved,
@@ -295,6 +311,40 @@ impl OutputOwner {
             let active = owner.active.as_ref()?;
             Some((active.id, active.speech.until()?))
         }))
+    }
+
+    /// The exact run `session`'s speaking queue holds, and whether its control ended.
+    ///
+    /// # Errors
+    /// `Busy` on contention.
+    pub fn active_run(&self, session: u64) -> Result<Option<ActiveRun>, Denied> {
+        let mut state = match self.state.try_lock() {
+            Ok(state) => state,
+            Err(std::sync::TryLockError::Poisoned(state)) => state.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Err(Denied::Busy),
+        };
+        Ok(state.speech_queue(session).and_then(|(_, owner)| {
+            let active = owner.active.as_ref()?;
+            Some(
+                if active.proof.load(Ordering::Acquire) & CONTROL_ENDED == 0 {
+                    ActiveRun::Live(active.id)
+                } else {
+                    ActiveRun::Ended(active.id)
+                },
+            )
+        }))
+    }
+
+    /// Whether only `run`, the active run of `session`'s speaking queue, keeps a new turn out:
+    /// registered, nothing reserved and nothing captured. Never waits; a busy owner answers false.
+    pub(in crate::link) fn try_only_speech(&self, session: u64, run: RunId) -> bool {
+        self.try_lock().is_ok_and(|mut state| {
+            state.inhibit.is_none()
+                && state.speech_queue(session).is_some_and(|(_, owner)| {
+                    owner.pending.is_none()
+                        && owner.active.as_ref().is_some_and(|active| active.id == run)
+                })
+        })
     }
 
     /// Stops `run`'s audio on `session` locally; nothing it finds refuses the pair.

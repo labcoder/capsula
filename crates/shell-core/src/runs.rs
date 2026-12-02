@@ -396,6 +396,12 @@ impl Runs {
     }
 
     fn capture(&self, text: &str) -> Result<(DataToBrain, u32, u64), Refused> {
+        if text.trim().is_empty() {
+            return Err(Refused::Blank);
+        }
+        if text.len() > Pipe::Data.max_payload() - SUBMIT_OVERHEAD {
+            return Err(Refused::TooLong);
+        }
         if !self.connected || self.main.is_none() {
             return Err(Refused::Offline);
         }
@@ -404,6 +410,7 @@ impl Runs {
                 .submitted
                 .iter()
                 .any(|submitted| submitted.revision == self.revision)
+            || self.submitted.len() + 1 >= MAX_PENDING_TURNS
         {
             return Err(Refused::Busy);
         }
@@ -667,6 +674,15 @@ impl Runs {
         self.submit_with_audio(text, AudioSession::Legacy, send)
     }
 
+    /// Whether `text` would be accepted as the next turn now, without sending or changing
+    /// anything; only a voice hold's cancel, which the send makes first, isn't read here.
+    ///
+    /// # Errors
+    /// [`Refused`] says why it wouldn't be sent.
+    pub fn check_draft(&self, text: &str) -> Result<(), Refused> {
+        self.capture(text).map(drop)
+    }
+
     /// Queued refusal preserves earlier recovery until a fresh turn is actually accepted.
     /// # Errors
     /// [`Refused`] says why the turn wasn't sent.
@@ -680,16 +696,7 @@ impl Runs {
         if audio == AudioSession::Legacy {
             self.forget_texts(|_| true);
         }
-        if text.trim().is_empty() {
-            return Err(Refused::Blank);
-        }
-        if text.len() > Pipe::Data.max_payload() - SUBMIT_OVERHEAD {
-            return Err(Refused::TooLong);
-        }
         let (message, turn, revision) = self.capture(text)?;
-        if self.submitted.len() + 1 >= MAX_PENDING_TURNS {
-            return Err(Refused::Busy);
-        }
         if self.hold_cancel.is_some() {
             return Err(Refused::Busy);
         }
