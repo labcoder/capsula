@@ -741,6 +741,7 @@ const fn error_id(key: ErrorKey) -> &'static str {
         ErrorKey::ClaudeCodeCleanupPending => "error-claude-code-cleanup-pending",
         ErrorKey::ClaudeCodeUnavailable => "error-claude-code-unavailable",
         ErrorKey::ClaudeCodeBusy => "error-claude-code-busy",
+        ErrorKey::ClaudeCodeDrawAsText => "error-claude-code-draw-as-text",
 
         // Voice
         ErrorKey::VoiceNoSpace => "error-voice-no-space",
