@@ -9,7 +9,7 @@ the crate.
 
 ## Protocol
 
-Each leg runs `Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s` (snow 0.10.0). The pattern has no static key
+Each leg runs `Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s` through snow. The pattern has no static key
 on either side. The PSK is the group secret: 32 bytes the brain generates fresh on every start and
 the shell reads back. Every leg uses a fresh ephemeral key on each side.
 
@@ -113,6 +113,10 @@ remote or static pairing. snow keeps the PSK, the ephemeral private keys, DH out
 key, handshake keys and the transport keys in memory it frees or overwrites without wiping, and
 moves leave copies on the stack. Those can remain in freed memory, in registers and in pages the OS
 manages.
+
+The AEAD crate under snow, chacha20poly1305 0.11, wipes its keys on drop only behind its `zeroize`
+feature, which snow doesn't enable. snow builds a cipher for every record and keeps a second copy
+of the handshake cipher key, so those copies stay unwiped too. The pre-1.0 decision covers them.
 
 What this crate does about its own buffers, under the exception's conditions:
 
