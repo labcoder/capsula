@@ -141,12 +141,13 @@ impl Script {
     }
 }
 
-/// The recorded answer's events, read from the fixture.
+/// The recorded answer's events, read from the fixture: its text, then its text block's close.
 fn deltas() -> Vec<TurnEvent> {
     lines(TEXT)
         .iter()
         .filter_map(|line| line["event"]["delta"]["text"].as_str())
         .map(|text| TurnEvent::TextDelta(text.to_owned()))
+        .chain([TurnEvent::TextClosed])
         .collect()
 }
 

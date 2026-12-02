@@ -415,6 +415,7 @@ async fn connected(
                         None => return Err(Outcome::Start),
                     },
                     Mapped::Event(_)
+                    | Mapped::Closed(_)
                     | Mapped::Last { .. }
                     | Mapped::End { .. }
                     | Mapped::Init(_) => {
@@ -722,6 +723,13 @@ impl Question<'_> {
                         Mapped::Event(event) => {
                             if self.events.send(event).await.is_err() {
                                 return Err(Outcome::Clean);
+                            }
+                        }
+                        Mapped::Closed(tail) => {
+                            for event in tail.into_iter().chain([TurnEvent::TextClosed]) {
+                                if self.events.send(event).await.is_err() {
+                                    return Err(Outcome::Clean);
+                                }
                             }
                         }
                         Mapped::Last { event, finish } => {

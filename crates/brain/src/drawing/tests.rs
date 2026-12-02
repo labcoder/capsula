@@ -925,6 +925,18 @@ fn held_key() -> crate::coordinator::BuildKey {
 }
 
 #[test]
+fn an_empty_delta_holds_no_reply_text() {
+    let mut drawing = Drawing::default();
+    drawing
+        .handle(streamed("c", 0, &begin("s", "")))
+        .expect("a fresh begin");
+    assert!(drawing.hold_reply_text(held_key(), "").effects.is_empty());
+    assert!(!drawing.holds_reply_text(held_key()));
+    assert!(drawing.hold_reply_text(held_key(), "a").effects.is_empty());
+    assert!(drawing.holds_reply_text(held_key()));
+}
+
+#[test]
 fn held_text_and_its_close_leave_together_unless_the_run_closed() {
     for closing in [false, true] {
         let mut drawing = Drawing::default();

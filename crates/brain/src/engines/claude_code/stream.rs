@@ -136,6 +136,8 @@ impl LineFramer {
 pub(crate) enum Mapped {
     /// Part of the answer.
     Event(TurnEvent),
+    /// A text block ended: send its held tail when there is one, then `TextClosed`.
+    Closed(Option<TurnEvent>),
     /// The last of the answer, then the end without usage: send the event, then `Finished(finish)`.
     Last {
         /// The answer's last part.
@@ -260,6 +262,8 @@ struct HeldText {
     text: String,
     /// Whether the launch offers tools, so records written as text end the question.
     armed: bool,
+    /// The current content block passed on reply text, so its stop closes the text.
+    passed: bool,
 }
 
 impl fmt::Debug for HeldText {
@@ -267,6 +271,7 @@ impl fmt::Debug for HeldText {
         f.debug_struct("HeldText")
             .field("len", &self.text.len())
             .field("armed", &self.armed)
+            .field("passed", &self.passed)
             .finish()
     }
 }
@@ -465,7 +470,10 @@ impl StreamMapper {
                 delta: Delta::Text { text },
             } => match self.held.push(text) {
                 Sorted::Text(text) if text.is_empty() => Mapped::Ignored,
-                Sorted::Text(text) => Mapped::Event(TurnEvent::TextDelta(text)),
+                Sorted::Text(text) => {
+                    self.held.passed = true;
+                    Mapped::Event(TurnEvent::TextDelta(text))
+                }
                 Sorted::Written(before) => {
                     self.ended = true;
                     let finish = written_out();
@@ -483,8 +491,10 @@ impl StreamMapper {
                 }
             },
             // A text block that ended on a held prefix never opened an envelope.
-            StreamEvent::ContentBlockStop if !self.held.text.is_empty() => {
-                Mapped::Event(TurnEvent::TextDelta(std::mem::take(&mut self.held.text)))
+            StreamEvent::ContentBlockStop if self.held.passed || !self.held.text.is_empty() => {
+                self.held.passed = false;
+                let tail = std::mem::take(&mut self.held.text);
+                Mapped::Closed((!tail.is_empty()).then_some(TurnEvent::TextDelta(tail)))
             }
             StreamEvent::ContentBlockDelta {
                 delta: Delta::Other,

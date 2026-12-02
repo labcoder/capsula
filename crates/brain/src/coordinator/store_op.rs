@@ -18,15 +18,16 @@ pub struct ReplyText {
 }
 
 impl ReplyText {
+    /// Accepted text waits behind what was delivered until [`Self::release`] delivers it.
     pub(super) fn accept(&mut self, text: &str) {
         self.text.push_str(text);
+        self.delayed += text.len();
     }
 
-    pub(super) fn defer(&mut self, bytes: usize) {
-        self.delayed += bytes;
-    }
-
-    pub(super) fn released(&mut self, bytes: usize) {
+    /// Delivers the next `bytes` of accepted text, after `paragraph`.
+    pub(super) fn release(&mut self, paragraph: &str, bytes: usize) {
+        self.text
+            .insert_str(self.text.len() - self.delayed, paragraph);
         self.delayed -= bytes;
     }
 

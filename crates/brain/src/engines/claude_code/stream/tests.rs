@@ -28,6 +28,8 @@ fn a_pictured_seed_echo_fails_closed_and_oversized_output_stays_bounded() {
 const TEXT: &[u8] = include_bytes!("../../../../fixtures/claude-code/text.jsonl");
 const RETRY: &[u8] = include_bytes!("../../../../fixtures/claude-code/retry.jsonl");
 const TURNS: &[u8] = include_bytes!("../../../../fixtures/claude-code/turns.jsonl");
+const TEXT_AROUND_TOOL: &[u8] =
+    include_bytes!("../../../../fixtures/claude-code/synthetic-text-around-tool.jsonl");
 
 /// Feeds `chunks` through one framer and one mapper, keeping everything but `Ignored`.
 fn map(chunks: &[&[u8]]) -> (Result<Vec<Mapped>, ClaudeStreamFailure>, StreamMapper) {
@@ -65,6 +67,7 @@ fn answered() -> Vec<Mapped> {
     vec![
         text("Hello from "),
         text("the fake. Caf\u{e9} \u{2713}"),
+        Mapped::Closed(None),
         Mapped::End {
             usage: Some(Usage {
                 whole: ANSWER,
@@ -90,6 +93,26 @@ fn a_recorded_answer_yields_its_text_once_then_its_usage_and_end() {
     let (out, mapper) = map(&[TEXT]);
     assert_eq!(after_init(out.expect("maps")), answered());
     assert!(!mapper.policy_broken());
+}
+
+#[test]
+fn a_text_block_s_stop_closes_its_text_and_a_tool_block_s_stop_does_not() {
+    let (out, _) = map(&[TEXT_AROUND_TOOL]);
+    let text_events: Vec<Mapped> = out
+        .expect("maps")
+        .into_iter()
+        .filter(|mapped| matches!(mapped, Mapped::Event(_) | Mapped::Closed(_)))
+        .collect();
+    assert_eq!(
+        text_events,
+        [
+            text("I'll draw a sunset over the sea "),
+            text("with a cliff in the foreground."),
+            Mapped::Closed(None),
+            text("The sunset drawing is on screen."),
+            Mapped::Closed(None),
+        ]
+    );
 }
 
 #[test]
@@ -283,7 +306,13 @@ fn debug_shows_shapes_and_counts_never_stream_content() {
         "{output}"
     );
     assert!(
-        output.contains("held: HeldText { len: 5, armed: true }"),
+        output.contains("held: HeldText { len: 5, armed: true, passed: true }"),
+        "{output}"
+    );
+    let closed = mapper.line(BLOCK_STOP).expect("a stop");
+    let output = format!("{closed:?}");
+    assert!(
+        !output.contains("rec") && !output.contains("114, 101, 99"),
         "{output}"
     );
 }
@@ -779,7 +808,7 @@ fn the_recorded_fixtures_hold_no_absolute_path_or_real_uuid() {
             );
         }
     }
-    assert_eq!(files, 5);
+    assert_eq!(files, 6);
 }
 
 /// The recorded text answer with its two text deltas repeated until the stream passes 1 MiB.
@@ -1014,7 +1043,7 @@ fn a_reply_that_mentions_records_passes_through_whole() {
             text(texts[0]),
             text("`code` and ```rust\nfn x() {}\n"),
             text("``` plus {\"recorded\": true}, { \"name\": 1 } and\n"),
-            text("```"),
+            Mapped::Closed(Some(TurnEvent::TextDelta("```".to_owned()))),
             Mapped::End {
                 usage: Some(Usage {
                     whole: ANSWER,
@@ -1039,14 +1068,24 @@ fn at_most_the_longest_opener_prefix_is_held_and_a_stop_stays_final() {
     assert_eq!(longest.len(), MAX_HELD_TEXT);
     let mut mapper = armed();
     assert_eq!(mapper.line(&delta_line(longest)), Ok(Mapped::Ignored));
-    assert_eq!(mapper.line(BLOCK_STOP), Ok(text(longest)));
+    assert_eq!(
+        mapper.line(BLOCK_STOP),
+        Ok(Mapped::Closed(Some(TurnEvent::TextDelta(
+            longest.to_owned()
+        ))))
+    );
     assert_eq!(mapper.line(BLOCK_STOP), Ok(Mapped::Ignored));
     let wider = "{         \"records\"";
     assert_eq!(mapper.line(&delta_line(wider)), Ok(text(wider)));
     for fence in ["```   ", "```json\n\n\n"] {
         let delta = format!("{fence}{{\"rec");
         assert_eq!(mapper.line(&delta_line(&delta)), Ok(text(fence)));
-        assert_eq!(mapper.line(BLOCK_STOP), Ok(text("{\"rec")));
+        assert_eq!(
+            mapper.line(BLOCK_STOP),
+            Ok(Mapped::Closed(Some(TurnEvent::TextDelta(
+                "{\"rec".to_owned()
+            ))))
+        );
     }
     assert_eq!(mapper.line(&delta_line("{\"records\"")), Ok(ended()));
     assert_eq!(mapper.line(&delta_line("more")), Ok(Mapped::Ignored));
