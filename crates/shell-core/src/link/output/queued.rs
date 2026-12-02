@@ -258,6 +258,26 @@ impl Queued {
         }
     }
 
+    /// What keeps a hold out, asked about `run`: any other active run is `Other`, and only that
+    /// run's speech (its owed quiet receipt, delivery or narration) counts as speech.
+    fn hold_block(&self, run: RunId) -> TurnBlock {
+        if !self.ready()
+            || self.show_screen.is_none()
+            || self.closing.load(Ordering::Acquire)
+            || self.pending.is_some()
+            || self.predecessor.is_some()
+            || self.active.as_ref().map(|active| active.id) != Some(run)
+        {
+            TurnBlock::Other
+        } else if self.hold_ready() {
+            TurnBlock::Open
+        } else if self.talk_back == Some(true) {
+            TurnBlock::Speech
+        } else {
+            TurnBlock::Other
+        }
+    }
+
     /// A speaking pair also needs the previous run's delivered quiet receipt and nothing reserved.
     fn hold_ready(&self) -> bool {
         self.ready()
@@ -386,6 +406,21 @@ impl OutputOwner {
         Ok(state.queue(session).map_or(TurnBlock::Other, |(_, owner)| {
             owner.turn_block(capturing, Some(run))
         }))
+    }
+
+    /// What keeps a hold out of `session`'s queue, with `run` the one speech may block it.
+    ///
+    /// # Errors
+    /// `Busy` on contention: ask again, about the same run.
+    pub(in crate::link) fn try_hold_block(
+        &self,
+        session: u64,
+        run: RunId,
+    ) -> Result<TurnBlock, Denied> {
+        Ok(self
+            .try_lock()?
+            .queue(session)
+            .map_or(TurnBlock::Other, |(_, owner)| owner.hold_block(run)))
     }
 
     /// Stops `run`'s audio on `session` locally; nothing it finds refuses the pair.

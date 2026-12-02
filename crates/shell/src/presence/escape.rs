@@ -276,6 +276,10 @@ impl Presence {
         // Marks that are up go, as at any press. The run the hold became is stopped if it is
         // what Esc would stop now. Nothing else: no local decision is left for it.
         if let Some(gesture) = gesture {
+            // The press is that waiting hold's alone.
+            if self.drop_cut_hold(Some(gesture), cx) {
+                return Ok(());
+            }
             let Some(revoked) = self.voice.state.revoked(gesture) else {
                 return if self.voice_working() {
                     Ok(())

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use async_channel::{Receiver, Sender};
 use gpui_kit::{BackgroundExecutor, Task};
 use kumochi_protocol::message::{ControlToBrain, GestureId, RunId};
+use kumochi_shell_core::link::Presentation;
 use kumochi_shell_core::link::output::{Claim, Denied, InhibitToken, OutputOwner, Retirement};
 
 use super::{Context, FailureReason, FailureStage, Presence, Session, Source};
@@ -125,21 +126,36 @@ pub(in crate::presence) struct Gates {
     offer: Rc<Cell<(Option<Offer>, u64)>>,
     /// Undecided Esc deliveries and refused stops' session ends: no gate retires while one is.
     held_back: Rc<Cell<usize>>,
+    /// The count of explicit inputs that may cut speech, and the count at the newest accepted
+    /// Enter: the fresher of a hold and a question wins.
+    inputs: Rc<Cell<(u64, u64)>>,
+    cutting: Rc<Cutting>,
     poke: Sender<()>,
     pokes: Receiver<()>,
 }
 
 /// A hold on every retirement: an Esc delivery's until its decision is applied, or a refused
 /// stop's until its session end has run.
-pub(in crate::presence) struct HoldBack(Gates);
+/// It keeps only the count it adds to and the dispatcher's wake.
+pub(in crate::presence) struct HoldBack {
+    held_back: Rc<Cell<usize>>,
+    poke: Sender<()>,
+}
 
 impl Drop for HoldBack {
     fn drop(&mut self) {
-        self.0
-            .held_back
-            .set(self.0.held_back.get().saturating_sub(1));
-        self.0.poke();
+        self.held_back.set(self.held_back.get().saturating_sub(1));
+        let _woken = self.poke.try_send(());
     }
+}
+
+/// What the raw chord and an input that cuts speech share (`barge_in.rs`).
+#[derive(Default)]
+struct Cutting {
+    /// The pair and run whose stopped speech an input waits on.
+    draining: Cell<Option<(u64, RunId)>>,
+    /// The accepted pair's presentation, which the raw chord reads at key-down.
+    presentation: RefCell<Option<Presentation>>,
 }
 
 impl Default for Gates {
@@ -150,6 +166,8 @@ impl Default for Gates {
             on: Rc::default(),
             offer: Rc::default(),
             held_back: Rc::default(),
+            inputs: Rc::default(),
+            cutting: Rc::default(),
             poke,
             pokes,
         }
@@ -192,12 +210,72 @@ impl Gates {
     /// Holds every retirement until the returned hold is dropped.
     pub(in crate::presence) fn hold_back(&self) -> Rc<HoldBack> {
         self.held_back.set(self.held_back.get() + 1);
-        Rc::new(HoldBack(self.clone()))
+        Rc::new(HoldBack {
+            held_back: Rc::clone(&self.held_back),
+            poke: self.poke.clone(),
+        })
     }
 
     /// Wakes the dispatcher; a full channel already holds a wake.
     pub(in crate::presence) fn poke(&self) {
         let _woken = self.poke.try_send(());
+    }
+
+    /// The offer published now.
+    pub(in crate::presence) fn offer_now(&self) -> Option<Offer> {
+        self.offer.get().0
+    }
+
+    /// Counts a recognized hold that cuts speech, and returns its place.
+    pub(in crate::presence) fn stamp_input(&self) -> u64 {
+        let (count, entered) = self.inputs.get();
+        let count = count.wrapping_add(1);
+        self.inputs.set((count, entered));
+        count
+    }
+
+    /// Counts an accepted Enter, which no hold recognized before it may overtake.
+    pub(in crate::presence) fn enter(&self) -> u64 {
+        let count = self.inputs.get().0.wrapping_add(1);
+        self.inputs.set((count, count));
+        count
+    }
+
+    /// Whether a hold that cuts speech was recognized since the newest accepted Enter.
+    pub(in crate::presence) fn held_since_enter(&self) -> bool {
+        let (count, entered) = self.inputs.get();
+        count != entered
+    }
+
+    /// Whether an input at `fresh` came after the newest accepted Enter.
+    pub(super) fn after_enter(&self, fresh: u64) -> bool {
+        fresh > self.inputs.get().1
+    }
+
+    /// The run whose stopped speech `session`'s waiting input waits on.
+    pub(in crate::presence) fn draining(&self, session: u64) -> Option<RunId> {
+        self.cutting
+            .draining
+            .get()
+            .filter(|(pair, _)| *pair == session)
+            .map(|(_, run)| run)
+    }
+
+    pub(super) fn drain(&self, draining: Option<(u64, RunId)>) {
+        self.cutting.draining.set(draining);
+    }
+
+    pub(in crate::presence) fn present(&self, presentation: Option<Presentation>) {
+        *self.cutting.presentation.borrow_mut() = presentation;
+    }
+
+    /// The run whose audio pair `session` presents now, from its worker's own evidence.
+    pub(in crate::presence) fn presenting(&self, session: u64) -> Option<RunId> {
+        self.cutting
+            .presentation
+            .borrow()
+            .as_ref()
+            .and_then(|presentation| presentation.speaking(session))
     }
 
     pub(super) fn after(&self, executor: &BackgroundExecutor, delay: Duration) -> Task<()> {
@@ -216,10 +294,21 @@ impl Gates {
         session: u64,
         choice: u64,
     ) {
+        self.warm_with(output, gesture, session, choice, self.offer.get().0);
+    }
+
+    /// [`Self::warm`] under `offer`, the one published at the gesture's key-down.
+    pub(super) fn warm_with(
+        &self,
+        output: &OutputOwner,
+        gesture: GestureId,
+        session: u64,
+        choice: u64,
+        offer: Option<Offer>,
+    ) {
         if !self.on.get() {
             return;
         }
-        let offer = self.offer.get().0;
         let mut gates = self.list.borrow_mut();
         let native = gates.iter().position(|gate| {
             matches!(gate.stage, Stage::Native)

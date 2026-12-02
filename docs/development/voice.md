@@ -1302,52 +1302,63 @@ there is no second queue of recognized words waiting for capacity.
 
 ### Input that cuts speech
 
-While a queued pair speaks a reply, its turn checks refuse a typed question until that reply's
-quiet receipt is in. A submitted question cuts the reply the way Esc does instead
-(`presence/voice/barge_in.rs`). At the Enter, before the ordinary typed admission can wait on
-a lock, the composer reads the run the pair's speaker worker presents (`Session::speaking`: the
-run's speech evidence, published when the run binds and cleared when the pair closes, so a
-terminal tail is still named). It then asks the link's `text_block` about that run, in one read
-that never waits: `Speech` when only that run's owed quiet receipt keeps the turn out, `Open`
-when nothing does, so the turn goes the ordinary way, and `Other` for anything else (a pending
-turn, a predecessor, a capture, a hold, the pair), left to the ordinary refusal. A busy outbox or
-output owner makes the question wait and ask again about that run alone, never about whoever
-speaks later. Only an Enter whose draft the runs model would accept (`Runs::check_draft`, which
-builds no message: blank, size, offline, a New target's first turn, turn capacity) can stop the
-run. An Enter held for a pair
-still starting never cuts speech.
+While a queued pair speaks a reply, its hold and turn checks refuse new input until that reply's
+quiet receipt is in. A left Ctrl+Alt hold, or a submitted question, cuts the reply the way Esc
+does instead (`presence/voice/barge_in.rs`). Before anything can wait on a lock, each reads the
+run the pair's speaker worker presents (`Session::speaking`: the run's speech evidence, published
+when the run binds and cleared when the pair closes, so a terminal tail is still named): the
+composer at the Enter, and the raw callback at the chord's key-down, through the accepted pair's
+read-only `Presentation` in `Gates`. Each then asks the link about that run, in one read that
+never waits (`text_block`, or `hold_block`, which also needs a pair open to holds): `Speech` when
+only that run's speech keeps the input out, `Open` when nothing does, so the input goes the
+ordinary way, and `Other` for anything else (a pending turn, a predecessor, a capture, a hold,
+another active run, the pair), left to the ordinary refusal. A busy outbox or output owner makes
+the input wait and ask again about that run alone, never about whoever speaks later.
+
+The chord keeps that run and its key-down stamp (target, pair, choice) through recognition. A
+tap, and the chord's `Warm`, take no inhibit and stop nothing. Only recognition, or an Enter whose
+draft the runs model would accept (`Runs::check_draft`, which builds no message: blank, size,
+offline, a New target's first turn, turn capacity), can stop the run. A recognized hold whose
+stamp, input or generation went stale, or that can't hold Esc, is refused before anything stops.
+An Enter held for a pair still starting never cuts speech.
 
 The stop is decided once, from the queue's exact active run (`SpeechPress::interrupt`): a live
 run is fenced and its `Stop` or `StopScenes` queued before its speaker stops; a run whose
 control ended stops at its speaker only; a run whose state hasn't reached the UI waits for it.
 That route goes straight into Esc's stop (`stop_speech_as`), never reclassified from a lagging
-view. A queue that no longer holds the run, or holds a successor, ends the wait: nothing stops
-or follows another run. A refused stop ends the pair.
+view. A queue that no longer holds the run, or holds a successor, ends the input: nothing stops
+or follows another run. A still-current hold whose run went quiet on its own before the stop,
+on a pair that takes holds again, goes on without one. A refused stop ends the pair.
 
-One stopped run drains at a time, with a 3 s deadline and at most one question waiting on it. A
-later question replaces it on the same stop and deadline. An accepted ordinary send drops the
-waiting question, even when that send then fails; once the stop went out, the drain stays until
-quiet or its deadline, so a later question still waits on it instead of being refused. The drain
-goes on from dispatcher wakes, plus one recheck timer, because the quiet receipt, `RunEnd` and
-the narration handoff don't all wake the dispatcher. Each wake checks the pair, the draft and the
-queue's active run again. The question is sent through the ordinary send once the pair would
-take it (`try_admits_text`, which never waits); its draft stays in the composer until then. Any
-edit to the composer (`InputEvent::Change`) drops the waiting question, so a draft edited back to
-the same words isn't sent by the quiet; a fresh Enter waits on the same stop and deadline. A pair
-change, a closed draft or the deadline end the wait too, and the draft is left as it was.
+One stopped run drains at a time, with a 3 s deadline and at most one input waiting on it. A
+fresher input replaces that input on the same stop and deadline: an accepted Enter outranks a
+hold recognized before it, and a later hold outranks the Enter. Keys up or Esc end only the
+waiting hold, and a waiting hold keeps Esc. An accepted ordinary send drops a waiting question,
+even when that send then fails. Once the stop went out, the drain stays until quiet or its
+deadline, so a later hold or question still waits on it instead of being refused. The drain goes
+on from dispatcher wakes, plus one recheck timer, because the quiet receipt, `RunEnd` and the
+narration handoff don't all wake the dispatcher. Each wake checks the pair, the drain, the input
+and the queue's active run again. A hold goes on once the ordinary hold-ready check passes, then
+its inhibit, binding, quiet claim and recognition run once, in the normal order. A question is
+sent through the ordinary send once the pair would take it (`try_admits_text`, which never
+waits); its draft stays in the composer until then. Any edit to the composer
+(`InputEvent::Change`) drops the waiting question, so a draft edited back to the same words isn't
+sent by the quiet; a fresh Enter waits on the same stop and deadline. A reset, a choice, target
+or pair change, a closed draft or the deadline end the input too: a hold's unstarted generation
+is discarded and a draft is left as it was.
 
 ```mermaid
 sequenceDiagram
-  participant In as Enter
+  participant In as Raw chord / Enter
   participant P as Presence
   participant L as Link and queue
   participant B as Brain
-  In->>P: valid draft, worker presents run
-  P->>L: text_block(run), active_run
+  In->>P: recognized hold or valid draft, worker presents run
+  P->>L: hold_block / text_block(run), active_run
   P->>B: Stop(run) (live run only)
   P->>L: stop run's speaker
   L-->>P: quiet receipt, RunEnd (dispatcher wake or recheck)
-  P->>B: typed turn, once
+  P->>B: VoiceHoldRecognized / typed turn, once
 ```
 
 ### Where a hold is decided
