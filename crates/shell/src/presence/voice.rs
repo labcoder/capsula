@@ -32,7 +32,8 @@ mod barge_in;
 mod inhibit;
 mod source;
 
-pub(super) use inhibit::{Gates, HoldBack};
+pub(super) use barge_in::Cut;
+pub(super) use inhibit::{Gates, HoldBack, Offer};
 
 #[cfg(test)]
 mod recovery_tests;
@@ -104,7 +105,7 @@ pub(super) struct Voice {
     pub(super) watched: Option<super::marks::Watched>,
     /// Each gesture's hold on the capture inhibit, and the run its recognition fences.
     pub(super) gates: Gates,
-    /// The question waiting on the speech it stopped.
+    /// The hold or question waiting on the speech it stopped.
     pub(super) barge: Option<barge_in::Waiting>,
     #[cfg(test)]
     pub(super) start: Option<Start>,
@@ -127,7 +128,10 @@ impl Presence {
     }
 
     pub(super) fn voice_escape_owner(&self) -> Option<GestureId> {
-        self.voice.state.escape_owner()
+        self.voice
+            .state
+            .escape_owner()
+            .or_else(|| self.cut_gesture())
     }
 
     pub(super) fn voice_run(
@@ -177,8 +181,9 @@ impl Presence {
 
     pub(super) fn voice_notice(&mut self, text: Text, cx: &mut Context<'_, Self>) {
         tracing::debug!(stage = ?FailureStage::Notice, reason = ?text, "held speech input notice");
-        // Every change to the pending hold ends in a notice, so the chord follows its keys here.
-        if !self.voice.state.notice(text) {
+        // Every change to the pending hold ends in a notice, so the chord follows its keys here;
+        // a hold waiting on the speech it cut keeps it.
+        if !self.voice.state.notice(text) && self.cut_gesture().is_none() {
             self.talk_escape.release();
         }
         self.refresh_dock(cx);
@@ -266,6 +271,7 @@ impl Presence {
     }
 
     pub(super) fn cancel_voice(&mut self, cx: &mut Context<'_, Self>) {
+        self.drop_cut_hold(None, cx);
         let (action, queued) = self.voice.state.cancel(|| cancel_tracked_input(&self.link));
         match action {
             Cancel::End => self.end_voice_after_cancel(Text::HoldCancelled, queued.as_ref(), cx),
@@ -759,6 +765,10 @@ impl Presence {
                 self.recognize_voice(gesture, generation, stamp, qpc, pointer, cx);
             }
             Intent::End { gesture, cancelled } => {
+                // Keys up before the speech it cut was quiet: that hold never starts.
+                if self.drop_cut_hold(Some(gesture), cx) {
+                    return;
+                }
                 match self.voice.state.release(gesture, cancelled, qpc, stamp) {
                     Release::Refused(reason) => {
                         tracing::debug!(stage = ?FailureStage::Release, ?reason, "held speech input refused");
