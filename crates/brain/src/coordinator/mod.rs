@@ -763,14 +763,48 @@ struct Run {
 #[derive(Debug, Default)]
 struct TurnProgress {
     text_bytes: usize,
-    /// A text item closed after some text, so the next text starts a new paragraph.
-    parted: bool,
+    paragraph: Paragraph,
     /// The first grant that could have sent the user's turn, not an inline compaction.
     first_grant: Option<BuildKey>,
     /// A held picture waiting on its first transport authorization.
     screen_grant: Option<lease::PendingScreenGrant>,
     /// An omission to retain even if its earlier history update failed.
     unsent_screen: Option<UnsentScreen>,
+}
+
+/// Where the delivered answer stands, in the order the shell sees it. This one state decides
+/// every paragraph break, so text after a closed item or a narrated say gets exactly one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Paragraph {
+    /// Nothing delivered yet.
+    #[default]
+    Empty,
+    /// The last delivered text may go on.
+    Open,
+    /// An item closed after delivered text, so the next text starts a new paragraph.
+    Parted,
+}
+
+impl Paragraph {
+    /// Takes `text` as the next delivered text and returns the break it needs before it.
+    fn before(&mut self, text: &str) -> &'static str {
+        if text.is_empty() {
+            return "";
+        }
+        let parted = std::mem::replace(self, Self::Open) == Self::Parted;
+        if parted && !text.starts_with(char::is_whitespace) {
+            "\n\n"
+        } else {
+            ""
+        }
+    }
+
+    /// The item being delivered closed.
+    fn close(&mut self) {
+        if *self == Self::Open {
+            *self = Self::Parted;
+        }
+    }
 }
 
 /// How an ended run is being written.

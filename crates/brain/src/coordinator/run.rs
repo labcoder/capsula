@@ -2,6 +2,7 @@
 //! engine's order, and a round's end becomes the run's. The run's text counter and deadline
 //! belong to the run, not to a round.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use kumochi_protocol::message::{
@@ -201,18 +202,6 @@ impl Coordinator {
         let run = key.run;
         let delayed = self.drawing.pending_for(run);
         let current = self.current(run)?;
-        // Text after a closed item, such as the reply after a tool call, isn't joined to the
-        // sentence before it in chat, the stored reply or speech.
-        let parted;
-        let delta = if !delta.is_empty()
-            && std::mem::take(&mut current.progress.parted)
-            && !delta.starts_with(char::is_whitespace)
-        {
-            parted = format!("\n\n{delta}");
-            &parted
-        } else {
-            delta
-        };
         if current.progress.text_bytes + delta.len() > MAX_TEXT {
             return self.fail(run, Failure::Budget, effects);
         }
@@ -220,34 +209,34 @@ impl Coordinator {
         current.progress.text_bytes += delta.len();
         current.unstored.accept(delta);
         if delayed {
-            current.unstored.defer(delta.len());
             let output = self.drawing.hold_reply_text(key, delta);
             self.drawing_output(output, effects);
         } else {
             if first {
                 narration(current, "text", None);
             }
-            Self::carry_reply_text(current, delta, effects);
-            self.spoken_text(run, delta, effects);
+            let shown = Self::deliver_reply_text(current, delta, effects);
+            self.spoken_text(run, &shown, effects);
         }
         Ok(())
     }
 
-    /// The provider closed its text: a spoken run's tail is spoken now, unless text of the run
-    /// is still held.
+    /// The provider closed its text: the next text starts a new paragraph and a spoken run's
+    /// tail is spoken now, unless text of the run is still held, which closes when released.
     fn text_closed(&mut self, key: BuildKey, effects: &mut Vec<Effect>) {
         let run = key.run;
+        let pending = self.drawing.pending_for(run);
         let Ok(current) = self.current(run) else {
             return;
         };
-        current.progress.parted = current.progress.text_bytes > 0;
-        if current.reply.is_none() {
-            return;
+        if current.reply.is_some() {
+            narration(current, "closed", None);
         }
-        narration(current, "closed", None);
-        if self.drawing.pending_for(run) {
+        // Held text closes in delivery order, when it's released.
+        if pending {
             self.drawing.close_reply_text(key);
         } else {
+            current.progress.paragraph.close();
             self.spoken_text_closed(run, effects);
         }
     }
@@ -262,15 +251,37 @@ impl Coordinator {
         let Some(current) = self.current_attempt(key) else {
             return;
         };
-        if !delta.is_empty() {
+        let shown = (!delta.is_empty()).then(|| {
             narration(current, "text", None);
-            current.unstored.released(delta.len());
-            Self::carry_reply_text(current, delta, effects);
-            self.spoken_text(key.run, delta, effects);
+            Self::deliver_reply_text(current, delta, effects)
+        });
+        if end == TextEnd::Closed {
+            current.progress.paragraph.close();
+        }
+        if let Some(shown) = shown {
+            self.spoken_text(key.run, &shown, effects);
         }
         if end == TextEnd::Closed {
             self.spoken_text_closed(key.run, effects);
         }
+    }
+
+    /// Delivers the next accepted text to the stored reply and chat, after the paragraph break
+    /// the delivery order calls for, and returns it as shown for speech.
+    fn deliver_reply_text<'a>(
+        current: &mut Run,
+        delta: &'a str,
+        effects: &mut Vec<Effect>,
+    ) -> Cow<'a, str> {
+        let paragraph = current.progress.paragraph.before(delta);
+        current.unstored.release(paragraph, delta.len());
+        let shown = if paragraph.is_empty() {
+            Cow::Borrowed(delta)
+        } else {
+            Cow::Owned(format!("{paragraph}{delta}"))
+        };
+        Self::carry_reply_text(current, &shown, effects);
+        shown
     }
 
     pub(super) fn carry_reply_text(current: &mut Run, delta: &str, effects: &mut Vec<Effect>) {

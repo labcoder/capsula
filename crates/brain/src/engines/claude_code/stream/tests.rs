@@ -67,6 +67,7 @@ fn answered() -> Vec<Mapped> {
     vec![
         text("Hello from "),
         text("the fake. Caf\u{e9} \u{2713}"),
+        Mapped::Closed(String::new()),
         Mapped::End {
             usage: Some(Usage {
                 whole: ANSWER,
@@ -95,22 +96,21 @@ fn a_recorded_answer_yields_its_text_once_then_its_usage_and_end() {
 }
 
 #[test]
-fn text_after_a_tool_call_starts_a_new_paragraph() {
+fn a_text_block_s_stop_closes_its_text_and_a_tool_block_s_stop_does_not() {
     let (out, _) = map(&[TEXT_AROUND_TOOL]);
-    let texts: Vec<String> = out
+    let text_events: Vec<Mapped> = out
         .expect("maps")
         .into_iter()
-        .filter_map(|mapped| match mapped {
-            Mapped::Event(TurnEvent::TextDelta(text)) => Some(text),
-            _ => None,
-        })
+        .filter(|mapped| matches!(mapped, Mapped::Event(_) | Mapped::Closed(_)))
         .collect();
     assert_eq!(
-        texts,
+        text_events,
         [
-            "I'll draw a sunset over the sea ",
-            "with a cliff in the foreground.",
-            "\n\nThe sunset drawing is on screen."
+            text("I'll draw a sunset over the sea "),
+            text("with a cliff in the foreground."),
+            Mapped::Closed(String::new()),
+            text("The sunset drawing is on screen."),
+            Mapped::Closed(String::new()),
         ]
     );
 }
@@ -1037,7 +1037,7 @@ fn a_reply_that_mentions_records_passes_through_whole() {
             text(texts[0]),
             text("`code` and ```rust\nfn x() {}\n"),
             text("``` plus {\"recorded\": true}, { \"name\": 1 } and\n"),
-            text("```"),
+            Mapped::Closed("```".to_owned()),
             Mapped::End {
                 usage: Some(Usage {
                     whole: ANSWER,
@@ -1062,17 +1062,20 @@ fn at_most_the_longest_opener_prefix_is_held_and_a_stop_stays_final() {
     assert_eq!(longest.len(), MAX_HELD_TEXT);
     let mut mapper = armed();
     assert_eq!(mapper.line(&delta_line(longest)), Ok(Mapped::Ignored));
-    assert_eq!(mapper.line(BLOCK_STOP), Ok(text(longest)));
+    assert_eq!(
+        mapper.line(BLOCK_STOP),
+        Ok(Mapped::Closed(longest.to_owned()))
+    );
     assert_eq!(mapper.line(BLOCK_STOP), Ok(Mapped::Ignored));
     let wider = "{         \"records\"";
-    assert_eq!(
-        mapper.line(&delta_line(wider)),
-        Ok(text(&format!("\n\n{wider}")))
-    );
-    for (fence, shown) in [("```   ", "```   "), ("```json\n\n\n", "\n\n```json\n\n\n")] {
+    assert_eq!(mapper.line(&delta_line(wider)), Ok(text(wider)));
+    for fence in ["```   ", "```json\n\n\n"] {
         let delta = format!("{fence}{{\"rec");
-        assert_eq!(mapper.line(&delta_line(&delta)), Ok(text(shown)));
-        assert_eq!(mapper.line(BLOCK_STOP), Ok(text("{\"rec")));
+        assert_eq!(mapper.line(&delta_line(&delta)), Ok(text(fence)));
+        assert_eq!(
+            mapper.line(BLOCK_STOP),
+            Ok(Mapped::Closed("{\"rec".to_owned()))
+        );
     }
     assert_eq!(mapper.line(&delta_line("{\"records\"")), Ok(ended()));
     assert_eq!(mapper.line(&delta_line("more")), Ok(Mapped::Ignored));

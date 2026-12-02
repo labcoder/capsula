@@ -136,6 +136,8 @@ impl LineFramer {
 pub(crate) enum Mapped {
     /// Part of the answer.
     Event(TurnEvent),
+    /// A text block ended: send its held tail as text when there is one, then `TextClosed`.
+    Closed(String),
     /// The last of the answer, then the end without usage: send the event, then `Finished(finish)`.
     Last {
         /// The answer's last part.
@@ -252,19 +254,8 @@ pub(crate) struct StreamMapper {
     pictured: bool,
     unknown: u32,
     held: HeldText,
-    paragraph: Paragraph,
-}
-
-/// Where the reply text stands, so text in a later block starts a new paragraph.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Paragraph {
-    /// No reply text was passed on yet.
-    #[default]
-    None,
-    /// Reply text was passed on in the current block.
-    Open,
-    /// A content block ended after reply text.
-    Ended,
+    /// The current content block passed on or held reply text, so its stop closes the text.
+    texted: bool,
 }
 
 /// Reply text that could still open a records envelope, never more than [`MAX_HELD_TEXT`].
@@ -478,7 +469,10 @@ impl StreamMapper {
                 delta: Delta::Text { text },
             } => match self.held.push(text) {
                 Sorted::Text(text) if text.is_empty() => Mapped::Ignored,
-                Sorted::Text(text) => Mapped::Event(TurnEvent::TextDelta(self.passed(text))),
+                Sorted::Text(text) => {
+                    self.texted = true;
+                    Mapped::Event(TurnEvent::TextDelta(text))
+                }
                 Sorted::Written(before) => {
                     self.ended = true;
                     let finish = written_out();
@@ -489,40 +483,22 @@ impl StreamMapper {
                         }
                     } else {
                         Mapped::Last {
-                            event: TurnEvent::TextDelta(self.passed(before)),
+                            event: TurnEvent::TextDelta(before),
                             finish,
                         }
                     }
                 }
             },
             // A text block that ended on a held prefix never opened an envelope.
-            StreamEvent::ContentBlockStop if !self.held.text.is_empty() => {
-                let text = std::mem::take(&mut self.held.text);
-                let text = self.passed(text);
-                self.paragraph = Paragraph::Ended;
-                Mapped::Event(TurnEvent::TextDelta(text))
-            }
-            StreamEvent::ContentBlockStop => {
-                if self.paragraph == Paragraph::Open {
-                    self.paragraph = Paragraph::Ended;
-                }
-                Mapped::Ignored
+            StreamEvent::ContentBlockStop if self.texted || !self.held.text.is_empty() => {
+                self.texted = false;
+                Mapped::Closed(std::mem::take(&mut self.held.text))
             }
             StreamEvent::ContentBlockDelta {
                 delta: Delta::Other,
             }
+            | StreamEvent::ContentBlockStop
             | StreamEvent::Other => Mapped::Ignored,
-        }
-    }
-
-    /// Reply text passed on. Text in a later block, such as the reply after a tool call, starts
-    /// a new paragraph instead of joining the sentence before it.
-    fn passed(&mut self, text: String) -> String {
-        let ended = std::mem::replace(&mut self.paragraph, Paragraph::Open) == Paragraph::Ended;
-        if ended && !text.starts_with(char::is_whitespace) {
-            format!("\n\n{text}")
-        } else {
-            text
         }
     }
 

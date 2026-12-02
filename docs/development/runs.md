@@ -530,10 +530,7 @@ child process enforce the egress column.
 
 An engine (`crates/brain/src/engines/`) implements one trait: `Engine::start` takes a `RunRequest`
 (the run, its thread and the turn) and plays **one model round**, sending `TurnEvent`s: `TextDelta`,
-`TextClosed` each time the last open text item closes, so a round can send it more than once
-(the coordinator starts the run's next text, in this round or a later one, with a blank line
-unless it already starts with whitespace, so the reply after a tool call isn't run into the
-sentence before it),
+`TextClosed` each time the last open text item closes, so a round can send it more than once,
 `ToolCallStarted { call, name }` (always before the call's first argument delta),
 `ToolArgsDelta`, `ToolCallReady` with the whole arguments, `OutputItem` with its output index for
 native items kept for replay, and `Finished` with `Completed`, `Truncated`, `Failed` or `Interrupted`. Call ids are the
@@ -602,7 +599,11 @@ flowchart LR
   then does the next round's build go out through admission, so it reads what was just stored.
   Ordinary reply text enters the attempt's buffer on acceptance, even if live delivery waits
   for a drawing receipt. An accepted receipt for the current attempt inserts unspoken narration
-  in that same buffer before the deferred suffix. A crash before the round or outcome write
+  in that same buffer before the deferred suffix.
+  One paragraph state on the run decides every break, in the order the shell receives the text:
+  text after a closed text item or a narrated say, in this round or a later one, starts with one
+  blank line unless it already starts with whitespace, and a say gets one before it after earlier
+  text. Held text closes when it's released, so chat and the stored reply get the same breaks. A crash before the round or outcome write
   keeps the committed drawing but loses its unflushed Chat line along with the unflushed reply.
   The round counter is the build key's: a round that would be the 9th is refused before its build,
   so no ninth ask or send happens. A delete's rebuild keeps `(run, round)` and the counters,
