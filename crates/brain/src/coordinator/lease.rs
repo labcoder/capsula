@@ -205,6 +205,15 @@ impl Coordinator {
             })
     }
 
+    /// Whether `run` holds a Claude Code lease that carries a protected drawing digest.
+    pub(super) fn code_digest_grant(&self, run: RunId) -> bool {
+        self.route_kind(run) == Some(ConnectionKind::ClaudeCode)
+            && self.leases.iter().any(|lease| {
+                lease.digest.is_some()
+                    && matches!(lease.id.key, SendKey::Build(key) if key.run == run)
+            })
+    }
+
     /// Fences new write admissions for each picture grant whose run may no longer send it: its
     /// picture was withdrawn or lost, its recipient no longer takes it, or the drawings its digest
     /// lists no longer read as its build read them. Each grant's first
@@ -601,16 +610,10 @@ impl Coordinator {
             digest.clone().map(DigestGate::Build)
         };
         let protected = pictured || carried.is_some();
-        // shortcut: Claude Code's text writes take no grant, so its digest-only sends stay
-        // ungated; takes_screen_digest keeps every digest off Claude Code until they are gated.
-        let gated = carried.filter(|_| {
-            run.route
-                .is_some_and(|route| route.kind != ConnectionKind::ClaudeCode)
-        });
         // A `ChatGPT` run that may have written its picture keeps every later send, such as an
         // inline rewrite, under a grant too, though that send carries no picture of its own.
         let revocable = pictured
-            || gated.is_some()
+            || carried.is_some()
             || (run.exposed()
                 && run
                     .route
@@ -659,7 +662,7 @@ impl Coordinator {
         self.grant(SendKey::Build(key), sources, hold, screen, effects);
         if revocable && let Some(lease) = self.leases.last_mut() {
             lease.picture = Some(PictureGrant::new());
-            lease.digest = gated;
+            lease.digest = carried;
         }
     }
 

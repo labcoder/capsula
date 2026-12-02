@@ -436,10 +436,10 @@ one at a time. A run whose choice names Claude Code starts one through `Claude::
   the child and pumps have stopped. A first attempt counts even if the pipe accepted no bytes;
   control writes don't count.
   Picture chunks are zeroed on drop, including queued chunks the
-  pump discards. A Claude Code
-  request never carries a protected drawing digest: the build hands the page reader no Claude
-  Code picture model, so its text gets the off-screen drawings line, because its digest-only
-  sends take no revocable grant.
+  pump discards. A request that carries a protected drawing digest but no picture is written
+  through the same granted chunks, so closing its grant stops any chunk not yet admitted, and
+  turning showing the screen off ends the run, because the launch resends a written digest on
+  every native turn.
   Stdin is the only picture sink: never argv, environment, files or chat history. A structured
   picture echo or oversized stdout fails closed without forwarding its contents. The read buffers,
   stdout's chunks and the framer zero their own storage as described under Pipes, but the
