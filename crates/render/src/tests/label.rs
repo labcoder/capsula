@@ -292,7 +292,7 @@ fn text_last(prims: &[Prim]) -> bool {
 
 /// The body of each step record in a recorded response, found by matching its braces outside
 /// strings.
-fn steps(response: &str) -> Vec<String> {
+pub(super) fn steps(response: &str) -> Vec<String> {
     let mut steps = Vec::new();
     let mut rest = response;
     while let Some(at) = rest.find(r#"{"step":"#) {

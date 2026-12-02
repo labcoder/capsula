@@ -219,13 +219,16 @@ sequenceDiagram
   coordinator closes it as soon as the run may no longer send that picture: its route's fact no
   longer lists the model as taking images (`ChatGPT`'s is its catalog's `input_modalities`, and a
   loss holds for the rest of the run), the picture is withdrawn, or the run's sign-in changes.
-  A send that carries a protected drawing digest without a picture, on `ChatGPT` or the key
-  route, carries one too: it also closes when showing the screen is turned off (which removes
+  A send that carries a protected drawing digest without a picture carries one too: it also closes when showing the screen is turned off (which removes
   screen scenes and drops private overlays out of outbound digests while leaving them visible
   locally), when a carried drawing changes or queues a failed cut, when the run ends, or, on a
   true key continuation (not a standalone inline rewrite), when any round-1 carried private scene
-  changes, leaves, or loses authority in between. Claude Code's digest-only sends aren't gated
-  yet, so a Claude Code build never carries a protected digest, though its pictures are on.
+  changes, leaves, or loses authority in between. Claude Code writes a digest-carrying text seed
+  through the same granted chunks as its pictured seed, so the grant admits each chunk and the
+  send counts as written. Because a launch resends its written digest on every native turn,
+  turning showing the screen off ends a run that holds a Claude Code digest grant, written or not.
+  Known limit: a digest grant that closes between chunks of a seed over 64 KiB, for drift rather than
+  Show Screen off, ends the run as a provider failure.
   Both HTTP routes (`ChatGPT` Responses and Anthropic Messages) upload through `ModelConn::upload`
   and check the grant before every write and flush poll (see Write admission): closing the grant
   before the first admission prevents any request bytes from being written, while bytes already

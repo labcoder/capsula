@@ -337,7 +337,8 @@ pub(crate) async fn respond(
         mut control,
         mut data,
     } = pair;
-    let (session, proof) = handshake(&mut control, &mut data, brain, by).await?;
+    // The Noise handshake state is large; boxing keeps every future that awaits a pairing small.
+    let (session, proof) = Box::pin(handshake(&mut control, &mut data, brain, by)).await?;
     AuthenticatedPair::new(session, &proof, control, data)
 }
 
