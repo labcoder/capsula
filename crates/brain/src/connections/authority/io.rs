@@ -9,6 +9,7 @@ use kumochi_protocol::constants::{CREDENTIAL_GENERATION_SEGMENT, generation_targ
 use zeroize::Zeroizing;
 
 use super::{ActiveRef, AuthorityError, Generation, Kind, Layout, Observed, Retired, WritePlan};
+use crate::connections::records::MAX_RECORD_BYTES;
 use crate::platform::credential::{CHUNK_SIZE, CredentialStore, Owner, SecretBytes};
 
 /// How long a save waits for its own fresh names to appear [guess]: about 16 times the 120 ms
@@ -32,6 +33,10 @@ fn target(service: &str, kind: Kind, generation: Generation, index: usize) -> St
     generation_target(service, kind.label(), &generation.hex(), index)
 }
 
+/// The chunks the writer makes of its largest record, [`MAX_RECORD_BYTES`] in [`CHUNK_SIZE`]
+/// pieces; no generation has a chunk at or past this index.
+pub(crate) const MAX_CHUNKS: usize = MAX_RECORD_BYTES.div_ceil(CHUNK_SIZE);
+
 /// The generation a name of `service` holds a chunk of, when the name has exactly
 /// [`generation_target`]'s shape: a kind's label, 32 lowercase hex digits and a chunk index.
 pub(crate) fn generation_of(service: &str, name: &str) -> Option<Generation> {
@@ -41,7 +46,7 @@ pub(crate) fn generation_of(service: &str, name: &str) -> Option<Generation> {
     let mut parts = rest.split('/');
     let (kind, hex, index) = (parts.next()?, parts.next()?, parts.next()?);
     let chunk = index.parse::<usize>().ok()?;
-    if Kind::parse(kind).is_err() || parts.next().is_some() || chunk >= 64 {
+    if Kind::parse(kind).is_err() || parts.next().is_some() || chunk >= MAX_CHUNKS {
         return None;
     }
     (chunk.to_string() == index)
