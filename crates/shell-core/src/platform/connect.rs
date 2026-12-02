@@ -109,6 +109,10 @@ impl LinkError {
     }
 
     /// What a link that waits for Retry shows for this failure.
+    #[cfg_attr(
+        target_os = "macos",
+        expect(clippy::unused_self, reason = "macOS has no store-full failure")
+    )]
     pub(crate) fn state(&self) -> LinkState {
         #[cfg(not(target_os = "macos"))]
         if matches!(self, Self::StoreFull) {
