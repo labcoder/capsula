@@ -59,6 +59,7 @@ impl Presence {
                     self.retire_issue_review(cx);
                     self.revoke_exclusion(cx);
                     self.session = None;
+                    self.voice.gates.present(None);
                     self.held_submit = None;
                     self.link_state(state, cx);
                 }
@@ -75,6 +76,7 @@ impl Presence {
                     if let Some(font) = session.drawing_font_family() {
                         crate::presenter::PairFont::pin(font, cx);
                     }
+                    self.voice.gates.present(Some(session.presentation()));
                     self.session = Some(session);
                     self.link_state(LinkState::Connected, cx);
                 }

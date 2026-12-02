@@ -398,16 +398,16 @@ impl Brain {
                 .map_err(|Full| Ended::Lost)?;
             return Ok(None);
         }
+        #[cfg(all(windows, debug_assertions, feature = "test-support"))]
+        if let Some(probe) = super::audio_fixture::probe() {
+            probe.control(&message);
+        }
         if let ControlToBrain::KeyDown { .. } = message {
             if self.hold_to_talk_enabled() && self.hold_pair_supported(link) {
                 self.voice_op(Installer::reload_input, Some(link))
                     .map_err(|Full| Ended::Lost)?;
             }
             return Ok(None);
-        }
-        #[cfg(all(windows, debug_assertions, feature = "test-support"))]
-        if let Some(probe) = super::audio_fixture::probe() {
-            probe.control(&message);
         }
         control_input(message)
     }

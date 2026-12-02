@@ -695,7 +695,9 @@ flowchart LR
   Sup -->|"frames, stdin"| Worker
   Worker -->|"reply frames, stdout"| Sup
   subgraph Limit["job with a one-process limit, nested in the brain job"]
-    Worker["kumochid --voice"]
+    subgraph Box["AppContainer, no capabilities"]
+      Worker["kumochid --voice"]
+    end
   end
 ```
 
@@ -704,12 +706,56 @@ flowchart LR
   can run. Closing that job ends the worker too. The worker checks this itself before it loads any
   native code: it reads its immediate job (`QueryInformationJobObject` with no handle), and unless
   the active-process limit is 1 it refuses with `Failed(Unconfined)` and is used up.
-- **`Load { dir }`** takes the part folder, which holds the natives and both weight files. In
+- **The container.** The worker runs in an AppContainer profile with no capabilities, named
+  `VOICE_CONTAINER` (`Kumochi.Voice`; Dev and Gate builds use `KumochiDev.Voice` and
+  `KumochiGate.Voice`, so they never touch the installed one). `platform::windows::container`
+  creates the profile, or derives its SID when it exists, and deletes it when the GPU part is
+  removed or found missing at start. Before the delete it empties the profile's folder, each
+  entry through the platform's `remove_tree`, which deletes a junction or link as itself and never
+  follows it. That is a second guard: on Windows 11 `DeleteAppContainerProfile` didn't follow a
+  junction the worker left there either. A folder that can't be emptied keeps the profile until the
+  next try; a folder Windows can't look up is left to the profile delete. With no capabilities
+  Windows refuses the worker every connection: outbound, loopback and name lookups. Its token has no capability SIDs, and it
+  launches with `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` beside the job list and the two
+  inherited pipe ends, which need no access check. The container SID is granted read and execute
+  only (`FILE_GENERIC_READ | FILE_GENERIC_EXECUTE`) on `kumochid.exe` and, inheritably, on the part
+  folder; nothing else. The grant on `kumochid.exe` is best effort: under Program Files the user
+  can't change its DACL, but every app package may already read and run it there, so a refusal is
+  logged by kind and the launch, which fails on its own if the container can't read the file,
+  decides. The grant on the part folder is required. Neither entry is ever removed: the one on
+  `kumochid.exe` stays until the file is replaced and names a SID nobody holds once the profile is
+  deleted, and the next profile of that name derives the same SID.
+- **Its environment** is built, not inherited: `SystemRoot`, `windir` and the user's
+  `LOCALAPPDATA`. `CreateProcessW` needs `LOCALAPPDATA` for a container and points it at the
+  container's own folder, `<it>\Packages\<name>\AC`, adding `TEMP` and `TMP` at that folder's
+  `Temp`. So the worker sees exactly those five variables, and no driver or loader setting from
+  the brain reaches it. `voice_gpu::serve` first checks that its token is an AppContainer's with
+  no capabilities, and refuses otherwise before logging or anything native. Its logs go to
+  `<AC>\<product>\logs` (`logging::init_contained`): an owner-only product folder would shut the
+  container out of its own folder, which the OS already limits to the user, the container and
+  the system.
+- **The shader cache.** The NVIDIA driver keeps the Vulkan pipeline cache under the container's
+  folder, `<AC>\NVIDIA\GLCache\`. It stays across workers in the same profile and goes when the
+  profile is deleted. On the RTX 3090, in a fresh profile, the first Speak's first PCM came after
+  8.4 s and 9.5 s in two runs; a second worker in the same profile took 146 ms and 122 ms. So the
+  first Speak after the part is installed is slow once.
+- **`Load { dir }`** takes the part folder, which holds the natives and both weight files. The
+  worker can't open the folders above it from its container, so the brain checks the path first:
+  `GpuVoiceHandle::load` validates it, holds every folder on it from the drive root and both weight
+  files in it (`ModelFiles::open`), grants the container the part folder, sends the
+  Load, and drops those handles only after the Load's terminal reply. A task of its own holds
+  them, so a caller that stops waiting, through a timeout or a `select!`, doesn't drop them early. **The brain's handles are
+  what keep each folder on the path, the part folder included, from being renamed or replaced
+  between its check and the worker's opens**: Windows refuses to rename a folder with a handle
+  open below it, and a held file can't be written, deleted or renamed. A path that fails the check
+  is `Load(WeightPath)` and the worker never hears of it. If the Load is lost instead, the handles
+  go as the call returns while the supervisor is still ending that worker. In the worker, in
   order, it stops at the first refusal:
   1. The job check, then the natives through [the loader](voice-natives.md#the-loader), once per
      process. Later loads reuse them. A folder holding a NUL is refused as `Failed(WeightPath)`
      before either.
-  2. Both weight files, held as the natives are and checked through their handles for size and
+  2. Both weight files, held as the natives are (deny write and delete, inside the part folder
+     only) and checked through their handles for size and
      SHA-256. The backbone's handle is rewound and handed to the C runtime as a `FILE*`, so llama
      reads the bytes that were hashed. mtmd opens the projector by name, which the hold keeps
      pinned: writers, deleters and renames are refused while the voice is loaded.
@@ -1302,52 +1348,83 @@ there is no second queue of recognized words waiting for capacity.
 
 ### Input that cuts speech
 
-While a queued pair speaks a reply, its turn checks refuse a typed question until that reply's
-quiet receipt is in. A submitted question cuts the reply the way Esc does instead
-(`presence/voice/barge_in.rs`). At the Enter, before the ordinary typed admission can wait on
-a lock, the composer reads the run the pair's speaker worker presents (`Session::speaking`: the
-run's speech evidence, published when the run binds and cleared when the pair closes, so a
-terminal tail is still named). It then asks the link's `text_block` about that run, in one read
-that never waits: `Speech` when only that run's owed quiet receipt keeps the turn out, `Open`
-when nothing does, so the turn goes the ordinary way, and `Other` for anything else (a pending
-turn, a predecessor, a capture, a hold, the pair), left to the ordinary refusal. A busy outbox or
-output owner makes the question wait and ask again about that run alone, never about whoever
-speaks later. Only an Enter whose draft the runs model would accept (`Runs::check_draft`, which
-builds no message: blank, size, offline, a New target's first turn, turn capacity) can stop the
-run. An Enter held for a pair
-still starting never cuts speech.
+While a queued pair speaks a reply, its hold and turn checks refuse new input until that reply's
+quiet receipt is in. A left Ctrl+Alt hold, or a submitted question, cuts the reply the way Esc
+does instead (`presence/voice/barge_in.rs`). Before anything can wait on a lock, each reads the
+run the pair's speaker worker presents (`Session::speaking`: the run's speech evidence, published
+when the run binds and cleared when the pair closes, so a terminal tail is still named): the
+composer at the Enter, and the raw callback at the chord's key-down, through the accepted pair's
+read-only `Presentation` in `Gates`. Each then asks the link about that run, in one read that
+never waits (`text_block`, or `hold_block`, which also needs a pair open to holds): `Speech` when
+only that run's speech keeps the input out, `Open` when nothing does, so the input goes the
+ordinary way, and `Other` for anything else (a pending turn, a predecessor, a capture, a hold,
+another active run, the pair), left to the ordinary refusal. A busy outbox or output owner makes
+the input wait and ask again about that run alone, never about whoever speaks later.
+
+The chord keeps that run and its key-down stamp (target, pair, choice) through recognition, which
+binds them to its hold; a pair that then reads anything but that run's speech, or open, refuses
+the cut. They are that chord's alone: the next chord, even one inside a tap's
+double-tap window, reads the pair afresh at its own key-down. A tap, and the chord's `Warm`, take
+no inhibit and stop nothing. Only recognition, or an Enter whose draft the runs model would accept
+(`Runs::check_draft`, which builds no message: blank, size, offline, a New target's first turn,
+turn capacity), can stop the run. A recognized hold is refused before it stops anything, takes
+Esc or replaces a waiting input when its stamp, input or generation went stale, or when an
+ordinary hold would be refused for something outside its pair (`hold_refusal`): hold-to-talk off
+or its model unavailable, though an unloaded model still takes holds; a screen change; or a stop
+still owed. The pair's own blockers, its consent among them, are the exact `hold_block` read's,
+so no wake takes the outbox's blocking lock. An Enter held for a pair still starting never cuts
+speech.
 
 The stop is decided once, from the queue's exact active run (`SpeechPress::interrupt`): a live
 run is fenced and its `Stop` or `StopScenes` queued before its speaker stops; a run whose
 control ended stops at its speaker only; a run whose state hasn't reached the UI waits for it.
 That route goes straight into Esc's stop (`stop_speech_as`), never reclassified from a lagging
-view. A queue that no longer holds the run, or holds a successor, ends the wait: nothing stops
-or follows another run. A refused stop ends the pair.
+view. A queue that no longer holds the run, or holds a successor, ends the input: nothing stops
+or follows another run. For a hold, `hold_block` answers `Open` when the pair takes holds, even
+once the hold's run left it, unless a stop went out for a later run. That one read is the hold's
+readiness, never asked again, so a contended owner only makes it wait: a still-current hold whose
+run went quiet on its own before the stop goes on without one. Until its stop is decided, any
+other blocker it reads (`Other`: a pending turn, a predecessor, a successor, a reserved hold, a
+consent answer, the pair) ends the hold, whatever an earlier read said; once the stop went out,
+the drain waits for its quiet or deadline. A refused stop ends the pair.
 
-One stopped run drains at a time, with a 3 s deadline and at most one question waiting on it. A
-later question replaces it on the same stop and deadline. An accepted ordinary send drops the
-waiting question, even when that send then fails; once the stop went out, the drain stays until
-quiet or its deadline, so a later question still waits on it instead of being refused. The drain
-goes on from dispatcher wakes, plus one recheck timer, because the quiet receipt, `RunEnd` and
-the narration handoff don't all wake the dispatcher. Each wake checks the pair, the draft and the
-queue's active run again. The question is sent through the ordinary send once the pair would
-take it (`try_admits_text`, which never waits); its draft stays in the composer until then. Any
-edit to the composer (`InputEvent::Change`) drops the waiting question, so a draft edited back to
-the same words isn't sent by the quiet; a fresh Enter waits on the same stop and deadline. A pair
-change, a closed draft or the deadline end the wait too, and the draft is left as it was.
+One stopped run drains at a time, with a 3 s deadline and at most one input waiting on it. A
+fresher input replaces that input on the same stop and deadline: an accepted Enter outranks a
+hold recognized before it, and a later hold outranks the Enter. Keys up or Esc end only the
+waiting hold, and a waiting hold keeps Esc. An Esc whose raw revocation took a recognized cut
+hold's input is that hold's press alone (`native_cut_escape`), even when the hold's own cancelled
+`End` or its drain removed it before the press is applied: it ends that hold, or is the admitted
+hold's Esc, and never falls through to an ordinary Esc.
+An accepted ordinary send drops a waiting question,
+even when that send then fails. Once the stop went out, the drain stays until quiet or its
+deadline, so a later hold or question still waits on it instead of being refused. The drain goes
+on from dispatcher wakes, plus one recheck timer, because the quiet receipt, `RunEnd` and the
+narration handoff don't all wake the dispatcher. Each wake checks the pair, the drain, the input,
+a hold's ordinary eligibility and the queue's active run again, so a stop it deferred is never
+sent for a hold turned off or revoked meanwhile. A hold goes on once its pair reads `Open`. Its
+key-down `KeyDown` warm hint, held back while the pair spoke (the queue refuses one before the
+quiet), goes to the brain first, so an unloaded model loads; a refused hint ends the hold. Then
+its inhibit, binding, quiet claim and recognition run once, in the normal order. A question is
+sent through the ordinary send once the pair would take it (`try_admits_text`, which never
+waits); its draft stays in the composer until then. Any edit to the composer
+(`InputEvent::Change`) drops the waiting question, so a draft edited back to the same words isn't
+sent by the quiet; a fresh Enter waits on the same stop and deadline. A reset, a choice, target
+or pair change, a closed draft or the deadline end the input too: a hold's unstarted generation
+is discarded and a draft is left as it was.
 
 ```mermaid
 sequenceDiagram
-  participant In as Enter
+  participant In as Raw chord / Enter
   participant P as Presence
   participant L as Link and queue
   participant B as Brain
-  In->>P: valid draft, worker presents run
-  P->>L: text_block(run), active_run
+  In->>P: recognized hold or valid draft, worker presents run
+  P->>L: hold_block / text_block(run), active_run
   P->>B: Stop(run) (live run only)
   P->>L: stop run's speaker
   L-->>P: quiet receipt, RunEnd (dispatcher wake or recheck)
-  P->>B: typed turn, once
+  P->>B: KeyDown (a hold only)
+  P->>B: VoiceHoldRecognized / typed turn, once
 ```
 
 ### Where a hold is decided

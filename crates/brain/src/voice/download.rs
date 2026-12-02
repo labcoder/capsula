@@ -251,6 +251,18 @@ impl Downloader {
         .await
     }
 
+    /// Dev builds only: the GPU part's natives alone, from their pinned archive.
+    #[cfg(debug_assertions)]
+    pub(crate) async fn fetch_natives(
+        &self,
+        progress: &watch::Sender<Progress>,
+        cancel: &watch::Receiver<bool>,
+    ) -> Result<(), DownloadError> {
+        let natives = VoicePart::SpokenRepliesGpu.natives();
+        self.fetch_with(&[], natives, &GPU_NATIVE_ARCHIVE, progress, cancel)
+            .await
+    }
+
     /// Fetches `files`, then replaces `natives` from `archive` unless every one is already
     /// published at its pinned size and SHA-256. Space for the natives is checked up front.
     async fn fetch_with(

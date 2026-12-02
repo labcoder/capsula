@@ -2,6 +2,7 @@
 
 mod capture;
 mod clock;
+mod container;
 mod credential;
 mod dump;
 mod elements;
@@ -28,6 +29,7 @@ pub(crate) use capture::{DISPLAY_CAPTURE, display_at, screen_capturer};
 #[cfg(any(debug_assertions, feature = "gate-draw-replay"))]
 pub(crate) use clock::qpc_now;
 pub(crate) use clock::{qpc_age, qpc_at, qpc_left};
+pub use container::Container;
 pub(crate) use credential::{WindowsCredentialStore, authority_gone};
 pub use credential::{delete_instance, store_instance};
 pub(crate) use dump::DumpExclusion;

@@ -20,6 +20,7 @@ mod claude_signin;
 mod image;
 mod marks;
 mod signin;
+mod voice_fetch;
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -67,7 +68,12 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
         Entry::Inner(Check::Question) => std::process::exit(claude_question::inner()),
         Entry::Inner(Check::ChatGptText(budget)) => chatgpt_text::execute::run(budget),
         Entry::Inner(
-            Check::Catalog | Check::Image | Check::ImageDiagnostic | Check::Marks | Check::Draw,
+            Check::Catalog
+            | Check::Image
+            | Check::ImageDiagnostic
+            | Check::Marks
+            | Check::Draw
+            | Check::VoiceFetch,
         ) => {
             unreachable!("entry refuses --inner for the brain-only checks")
         }
@@ -92,11 +98,12 @@ enum Check {
     ImageDiagnostic,
     Marks,
     Draw,
+    VoiceFetch,
     ChatGptText(u32),
 }
 
 impl Check {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Account,
         Self::SignIn,
         Self::Claude(Ask::SignIn),
@@ -107,6 +114,7 @@ impl Check {
         Self::ImageDiagnostic,
         Self::Marks,
         Self::Draw,
+        Self::VoiceFetch,
     ];
 
     /// The arguments after `live` that name it.
@@ -122,6 +130,7 @@ impl Check {
             Self::ImageDiagnostic => &["image", "--diagnostic"],
             Self::Marks => &["marks"],
             Self::Draw => &["draw"],
+            Self::VoiceFetch => &["voice-fetch"],
             Self::ChatGptText(_) => &["chatgpt-text"],
         }
     }
@@ -161,10 +170,11 @@ fn entry(identity: ProductIdentity, args: &[String]) -> Result<Entry> {
                         | Check::ImageDiagnostic
                         | Check::Marks
                         | Check::Draw
+                        | Check::VoiceFetch
                 ))
         })
         .context(
-            "usage: cargo xtask live account | signin | claude-signin [--disconnect] | claude-question | catalog-provenance | image [--diagnostic] | marks | draw | chatgpt-text first-text --budget N",
+            "usage: cargo xtask live account | signin | claude-signin [--disconnect] | claude-question | catalog-provenance | image [--diagnostic] | marks | draw | voice-fetch | chatgpt-text first-text --budget N",
         )?
     };
     Ok(if inner {
@@ -229,6 +239,7 @@ fn prepare(check: Check) -> Result<()> {
         Check::ImageDiagnostic => return image::run(&folder, IMAGE_DIAGNOSTIC_ARG),
         Check::Marks => return marks::run(&folder, MARKS_CHECK_ARG, "marks check"),
         Check::Draw => return marks::run(&folder, DRAW_CHECK_ARG, "draw check"),
+        Check::VoiceFetch => return voice_fetch::run(&folder),
         _ => {}
     }
     fs::copy(&me, bin.join(SHELL_EXE)).context("copying the client")?;
@@ -809,6 +820,7 @@ mod tests {
             (&["catalog-provenance"], Entry::Prepare(Check::Catalog)),
             (&["marks"], Entry::Prepare(Check::Marks)),
             (&["draw"], Entry::Prepare(Check::Draw)),
+            (&["voice-fetch"], Entry::Prepare(Check::VoiceFetch)),
             (&["image"], Entry::Prepare(Check::Image)),
             (
                 &["image", "--diagnostic"],
@@ -840,6 +852,7 @@ mod tests {
             &["marks", "--dry"],
             &["draw", "--inner"],
             &["draw", "water-cycle"],
+            &["voice-fetch", "--inner"],
             &["claude-question", "--disconnect"],
             &["claude-question", "3"],
             &["claude-question", "--inner", "--inner"],
@@ -847,7 +860,7 @@ mod tests {
             let error = entry(ProductIdentity::DEV, &args(list)).expect_err("refused");
             assert_eq!(
                 format!("{error:#}"),
-                "usage: cargo xtask live account | signin | claude-signin [--disconnect] | claude-question | catalog-provenance | image [--diagnostic] | marks | draw | chatgpt-text first-text --budget N"
+                "usage: cargo xtask live account | signin | claude-signin [--disconnect] | claude-question | catalog-provenance | image [--diagnostic] | marks | draw | voice-fetch | chatgpt-text first-text --budget N"
             );
         }
     }

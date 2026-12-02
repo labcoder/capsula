@@ -84,7 +84,7 @@ fn spawn_checked(
         .iter()
         .flat_map(|ends| ends.handles.iter().map(AsRawHandle::as_raw_handle))
         .collect();
-    let attributes = AttributeList::with_jobs(&jobs, &inherited)?;
+    let attributes = AttributeList::with_jobs(&jobs, &inherited, None)?;
     let mut startup = STARTUPINFOEXW {
         StartupInfo: STARTUPINFOW {
             cb: size_u32::<STARTUPINFOEXW>(),

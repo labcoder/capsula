@@ -15,6 +15,7 @@ use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, FALSE, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, TRUE,
     WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
+use windows_sys::Win32::Security::SECURITY_CAPABILITIES;
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
@@ -24,13 +25,16 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
-    GetExitCodeProcess, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION,
-    STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
+    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList,
+    LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+    PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
     UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
+use super::container::Container;
+use super::spawn::environment_block;
 use crate::platform::ChildPipes;
 
 /// Exit code given to processes a job terminates.
@@ -193,10 +197,34 @@ impl Job {
     /// Starts a helper with piped stdin and stdout; stderr is disconnected.
     /// Only the two child pipe ends are inherited, and their parent copies close before return.
     /// [`crate::platform::spawn_lock`] is held from marking them inheritable until they close.
+    /// It inherits the brain's environment.
     ///
     /// # Errors
     /// Fails when pipes or the process can't be created or configured, or a job was shut down.
     pub fn spawn_piped(exe: &Path, arg: &str, jobs: &[&Self]) -> io::Result<(Helper, ChildPipes)> {
+        Self::piped(exe, arg, jobs, None)
+    }
+
+    /// As [`Job::spawn_piped`], in `container` with no capabilities, so the OS refuses it every
+    /// connection, and with only [`contained_environment`].
+    ///
+    /// # Errors
+    /// As [`Job::spawn_piped`].
+    pub fn spawn_contained(
+        exe: &Path,
+        arg: &str,
+        jobs: &[&Self],
+        container: &Container,
+    ) -> io::Result<(Helper, ChildPipes)> {
+        Self::piped(exe, arg, jobs, Some(container))
+    }
+
+    fn piped(
+        exe: &Path,
+        arg: &str,
+        jobs: &[&Self],
+        container: Option<&Container>,
+    ) -> io::Result<(Helper, ChildPipes)> {
         // Taken first so it drops last, after the child ends, on every error path too.
         let spawning = crate::platform::spawn_lock();
         let (child_stdin, stdin) = anonymous_pipe()?;
@@ -210,7 +238,7 @@ impl Job {
                 return Err(io::Error::last_os_error());
             }
         }
-        let helper = Self::spawn_inner(exe, arg, jobs, Some(inherited))?;
+        let helper = Self::spawn_inner(exe, arg, jobs, Some(inherited), container)?;
         drop((child_stdin, child_stdout));
         drop(spawning);
         Ok((helper, ChildPipes { stdin, stdout }))
@@ -221,8 +249,16 @@ impl Job {
         arg: &str,
         jobs: &[&Self],
         stdio: Option<[HANDLE; 2]>,
+        container: Option<&Container>,
     ) -> io::Result<Helper> {
         Self::admit(jobs)?;
+        let capabilities = container.map(|container| SECURITY_CAPABILITIES {
+            AppContainerSid: container.sid(),
+            Capabilities: std::ptr::null_mut(),
+            CapabilityCount: 0,
+            Reserved: 0,
+        });
+        let environment = container.map(contained_environment).transpose()?;
         let mut application: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
         let mut command_line: Vec<u16> = format!("\"{}\" {arg}", exe.display())
             .encode_utf16()
@@ -230,7 +266,7 @@ impl Job {
             .collect();
         let handles: Vec<HANDLE> = jobs.iter().map(|job| job.raw()).collect();
         let inherited = stdio.as_ref().map_or(&[][..], |handles| handles.as_slice());
-        let attributes = AttributeList::with_jobs(&handles, inherited)?;
+        let attributes = AttributeList::with_jobs(&handles, inherited, capabilities.as_ref())?;
         let mut startup = STARTUPINFOEXW {
             StartupInfo: STARTUPINFOW {
                 cb: size_u32::<STARTUPINFOEXW>(),
@@ -244,8 +280,18 @@ impl Job {
             startup.StartupInfo.hStdOutput = stdout;
         }
         let mut info = PROCESS_INFORMATION::default();
+        let (flags, block) =
+            environment
+                .as_ref()
+                .map_or((CREATE_NO_WINDOW, std::ptr::null()), |block| {
+                    (
+                        CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                        block.as_ptr().cast::<c_void>(),
+                    )
+                });
         // SAFETY: both strings are NUL-terminated and writable as CreateProcessW requires; the
-        // attribute list and its handles outlive the call; only the listed pipe ends inherit.
+        // attribute list, its handles and capabilities, and the environment outlive the call;
+        // only the listed pipe ends inherit.
         let created = unsafe {
             CreateProcessW(
                 application.as_mut_ptr(),
@@ -253,8 +299,8 @@ impl Job {
                 std::ptr::null(),
                 std::ptr::null(),
                 if stdio.is_some() { TRUE } else { FALSE },
-                EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
-                std::ptr::null(),
+                EXTENDED_STARTUPINFO_PRESENT | flags,
+                block,
                 std::ptr::null(),
                 (&raw const startup).cast(),
                 &raw mut info,
@@ -398,9 +444,13 @@ impl Helper {
 pub(super) struct AttributeList(pub(super) Vec<u64>);
 
 impl AttributeList {
-    pub(super) fn with_jobs(jobs: &[HANDLE], inherited: &[HANDLE]) -> io::Result<Self> {
+    pub(super) fn with_jobs(
+        jobs: &[HANDLE],
+        inherited: &[HANDLE],
+        capabilities: Option<&SECURITY_CAPABILITIES>,
+    ) -> io::Result<Self> {
         let mut size = 0;
-        let count = 1 + u32::from(!inherited.is_empty());
+        let count = 1 + u32::from(!inherited.is_empty()) + u32::from(capabilities.is_some());
         // SAFETY: the sizing call takes a null list and only writes `size`; it reports
         // ERROR_INSUFFICIENT_BUFFER, which is expected.
         unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), count, 0, &raw mut size) };
@@ -449,6 +499,24 @@ impl AttributeList {
                 return Err(io::Error::last_os_error());
             }
         }
+        if let Some(capabilities) = capabilities {
+            // SAFETY: the capabilities and the SID they name outlive the list and spawn call.
+            let updated = unsafe {
+                UpdateProcThreadAttribute(
+                    list.ptr(),
+                    0,
+                    usize::try_from(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES)
+                        .expect("attribute ids fit in usize"),
+                    std::ptr::from_ref(capabilities).cast::<c_void>(),
+                    size_of::<SECURITY_CAPABILITIES>(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            };
+            if updated == FALSE {
+                return Err(io::Error::last_os_error());
+            }
+        }
         Ok(list)
     }
 
@@ -462,6 +530,27 @@ impl Drop for AttributeList {
         // SAFETY: the list was initialized in `with_jobs` and is no longer in use.
         unsafe { DeleteProcThreadAttributeList(self.ptr()) };
     }
+}
+
+/// A contained helper's whole environment: the Windows folder, and the local data folder its
+/// container's folder is in. Nothing is inherited, so no driver or loader setting reaches it.
+/// `CreateProcessW` needs `LOCALAPPDATA` for a container and points it at the container's folder,
+/// `<it>\Packages\<name>\AC`, with `TEMP` and `TMP` at that folder's `Temp`.
+fn contained_environment(container: &Container) -> io::Result<Vec<u16>> {
+    let root = super::system_env()?
+        .into_iter()
+        .find_map(|(name, value)| (name == "SystemRoot").then_some(value))
+        .ok_or(io::ErrorKind::NotFound)?;
+    let local = container
+        .folder()
+        .ancestors()
+        .nth(3)
+        .ok_or(io::ErrorKind::NotFound)?;
+    environment_block(&[
+        ("SystemRoot".into(), root.clone()),
+        ("windir".into(), root),
+        ("LOCALAPPDATA".into(), local.as_os_str().into()),
+    ])
 }
 
 pub(super) fn size_u32<T>() -> u32 {

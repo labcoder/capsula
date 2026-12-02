@@ -12,7 +12,7 @@ use std::ptr;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::ChildPipes;
+use super::{ChildPipes, Container};
 
 /// How often a wait looks at a child again.
 const POLL: Duration = Duration::from_millis(10);
@@ -146,6 +146,19 @@ impl Job {
             child.observe()
         });
         refused.map_or(settled, Err)
+    }
+
+    /// Starts a worker in a container, which the macOS adapter doesn't have yet.
+    ///
+    /// # Errors
+    /// None: no container exists.
+    pub fn spawn_contained(
+        _: &Path,
+        _: &str,
+        _: &[&Self],
+        container: &Container,
+    ) -> io::Result<(Helper, ChildPipes)> {
+        match *container {}
     }
 
     /// Starts a worker with piped stdin and stdout, `/dev/null` on stderr, an empty environment

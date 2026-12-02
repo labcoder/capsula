@@ -158,11 +158,8 @@ fn a_different_mcp_tool_cannot_replay_a_cached_draw_refusal() {
         launch: L1,
         key: key(1),
     };
-    let box_target = args(Some(json!({
-        "id":"s3",
-        "put":[{"highlight":{"id":"c","target":{"box":[0,0,10,10]},"style":"box"}}]
-    })));
-    let draw_error = "drawn: []; stopped: step s3: put[0].target: scene.Unsupported; here only the overlay can be drawn on, without box targets";
+    let too_large = vec![b' '; crate::dispatch::MAX_ARGS + 1];
+    let draw_error = "too large";
     let mut call = |tool, input: &[u8], expected| {
         let (dispatch, effects) = mcp(&mut core, at, tool, input);
         let Dispatch::Answered(output) = dispatch else {
@@ -172,7 +169,7 @@ fn a_different_mcp_tool_cannot_replay_a_cached_draw_refusal() {
         let reply = core.mcp_reply(&origin, &output);
         assert_eq!((reply.text.as_str(), reply.error), (expected, true));
     };
-    call(ToolName::Draw, &box_target, draw_error);
+    call(ToolName::Draw, &too_large, draw_error);
     call(
         ToolName::DraftIssue,
         br#"{"title":"Local draft","body":"Draft body","repo":null}"#,

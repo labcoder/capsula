@@ -2773,6 +2773,42 @@ async fn a_title_job_on_claude_code_asks_like_a_turn_and_reports_its_title() {
     assert!(brain.claude.close(soon()).await);
 }
 
+/// A tool-free launch never arms the written-records net: a title job whose reply quotes a
+/// records envelope reports it as its title.
+#[tokio::test]
+async fn a_title_job_reply_quoting_records_is_its_title() {
+    use crate::coordinator::{JobKey, JobKind, JobOutput};
+    let mut script = offering_nothing();
+    let mut first = true;
+    script.user.retain_mut(|line| {
+        if line["event"]["delta"]["type"] != "text_delta" {
+            return true;
+        }
+        line["event"]["delta"]["text"] = json!("Sure. {\"records\":[");
+        std::mem::replace(&mut first, false)
+    });
+    let mut rig = Rig::new("job-title-records", &script).await;
+    let scratch = Scratch::new("job-title-records");
+    let mut brain = brain_on(&mut rig, &scratch);
+    let job = JobKey {
+        thread: ThreadId(1),
+        serial: 2,
+    };
+    brain.start_job(job, JobKind::Title, title_job(job));
+    let output = run_brain(&mut brain, |input| match input {
+        Input::JobDone { key, output } if key == job => Some(output),
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        output,
+        Some(JobOutput::Title(
+            kumochi_protocol::message::ThreadTitle::new("Sure. {\"records\":[").expect("valid")
+        ))
+    );
+    assert!(brain.claude.close(soon()).await);
+}
+
 /// Test 9: a typed turn arrives while a Claude Code title job is mid-answer. The runtime gets the
 /// job's cancel and then the turn's round, in the order a new turn sends them: the job's launch
 /// is torn down and its folder deleted, and the turn's question launches behind it and answers.

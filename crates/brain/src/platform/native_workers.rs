@@ -126,6 +126,14 @@ fn start_voice(
             tracing::warn!(target: env!("CARGO_CRATE_NAME"), kind = ?error.kind(), "spoken replies can't start");
         })
         .ok();
+    if !models
+        .join(kumochi_protocol::voice::VoicePart::SpokenRepliesGpu.dir())
+        .exists()
+    {
+        drop(tokio::task::spawn_blocking(
+            crate::voice_gpu::forget_container,
+        ));
+    }
     let fetcher = Arc::new(voice::download::Online(models.clone()));
     let (_, gpu_heard) = Reports::new();
     brain.attach_voice(

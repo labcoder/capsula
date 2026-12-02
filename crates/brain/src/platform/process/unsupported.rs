@@ -58,6 +58,64 @@ impl Job {
     pub fn spawn_piped(_: &Path, _: &str, _: &[&Self]) -> io::Result<(Helper, ChildPipes)> {
         Err(io::ErrorKind::Unsupported.into())
     }
+
+    /// Starts a helper in a container, which can't exist here.
+    ///
+    /// # Errors
+    /// None: no container exists.
+    pub fn spawn_contained(
+        _: &Path,
+        _: &str,
+        _: &[&Self],
+        container: &Container,
+    ) -> io::Result<(Helper, ChildPipes)> {
+        match *container {}
+    }
+}
+
+/// A network-less worker container. Only Windows has one, an `AppContainer`; the macOS adapter
+/// isn't written, so the GPU voice, its only user, doesn't start here.
+#[derive(Debug)]
+pub enum Container {}
+
+impl Container {
+    /// Opens the container `name`.
+    ///
+    /// # Errors
+    /// Returns `Unsupported`.
+    pub fn open(_: &str) -> io::Result<Self> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// Whether this process runs in a container with no capabilities; none does here.
+    #[must_use]
+    pub const fn holds_this_process() -> bool {
+        false
+    }
+
+    /// Deletes the container `name`; none exists here.
+    ///
+    /// # Errors
+    /// None.
+    pub fn delete(_: &str) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// Lets the container read and run the file `path`.
+    ///
+    /// # Errors
+    /// None: no container exists.
+    pub fn grant_file(&self, _: &Path) -> io::Result<()> {
+        match *self {}
+    }
+
+    /// Lets the container read and run the folder `path` and what it holds.
+    ///
+    /// # Errors
+    /// None: no container exists.
+    pub fn grant_folder(&self, _: &Path) -> io::Result<()> {
+        match *self {}
+    }
 }
 
 /// A handle to a contained process; it cannot exist without a containment adapter.

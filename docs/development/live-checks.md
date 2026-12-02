@@ -4,8 +4,9 @@
 over its real pipes with the slice 2 gate's client (see [the slice 2 gate](slice2-gate.md)). Live
 checks run on Rez, never in CI, and only with the owner present or in a session the Captain
 approved. The checks are `account`, `signin`, `claude-signin`, `claude-question`,
-`catalog-provenance`, `image`, `marks`, `draw`, `chatgpt-text first-text` and `anthropic-key`.
-Catalog provenance, image, marks and draw run the brain alone, with no client, and `anthropic-key` runs the real gate shell (see
+`catalog-provenance`, `image`, `marks`, `draw`, `voice-fetch`, `chatgpt-text first-text` and
+`anthropic-key`.
+Catalog provenance, image, marks, draw and voice-fetch run the brain alone, with no client, and `anthropic-key` runs the real gate shell (see
 their sections).
 
 ## How it runs
@@ -610,6 +611,29 @@ draw check: nothing sent, exit 16 (requests: 0)
 Exit codes are the marks check's: 10–17 send nothing, 18 means a body couldn't be built, 20 that
 the session went stale, a reply couldn't be read whole or a line couldn't be written, and 21 that the provider refused the
 account.
+
+## `voice-fetch`
+
+`cargo xtask live voice-fetch` fetches the GPU voice's natives archive once, for real, through the
+brain's production downloader: its redirect, TLS and deflate, the archive's pinned size and
+SHA-256, then each native's. It makes no account request and needs no sign-in, but it downloads
+about 39 MB, so run it only in a live turn the Captain assigned.
+
+- xtask refuses while another Kumochi process runs, then starts the copied
+  `kumochid.exe --voice-fetch-check` alone in its kill-on-close job, with no stdio, for at most
+  10 minutes. The mode is built into debug brains only, and a brain without it exits 10.
+- The brain fetches into a `voice-fetch-check` folder of its own in its data folder and deletes
+  the folder afterwards, so nothing it fetched is kept or used.
+
+```text
+voice fetch: llama-b12774-bin-win-vulkan-x64.zip, 39160850 bytes, sha256 <pin>, matched its pin, and so did its 20 natives
+voice fetch: failed, exit 34
+```
+
+Exit 0 means the archive and every native matched their pins, and 20 that the folder or the
+runtime couldn't be made or the folder couldn't be deleted. 30 to 39 name the download's error, in
+this order: unsupported platform, no space, refused, size, hash, timeout, transport, I/O,
+cancelled and model path.
 
 ## `anthropic-key`
 

@@ -84,7 +84,8 @@ impl Ui {
     }
 }
 
-/// A keyboard or lifecycle event the proxy heard, already reduced by the keyboard adapter.
+/// A keyboard or lifecycle event the proxy heard, already reduced by the keyboard adapter. It
+/// reaches only the watch armed on the calling thread; on any other thread it does nothing.
 pub fn heard(event: Event, modifier: Option<PhysicalKey>) {
     // A proxy disarmed as the thread's locals are torn down may find this one gone: nothing hears.
     UI.try_with(|ui| {
@@ -98,7 +99,7 @@ pub fn heard(event: Event, modifier: Option<PhysicalKey>) {
 }
 
 /// The display or its scaling changed, or an input record couldn't be read: an answer a
-/// source can't get counts as a change.
+/// source can't get counts as a change. Like [`heard`], it acts on the calling thread's watch.
 pub fn changed() {
     UI.with_borrow(Ui::change);
 }

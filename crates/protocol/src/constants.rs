@@ -84,12 +84,14 @@ pub struct ProductIdentity {
     pub shell_lock: &'static str,
     /// The shell's app id: the `AppUserModelID` its windows group by in the taskbar.
     pub shell_app_id: &'static str,
+    /// The GPU voice worker's `AppContainer` profile, which holds its shader cache.
+    pub voice_container: &'static str,
 }
 
-/// Builds one edition's names from its display literal, its lowercase prefix and its shell's
-/// app id, so each edition spells its name once.
+/// Builds one edition's names from its display literal, its lowercase prefix, its shell's app id
+/// and its `AppContainer` prefix, so each edition spells its name once.
 macro_rules! identity {
-    ($name:literal, $prefix:literal, $app_id:literal) => {
+    ($name:literal, $prefix:literal, $app_id:literal, $container:literal) => {
         ProductIdentity {
             data_dir: $name,
             credential_service: $name,
@@ -97,21 +99,32 @@ macro_rules! identity {
             object_prefix: $prefix,
             shell_lock: concat!($prefix, "-shell"),
             shell_app_id: $app_id,
+            voice_container: concat!($container, ".Voice"),
         }
     };
 }
 
 impl ProductIdentity {
     /// Installed product namespaces, even when selected by debug-built tooling.
-    pub const RELEASE: Self = identity!("Kumochi", "kumochi", "ai.kumochi.shell");
+    pub const RELEASE: Self = identity!("Kumochi", "kumochi", "ai.kumochi.shell", "Kumochi");
 
     /// Isolated development namespaces.
-    pub const DEV: Self = identity!("Kumochi Dev", "kumochi-dev", "ai.kumochi.dev.shell");
+    pub const DEV: Self = identity!(
+        "Kumochi Dev",
+        "kumochi-dev",
+        "ai.kumochi.dev.shell",
+        "KumochiDev"
+    );
 
     /// The gate tools' own namespaces (OSC-680), so a gate run never touches either real identity.
     /// Only the `gate-identity` feature selects them, and only a gate tool's command line enables
     /// it: never a manifest, a default or another crate.
-    pub const GATE: Self = identity!("Kumochi Gate", "kumochi-gate", "ai.kumochi.gate.shell");
+    pub const GATE: Self = identity!(
+        "Kumochi Gate",
+        "kumochi-gate",
+        "ai.kumochi.gate.shell",
+        "KumochiGate"
+    );
 
     /// Names used by the running app, unchanged from the profile-dependent aliases.
     pub const ACTIVE: Self = if cfg!(feature = "gate-identity") {
@@ -224,6 +237,10 @@ pub const SHELL_LOCK: &str = ProductIdentity::ACTIVE.shell_lock;
 
 /// The shell's app id for this edition ([`ProductIdentity::shell_app_id`]).
 pub const SHELL_APP_ID: &str = ProductIdentity::ACTIVE.shell_app_id;
+
+/// The GPU voice worker's `AppContainer` profile for this edition
+/// ([`ProductIdentity::voice_container`]).
+pub const VOICE_CONTAINER: &str = ProductIdentity::ACTIVE.voice_container;
 
 /// The Credential Manager account under [`INSTANCE_SERVICE`] holding the capability; the
 /// session id is appended, since each session runs its own brain.
@@ -424,6 +441,10 @@ pub const MARKS_CHECK_ARG: &str = "--marks-check";
 /// Dev builds only: the drawing live check, which `cargo xtask live draw` runs. A brain built
 /// without it exits 10.
 pub const DRAW_CHECK_ARG: &str = "--draw-check";
+
+/// Dev builds only: one fetch of the GPU voice's natives archive through the brain's downloader,
+/// which `cargo xtask live voice-fetch` runs. A brain built without it exits 10.
+pub const VOICE_FETCH_CHECK_ARG: &str = "--voice-fetch-check";
 
 /// The capture's one output file, in its `target\live\<time>` run folder.
 pub const CATALOG_PROVENANCE_FILE: &str = "catalog-provenance.json";
