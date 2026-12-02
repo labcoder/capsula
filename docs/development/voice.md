@@ -394,6 +394,15 @@ sequenceDiagram
   not. A queued pair declares its narration when it registers. A Plain pair has no conductor, so
   a speech-start step's `say` is announced there as an ordinary `Plain` segment with no speech
   promise, and the step keeps its authored timing.
+- **Chat text isn't paced to speech.** Ordinary reply text goes to Chat as it streams; only text
+  a drawing step holds waits for that step. Sentence timing decides when each sentence is handed
+  to speech, not when its text shows, so a short answer that streams in quickly shows whole
+  just before its first sentence plays.
+- **The narration log line.** A spoken run logs one `narration` line at info for each mark, with
+  the run, a `kind` and, for a sentence, its segment, and never text; the line's own time says
+  when. `text` is the first reply text sent to the shell and each release of text a drawing
+  step held, `closed` is the provider closing a text item (`TextClosed`), and `sentence` is a
+  sentence handed to TTS (its Speak). A run without speech logs none.
 - **The pump** is owned by the core loop and read only while the data queue has room. With no
   pump, a Speak fails as if TTS weren't loaded, and the run's remaining segments end empty.
 - **First PCM, conducted output only.** On a pair registered as `Conducted`, the pump times one
