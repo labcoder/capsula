@@ -1208,3 +1208,9 @@ or Dev overrides) can lose its sign-ins to another same-service profile's sweep.
 sign-out, with no data loss. A release profile lives at a fixed Known Folder path, and each
 edition has its own service. All three follow from "a deleted profile's credentials don't
 outlive it".
+
+Two limits of the path walk can cost a sign-in too. The walk looks each component up again by
+path and holds no handle, so an ancestor swapped for a junction between two lookups isn't
+caught; that's a race. A removed volume mount point leaves a plain empty folder, which reads as
+a deleted profile. An offline target behind a reparse point that's still present stays
+protected.
