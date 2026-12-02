@@ -175,7 +175,7 @@ fn inked(
 ) -> (usize, usize, usize, f32, usize, f32) {
     let (mut input, mut sheet) = (BuildInput::new(), Sheet::new());
     let (mut refused, mut blank, mut over, mut worst) = (0, 0, 0, 0.0_f32);
-    let (mut past, mut past_worst) = (0, 0.0_f32);
+    let (mut past_page, mut past_page_worst) = (0, 0.0_f32);
     for prim in labels {
         let Prim::Text {
             origin,
@@ -224,8 +224,8 @@ fn inked(
             refused += 1;
         } else if let Some(reach) = overreach(raster, sheet.placed()[0], bounds) {
             if bounds[2] - bounds[0] > LABEL_WIDTH {
-                past += 1;
-                past_worst = past_worst.max(reach);
+                past_page += 1;
+                past_page_worst = past_page_worst.max(reach);
             } else {
                 worst = worst.max(reach);
                 over += usize::from(reach > 1.0);
@@ -236,7 +236,7 @@ fn inked(
         sheet.wipe();
         raster.wipe();
     }
-    (refused, blank, over, worst, past, past_worst)
+    (refused, blank, over, worst, past_page, past_page_worst)
 }
 
 #[test]
