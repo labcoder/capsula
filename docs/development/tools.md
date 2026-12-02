@@ -169,9 +169,12 @@ After `drawn`, a result names the drawn steps holding a label the shell may cut 
 page, as `; labels cut to fit: [...]`, step ids only ([scene.md](scene.md#the-brains-count)).
 
 A call that drew every record ends with `; complete: drawn lists step ids, not object ids; every
-object those steps put was accepted for drawing`. `drawn` alone names steps, and a model read a
+object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing,
+and still answer anything else the user asked`. `drawn` alone names steps, and a model read a
 sunset drawn as steps `sky` and `sea` as one missing its sun and cliff. The phrase claims the
-commit, not the paint: a release after the ready wait can come before the shell answers.
+commit, not the paint: a release after the ready wait can come before the shell answers. Its
+last clause sits beside the moment the model writes again: the draw prompt's own rule against a
+recap, far back in the tool description, didn't stop multi-step drawings ending with one.
 
 A stopped result can end with a fixed phrase saying what follows, judged from the drawing's own
 run state. After a record or envelope error, while a corrected call can still draw, it adds

@@ -236,14 +236,14 @@ fn a_layout_only_the_brain_cannot_place_is_written_uncounted() {
             far,
             0,
             "one",
-            "drawn: [one]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing",
+            "drawn: [one]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked",
         ),
         (
             "c2",
             circles("two", 0, 43),
             1,
             "two",
-            "drawn: [two]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing",
+            "drawn: [two]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked",
         ),
     ] {
         let out = store.run(&mut drawing, call(1, call_id, args("s1", &[record])));
