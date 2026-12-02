@@ -9,26 +9,11 @@ A local-first desktop AI presence: a GPUI shell (`kumochi.exe`) and a headless b
 - Lint: `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings`
 - Licenses, advisories, duplicates: `cargo deny check`
 - Dev tasks: `cargo xtask help`
-- CI (`.github/workflows/ci.yml`, Windows) runs fmt, clippy and tests; all must pass.
-  Deny runs for dependency/CI configuration changes and every scheduled or manual run.
-  `kumochi-shell-nsh` has its own clippy, test and deny steps; the shared ones exclude it.
-  Cloud runs: `cloud-ci` PRs into main, `batch/**` pushes, manual dispatch, daily main checks.
+- CI (`.github/workflows/ci.yml`, Windows) runs fmt, clippy and tests; all must pass. Details: `CONTRIBUTING.md`.
 
 ## Layout
-```
-crates/protocol/   shared data: Secret, and constants.rs (every product name)
-crates/scene/      the drawing format, validator and layout
-crates/brain/      bin kumochid: the headless process
-crates/shell-core/ what the shell knows and decides; no UI framework in its tree
-crates/render/     the drawing renderer: mesh, frame records, wgpu draw into an image; no UI crate
-crates/shell/      bin kumochi: the GPUI app
-crates/session/    the Mac shell-brain session: Noise handshake and records, no I/O
-xtask/             dev tasks in Rust; no scripts in other languages
-docs/development/  how Kumochi works inside
-docs/user/         how people use Kumochi
-locales/en/        every user-facing string (Fluent)
-THIRD-PARTY-NOTICES.md  notices for incorporated third-party source
-```
+Every crate and folder: `CONTRIBUTING.md`. `shell-core` and `render` name no UI framework, `session` does
+no I/O, dev tasks are Rust in `xtask` with no scripts in other languages, and every user-facing string lives in `locales/en/`.
 
 ## Code rules
 - Names that change with the product live only in `crates/protocol/src/constants.rs`.
@@ -42,11 +27,21 @@ THIRD-PARTY-NOTICES.md  notices for incorporated third-party source
 - A module's `docs/development/` page changes in the same pull request as the module.
 - A hot-path change (rendering, the pipe, stream parsing, audio) carries a before-and-after
   measurement from Rez.
+- Wire: keep the control bootstrap readable for mismatch diagnosis and tags append-only by default;
+  review a change to a recorded payload, its fields or nested tags, for old readers. More: `CONTRIBUTING.md`.
+
+## Fixing a bug
+- Start with a test that fails on the old code, at the lowest layer that shows the bug.
+- Name the owner of the broken rule, grep its callers, and fix it there once. A guard at the
+  symptom needs a reason in the PR and a `shortcut:` comment. More: `CONTRIBUTING.md`.
+
+## Tests and harnesses
+- Use what exists first: a unit test beside the code, a recorded fixture, the brain's `test_support`, the
+  link fixture. A new harness or xtask task names who keeps using it and what no existing check can show.
+- `#[ignore]` states what the test needs and the command that runs it.
 
 ## Commits
-- Conventional Commits for commits and PR titles: `type(scope): summary`, with type feat, fix,
-  docs, refactor, perf, test, build, ci or chore, a crate or area as scope, and a short
-  lowercase imperative summary. PRs are squash-merged under their title.
+- Conventional Commits for commits and PR titles, `type(scope): summary`; types and style in `CONTRIBUTING.md`. PRs are squash-merged under their title.
 - Commits are the owner's: no AI attribution, no `Co-authored-by` or "Generated with" lines.
 
 ## Rules that protect users
