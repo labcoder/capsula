@@ -144,6 +144,11 @@ impl Gesture {
         matches!(self.timing.phase, Phase::Blocked)
     }
 
+    /// The chord is down.
+    pub fn held(&self) -> bool {
+        matches!(self.timing.phase, Phase::Active { .. })
+    }
+
     /// The chord is down, or its first tap's window is still open.
     pub fn engaged(&self) -> bool {
         matches!(self.timing.phase, Phase::Active { .. }) || self.timing.first_tap.is_some()
