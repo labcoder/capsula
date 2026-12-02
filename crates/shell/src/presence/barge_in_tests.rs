@@ -367,8 +367,16 @@ fn uncut(reply: &Speaking, started: &Receiver<()>, cx: &mut TestAppContext) {
         );
     });
     assert_ne!(reply.probe.stop(), reply.run, "nothing stops the reply");
-    assert_ne!(status(&reply.owner, cx), Some(Text::HoldPreparing));
-    assert_eq!(started.try_recv(), Err(mpsc::TryRecvError::Empty));
+    assert_ne!(
+        status(&reply.owner, cx),
+        Some(Text::HoldPreparing),
+        "no hold waits on the reply"
+    );
+    assert_eq!(
+        started.try_recv(),
+        Err(mpsc::TryRecvError::Empty),
+        "no microphone opens"
+    );
     reply.owner.read_with(cx, |owner, _| {
         assert_eq!(
             owner.runs.stoppable(),
