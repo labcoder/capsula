@@ -695,7 +695,9 @@ flowchart LR
   Sup -->|"frames, stdin"| Worker
   Worker -->|"reply frames, stdout"| Sup
   subgraph Limit["job with a one-process limit, nested in the brain job"]
-    Worker["kumochid --voice"]
+    subgraph Box["AppContainer, no capabilities"]
+      Worker["kumochid --voice"]
+    end
   end
 ```
 
@@ -704,12 +706,56 @@ flowchart LR
   can run. Closing that job ends the worker too. The worker checks this itself before it loads any
   native code: it reads its immediate job (`QueryInformationJobObject` with no handle), and unless
   the active-process limit is 1 it refuses with `Failed(Unconfined)` and is used up.
-- **`Load { dir }`** takes the part folder, which holds the natives and both weight files. In
+- **The container.** The worker runs in an AppContainer profile with no capabilities, named
+  `VOICE_CONTAINER` (`Kumochi.Voice`; Dev and Gate builds use `KumochiDev.Voice` and
+  `KumochiGate.Voice`, so they never touch the installed one). `platform::windows::container`
+  creates the profile, or derives its SID when it exists, and deletes it when the GPU part is
+  removed or found missing at start. Before the delete it empties the profile's folder, each
+  entry through the platform's `remove_tree`, which deletes a junction or link as itself and never
+  follows it. That is a second guard: on Windows 11 `DeleteAppContainerProfile` didn't follow a
+  junction the worker left there either. A folder that can't be emptied keeps the profile until the
+  next try; a folder Windows can't look up is left to the profile delete. With no capabilities
+  Windows refuses the worker every connection: outbound, loopback and name lookups. Its token has no capability SIDs, and it
+  launches with `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` beside the job list and the two
+  inherited pipe ends, which need no access check. The container SID is granted read and execute
+  only (`FILE_GENERIC_READ | FILE_GENERIC_EXECUTE`) on `kumochid.exe` and, inheritably, on the part
+  folder; nothing else. The grant on `kumochid.exe` is best effort: under Program Files the user
+  can't change its DACL, but every app package may already read and run it there, so a refusal is
+  logged by kind and the launch, which fails on its own if the container can't read the file,
+  decides. The grant on the part folder is required. Neither entry is ever removed: the one on
+  `kumochid.exe` stays until the file is replaced and names a SID nobody holds once the profile is
+  deleted, and the next profile of that name derives the same SID.
+- **Its environment** is built, not inherited: `SystemRoot`, `windir` and the user's
+  `LOCALAPPDATA`. `CreateProcessW` needs `LOCALAPPDATA` for a container and points it at the
+  container's own folder, `<it>\Packages\<name>\AC`, adding `TEMP` and `TMP` at that folder's
+  `Temp`. So the worker sees exactly those five variables, and no driver or loader setting from
+  the brain reaches it. `voice_gpu::serve` first checks that its token is an AppContainer's with
+  no capabilities, and refuses otherwise before logging or anything native. Its logs go to
+  `<AC>\<product>\logs` (`logging::init_contained`): an owner-only product folder would shut the
+  container out of its own folder, which the OS already limits to the user, the container and
+  the system.
+- **The shader cache.** The NVIDIA driver keeps the Vulkan pipeline cache under the container's
+  folder, `<AC>\NVIDIA\GLCache\`. It stays across workers in the same profile and goes when the
+  profile is deleted. On the RTX 3090, in a fresh profile, the first Speak's first PCM came after
+  8.4 s and 9.5 s in two runs; a second worker in the same profile took 146 ms and 122 ms. So the
+  first Speak after the part is installed is slow once.
+- **`Load { dir }`** takes the part folder, which holds the natives and both weight files. The
+  worker can't open the folders above it from its container, so the brain checks the path first:
+  `GpuVoiceHandle::load` validates it, holds every folder on it from the drive root and both weight
+  files in it (`ModelFiles::open`), grants the container the part folder, sends the
+  Load, and drops those handles only after the Load's terminal reply. A task of its own holds
+  them, so a caller that stops waiting, through a timeout or a `select!`, doesn't drop them early. **The brain's handles are
+  what keep each folder on the path, the part folder included, from being renamed or replaced
+  between its check and the worker's opens**: Windows refuses to rename a folder with a handle
+  open below it, and a held file can't be written, deleted or renamed. A path that fails the check
+  is `Load(WeightPath)` and the worker never hears of it. If the Load is lost instead, the handles
+  go as the call returns while the supervisor is still ending that worker. In the worker, in
   order, it stops at the first refusal:
   1. The job check, then the natives through [the loader](voice-natives.md#the-loader), once per
      process. Later loads reuse them. A folder holding a NUL is refused as `Failed(WeightPath)`
      before either.
-  2. Both weight files, held as the natives are and checked through their handles for size and
+  2. Both weight files, held as the natives are (deny write and delete, inside the part folder
+     only) and checked through their handles for size and
      SHA-256. The backbone's handle is rewound and handed to the C runtime as a `FILE*`, so llama
      reads the bytes that were hashed. mtmd opens the projector by name, which the hold keeps
      pinned: writers, deleters and renames are refused while the voice is loaded.

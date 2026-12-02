@@ -74,7 +74,7 @@ impl SpeechSupervisor {
         deadlines: Deadlines,
     ) -> io::Result<SpeechHandle> {
         Ok(SpeechHandle {
-            inner: supervise::start::<Speech>(exe, jobs)?,
+            inner: supervise::start::<Speech>(exe, jobs, None)?,
             deadlines,
         })
     }

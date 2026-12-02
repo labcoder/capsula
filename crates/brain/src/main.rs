@@ -112,9 +112,6 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Route::Voice => {
-            if logging::init(constants::VOICE_LOG).is_err() {
-                return ExitCode::FAILURE;
-            }
             if kumochi_brain::voice_gpu::serve().is_err() {
                 tracing::error!(code = 1, "voice transport failed");
                 return ExitCode::FAILURE;

@@ -344,8 +344,8 @@ pub use pipe::{PipeServer, create_owner_only, session_id};
 pub use process::group_parent_fixture;
 pub(crate) use process::spawn_if;
 pub use process::{
-    ChildPipes, Containment, ContainmentTier, Helper, Job, Launch, Spawned, Stdio, containment,
-    launch_detached, spawn, system_env,
+    ChildPipes, Container, Containment, ContainmentTier, Helper, Job, Launch, Spawned, Stdio,
+    containment, launch_detached, spawn, system_env,
 };
 pub(crate) use protected::{Untrusted, is_unsupported};
 

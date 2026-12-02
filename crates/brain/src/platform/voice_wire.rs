@@ -128,6 +128,9 @@ pub enum GpuVoiceError {
         /// The GPU's total bytes.
         total: u64,
     },
+    /// The worker's container couldn't be let read the part folder.
+    #[error("the voice part couldn't be opened to its worker")]
+    Grant,
     /// The worker refused the load.
     #[error(transparent)]
     Load(#[from] LoadFailure),

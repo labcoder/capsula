@@ -35,7 +35,7 @@ const _: () = assert!(
 );
 /// The fastest output rate whose 30 s fits a stream's byte budget, `MAX_STREAM_BYTES`.
 const MAX_RATE: u32 = 48_000;
-/// Prompt tokens per step, so the whole prompt goes in one.
+/// Prompt tokens per step; the longest prompt, at most 1,123 tokens, takes three.
 const BATCH: u32 = 512;
 /// Every layer on the GPU, as llama-tts's `-ngl 999`.
 const LAYERS: i32 = 999;

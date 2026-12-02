@@ -110,7 +110,9 @@ impl HoldClient {
     /// # Errors
     /// A process or thread creation failure.
     pub fn start(exe: PathBuf, jobs: Arc<Job>) -> std::io::Result<Self> {
-        Ok(Self::new(crate::supervise::start::<Holds>(exe, jobs)?))
+        Ok(Self::new(crate::supervise::start::<Holds>(
+            exe, jobs, None,
+        )?))
     }
 
     pub(crate) fn new(inner: Handle<Holds>) -> Self {
