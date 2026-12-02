@@ -1,5 +1,5 @@
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -81,14 +81,15 @@ impl GpuVoiceSupervisor {
     /// # Errors
     /// Returns a container, job, process or thread creation failure.
     pub fn start(exe: PathBuf, jobs: Arc<Job>) -> io::Result<GpuVoiceHandle> {
-        Self::with_deadlines(exe, jobs, DEADLINES, VOICE_CONTAINER)
+        Self::with_deadlines(exe, jobs, DEADLINES, VOICE_CONTAINER, Container::grant_file)
     }
 
-    /// Starts with injected budgets and container profile, so fixtures don't race the product's.
-    /// The profile is created if it's missing and granted read and run on `exe` where the user may
-    /// change `exe`'s DACL. Under Program Files they can't, but every app package may already read
-    /// and run it there, so a refused grant is logged and the start goes on; a container that
-    /// really can't read `exe` fails the launch with its own error.
+    /// Starts with injected budgets, container profile and `exe` grant, so fixtures don't race the
+    /// product's and can refuse the grant on any account. The profile is created if it's missing
+    /// and `grant` gives it read and run on `exe` where the user may change `exe`'s DACL. Under
+    /// Program Files they can't, but every app package may already read and run it there, so a
+    /// refused grant is logged and the start goes on; a container that really can't read `exe`
+    /// fails the launch with its own error.
     ///
     /// # Errors
     /// As [`GpuVoiceSupervisor::start`].
@@ -97,9 +98,10 @@ impl GpuVoiceSupervisor {
         jobs: Arc<Job>,
         deadlines: Deadlines,
         container: &str,
+        grant: fn(&Container, &Path) -> io::Result<()>,
     ) -> io::Result<GpuVoiceHandle> {
         let container = Arc::new(Container::open(container)?);
-        if let Err(error) = container.grant_file(&exe) {
+        if let Err(error) = grant(&container, &exe) {
             tracing::warn!(kind = ?error.kind(), "the voice worker's executable wasn't granted");
         }
         Ok(GpuVoiceHandle {
