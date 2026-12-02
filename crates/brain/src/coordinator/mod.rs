@@ -763,12 +763,59 @@ struct Run {
 #[derive(Debug, Default)]
 struct TurnProgress {
     text_bytes: usize,
+    paragraph: Paragraph,
     /// The first grant that could have sent the user's turn, not an inline compaction.
     first_grant: Option<BuildKey>,
     /// A held picture waiting on its first transport authorization.
     screen_grant: Option<lease::PendingScreenGrant>,
     /// An omission to retain even if its earlier history update failed.
     unsent_screen: Option<UnsentScreen>,
+}
+
+/// Where the delivered answer stands, in the order the shell sees it. This one state decides
+/// every paragraph break, so text after a closed item or a narrated say gets exactly one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Paragraph {
+    /// Newlines ending the delivered text, at most two. A reply starts as if after a blank line.
+    newlines: usize,
+    /// The item delivered last closed, so the next text starts a new paragraph.
+    closed: bool,
+}
+
+impl Default for Paragraph {
+    fn default() -> Self {
+        Self {
+            newlines: 2,
+            closed: false,
+        }
+    }
+}
+
+impl Paragraph {
+    /// Takes `text` as the next delivered text and returns the break it needs before it.
+    fn before(&mut self, text: &str) -> &'static str {
+        if text.is_empty() {
+            return "";
+        }
+        let owed = if std::mem::take(&mut self.closed) && !text.starts_with(char::is_whitespace) {
+            &"\n\n"[self.newlines..]
+        } else {
+            ""
+        };
+        let ending = text.len() - text.trim_end_matches('\n').len();
+        let carried = if ending == text.len() {
+            self.newlines
+        } else {
+            0
+        };
+        self.newlines = (carried + ending).min(2);
+        owed
+    }
+
+    /// The item being delivered closed.
+    fn close(&mut self) {
+        self.closed = true;
+    }
 }
 
 /// How an ended run is being written.
