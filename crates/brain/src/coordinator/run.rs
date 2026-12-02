@@ -201,6 +201,18 @@ impl Coordinator {
         let run = key.run;
         let delayed = self.drawing.pending_for(run);
         let current = self.current(run)?;
+        // Text after a closed item, such as the reply after a tool call, isn't joined to the
+        // sentence before it in chat, the stored reply or speech.
+        let parted;
+        let delta = if !delta.is_empty()
+            && std::mem::take(&mut current.progress.parted)
+            && !delta.starts_with(char::is_whitespace)
+        {
+            parted = format!("\n\n{delta}");
+            &parted
+        } else {
+            delta
+        };
         if current.progress.text_bytes + delta.len() > MAX_TEXT {
             return self.fail(run, Failure::Budget, effects);
         }
@@ -225,10 +237,14 @@ impl Coordinator {
     /// is still held.
     fn text_closed(&mut self, key: BuildKey, effects: &mut Vec<Effect>) {
         let run = key.run;
-        match self.current(run) {
-            Ok(current) if current.reply.is_some() => narration(current, "closed", None),
-            _ => return,
+        let Ok(current) = self.current(run) else {
+            return;
+        };
+        current.progress.parted = current.progress.text_bytes > 0;
+        if current.reply.is_none() {
+            return;
         }
+        narration(current, "closed", None);
         if self.drawing.pending_for(run) {
             self.drawing.close_reply_text(key);
         } else {

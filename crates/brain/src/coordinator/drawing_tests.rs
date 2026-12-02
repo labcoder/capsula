@@ -387,9 +387,15 @@ fn a_held_text_close_releases_its_text_first_and_closes_only_its_own_item() {
     }
     assert_eq!(
         voiced(&commit(&mut core, &mut store, &step_write)),
-        ["text  a.", "queued 0", "speak 0  a.", "text b", "queued 1"]
+        [
+            "text  a.",
+            "queued 0",
+            "speak 0  a.",
+            "text \n\nb",
+            "queued 1"
+        ]
     );
-    assert_eq!(voiced(&tts_done(&mut core, 0)), ["speak 1 b"]);
+    assert_eq!(voiced(&tts_done(&mut core, 0)), ["speak 1 \n\nb"]);
 }
 
 #[test]
@@ -419,7 +425,31 @@ fn without_speech_a_text_close_keeps_held_text_in_one_frame() {
     }
     assert_eq!(
         voiced(&commit(&mut core, &mut store, &step_write)),
-        ["text ab"]
+        ["text a\n\nb"]
+    );
+}
+
+#[test]
+fn text_after_a_closed_item_starts_a_new_paragraph_in_chat_and_speech() {
+    let mut core = super::spoken();
+    let mut out = say(&mut core, "I'll draw a sunset.");
+    out.extend(sent(&mut core, TurnEvent::TextClosed));
+    out.extend(say(&mut core, "It's on screen."));
+    out.extend(sent(&mut core, TurnEvent::TextClosed));
+    out.extend(say(&mut core, " Anything else?"));
+    out.extend(tts_done(&mut core, 0));
+    assert_eq!(
+        voiced(&out),
+        [
+            "text I'll draw a sunset.",
+            "queued 0",
+            "speak 0 I'll draw a sunset.",
+            "text \n\nIt's on screen.",
+            "queued 1",
+            "text  Anything else?",
+            "speak 1 \n\nIt's on screen.",
+        ],
+        "an item that already starts with a space gets no paragraph"
     );
 }
 

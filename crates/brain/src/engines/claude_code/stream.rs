@@ -252,6 +252,10 @@ pub(crate) struct StreamMapper {
     pictured: bool,
     unknown: u32,
     held: HeldText,
+    /// Some reply text was passed on.
+    texted: bool,
+    /// A content block ended after reply text, so the next text starts a new paragraph.
+    parted: bool,
 }
 
 /// Reply text that could still open a records envelope, never more than [`MAX_HELD_TEXT`].
@@ -465,7 +469,7 @@ impl StreamMapper {
                 delta: Delta::Text { text },
             } => match self.held.push(text) {
                 Sorted::Text(text) if text.is_empty() => Mapped::Ignored,
-                Sorted::Text(text) => Mapped::Event(TurnEvent::TextDelta(text)),
+                Sorted::Text(text) => Mapped::Event(TurnEvent::TextDelta(self.passed(text))),
                 Sorted::Written(before) => {
                     self.ended = true;
                     let finish = written_out();
@@ -476,7 +480,7 @@ impl StreamMapper {
                         }
                     } else {
                         Mapped::Last {
-                            event: TurnEvent::TextDelta(before),
+                            event: TurnEvent::TextDelta(self.passed(before)),
                             finish,
                         }
                     }
@@ -484,13 +488,30 @@ impl StreamMapper {
             },
             // A text block that ended on a held prefix never opened an envelope.
             StreamEvent::ContentBlockStop if !self.held.text.is_empty() => {
-                Mapped::Event(TurnEvent::TextDelta(std::mem::take(&mut self.held.text)))
+                let text = std::mem::take(&mut self.held.text);
+                let text = self.passed(text);
+                self.parted = true;
+                Mapped::Event(TurnEvent::TextDelta(text))
+            }
+            StreamEvent::ContentBlockStop => {
+                self.parted = self.texted;
+                Mapped::Ignored
             }
             StreamEvent::ContentBlockDelta {
                 delta: Delta::Other,
             }
-            | StreamEvent::ContentBlockStop
             | StreamEvent::Other => Mapped::Ignored,
+        }
+    }
+
+    /// Reply text passed on. Text in a later block, such as the reply after a tool call, starts
+    /// a new paragraph instead of joining the sentence before it.
+    fn passed(&mut self, text: String) -> String {
+        self.texted = true;
+        if std::mem::take(&mut self.parted) && !text.starts_with(char::is_whitespace) {
+            format!("\n\n{text}")
+        } else {
+            text
         }
     }
 

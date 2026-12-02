@@ -28,6 +28,8 @@ fn a_pictured_seed_echo_fails_closed_and_oversized_output_stays_bounded() {
 const TEXT: &[u8] = include_bytes!("../../../../fixtures/claude-code/text.jsonl");
 const RETRY: &[u8] = include_bytes!("../../../../fixtures/claude-code/retry.jsonl");
 const TURNS: &[u8] = include_bytes!("../../../../fixtures/claude-code/turns.jsonl");
+const TEXT_AROUND_TOOL: &[u8] =
+    include_bytes!("../../../../fixtures/claude-code/synthetic-text-around-tool.jsonl");
 
 /// Feeds `chunks` through one framer and one mapper, keeping everything but `Ignored`.
 fn map(chunks: &[&[u8]]) -> (Result<Vec<Mapped>, ClaudeStreamFailure>, StreamMapper) {
@@ -90,6 +92,27 @@ fn a_recorded_answer_yields_its_text_once_then_its_usage_and_end() {
     let (out, mapper) = map(&[TEXT]);
     assert_eq!(after_init(out.expect("maps")), answered());
     assert!(!mapper.policy_broken());
+}
+
+#[test]
+fn text_after_a_tool_call_starts_a_new_paragraph() {
+    let (out, _) = map(&[TEXT_AROUND_TOOL]);
+    let texts: Vec<String> = out
+        .expect("maps")
+        .into_iter()
+        .filter_map(|mapped| match mapped {
+            Mapped::Event(TurnEvent::TextDelta(text)) => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "I'll draw a sunset over the sea ",
+            "with a cliff in the foreground.",
+            "\n\nThe sunset drawing is on screen."
+        ]
+    );
 }
 
 #[test]
@@ -779,7 +802,7 @@ fn the_recorded_fixtures_hold_no_absolute_path_or_real_uuid() {
             );
         }
     }
-    assert_eq!(files, 5);
+    assert_eq!(files, 6);
 }
 
 /// The recorded text answer with its two text deltas repeated until the stream passes 1 MiB.
@@ -1042,10 +1065,13 @@ fn at_most_the_longest_opener_prefix_is_held_and_a_stop_stays_final() {
     assert_eq!(mapper.line(BLOCK_STOP), Ok(text(longest)));
     assert_eq!(mapper.line(BLOCK_STOP), Ok(Mapped::Ignored));
     let wider = "{         \"records\"";
-    assert_eq!(mapper.line(&delta_line(wider)), Ok(text(wider)));
-    for fence in ["```   ", "```json\n\n\n"] {
+    assert_eq!(
+        mapper.line(&delta_line(wider)),
+        Ok(text(&format!("\n\n{wider}")))
+    );
+    for (fence, shown) in [("```   ", "```   "), ("```json\n\n\n", "\n\n```json\n\n\n")] {
         let delta = format!("{fence}{{\"rec");
-        assert_eq!(mapper.line(&delta_line(&delta)), Ok(text(fence)));
+        assert_eq!(mapper.line(&delta_line(&delta)), Ok(text(shown)));
         assert_eq!(mapper.line(BLOCK_STOP), Ok(text("{\"rec")));
     }
     assert_eq!(mapper.line(&delta_line("{\"records\"")), Ok(ended()));

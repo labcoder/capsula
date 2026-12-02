@@ -763,6 +763,8 @@ struct Run {
 #[derive(Debug, Default)]
 struct TurnProgress {
     text_bytes: usize,
+    /// A text item closed after some text, so the next text starts a new paragraph.
+    parted: bool,
     /// The first grant that could have sent the user's turn, not an inline compaction.
     first_grant: Option<BuildKey>,
     /// A held picture waiting on its first transport authorization.
