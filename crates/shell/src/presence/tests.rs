@@ -822,11 +822,19 @@ fn a_full_store_message_and_retry_fit_the_peek(cx: &mut TestAppContext) {
     let mut frame = VisualTestContext::from_window(window, cx);
     frame.run_until_parked();
     frame.update(|window, cx| window.draw(cx).clear(cx));
-    let status = frame.debug_bounds("presence-status").expect("the status shows");
+    let status = frame
+        .debug_bounds("presence-status")
+        .expect("the status shows");
     let retry = frame.debug_bounds("presence-retry").expect("Retry shows");
-    assert!(status.right() <= peek.right(), "the message wraps: {status:?}");
+    assert!(
+        status.right() <= peek.right(),
+        "the message wraps: {status:?}"
+    );
     assert!(status.bottom() <= retry.top(), "{status:?} {retry:?}");
-    assert!(retry.bottom() <= peek.bottom(), "Retry stays in the peek: {retry:?}");
+    assert!(
+        retry.bottom() <= peek.bottom(),
+        "Retry stays in the peek: {retry:?}"
+    );
 }
 
 #[gpui::test]
