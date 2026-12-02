@@ -92,7 +92,12 @@ fn a_screen_scene_is_stamped_with_the_picture_and_stored_without_its_boxes() {
             &[marked("s1", "the question")],
         ),
     );
-    assert_eq!(out.calls[0].tool_text(), format!("drawn: [s1]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put{NOT_KEPT}"));
+    assert_eq!(
+        out.calls[0].tool_text(),
+        format!(
+            "drawn: [s1]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing{NOT_KEPT}"
+        )
+    );
     let header = &store.scenes[0].header.begin;
     assert_eq!(
         header.size.map(|size| size.map(Finite::get)),
@@ -138,7 +143,10 @@ fn an_overlay_scene_beside_it_is_stored_as_written() {
     let item = draw_item(std::str::from_utf8(&card).expect("UTF-8"));
     assert_eq!(stored_item(item.clone()).bytes(), item.bytes());
     let out = store.run(&mut drawing, call(1, "c", card));
-    assert_eq!(out.calls[0].tool_text(), "drawn: [c1]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put");
+    assert_eq!(
+        out.calls[0].tool_text(),
+        "drawn: [c1]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+    );
     assert_eq!(
         boxes(&stored_step(&store, 0, 0)),
         [[10.0, 20.0, 30.0, 40.0]]
@@ -174,7 +182,10 @@ fn each_gate_refuses_a_screen_scene_with_its_fixed_reason() {
         );
         assert!(store.scenes.is_empty());
         let card = store.run(&mut drawing, call(1, "d", args("card", &[text("a", "x")])));
-        assert_eq!(card.calls[0].tool_text(), "drawn: [a]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put");
+        assert_eq!(
+            card.calls[0].tool_text(),
+            "drawn: [a]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+        );
     }
 }
 
@@ -238,7 +249,12 @@ fn a_written_size_must_be_the_picture_s_and_a_written_display_is_refused() {
             &[marked("s1", "x")],
         ),
     );
-    assert_eq!(same.calls[0].tool_text(), format!("drawn: [s1]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put{NOT_KEPT}"));
+    assert_eq!(
+        same.calls[0].tool_text(),
+        format!(
+            "drawn: [s1]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing{NOT_KEPT}"
+        )
+    );
 }
 
 #[test]
@@ -254,7 +270,12 @@ fn a_later_call_continues_the_stamped_scene_and_a_different_size_is_refused() {
         &mut drawing,
         screen_call(1, "b", &begin, &[marked("s2", "y")]),
     );
-    assert_eq!(next.calls[0].tool_text(), format!("drawn: [s2]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put{NOT_KEPT}"));
+    assert_eq!(
+        next.calls[0].tool_text(),
+        format!(
+            "drawn: [s2]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing{NOT_KEPT}"
+        )
+    );
     assert_eq!(store.scenes.len(), 1);
     assert_eq!(store.scenes[0].log.len(), 2);
     let resized = store.run(
@@ -493,7 +514,12 @@ fn turning_sharing_off_ends_an_open_screen_call_and_refuses_its_later_steps_and_
         .collect();
     assert_eq!(live, [Surface::Overlay]);
     let card = store.run(&mut drawing, call(1, "e", args("card2", &[text("b", "y")])));
-    assert_eq!(texts(&[&card]), ["drawn: [b]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put"]);
+    assert_eq!(
+        texts(&[&card]),
+        [
+            "drawn: [b]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+        ]
+    );
 }
 
 #[test]
@@ -646,7 +672,9 @@ fn a_skipped_screen_scene_ends_its_open_call_as_changed_and_closes_its_run_s_scr
     let repair = store.run(&mut drawing, call(1, "f", args("card2", &[text("b", "y")])));
     assert_eq!(
         texts(&[&repair]),
-        ["drawn: [b]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put"],
+        [
+            "drawn: [b]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+        ],
         "neither screen ending opened the repair round"
     );
 }
@@ -761,7 +789,12 @@ fn a_skip_changes_nothing_for_a_card_and_never_replaces_an_earlier_reason() {
     let mut drawing = told(Err(NoCanvas::NoPicture));
     let mut store = Store::default();
     let card = store.run(&mut drawing, call(1, "a", args("card", &[text("a", "x")])));
-    assert_eq!(texts(&[&card]), ["drawn: [a]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put"]);
+    assert_eq!(
+        texts(&[&card]),
+        [
+            "drawn: [a]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+        ]
+    );
     let skipped = store.run(&mut drawing, Input::SceneSkipped { scene: SceneId(1) });
     assert_eq!((skipped.effects.len(), skipped.calls.len()), (0, 0));
     assert!(drawing.scenes.iter().any(|held| !held.gone));

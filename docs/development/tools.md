@@ -168,9 +168,10 @@ record semantically; either check can stop a call after earlier steps have commi
 After `drawn`, a result names the drawn steps holding a label the shell may cut to fit its label
 page, as `; labels cut to fit: [...]`, step ids only ([scene.md](scene.md#the-brains-count)).
 
-A call that drew every record ends with `; complete: drawn lists step ids, and each of those steps
-was drawn in full, with every object it put`. `drawn` alone names steps, and a model read a
-sunset drawn as steps `sky` and `sea` as one missing its sun and cliff.
+A call that drew every record ends with `; complete: drawn lists step ids, not object ids; every
+object those steps put was accepted for drawing`. `drawn` alone names steps, and a model read a
+sunset drawn as steps `sky` and `sea` as one missing its sun and cliff. The phrase claims the
+commit, not the paint: a release after the ready wait can come before the shell answers.
 
 A stopped result can end with a fixed phrase saying what follows, judged from the drawing's own
 run state. After a record or envelope error, while a corrected call can still draw, it adds

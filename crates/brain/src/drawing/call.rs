@@ -46,8 +46,7 @@ const DRAWN_RETRY_HINT: &str = "; the steps in drawn are on screen, and earlier 
 /// Follows a complete call whose arguments went on after its records array.
 const AFTER_RECORDS_NOTE: &str = "; text after the records array was ignored";
 /// Follows a call that drew all its records, so step ids aren't read as the only parts drawn.
-const COMPLETE_NOTE: &str =
-    "; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put";
+const COMPLETE_NOTE: &str = "; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing";
 /// Follows a model error once the run drew its whole step budget but still takes calls.
 const FULL_HINT: &str = "; no further step can be drawn in this turn";
 /// What everything on screen together can paint, in shapes a model can plan with. The draw

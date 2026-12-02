@@ -87,7 +87,12 @@ fn a_held_call_ends_once_at_its_last_step_ready_or_shown() {
         } else {
             ready(1, 1)
         };
-        assert_eq!(texts(&store.run(&mut drawing, last)), ["drawn: [a, b]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put"]);
+        assert_eq!(
+            texts(&store.run(&mut drawing, last)),
+            [
+                "drawn: [a, b]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+            ]
+        );
         assert!(!drawing.holding());
         assert_eq!(store.run(&mut drawing, ready(1, 1)).calls, []);
         assert_eq!(store.run(&mut drawing, Input::ReadyWait).calls, []);
@@ -113,7 +118,12 @@ fn a_streamed_call_whose_steps_were_ready_before_its_end_returns_at_once() {
             error: None,
         },
     );
-    assert_eq!(texts(&finished), ["drawn: [a, b]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put"]);
+    assert_eq!(
+        texts(&finished),
+        [
+            "drawn: [a, b]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+        ]
+    );
     assert!(!drawing.holding());
 }
 
@@ -128,7 +138,10 @@ fn only_a_last_step_inside_the_ready_window_is_waited_for() {
         let expected = if waits {
             Vec::new()
         } else {
-            vec![format!("drawn: [{}]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put", drawn.join(", "))]
+            vec![format!(
+                "drawn: [{}]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing",
+                drawn.join(", ")
+            )]
         };
         assert_eq!(texts(&ended), expected, "{steps} steps");
     }
@@ -144,7 +157,9 @@ fn the_wait_ends_after_a_whole_tick_with_no_answer_and_an_answer_restarts_it() {
     assert_eq!(store.run(&mut drawing, Input::ReadyWait).calls, []);
     assert_eq!(
         texts(&store.run(&mut drawing, Input::ReadyWait)),
-        ["drawn: [a, b]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put"]
+        [
+            "drawn: [a, b]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+        ]
     );
     assert!(!drawing.holding());
     assert_eq!(store.run(&mut drawing, refused(1)).calls, []);
@@ -193,7 +208,12 @@ fn an_evicted_scene_s_held_call_gets_its_result_and_the_newcomer_waits() {
         assert_eq!(store.run(&mut drawing, input).calls, []);
     }
     let fifth = store.run(&mut drawing, call(1, "c5", args("s5", &[text("e", "x")])));
-    assert_eq!(texts(&fifth), ["drawn: [a]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put"]);
+    assert_eq!(
+        texts(&fifth),
+        [
+            "drawn: [a]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+        ]
+    );
     assert_eq!(fifth.calls[0].call, CallId::new("c1").expect("call id"));
     assert!(drawing.holding());
     assert_eq!(store.run(&mut drawing, ready(1, 0)).calls, []);
@@ -222,10 +242,20 @@ fn a_second_call_in_the_held_scene_waits_for_its_own_step() {
         []
     );
     let first = store.run(&mut drawing, ready(1, 0));
-    assert_eq!(texts(&first), ["drawn: [a]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put"]);
+    assert_eq!(
+        texts(&first),
+        [
+            "drawn: [a]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+        ]
+    );
     assert_eq!(first.calls[0].call, CallId::new("first").expect("call id"));
     let second = store.run(&mut drawing, ready(1, 1));
-    assert_eq!(texts(&second), ["drawn: [b]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put"]);
+    assert_eq!(
+        texts(&second),
+        [
+            "drawn: [b]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+        ]
+    );
     assert!(!drawing.holding());
 }
 
@@ -320,11 +350,21 @@ fn a_call_waits_for_its_own_last_step_not_a_later_call_s() {
     store.run(&mut drawing, streamed("second", 1, &step(&text("b", "b"))));
     store.run(&mut drawing, streamed("first", 2, r#"{"end":{}}"#));
     let first = store.run(&mut drawing, finished("first"));
-    assert_eq!(texts(&first), ["drawn: [a]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put"]);
+    assert_eq!(
+        texts(&first),
+        [
+            "drawn: [a]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+        ]
+    );
     assert_eq!(first.calls[0].call, CallId::new("first").expect("call id"));
     store.run(&mut drawing, streamed("second", 2, r#"{"end":{}}"#));
     assert_eq!(store.run(&mut drawing, finished("second")).calls, []);
-    assert_eq!(texts(&store.run(&mut drawing, ready(1, 1))), ["drawn: [b]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put"]);
+    assert_eq!(
+        texts(&store.run(&mut drawing, ready(1, 1))),
+        [
+            "drawn: [b]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+        ]
+    );
 }
 
 #[test]
@@ -342,7 +382,12 @@ fn a_held_call_takes_no_late_record_or_second_finish() {
     assert!(matches!(drawing.handle(finished("s")), Err(Stale)));
     assert!(drawing.holding());
     assert_eq!(drawing.ledger(RunId(1)).steps, 1);
-    assert_eq!(texts(&store.run(&mut drawing, ready(1, 0))), ["drawn: [a]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put"]);
+    assert_eq!(
+        texts(&store.run(&mut drawing, ready(1, 0))),
+        [
+            "drawn: [a]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
+        ]
+    );
 }
 
 /// `a` committed step 0 and its end and finish queue behind `b`'s pending lookup, which the
