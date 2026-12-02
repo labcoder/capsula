@@ -611,7 +611,7 @@ fn the_receipt_names_each_step_whose_label_the_shell_cuts() {
 }
 
 #[test]
-fn a_complete_call_says_its_steps_were_drawn_with_every_object_they_put() {
+fn a_complete_call_says_every_object_its_steps_put_was_accepted() {
     let mut drawing = Drawing::default();
     let mut store = Store::default();
     let pair = |step: &str, first: &str, second: &str| {
@@ -633,7 +633,7 @@ fn a_complete_call_says_its_steps_were_drawn_with_every_object_they_put() {
     assert_eq!(
         out.calls[0].tool_text(),
         "drawn: [sky, sea]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing",
-        "a sun and a cliff put in steps named sky and sea are drawn too"
+        "a sun and a cliff put in steps named sky and sea are accepted too"
     );
 }
 
