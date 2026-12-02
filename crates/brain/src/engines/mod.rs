@@ -220,7 +220,7 @@ pub enum Answer {
 /// A granted send. Dropping it, wherever it is, reports `SendUnsent` on the store-reply channel,
 /// which the brain always drains, so a lost grant settles too; `SendSettled` instead once the
 /// transport has said it attempted a write of its request.
-// shortcut: Claude Code text-only sends do not mark writes; only its pictured seed marks them.
+// shortcut: Claude Code's ungranted text sends do not mark writes; only its granted seed does.
 #[derive(Debug)]
 #[must_use = "dropping a SendLease settles its send"]
 pub struct SendLease {

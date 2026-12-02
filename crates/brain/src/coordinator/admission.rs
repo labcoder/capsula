@@ -297,7 +297,7 @@ impl Coordinator {
         let (drawings, picture_models) = if local {
             Default::default()
         } else {
-            (self.drawing.digest(thread), self.digest_picture_models())
+            (self.drawing.digest(thread), self.picture_models())
         };
         let mut build = Build::new(key, exposed, None, control.clone());
         build.screen_digests = drawings
@@ -334,17 +334,9 @@ impl Coordinator {
     }
 
     /// Whether a build may carry the protected drawing digest for recipient: its picture could go
-    /// to it now, on a route that may take one.
+    /// to it now.
     pub(super) fn takes_screen_digest(&self, recipient: &PictureRecipient) -> bool {
-        digest_route(recipient.route.kind) && self.pictured(recipient.route, Some(&recipient.model))
-    }
-
-    /// The picture models a build hands the page reader, which picks the drawings line from them:
-    /// only routes that may take a protected digest.
-    pub(super) fn digest_picture_models(&self) -> Vec<(Route, Vec<ModelSlug>)> {
-        let mut models = self.picture_models();
-        models.retain(|(route, _)| digest_route(route.kind));
-        models
+        self.pictured(recipient.route, Some(&recipient.model))
     }
 
     /// A delete was accepted: the current build may have read its thread.
@@ -586,11 +578,4 @@ pub(super) fn origin(thread: ThreadId, main: ThreadId) -> Origin {
     } else {
         Origin::Task(thread)
     }
-}
-
-/// shortcut: never Claude Code, whose digest-only sends take no revocable grant (lease.rs), so
-/// turning Show Screen off couldn't stop one; gate those sends to give it the digest the other
-/// routes get.
-fn digest_route(kind: ConnectionKind) -> bool {
-    kind != ConnectionKind::ClaudeCode
 }

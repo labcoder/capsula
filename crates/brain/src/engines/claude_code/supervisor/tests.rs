@@ -1354,7 +1354,7 @@ async fn a_locked_file_leaves_the_folder_for_the_sweep() {
     pipes
         .writer()
         .expect("writer")
-        .picture(&seed, launch.deadline())
+        .granted(seed.bytes(), launch.deadline())
         .await
         .expect("write attempted");
     assert!(

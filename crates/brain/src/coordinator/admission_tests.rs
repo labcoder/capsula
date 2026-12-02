@@ -465,11 +465,10 @@ fn a_known_local_build_gathers_nothing_a_local_route_never_sends() {
     }
 }
 
-/// With pictures on for both Claude routes and the model taking them, a protected drawing digest
-/// may go to `ChatGPT` and the key route but never to Claude Code, whose digest-only sends take no
-/// revocable grant.
+/// With pictures on and the model taking them, a protected drawing digest may go to every route,
+/// Claude Code included, but never to a model or connection its pictures don't reach.
 #[test]
-fn claude_code_never_takes_a_screen_digest_even_with_pictures_on() {
+fn every_picture_route_takes_a_screen_digest_and_nothing_else_does() {
     use kumochi_protocol::message::{ConnectionKind, ModelSlug};
 
     use crate::context::{ConnectionTag, PictureRecipient, Route};
@@ -507,9 +506,26 @@ fn claude_code_never_takes_a_screen_digest_even_with_pictures_on() {
             core.takes_screen_digest(&recipient),
         )
     });
-    assert_eq!(taken, [(true, true), (true, true), (true, false)]);
+    assert_eq!(taken, [(true, true); 3]);
+    let claude_route = Route {
+        kind: ConnectionKind::ClaudeCode,
+        tag: ConnectionTag(0),
+    };
+    let other_model = PictureRecipient {
+        route: claude_route,
+        model: ModelSlug::new("n").expect("slug"),
+    };
+    let other_tag = PictureRecipient {
+        route: Route {
+            tag: ConnectionTag(1),
+            ..claude_route
+        },
+        model: model.clone(),
+    };
+    assert!(!core.takes_screen_digest(&other_model));
+    assert!(!core.takes_screen_digest(&other_tag));
     let handed: Vec<_> = core
-        .digest_picture_models()
+        .picture_models()
         .into_iter()
         .map(|(route, models)| (route.kind, models))
         .collect();
@@ -517,8 +533,9 @@ fn claude_code_never_takes_a_screen_digest_even_with_pictures_on() {
         handed,
         [
             (ConnectionKind::ChatGpt, vec![model.clone()]),
-            (ConnectionKind::AnthropicKey, vec![model]),
+            (ConnectionKind::AnthropicKey, vec![model.clone()]),
+            (ConnectionKind::ClaudeCode, vec![model]),
         ],
-        "the page reader picks no private drawings line for Claude Code"
+        "the page reader may pick Claude Code's private drawings line"
     );
 }

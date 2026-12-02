@@ -358,6 +358,38 @@ async fn a_pictured_question_only_writes_to_stdin_and_stop_removes_the_folder() 
     rig.close().await;
 }
 
+/// A send that carries a protected drawing digest but no picture writes its text seed through the
+/// granted chunks: with its grant open it seeds plain text and settles written; closed first,
+/// nothing reaches stdin and it settles unsent.
+#[tokio::test]
+async fn a_granted_text_seed_writes_only_while_its_grant_is_open() {
+    for open in [true, false] {
+        let name = if open { "granted-text" } else { "granted-text-closed" };
+        let mut rig = Rig::new(name, &offering_nothing()).await;
+        let request = choosing("haiku", Effort::Low, ConnectionKind::ClaudeCode);
+        let question = rig.claude.question(&request).expect("admitted");
+        let mut played = play_with(&question, request);
+        let grant = PictureGrant::open_for_tests();
+        let lease = pictured_lease(&mut rig, &played, grant.clone());
+        if !open {
+            grant.close();
+        }
+        rig.drive(played.asked(lease)).await;
+        let events = rig.drive(played.events()).await;
+        if open {
+            answered(&events);
+            receipt(&mut played, |lease| Input::SendSettled { lease }).await;
+            assert_eq!(rig.stdin(), ["1 initialize", "1 mcp_status", "1 user"]);
+            assert!(!rig.seed(1).contains("\"image\""), "a text seed");
+        } else {
+            assert_eq!(events, [TurnEvent::Finished(Finish::ReceiptOrdered)]);
+            receipt(&mut played, |lease| Input::SendUnsent { lease }).await;
+            assert_eq!(rig.stdin(), ["1 initialize", "1 mcp_status"]);
+        }
+        rig.close().await;
+    }
+}
+
 #[tokio::test]
 async fn a_missing_or_closed_grant_or_unsealed_capture_never_seeds() {
     for reason in ["no-grant", "closed", "unsealed"] {

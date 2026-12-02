@@ -566,8 +566,8 @@ impl Question<'_> {
             Ok(Answer::Rebuild) => return None,
             Err(_) => return Some(expired(launch, report)),
         };
-        let picture = lease.carries_picture().then_some(request.key);
-        *self.receipt = picture.map(|_| lease.track_picture_receipt());
+        let grant = lease.carries_picture().then_some(request.key);
+        *self.receipt = grant.map(|_| lease.track_picture_receipt());
         if Instant::now() >= until {
             return Some(expired(launch, report));
         }
@@ -583,7 +583,7 @@ impl Question<'_> {
             &mut mapper,
             request,
             attempt.snapshot.offer.schemas(),
-            picture,
+            grant,
             until,
         )
         .await
@@ -773,26 +773,34 @@ async fn queue_seed(
     mapper: &mut StreamMapper,
     request: &RunRequest,
     tools: &[ToolSchema],
-    picture: Option<SendKey>,
+    grant: Option<SendKey>,
     until: Instant,
 ) -> Result<(), StdinRefused> {
-    if matches!(picture, Some(SendKey::Build(_))) {
-        let seed =
-            seed::pictured::attached(&request.request, tools).map_err(|_| StdinRefused::Revoked)?;
-        mapper.refuse_picture_echo();
-        return writer.picture(&seed, until).await;
+    let image = request
+        .request
+        .input
+        .iter()
+        .any(|item| matches!(item, InputItem::Image(_)));
+    match grant {
+        Some(SendKey::Build(_)) if image => {
+            let seed = seed::pictured::attached(&request.request, tools)
+                .map_err(|_| StdinRefused::Revoked)?;
+            mapper.refuse_picture_echo();
+            writer.granted(seed.bytes(), until).await
+        }
+        // A protected drawing digest without a picture: written only while its grant is open.
+        Some(SendKey::Build(_)) => {
+            writer
+                .granted(&seed::encode(&request.request, tools), until)
+                .await
+        }
+        None if !image => {
+            writer
+                .seed(&seed::encode(&request.request, tools), until)
+                .await
+        }
+        _ => Err(StdinRefused::Revoked),
     }
-    if picture.is_some()
-        || request
-            .request
-            .input
-            .iter()
-            .any(|item| matches!(item, InputItem::Image(_)))
-    {
-        return Err(StdinRefused::Revoked);
-    }
-    let seed = seed::encode(&request.request, tools);
-    writer.seed(&seed, until).await
 }
 
 fn claude(key: ErrorKey) -> Finish {
