@@ -68,7 +68,7 @@ impl Setup {
         let plan = authority
             .begin(kind, revision, secret.expose().len())
             .expect("begin");
-        let verified = io::write(&self.store, SERVICE, plan, secret).expect("write");
+        let verified = io::write(&self.store, SERVICE, plan, secret, None).expect("write");
         authority.activate(verified, None).expect("activate").0
     }
 }
@@ -157,7 +157,7 @@ fn settle(
     let plan = authority
         .begin(Kind::Account, revision, len)
         .expect("begin");
-    io::write_within(store, SERVICE, plan, &secret(6, len), budget, clock).map(drop)
+    io::write_within(store, SERVICE, plan, &secret(6, len), budget, clock, None).map(drop)
 }
 
 /// Serves other bytes at every present name.
@@ -224,7 +224,7 @@ fn begin_and_activate_compare_and_swap_the_head() {
     let first = authority.begin(Kind::Account, 0, 10).expect("first");
     let second = authority.begin(Kind::Account, 0, 10).expect("second");
     assert_ne!(first.generation, second.generation, "fresh generations");
-    let stale = io::write(&setup.store, SERVICE, first, &secret(1, 10)).expect("first");
+    let stale = io::write(&setup.store, SERVICE, first, &secret(1, 10), None).expect("first");
     assert!(
         matches!(
             authority.activate(stale, None),
@@ -232,14 +232,14 @@ fn begin_and_activate_compare_and_swap_the_head() {
         ),
         "a superseded candidate never activates"
     );
-    let newer = io::write(&setup.store, SERVICE, second, &secret(2, 10)).expect("second");
+    let newer = io::write(&setup.store, SERVICE, second, &secret(2, 10), None).expect("second");
     authority.activate(newer, None).expect("current candidate");
     let moved = authority.begin(Kind::Account, 1, 10).expect("third");
     let moved_generation = moved.generation;
     authority
         .remove(&[Kind::Account], None, None)
         .expect("remove");
-    let late = io::write(&setup.store, SERVICE, moved, &secret(3, 10)).expect("third");
+    let late = io::write(&setup.store, SERVICE, moved, &secret(3, 10), None).expect("third");
     assert!(
         matches!(
             authority.activate(late, None),
@@ -261,7 +261,7 @@ fn begin_and_activate_compare_and_swap_the_head() {
     );
 
     let plan = authority.begin(Kind::Host, 0, 45).expect("begin");
-    let verified = io::write(&setup.store, SERVICE, plan, &secret(1, 45)).expect("write");
+    let verified = io::write(&setup.store, SERVICE, plan, &secret(1, 45), None).expect("write");
     setup
         .raw()
         .execute("UPDATE heads SET revision = 5 WHERE kind = 'host'", [])
@@ -280,7 +280,7 @@ fn a_candidate_from_before_a_restart_never_activates() {
     let mut authority = setup.open();
     let old = setup.save(&mut authority, Kind::Account, &secret(1, 30));
     let plan = authority.begin(Kind::Account, 1, 30).expect("begin");
-    let verified = io::write(&setup.store, SERVICE, plan, &secret(2, 30)).expect("write");
+    let verified = io::write(&setup.store, SERVICE, plan, &secret(2, 30), None).expect("write");
     drop(authority);
     let mut authority = setup.open();
     assert!(matches!(
@@ -426,7 +426,7 @@ fn a_save_waits_out_absence_but_not_other_bytes() {
     );
     let plan = authority.begin(Kind::Account, 0, 10).expect("begin");
     assert!(matches!(
-        io::write(&setup.store, SERVICE, plan, &secret(6, 11)),
+        io::write(&setup.store, SERVICE, plan, &secret(6, 11), None),
         Err(AuthorityError::Bounds)
     ));
     assert_eq!(authority.current(Kind::Account).expect("head").active, None);
@@ -789,7 +789,7 @@ fn debug_output_names_no_generation_or_value() {
     crate::test_support::assert_no_preview(&shown, &generation.hex());
     crate::test_support::assert_no_preview(&shown, "Zqx-generation!!");
     assert!(!shown.contains(&hex));
-    let verified = io::write(&setup.store, SERVICE, plan, &secret(b'S', 4)).expect("write");
+    let verified = io::write(&setup.store, SERVICE, plan, &secret(b'S', 4), None).expect("write");
     let (active, _) = authority.activate(verified, None).expect("activate");
     let fixture = ActiveRef {
         generation,

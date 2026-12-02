@@ -1,15 +1,16 @@
 //! Locked, synchronous account records. The credential authority decides which write-once
 //! generation of each record is current; Credential Manager only holds the bytes (OSC-233).
 
+use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, Write};
-#[cfg(any(test, debug_assertions))]
-#[cfg(test)]
 use std::path::Path;
 use std::sync::Arc;
 
 use kumochi_protocol::Secret;
-use kumochi_protocol::constants::{CREDENTIAL_SERVICE, account_targets, anthropic_staging_target};
+use kumochi_protocol::constants::{
+    CREDENTIAL_GENERATION_SEGMENT, CREDENTIAL_SERVICE, account_targets, anthropic_staging_target,
+};
 use kumochi_protocol::message::SavedSignInFailure;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -22,7 +23,9 @@ use super::records::{Account, MAX_RECORD_BYTES, Record, RevocationList};
 use crate::platform::SessionLock;
 #[cfg(debug_assertions)]
 use crate::platform::credential::native_session_lock_path;
-use crate::platform::credential::{CredentialStore, CredentialStoreError, SecretBytes};
+use crate::platform::credential::{
+    CredentialStore, CredentialStoreError, Owner, SecretBytes, authority_gone,
+};
 
 mod github;
 pub(crate) mod staging;
@@ -36,6 +39,9 @@ pub(crate) enum Proof {
 
 /// Removed generations one sweep pass visits [guess]; the rest wait for the next pass.
 const SWEEP: usize = 16;
+/// Orphaned names one open deletes, and refusals it tries, at most [guess]; the rest wait for the
+/// next open.
+const ORPHAN_LIMIT: usize = 64;
 
 /// The observed `ChatGPT` head and its local read result.
 #[derive(Debug)]
@@ -78,6 +84,8 @@ pub struct Vault<S: CredentialStore> {
     staging: Option<S>,
     service: String,
     paste: Option<authority::WritePlan>,
+    /// The stamp on every generation this vault writes, when the authority's path fits one.
+    owner: Option<Owner>,
     _session: Arc<SessionLock>,
 }
 
@@ -219,7 +227,8 @@ impl<S: CredentialStore> Vault<S> {
         )
     }
 
-    /// Opens the authority beside `session`'s lock and sweeps once, legacy names included.
+    /// Opens the authority beside `session`'s lock and sweeps once, legacy names and orphans
+    /// included.
     /// `missing` says whether a missing authority is created. Pasted keys are staged in
     /// `staging`, or in `store` itself when that is the store the shell writes, as on Windows.
     pub(crate) fn with_lock(
@@ -230,16 +239,19 @@ impl<S: CredentialStore> Vault<S> {
         missing: authority::Missing,
     ) -> Result<Self, VaultError> {
         let authority = Authority::open(&session, missing)?;
+        let own = session.authority_path().to_path_buf();
         let mut vault = Self {
             authority,
             store,
             staging,
             service: service.to_owned(),
             paste: None,
+            owner: Owner::new(&own),
             _session: session,
         };
         vault.sweep_legacy();
         vault.sweep();
+        vault.sweep_orphans(&own, authority_gone);
         Ok(vault)
     }
 
@@ -709,8 +721,9 @@ impl<S: CredentialStore> Vault<S> {
     ) -> Result<u64, VaultError> {
         let plan = self.authority.begin(kind, revision, bytes.expose().len())?;
         let candidate = (plan.generation(), plan.layout());
-        let result = generation::write(&self.store, &self.service, plan, bytes)
-            .and_then(|verified| self.authority.activate(verified, marker));
+        let result =
+            generation::write(&self.store, &self.service, plan, bytes, self.owner.as_ref())
+                .and_then(|verified| self.authority.activate(verified, marker));
         let (_, revision) = result.inspect_err(|_| {
             generation::delete_pending(&self.store, &self.service, kind, candidate.0, candidate.1);
         })?;
@@ -810,6 +823,66 @@ impl<S: CredentialStore> Vault<S> {
                 tracing::warn!(%error, "a credential cleanup wasn't recorded");
             }
         }
+    }
+
+    /// Deletes, in name order, up to [`ORPHAN_LIMIT`] generation names no profile can retire,
+    /// and tries at most as many refused deletes; the rest wait for the next open. A name is an
+    /// orphan only when this authority has no row for its generation and its stamp names this
+    /// profile, which covers a recreated authority, or an authority `gone` finds missing for
+    /// good. Unstamped names, from before stamps or from the shell's paste, are kept.
+    fn sweep_orphans(&self, own: &Path, gone: impl Fn(&Path) -> bool) {
+        let prefix = format!("{}/{CREDENTIAL_GENERATION_SEGMENT}/", self.service);
+        let listed = match self.store.owned(&prefix) {
+            Ok(listed) => listed,
+            Err(CredentialStoreError::Unsupported) => return,
+            Err(error) => {
+                tracing::warn!(%error, "credential names weren't listed for the orphan sweep");
+                return;
+            }
+        };
+        let mut probed = HashMap::new();
+        let (mut orphans_seen, mut deleted, mut refused, mut kept_unstamped) = (0, 0, 0, 0);
+        for stamped in listed {
+            let Some(generation) = generation::generation_of(&self.service, &stamped.target) else {
+                continue;
+            };
+            let Some(owner) = stamped.owner else {
+                kept_unstamped += 1;
+                continue;
+            };
+            match self.authority.knows(generation) {
+                Ok(false) => {}
+                Ok(true) => continue,
+                Err(error) => {
+                    tracing::warn!(%error, "the orphan sweep couldn't check its authority");
+                    break;
+                }
+            }
+            // shortcut: a moved or renamed profile keeps old-path stamps and another same-service
+            // profile's sweep removes its sign-ins; upgrade by restamping a profile's own
+            // generations at open. The walk also re-resolves each component by path, so an
+            // ancestor swapped for a junction between lookups is missed; upgrade to
+            // handle-relative no-follow lookups to close that race.
+            if owner != own && !*probed.entry(owner).or_insert_with_key(|path| gone(path)) {
+                continue;
+            }
+            orphans_seen += 1;
+            if deleted == ORPHAN_LIMIT || refused == ORPHAN_LIMIT {
+                continue;
+            }
+            if self.store.delete(&stamped.target).is_ok() {
+                deleted += 1;
+            } else {
+                refused += 1;
+            }
+        }
+        tracing::info!(
+            orphans_seen,
+            deleted,
+            refused,
+            kept_unstamped,
+            "swept orphaned credentials"
+        );
     }
 }
 

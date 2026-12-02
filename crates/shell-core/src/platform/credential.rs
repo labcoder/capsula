@@ -109,6 +109,8 @@ pub(crate) fn write_stage(
         return Err(StageError::LengthMismatch);
     }
     let generation = constants::generation_hex(&plan.id.0);
+    // shortcut: a staged paste is written without an owner stamp, so the brain's orphan sweep
+    // never deletes one; a candidate the brain never takes stays until OSC-124's cleanup.
     let mut offset = 0;
     for index in 0..layout.chunks() {
         let end = offset + layout.chunk_len(index);
