@@ -555,7 +555,7 @@ hears the current list if it isn't empty, and nothing before Claude Code's first
 - **The snapshot.** A `LaunchSnapshot` fixes the thread, model, effort, Claude Code's connection
   generation, the tools it offers (`Offer::Nothing`, or `Offer::Mcp` with the authorized tools:
   `Offer::authorized` keeps those of the built request's tools that the origin may also call over
-  MCP) and the version. A foreground build can call `draw` on the overlay and `draft_issue`
+  MCP) and the version. A foreground build can call `draw` and `draft_issue`
   with title and body only, each when the build offers it. Jobs and tool-free builds, including
   inline compaction, offer `Nothing`. The same trusted schemas supply the listener's list and the
   start check's expected names. Model-only history schemas aren't
@@ -778,9 +778,9 @@ sequenceDiagram
   instructions and one rule, that tools work only when called and records written in a reply are
   never drawn and end the answer. A pasted copy, with `draw`'s records examples under a name the
   model can't call, led Haiku to write drawings out as reply text.
-- **Overlay only.** The MCP list offers the overlay schema and prompt. An MCP call
-  containing a screen begin or a box target is refused before handing anything to the drawing
-  system. The refusal stays in memory for that key, with no call row or scene write.
+- **The same draw.** The MCP list offers the model routes' `draw` schema and prompt, the screen
+  surface and box targets included. A screen scene is stamped with the run's own picture, as a
+  direct call's is, and the drawing system refuses it when the run sent no picture.
 - **Bridge loss.** The listener keeps reading the authenticated pipe while a request waits for
   dispatch, a store acknowledgement, or a reply write. End of pipe fails the launch's existing
   audit gate, so the coordinator revokes its tool binding before handling the next input. An

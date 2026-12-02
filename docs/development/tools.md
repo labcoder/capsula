@@ -147,7 +147,7 @@ flowchart flows down unless its header says LR, RL or BT. Nodes put in a step wi
 edges share one rank, so they stack across the flow and stay there when a later step joins
 them; the prompt asks for each edge in the same step as its nodes and for later nodes after
 the drawn ones, as its two-step example does. Claude
-Code's MCP list uses the overlay schema and omits the prompt's screen paragraph and example. Responses sends
+Code's MCP list offers the same schema and prompt. Responses sends
 `strict: false` specifically for this tool: optional scene fields remain optional.
 Fenced Mermaid text is not a tool call; diagrams use the Mermaid scene operation.
 
@@ -160,8 +160,7 @@ For complete calls, including MCP, the dispatcher tokenizes the entire envelope,
 and rejects unsupported `begin` surfaces, 3D views, solids, 3D tracks, three-component keys and any solid-only
 `set[].info` field, including null. The first typed failure returns its code, sanitized
 path and step id, and admits no scene record. The drawing reducer charges its repair budget
-on a rejected record. MCP's overlay-only refusals for a screen surface or box target are
-answered before that reducer and spend only the MCP call allowance. A refusal stays final
+on a rejected record. A refusal stays final
 for the caller's key. The reducer takes the typed records from complete preflight without
 decoding them again. It checks its current canvas policy in record order, then admits each
 record semantically; either check can stop a call after earlier steps have committed.
