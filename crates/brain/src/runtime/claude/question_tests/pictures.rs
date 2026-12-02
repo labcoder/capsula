@@ -364,7 +364,11 @@ async fn a_pictured_question_only_writes_to_stdin_and_stop_removes_the_folder() 
 #[tokio::test]
 async fn a_granted_text_seed_writes_only_while_its_grant_is_open() {
     for open in [true, false] {
-        let name = if open { "granted-text" } else { "granted-text-closed" };
+        let name = if open {
+            "granted-text"
+        } else {
+            "granted-text-closed"
+        };
         let mut rig = Rig::new(name, &offering_nothing()).await;
         let request = choosing("haiku", Effort::Low, ConnectionKind::ClaudeCode);
         let question = rig.claude.question(&request).expect("admitted");

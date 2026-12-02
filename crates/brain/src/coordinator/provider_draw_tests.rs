@@ -3573,6 +3573,24 @@ fn stopping_a_run_closes_its_digest_grant() {
     );
 }
 
+/// The reason `run` failed with, when `effects` end it with one.
+fn failure_of(
+    effects: &[Effect],
+    run: kumochi_protocol::message::RunId,
+) -> Option<kumochi_protocol::message::UserError> {
+    use kumochi_protocol::message::{ControlToShell, Phase};
+
+    effects.iter().find_map(|effect| match effect {
+        Effect::Control(ControlToShell::RunState {
+            run: failed,
+            phase: Phase::Failed,
+            error,
+            ..
+        }) if *failed == run => error.clone(),
+        _ => None,
+    })
+}
+
 /// A typed Claude Code turn after a pictured one carries that turn's private overlay in its digest
 /// under a revocable grant. Turning showing the screen off ends the run at once, written or not,
 /// because its launch resends a written digest on every native turn.
@@ -3607,7 +3625,7 @@ fn a_claude_code_digest_send_is_granted_and_screen_off_ends_its_run() {
         }
         let effects = core.handle(Input::ShowScreenOff).unwrap();
         assert_eq!(
-            super::super::routes::failure(&effects),
+            failure_of(&effects, next),
             Some(ErrorKey::ScreenUnavailable.into()),
             "written: {written}"
         );
@@ -3656,7 +3674,7 @@ fn a_drawing_change_rebuilds_an_unwritten_claude_code_digest_and_spares_a_writte
             .iter()
             .any(|effect| matches!(effect, Effect::Store(StoreOp::BuildContext(_))));
         assert_eq!(rebuilt, !written, "written: {written}");
-        assert_eq!(super::super::routes::failure(&effects), None, "written: {written}");
+        assert_eq!(failure_of(&effects, next), None, "written: {written}");
         assert!(core.current.is_some(), "written: {written}");
     }
 }
