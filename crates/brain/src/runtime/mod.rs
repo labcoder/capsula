@@ -74,10 +74,10 @@ use account::Accounts;
 use controls::{Registration, read_control};
 use data::{DataQueue, Owner};
 use recovery::Recovery;
-#[cfg(test)]
-pub(crate) use store_thread::StoreThread;
 #[cfg(not(test))]
 use store_thread::StoreThread;
+#[cfg(test)]
+pub(crate) use store_thread::{Schedule, StoreThread};
 use terminal::Fence;
 pub(crate) use terminal::{Fatal, Terminal};
 

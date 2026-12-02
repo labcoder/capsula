@@ -28,6 +28,7 @@ use crate::platform::microphone::{Generation, Mode};
 use crate::runs::{HoldRelease, ScreenNotice};
 use crate::strings::Text;
 
+mod barge_in;
 mod inhibit;
 mod source;
 
@@ -88,6 +89,10 @@ pub(super) mod tests;
 #[path = "screen_marks_tests.rs"]
 mod marks_tests;
 
+#[cfg(all(test, windows, debug_assertions))]
+#[path = "barge_in_tests.rs"]
+mod barge_in_tests;
+
 #[derive(Default)]
 pub(super) struct Voice {
     pub(super) target: Rc<Cell<(Option<ThreadId>, u64)>>,
@@ -99,6 +104,8 @@ pub(super) struct Voice {
     pub(super) watched: Option<super::marks::Watched>,
     /// Each gesture's hold on the capture inhibit, and the run its recognition fences.
     pub(super) gates: Gates,
+    /// The question waiting on the speech it stopped.
+    pub(super) barge: Option<barge_in::Waiting>,
     #[cfg(test)]
     pub(super) start: Option<Start>,
     /// Runs as Listening is published, before the source's copies open.

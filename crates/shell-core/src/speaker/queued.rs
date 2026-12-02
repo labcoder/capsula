@@ -106,6 +106,12 @@ pub(crate) struct Speech {
     changed: async_channel::Sender<()>,
 }
 
+impl fmt::Debug for Speech {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Speech").finish_non_exhaustive()
+    }
+}
+
 impl Speech {
     pub(crate) fn new(changed: async_channel::Sender<()>) -> Self {
         Self {
