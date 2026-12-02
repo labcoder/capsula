@@ -858,6 +858,9 @@ impl<S: CredentialStore> Vault<S> {
                     break;
                 }
             }
+            // shortcut: a moved or renamed profile keeps old-path stamps and another same-service
+            // profile's sweep removes its sign-ins; upgrade by restamping a profile's own
+            // generations at open.
             if owner != own && !*probed.entry(owner).or_insert_with_key(|path| gone(path)) {
                 continue;
             }

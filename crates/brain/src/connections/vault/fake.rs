@@ -1,6 +1,7 @@
 //! An in-memory credential store for tests: it can refuse, or "crash" after, any mutation.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -26,7 +27,8 @@ pub(crate) enum Mutation {
     Delete(String),
 }
 
-#[derive(Debug, Default)]
+/// Its Debug output prints counts only: names and comments carry service and profile paths.
+#[derive(Default)]
 pub(crate) struct FakeState {
     pub(crate) values: BTreeMap<String, SecretBytes>,
     pub(crate) mutations: Vec<Mutation>,
@@ -49,6 +51,16 @@ pub(crate) struct FakeState {
     /// Each written name's comment, as Credential Manager keeps it beside the bytes.
     pub(crate) comments: BTreeMap<String, String>,
     written: BTreeSet<String>,
+}
+
+impl fmt::Debug for FakeState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FakeState")
+            .field("values", &self.values.len())
+            .field("mutations", &self.mutations.len())
+            .field("comments", &self.comments.len())
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Default)]
