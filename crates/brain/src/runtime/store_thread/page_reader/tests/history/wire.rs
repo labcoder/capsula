@@ -413,7 +413,7 @@ fn deleted_wire_recall_is_not_replayed_after_compaction_and_restart() {
     let claude = next_request(&store, RunId(19), ConnectionKind::ClaudeCode);
     let body = responses::body(&responses.request).unwrap();
     let payload = body.to_string();
-    let bytes = seed::encode(&claude.request, &claude.request.tools);
+    let bytes = seed::encode(&claude.request);
     let stream = std::str::from_utf8(&bytes).unwrap();
     assert!(
         !payload.contains(RAW),

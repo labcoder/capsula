@@ -58,8 +58,8 @@ impl fmt::Debug for Clock {
     }
 }
 
-/// The tools a launch offers, frozen with it: the launch's allow list, its start check's expected
-/// set and its seed all read this one value.
+/// The tools a launch offers, frozen with it: the launch's allow list and its start check's
+/// expected set both read this one value.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Offer {
     /// No tools: a text answer.
@@ -414,7 +414,10 @@ async fn connected(
                         Some(Waiting::Ready) => return Ok(()),
                         None => return Err(Outcome::Start),
                     },
-                    Mapped::Event(_) | Mapped::End { .. } | Mapped::Init(_) => {
+                    Mapped::Event(_)
+                    | Mapped::Last { .. }
+                    | Mapped::End { .. }
+                    | Mapped::Init(_) => {
                         return Err(Outcome::Start);
                     }
                 }
@@ -578,16 +581,7 @@ impl Question<'_> {
             drop(lease);
             return Some(refused(launch, report));
         }
-        match queue_seed(
-            &mut writer,
-            &mut mapper,
-            request,
-            attempt.snapshot.offer.schemas(),
-            grant,
-            until,
-        )
-        .await
-        {
+        match queue_seed(&mut writer, &mut mapper, request, grant, until).await {
             Ok(()) => {}
             Err(StdinRefused::Deadline) => return Some(expired(launch, report)),
             Err(StdinRefused::Revoked) => return Some(refused(launch, report)),
@@ -595,6 +589,9 @@ impl Question<'_> {
                 report.report(Outcome::Launch);
                 return Some(failed(Outcome::Launch));
             }
+        }
+        if attempt.snapshot.offer != Offer::Nothing {
+            mapper.refuse_written_records();
         }
         let answer = Reading {
             pipes: &mut pipes,
@@ -727,6 +724,12 @@ impl Question<'_> {
                                 return Err(Outcome::Clean);
                             }
                         }
+                        Mapped::Last { event, finish } => {
+                            if self.events.send(event).await.is_err() {
+                                return Err(Outcome::Clean);
+                            }
+                            return Ok((None, finish));
+                        }
                         Mapped::End { usage, finish } => return Ok((usage, finish)),
                     }
                 }
@@ -772,7 +775,6 @@ async fn queue_seed(
     writer: &mut StdinWriter,
     mapper: &mut StreamMapper,
     request: &RunRequest,
-    tools: &[ToolSchema],
     grant: Option<SendKey>,
     until: Instant,
 ) -> Result<(), StdinRefused> {
@@ -783,22 +785,14 @@ async fn queue_seed(
         .any(|item| matches!(item, InputItem::Image(_)));
     match grant {
         Some(SendKey::Build(_)) if image => {
-            let seed = seed::pictured::attached(&request.request, tools)
-                .map_err(|_| StdinRefused::Revoked)?;
+            let seed =
+                seed::pictured::attached(&request.request).map_err(|_| StdinRefused::Revoked)?;
             mapper.refuse_picture_echo();
             writer.granted(seed.bytes(), until).await
         }
         // A protected drawing digest without a picture: written only while its grant is open.
-        Some(SendKey::Build(_)) => {
-            writer
-                .granted(&seed::encode(&request.request, tools), until)
-                .await
-        }
-        None if !image => {
-            writer
-                .seed(&seed::encode(&request.request, tools), until)
-                .await
-        }
+        Some(SendKey::Build(_)) => writer.granted(&seed::encode(&request.request), until).await,
+        None if !image => writer.seed(&seed::encode(&request.request), until).await,
         _ => Err(StdinRefused::Revoked),
     }
 }

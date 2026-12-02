@@ -1350,7 +1350,7 @@ async fn a_locked_file_leaves_the_folder_for_the_sweep() {
             .into_jpeg(),
         ),
     ];
-    let seed = super::super::seed::pictured::attached(&request, &[]).expect("seed");
+    let seed = super::super::seed::pictured::attached(&request).expect("seed");
     pipes
         .writer()
         .expect("writer")
