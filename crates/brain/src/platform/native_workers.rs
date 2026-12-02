@@ -130,7 +130,9 @@ fn start_voice(
         .join(kumochi_protocol::voice::VoicePart::SpokenRepliesGpu.dir())
         .exists()
     {
-        crate::voice_gpu::forget_container();
+        drop(tokio::task::spawn_blocking(
+            crate::voice_gpu::forget_container,
+        ));
     }
     let fetcher = Arc::new(voice::download::Online(models.clone()));
     let (_, gpu_heard) = Reports::new();

@@ -67,18 +67,13 @@ pub fn init(prefix: &str) -> Result<(), LoggingError> {
 
 /// [`init`] for a worker in its container, whose data folder is the container's own. The OS
 /// limits that folder to the user, the container and the system already, and an owner-only
-/// product folder would shut the container out of it. Outside a container it refuses.
+/// product folder would shut the container out of it. The caller has checked that it's contained.
 ///
 /// # Errors
-/// As [`init`], and `Folder` outside a container.
-pub fn init_contained(prefix: &str) -> Result<(), LoggingError> {
+/// As [`init`].
+pub(crate) fn init_contained(prefix: &str) -> Result<(), LoggingError> {
     crate::platform::require_mode(crate::platform::Mode::Detached)
         .map_err(LoggingError::NativeRuntime)?;
-    if !crate::platform::Container::holds_this_process() {
-        return Err(LoggingError::Folder(
-            std::io::ErrorKind::PermissionDenied.into(),
-        ));
-    }
     let data = crate::platform::data_dir().ok_or(LoggingError::NoLocalAppData)?;
     let dir = data.join(kumochi_protocol::constants::LOGS_DIR);
     tracing::subscriber::set_global_default(file_subscriber(&dir, prefix)?)?;

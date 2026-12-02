@@ -59,7 +59,8 @@ pub struct Deadlines {
 /// second 6.6 s [measured]; the rest is room for a slower disk or GPU [guess]. Unload 10 s [guess].
 /// Speak 120 s: the first Speak this GPU ever ran, 4.2 s of speech, took 7.5 s with its first PCM
 /// after 6.7 s; later a fresh worker's first, 3.5 s, took 0.73 s [measured], so 30 s of speech
-/// takes about 6 s; the rest is room for a slower GPU [guess]. Cancel 60 s: the worker reads
+/// takes about 6 s. In a fresh container profile the first PCM came after 6.4 s to 9.5 s in four
+/// runs [measured]; the rest is room for a slower GPU [guess]. Cancel 60 s: the worker reads
 /// requests between windows, so a Cancel can wait out a Speak's start, which on that first Speak
 /// ran 6.7 s to its first PCM [measured]; the rest is the same room as a load's [guess].
 pub const DEADLINES: Deadlines = Deadlines {
@@ -78,13 +79,16 @@ impl GpuVoiceSupervisor {
     /// profile with no capabilities, with nothing loaded.
     ///
     /// # Errors
-    /// Returns a container, grant, job, process or thread creation failure.
+    /// Returns a container, job, process or thread creation failure.
     pub fn start(exe: PathBuf, jobs: Arc<Job>) -> io::Result<GpuVoiceHandle> {
         Self::with_deadlines(exe, jobs, DEADLINES, VOICE_CONTAINER)
     }
 
     /// Starts with injected budgets and container profile, so fixtures don't race the product's.
-    /// The profile is created if it's missing and granted read and run on `exe`.
+    /// The profile is created if it's missing and granted read and run on `exe` where the user may
+    /// change `exe`'s DACL. Under Program Files they can't, but every app package may already read
+    /// and run it there, so a refused grant is logged and the start goes on; a container that
+    /// really can't read `exe` fails the launch with its own error.
     ///
     /// # Errors
     /// As [`GpuVoiceSupervisor::start`].
@@ -95,7 +99,9 @@ impl GpuVoiceSupervisor {
         container: &str,
     ) -> io::Result<GpuVoiceHandle> {
         let container = Arc::new(Container::open(container)?);
-        container.grant(&exe)?;
+        if let Err(error) = container.grant_file(&exe) {
+            tracing::warn!(kind = ?error.kind(), "the voice worker's executable wasn't granted");
+        }
         Ok(GpuVoiceHandle {
             inner: supervise::start::<GpuVoice>(exe, jobs, Some(Arc::clone(&container)))?,
             deadlines,
@@ -116,24 +122,40 @@ pub struct GpuVoiceHandle {
 impl GpuVoiceHandle {
     /// Loads the voice from the part folder `dir`, replacing any voice. In order: the brain checks
     /// `dir`'s path, holds every folder on it and both weight files in it, grants the container
-    /// read and run on `dir`, sends the Load, and releases its handles only once the
-    /// Load has ended. The worker can't open the folders above its part from its container, so
-    /// the brain's handles are what keep each folder, the part's own included, from being renamed
-    /// or replaced between this check and the worker's opens.
+    /// read and run on `dir`, sends the Load, and releases its handles only once the Load has
+    /// ended. A task of its own does that, so a caller that stops waiting doesn't release them
+    /// early. The worker can't open the folders above its part from its container, so the brain's
+    /// handles are what keep each folder, the part's own included, from being renamed or replaced
+    /// between this check and the worker's opens.
     ///
     /// # Errors
     /// Returns `Load(WeightPath)` for a path or folder that fails the check, without asking the
     /// worker; `Grant`, `NoRoom`, the worker's `Load` refusal, `WorkerLost` or `ExitUnconfirmed`.
     pub async fn load(&self, dir: PathBuf) -> Result<Ready, GpuVoiceError> {
-        let names: Vec<_> = VoicePart::SpokenRepliesGpu
-            .files()
-            .map(|file| file.name)
-            .collect();
-        let chain = ModelFiles::open(&dir, &names)
-            .map_err(|_| GpuVoiceError::Load(LoadFailure::WeightPath))?;
-        if let Some(container) = &self.container {
-            container.grant(&dir).map_err(|_| GpuVoiceError::Grant)?;
-        }
+        let voice = self.clone();
+        tokio::spawn(async move { voice.load_held(dir).await })
+            .await
+            .map_err(|_| GpuVoiceError::WorkerLost)?
+    }
+
+    async fn load_held(&self, dir: PathBuf) -> Result<Ready, GpuVoiceError> {
+        let (checked, container) = (dir.clone(), self.container.clone());
+        let chain = tokio::task::spawn_blocking(move || {
+            let names: Vec<_> = VoicePart::SpokenRepliesGpu
+                .files()
+                .map(|file| file.name)
+                .collect();
+            let chain = ModelFiles::open(&checked, &names)
+                .map_err(|_| GpuVoiceError::Load(LoadFailure::WeightPath))?;
+            if let Some(container) = container {
+                container
+                    .grant_folder(&checked)
+                    .map_err(|_| GpuVoiceError::Grant)?;
+            }
+            Ok::<_, GpuVoiceError>(chain)
+        })
+        .await
+        .map_err(|_| GpuVoiceError::WorkerLost)??;
         // shortcut: a lost Load releases the chain as it returns, while the supervisor is still
         // ending that worker; hold it to the worker's exit if a lost worker's last opens matter.
         let reply = self
@@ -295,15 +317,16 @@ impl Drop for Speech {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::Ordering;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use super::{DEADLINES, GpuVoice, GpuVoiceHandle, Spoken};
     use crate::platform::voice_wire::{
         End, GpuVoiceError, Lang, LoadFailure, MAX_PCM_BYTES, Ready, SpeakFailure, VoiceReply,
         VoiceRequest,
     };
+    use crate::platform::{self, ModelFiles};
     use crate::supervise::{self, Generation, Kind as _, fixture};
     use crate::test_support::Scratch;
     use kumochi_protocol::voice::VoicePart;
@@ -342,6 +365,13 @@ mod tests {
         ];
         let scratch = Scratch::trusted("voice-load-replies");
         let part = part_in(&scratch.dir().join("part"));
+        if refuses_every_load(&part) {
+            assert_eq!(
+                voice.load(part).await,
+                Err(GpuVoiceError::Load(LoadFailure::WeightPath))
+            );
+            return;
+        }
         for (reply, expected) in cases {
             let worker = async {
                 let (request, answer) = requests.recv().await.expect("a request");
@@ -409,6 +439,22 @@ mod tests {
         assert_eq!(speech.next().await, Some(Err(GpuVoiceError::WorkerLost)));
         assert_eq!(speech.next().await, None);
         rig.actor.abort();
+    }
+
+    /// Whether this platform's folder check refuses every path, as it does off Windows, so a Load
+    /// never reaches the worker.
+    fn refuses_every_load(part: &Path) -> bool {
+        ModelFiles::open(part, &[]).is_err_and(platform::is_unsupported)
+    }
+
+    /// Renames `folder` to `name` beside it and back: `Ok` or the rename's OS error.
+    fn renamed(folder: &Path, name: &str) -> Result<(), Option<i32>> {
+        let moved = folder.with_file_name(name);
+        let renamed = std::fs::rename(folder, &moved);
+        if renamed.is_ok() {
+            std::fs::rename(&moved, folder).expect("renamed back");
+        }
+        renamed.map_err(|error| error.raw_os_error())
     }
 
     /// A part folder at `dir` holding an empty file for each weight.
@@ -596,15 +642,20 @@ mod tests {
         let scratch = Scratch::trusted("voice-load-chain");
         let above = scratch.dir().join("models");
         let part = part_in(&above.join("part"));
+        if refuses_every_load(&part) {
+            assert_eq!(
+                voice.load(part).await,
+                Err(GpuVoiceError::Load(LoadFailure::WeightPath))
+            );
+            rig.expect_idle(Duration::from_millis(300)).await;
+            rig.actor.abort();
+            return;
+        }
         let renames = || {
-            [(&above, "moved-models"), (&part, "moved-part")].map(|(folder, name)| {
-                let moved = folder.with_file_name(name);
-                let renamed = std::fs::rename(folder, &moved);
-                if renamed.is_ok() {
-                    std::fs::rename(&moved, folder).expect("renamed back");
-                }
-                renamed.map_err(|error| error.raw_os_error())
-            })
+            [
+                renamed(&above, "moved-models"),
+                renamed(&part, "moved-part"),
+            ]
         };
         let worker = async {
             let (id, request) = rig.next().await;
@@ -615,6 +666,42 @@ mod tests {
         let (loaded, ()) = tokio::join!(voice.load(part.clone()), worker);
         assert_eq!(loaded, Err(GpuVoiceError::Load(LoadFailure::Model)));
         assert_eq!(renames(), [Ok(()), Ok(())]);
+        rig.actor.abort();
+    }
+
+    /// A caller that stops waiting once the Load reaches the worker leaves the part folder held
+    /// until the worker answers.
+    #[tokio::test]
+    async fn a_dropped_load_keeps_the_folders_held_until_the_worker_answers() {
+        let mut rig = fixture::start::<GpuVoice>();
+        let voice = voice_on(&rig);
+        let scratch = Scratch::trusted("voice-load-dropped");
+        let part = part_in(&scratch.dir().join("part"));
+        if refuses_every_load(&part) {
+            assert_eq!(
+                voice.load(part).await,
+                Err(GpuVoiceError::Load(LoadFailure::WeightPath))
+            );
+            rig.actor.abort();
+            return;
+        }
+        let id = tokio::select! {
+            loaded = voice.load(part.clone()) => panic!("the load ended first: {loaded:?}"),
+            (id, request) = rig.next() => {
+                assert!(matches!(request, VoiceRequest::Load { .. }));
+                id
+            }
+        };
+        assert_eq!(renamed(&part, "moved-part"), Err(Some(5)));
+        rig.reply(id, &VoiceReply::Failed(LoadFailure::Model)).await;
+        let until = Instant::now() + Duration::from_secs(5);
+        while renamed(&part, "moved-part").is_err() {
+            assert!(
+                Instant::now() < until,
+                "the folder stays held after the answer"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         rig.actor.abort();
     }
 

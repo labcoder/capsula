@@ -87,7 +87,7 @@ impl Container {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    /// Whether this process runs in a container; none does here.
+    /// Whether this process runs in a container with no capabilities; none does here.
     #[must_use]
     pub const fn holds_this_process() -> bool {
         false
@@ -101,11 +101,19 @@ impl Container {
         Ok(())
     }
 
-    /// Lets the container read and run `path`.
+    /// Lets the container read and run the file `path`.
     ///
     /// # Errors
     /// None: no container exists.
-    pub fn grant(&self, _: &Path) -> io::Result<()> {
+    pub fn grant_file(&self, _: &Path) -> io::Result<()> {
+        match *self {}
+    }
+
+    /// Lets the container read and run the folder `path` and what it holds.
+    ///
+    /// # Errors
+    /// None: no container exists.
+    pub fn grant_folder(&self, _: &Path) -> io::Result<()> {
         match *self {}
     }
 }

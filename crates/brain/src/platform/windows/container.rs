@@ -19,22 +19,25 @@ use windows_sys::Win32::Security::Isolation::{
     DeriveAppContainerSidFromAppContainerName, GetAppContainerFolderPath,
 };
 use windows_sys::Win32::Security::{
-    ACL, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, FreeSid, GetLengthSid,
+    ACE_FLAGS, ACL, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, FreeSid, GetLengthSid,
     GetTokenInformation, NO_INHERITANCE, OBJECT_INHERIT_ACE, PSECURITY_DESCRIPTOR, PSID,
-    TOKEN_QUERY, TokenIsAppContainer,
+    TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TokenCapabilities, TokenIsAppContainer,
 };
 use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::core::{HRESULT, PWSTR};
 
+use super::remove_tree;
+
 /// `HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)`.
 const ALREADY_EXISTS: HRESULT = 0x8007_00B7_u32.cast_signed();
+/// `HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)`: a missing profile has no folder.
+const NOT_FOUND: HRESULT = 0x8007_0002_u32.cast_signed();
 /// What the container may do with what it's granted: read and run it, never change it.
 pub(crate) const GRANTED: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
 
 /// An `AppContainer` profile: its SID and its own folder.
-#[derive(Debug)]
 pub struct Container {
     sid: Vec<u8>,
     folder: PathBuf,
@@ -65,27 +68,33 @@ impl Container {
         } else {
             ok(created)?;
         }
-        let owned = OwnedSid(sid);
-        // SAFETY: `owned` is the valid SID just returned.
-        let len = unsafe { GetLengthSid(owned.0) };
-        let len = usize::try_from(len).map_err(|_| io::ErrorKind::InvalidData)?;
-        // SAFETY: a valid SID spans `GetLengthSid` bytes, read before `owned` frees them.
-        let sid = unsafe { std::slice::from_raw_parts(owned.0.cast::<u8>(), len) }.to_vec();
+        let sid = copied_sid(&OwnedSid(sid))?;
         let folder = folder(&sid)?;
         Ok(Self { sid, folder })
     }
 
-    /// Deletes the profile `name` and its folder; a missing profile is already deleted.
+    /// Deletes the profile `name` and its folder; a missing profile is already deleted. What the
+    /// container left in its folder goes first, each entry through [`remove_tree`], which deletes a
+    /// junction or link as itself and never follows it, so the profile's own delete finds nothing
+    /// that reaches outside the folder. A folder that can't be emptied keeps the profile.
     ///
     /// # Errors
-    /// Returns the OS's refusal.
+    /// Returns the OS's refusal, or `Other` when the folder couldn't be emptied.
     pub fn delete(name: &str) -> io::Result<()> {
         let name = wide(OsStr::new(name));
+        let mut sid: PSID = null_mut();
+        // SAFETY: `name` is NUL-terminated and `sid` is writable.
+        ok(unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &raw mut sid) })?;
+        match folder(&copied_sid(&OwnedSid(sid))?) {
+            Ok(folder) => empty(&folder)?,
+            Err(error) if error.raw_os_error() == Some(NOT_FOUND) => {}
+            Err(error) => return Err(error),
+        }
         // SAFETY: `name` is NUL-terminated.
         ok(unsafe { DeleteAppContainerProfile(name.as_ptr()) })
     }
 
-    /// Whether this process runs in an `AppContainer`.
+    /// Whether this process runs in an `AppContainer` with no capabilities.
     #[must_use]
     pub fn holds_this_process() -> bool {
         let mut token: HANDLE = null_mut();
@@ -95,20 +104,11 @@ impl Container {
         if unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token) } == 0 {
             return false;
         }
-        let (mut flag, mut len) = (0_u32, 0);
-        // SAFETY: `flag` is writable for the four bytes passed.
-        let read = unsafe {
-            GetTokenInformation(
-                token,
-                TokenIsAppContainer,
-                (&raw mut flag).cast(),
-                4,
-                &raw mut len,
-            )
-        };
+        let contained = first_word(token, TokenIsAppContainer) == Some(1)
+            && first_word(token, TokenCapabilities) == Some(0);
         // SAFETY: `token` was opened above and is closed once.
         unsafe { CloseHandle(token) };
-        read != 0 && flag != 0
+        contained
     }
 
     /// The profile's own folder.
@@ -122,11 +122,24 @@ impl Container {
         self.sid.as_ptr().cast_mut().cast()
     }
 
-    /// Lets the container read and run `path`, and everything a folder holds or will hold.
+    /// Lets the container read and run the file `path`.
     ///
     /// # Errors
-    /// Returns the OS's refusal to read or set `path`'s DACL.
-    pub fn grant(&self, path: &Path) -> io::Result<()> {
+    /// Returns the OS's refusal to read or set `path`'s DACL, or `PermissionDenied` when it has
+    /// none.
+    pub fn grant_file(&self, path: &Path) -> io::Result<()> {
+        self.grant(path, NO_INHERITANCE)
+    }
+
+    /// Lets the container read and run the folder `path` and everything it holds or will hold.
+    ///
+    /// # Errors
+    /// As [`Container::grant_file`].
+    pub fn grant_folder(&self, path: &Path) -> io::Result<()> {
+        self.grant(path, CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE)
+    }
+
+    fn grant(&self, path: &Path, inheritance: ACE_FLAGS) -> io::Result<()> {
         let name = wide(path.as_os_str());
         let mut dacl: *mut ACL = null_mut();
         let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
@@ -144,14 +157,16 @@ impl Container {
             )
         };
         win32(read)?;
+        if dacl.is_null() {
+            // SAFETY: `descriptor` came from GetNamedSecurityInfoW and isn't used again.
+            unsafe { LocalFree(descriptor) };
+            // No DACL lets everyone in; one holding only this entry would shut everyone else out.
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let access = EXPLICIT_ACCESS_W {
             grfAccessPermissions: GRANTED,
             grfAccessMode: GRANT_ACCESS,
-            grfInheritance: if path.is_dir() {
-                CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE
-            } else {
-                NO_INHERITANCE
-            },
+            grfInheritance: inheritance,
             Trustee: TRUSTEE_W {
                 pMultipleTrustee: null_mut(),
                 MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
@@ -182,6 +197,48 @@ impl Container {
         unsafe { LocalFree(merged.cast()) };
         win32(applied)
     }
+}
+
+/// Prints neither the SID nor the folder, whose path names the user.
+impl std::fmt::Debug for Container {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Container").finish_non_exhaustive()
+    }
+}
+
+/// Deletes everything in `folder`, a missing one included, and keeps the folder. The container
+/// can't rename the folder itself, and [`remove_tree`] refuses an entry whose path resolves
+/// elsewhere.
+fn empty(folder: &Path) -> io::Result<()> {
+    let entries = match std::fs::read_dir(folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        entries => entries?,
+    };
+    for entry in entries {
+        remove_tree(&entry?.path())
+            .map_err(|_| io::Error::other("the profile's folder couldn't be emptied"))?;
+    }
+    Ok(())
+}
+
+/// The first 32 bits of `token`'s information `class`: a flag or a group count. `None` when it
+/// doesn't fit 32 bytes, as a capability list with any entry doesn't.
+fn first_word(token: HANDLE, class: TOKEN_INFORMATION_CLASS) -> Option<u32> {
+    let mut buffer = [0_u64; 4];
+    let mut len = 0;
+    // SAFETY: `buffer` is writable for the 32 bytes passed and `token` is open for queries.
+    let read =
+        unsafe { GetTokenInformation(token, class, buffer.as_mut_ptr().cast(), 32, &raw mut len) };
+    (read != 0).then(|| u32::try_from(buffer[0] & u64::from(u32::MAX)).unwrap_or(u32::MAX))
+}
+
+/// The bytes of the SID `owned` holds.
+fn copied_sid(owned: &OwnedSid) -> io::Result<Vec<u8>> {
+    // SAFETY: `owned` holds the valid SID the OS returned.
+    let len = unsafe { GetLengthSid(owned.0) };
+    let len = usize::try_from(len).map_err(|_| io::ErrorKind::InvalidData)?;
+    // SAFETY: a valid SID spans `GetLengthSid` bytes, read before `owned` frees them.
+    Ok(unsafe { std::slice::from_raw_parts(owned.0.cast::<u8>(), len) }.to_vec())
 }
 
 /// A SID the OS allocated, freed with `FreeSid`.
