@@ -37,7 +37,7 @@ fn a_missing_pipe_only_launches_again_after_a_build_mismatch() {
         },
         || {
             launches.set(launches.get() + 1);
-            Ok(())
+            Ok(|| None)
         },
     );
     assert!(matches!(result, Err(LinkError::NotOurBrain)));
@@ -142,4 +142,58 @@ fn an_unanswered_legacy_hello_is_not_probed() {
     });
     assert!(matches!(result, LinkError::Rejected));
     brain.join().unwrap();
+}
+
+#[test]
+fn a_launched_brain_that_exits_store_full_ends_the_attempt() {
+    use kumochi_protocol::constants::BRAIN_EXIT_STORE_FULL;
+
+    let polls = &std::cell::Cell::new(0);
+    let mut outcomes = std::iter::repeat_with(|| LinkError::NoBrain).take(3);
+    let result = connect_with(
+        Instant::now() + Duration::from_secs(5),
+        || false,
+        |_| panic!("not quitting"),
+        |_| Err(outcomes.next().expect("no retry after a full store")),
+        || {
+            Ok(move || {
+                polls.set(polls.get() + 1);
+                (polls.get() == 2).then_some(i32::from(BRAIN_EXIT_STORE_FULL))
+            })
+        },
+    );
+    assert!(matches!(result, Err(LinkError::StoreFull)));
+    assert_eq!(
+        polls.get(),
+        2,
+        "polled after each failed handshake since the launch"
+    );
+    assert!(outcomes.next().is_none());
+}
+
+#[test]
+fn a_launched_brain_that_exits_otherwise_is_retried_until_the_deadline() {
+    let launches = std::cell::Cell::new(0);
+    let tries = std::cell::Cell::new(0);
+    let deadline = Instant::now() + Duration::from_millis(300);
+    let result = connect_with(
+        deadline,
+        || false,
+        |_| panic!("not quitting"),
+        |_| {
+            tries.set(tries.get() + 1);
+            Err(LinkError::NoBrain)
+        },
+        || {
+            launches.set(launches.get() + 1);
+            Ok(|| Some(1))
+        },
+    );
+    assert!(matches!(
+        result,
+        Err(LinkError::NoBrain | LinkError::ConnectExpired)
+    ));
+    assert!(Instant::now() >= deadline);
+    assert_eq!(launches.get(), 1);
+    assert!(tries.get() > 2, "retried after the exit");
 }

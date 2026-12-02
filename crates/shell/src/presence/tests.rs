@@ -767,3 +767,95 @@ fn a_delete_that_fails_before_hiding_rereads_only_its_open_thread(cx: &mut TestA
         assert_eq!(sent, Vec::from_iter(expected), "deleted {deleted:?}");
     }
 }
+
+#[test]
+fn a_full_store_shows_its_own_text() {
+    assert_eq!(
+        super::status_text(crate::link::LinkState::StoreFull),
+        crate::strings::Text::StoreFull
+    );
+}
+
+#[gpui::test]
+fn a_full_store_reveals_the_status(cx: &mut TestAppContext) {
+    use crate::link::LinkState;
+    use crate::presence::geometry::PanelVisibility;
+
+    let owner = test_fixture::presence(cx);
+    owner.update(cx, |this, cx| {
+        assert_eq!(this.panel_visibility, PanelVisibility::Hidden);
+        this.link_state(LinkState::Failed, cx);
+        assert_eq!(
+            this.panel_visibility,
+            PanelVisibility::Hidden,
+            "a failure waits for a hover"
+        );
+        this.link_state(LinkState::StoreFull, cx);
+        assert_eq!(this.panel_visibility, PanelVisibility::Visible);
+        assert_eq!(this.panel.read(cx).state, LinkState::StoreFull);
+    });
+}
+
+/// The whole store-full message wraps beside Kumo and leaves Retry inside the 380×124 peek.
+#[gpui::test]
+fn a_full_store_message_and_retry_fit_the_peek(cx: &mut TestAppContext) {
+    use gpui_kit::{Bounds, VisualTestContext, WindowBounds, WindowOptions, point, px, size};
+
+    use crate::link::LinkState;
+    use crate::platform::work_area_fixture;
+
+    let _area = work_area_fixture::set([0, 0, 2560, 1392]);
+    let panel = test_fixture::presence(cx).update(cx, |this, _| this.panel.clone());
+    panel.update(cx, |panel, _| panel.state = LinkState::StoreFull);
+    let peek = Bounds {
+        origin: point(px(0.0), px(0.0)),
+        size: size(px(380.0), px(124.0)),
+    };
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(peek)),
+        ..WindowOptions::default()
+    };
+    let window = cx
+        .update(|cx| gpui_kit::open_window(options, cx, move |_, _| panel))
+        .expect("a GPUI test window opens")
+        .0;
+    let mut frame = VisualTestContext::from_window(window, cx);
+    frame.run_until_parked();
+    frame.update(|window, cx| window.draw(cx).clear(cx));
+    let status = frame
+        .debug_bounds("presence-status")
+        .expect("the status shows");
+    let retry = frame.debug_bounds("presence-retry").expect("Retry shows");
+    assert!(
+        status.right() <= peek.right(),
+        "the message wraps: {status:?}"
+    );
+    assert!(status.bottom() <= retry.top(), "{status:?} {retry:?}");
+    assert!(
+        retry.bottom() <= peek.bottom(),
+        "Retry stays in the peek: {retry:?}"
+    );
+}
+
+#[gpui::test]
+fn an_accepted_retry_offer_takes_no_second_press(cx: &mut TestAppContext) {
+    use super::PresenceEvent;
+    use crate::link::LinkState;
+
+    let owner = test_fixture::presence(cx);
+    owner.update(cx, |this, cx| {
+        this.link_state(LinkState::StoreFull, cx);
+        this.on_event(PresenceEvent::Retry, cx).expect("retry");
+        assert_eq!(this.state, LinkState::Connecting);
+        assert_eq!(this.panel.read(cx).state, LinkState::Connecting);
+        assert!(
+            !this.state.lead().retry,
+            "the offer is gone until the link fails again"
+        );
+        this.link_state(LinkState::Failed, cx);
+        assert!(
+            this.panel.read(cx).state.lead().retry,
+            "a new failure offers it again"
+        );
+    });
+}

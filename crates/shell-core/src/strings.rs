@@ -41,6 +41,7 @@ texts! {
     Reconnecting => "status-reconnecting",
     Failed => "status-failed",
     OutputUnavailable => "status-output-unavailable",
+    StoreFull => "status-store-full",
     Retry => "action-retry",
     Stop => "action-stop",
     Quit => "action-quit",
@@ -835,6 +836,13 @@ mod tests {
                 "Optional. It's sent to the model you chat with, so Mochi can use it.".to_owned()
             ]
         );
+    }
+
+    #[test]
+    fn a_full_store_says_where_to_make_room_and_to_choose_retry() {
+        let text = Strings::english().get(Text::StoreFull);
+        assert!(text.starts_with("Credential Manager is full."), "{text}");
+        assert!(text.ends_with("then choose Retry."), "{text}");
     }
 
     #[test]

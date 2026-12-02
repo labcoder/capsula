@@ -217,6 +217,10 @@ pub const SESSION_READY: u8 = b'R';
 /// refusal the shell backs off from, not a crash.
 pub const BRAIN_EXIT_BUSY: u8 = 75;
 
+/// A detached brain's exit code when Credential Manager is too full to take its instance
+/// capability: the shell that started it shows how to make room instead of retrying.
+pub const BRAIN_EXIT_STORE_FULL: u8 = 77;
+
 /// The pipe Claude Code's MCP bridge connects back on, after [`OBJECT_PREFIX`], the session and a
 /// dash, and before the launch's value.
 pub const BRIDGE_PIPE: &str = "claude-bridge";

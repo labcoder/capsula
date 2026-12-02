@@ -77,7 +77,7 @@ impl LinkState {
     pub fn lead(self) -> Lead {
         Lead {
             clears_refusal: self == Self::Connected,
-            retry: self == Self::Failed,
+            retry: matches!(self, Self::Failed | Self::StoreFull),
         }
     }
 
@@ -366,13 +366,16 @@ mod tests {
                 retry: false
             }
         );
-        assert_eq!(
-            LinkState::Failed.lead(),
-            Lead {
-                clears_refusal: false,
-                retry: true
-            }
-        );
+        for state in [LinkState::Failed, LinkState::StoreFull] {
+            assert_eq!(
+                state.lead(),
+                Lead {
+                    clears_refusal: false,
+                    retry: true
+                },
+                "{state:?}"
+            );
+        }
         for state in [
             LinkState::Connecting,
             LinkState::Reconnecting,
@@ -400,6 +403,7 @@ mod tests {
             LinkState::Reconnecting,
             LinkState::Failed,
             LinkState::OutputUnavailable,
+            LinkState::StoreFull,
         ] {
             assert_eq!(
                 state.models(Some(&pair)),

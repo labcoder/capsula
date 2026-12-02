@@ -2,7 +2,9 @@ use std::{fs, io};
 
 use kumochi_brain::ipc::IpcError;
 
-use super::{BrainError, DevCheck, Route, constants, log_brain_stopped, logging, route};
+use super::{
+    BrainError, DevCheck, Route, constants, detached_exit, log_brain_stopped, logging, route,
+};
 
 #[path = "../../../tests/support/scratch.rs"]
 mod scratch;
@@ -130,4 +132,49 @@ fn brain_failure_log_keeps_only_the_kind_and_optional_os_code() {
     assert!(log.lines().any(|line| {
         line.contains("ERROR") && line.ends_with("brain stopped kind=\"ipc_accept\" os_code=5")
     }));
+}
+
+#[test]
+fn only_a_full_credential_store_exits_with_its_own_code() {
+    assert_eq!(detached_exit(Ok(())), 0);
+    assert_eq!(
+        detached_exit(Err(BrainError::ProfileBusy)),
+        constants::BRAIN_EXIT_BUSY
+    );
+    assert_eq!(
+        detached_exit(Err(BrainError::CredentialStoreFull)),
+        constants::BRAIN_EXIT_STORE_FULL
+    );
+    assert_eq!(detached_exit(Err(BrainError::Authority)), 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_publish_refused_with_os_8_exits_store_full_and_logs_only_its_kind() {
+    use kumochi_brain::credential::CredentialError;
+
+    let refused = |code| {
+        CredentialError::from(keyring::Error::PlatformFailure(Box::new(
+            keyring::windows::Error(code),
+        )))
+    };
+    let dir = scratch::dir("brain-store-full-log");
+    let subscriber = logging::file_subscriber(&dir, constants::BRAIN_LOG).unwrap();
+    let codes = tracing::subscriber::with_default(subscriber, || {
+        [8, 5].map(|code| detached_exit(Err(BrainError::publish_refused(refused(code)))))
+    });
+
+    assert_eq!(codes, [constants::BRAIN_EXIT_STORE_FULL, 1]);
+    assert!(matches!(
+        BrainError::publish_refused(refused(8)),
+        BrainError::CredentialStoreFull
+    ));
+    let log: String = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect();
+    assert!(log.lines().any(|line| line.contains("ERROR")
+        && line.ends_with("brain stopped kind=\"credential_store_full\"")));
+    assert!(log.lines().any(|line| line.contains("ERROR")
+        && line.ends_with("brain stopped kind=\"credential\" os_code=5")));
 }

@@ -679,9 +679,17 @@ impl Presence {
                 }
             }
             PresenceEvent::Retry => {
-                if self.state == LinkState::Failed {
+                if self.state.lead().retry {
                     self.cancel_voice(cx);
                     self.link.retry();
+                    // The offer is taken: a second press before the link says Connecting asks
+                    // for nothing more.
+                    self.state = LinkState::Connecting;
+                    self.native.disable_retry();
+                    self.panel.update(cx, |panel, cx| {
+                        panel.state = LinkState::Connecting;
+                        cx.notify();
+                    });
                 }
             }
             PresenceEvent::DismissPanel if self.threads_open() => {
@@ -811,7 +819,7 @@ impl Render for Panel {
         let chat_owner = self.threads.clone();
         let threads_owner = self.threads.clone();
         let settings_owner = self.threads.clone();
-        let retry = (self.state == LinkState::Failed).then(|| {
+        let retry = self.state.lead().retry.then(|| {
             let events = self.events.clone();
             Button::new("retry")
                 .small()
@@ -819,6 +827,7 @@ impl Render for Panel {
                 .on_click(move |_, _, _| {
                     send(&events, PresenceEvent::Retry);
                 })
+                .debug_selector(|| "presence-retry".into())
         });
         let stop = self.stop.then(|| {
             let events = self.events.clone();
@@ -858,7 +867,9 @@ impl Render for Panel {
                     .child(
                         div().flex().items_center().gap_1p5().text_sm().child(
                             div()
+                                .min_w_0()
                                 .id("presence-status")
+                                .debug_selector(|| "presence-status".into())
                                 .role(gpui_kit::Role::Status)
                                 .aria_label(status.clone())
                                 .child(status),
@@ -975,6 +986,7 @@ fn status_text(state: LinkState) -> Text {
         LinkState::Reconnecting => Text::Reconnecting,
         LinkState::Failed => Text::Failed,
         LinkState::OutputUnavailable => Text::OutputUnavailable,
+        LinkState::StoreFull => Text::StoreFull,
     }
 }
 

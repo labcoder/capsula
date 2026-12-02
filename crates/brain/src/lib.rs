@@ -112,6 +112,9 @@ pub enum BrainError {
     /// Credential Manager refused the capability.
     #[error(transparent)]
     Credential(#[from] credential::CredentialError),
+    /// Credential Manager refused the capability because the user's store is full.
+    #[error("Credential Manager is full")]
+    CredentialStoreFull,
     /// Another brain of this user, in another session, holds the profile's writer lock.
     #[error("another session is using this profile")]
     ProfileBusy,
@@ -156,6 +159,7 @@ impl BrainError {
             Self::Ipc(IpcError::Accept(error)) => ("ipc_accept", raw(error)),
             Self::Random(error) => ("random", error.raw_os_error().map(i64::from)),
             Self::Credential(error) => ("credential", error.raw_os_error().map(i64::from)),
+            Self::CredentialStoreFull => ("credential_store_full", None),
             Self::ProfileBusy => ("profile_busy", None),
             Self::ProfileLock(error) => ("profile_lock", raw(error)),
             Self::Authority => ("authority", None),
@@ -168,6 +172,19 @@ impl BrainError {
             Self::Helpers(error) => ("helpers", raw(error)),
             Self::Accounts(error) => ("accounts", raw(error)),
             Self::Model(_) => ("model", None),
+        }
+    }
+
+    /// The error a refused capability publish ends startup with. `CredWriteW` refuses a write to
+    /// a full store with `ERROR_NOT_ENOUGH_MEMORY` (observed, not documented), which is
+    /// [`Self::CredentialStoreFull`]; any other refusal stays [`Self::Credential`].
+    #[must_use]
+    pub fn publish_refused(error: credential::CredentialError) -> Self {
+        const ERROR_NOT_ENOUGH_MEMORY: u32 = 8;
+        if error.raw_os_error() == Some(ERROR_NOT_ENOUGH_MEMORY) {
+            Self::CredentialStoreFull
+        } else {
+            Self::Credential(error)
         }
     }
 }

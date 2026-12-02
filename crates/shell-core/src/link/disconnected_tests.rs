@@ -261,3 +261,35 @@ fn workerless_handle_cannot_send_or_end_another_sessions_control() {
         assert!(!session.open());
     }
 }
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_full_store_shows_its_own_state_and_waits_for_retry() {
+    let (events, states) = async_channel::unbounded();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&attempts);
+    let link = super::start_scripted(events, AudioSession::Legacy, move |_, _, _| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Err(crate::platform::LinkError::StoreFull.into())
+    });
+    for attempt in 1..=2 {
+        if attempt > 1 {
+            assert!(link.retry());
+        }
+        assert!(matches!(
+            next_event(&states),
+            LinkEvent::State(LinkState::Connecting)
+        ));
+        assert!(matches!(
+            next_event(&states),
+            LinkEvent::State(LinkState::StoreFull)
+        ));
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            attempt,
+            "one attempt per Retry"
+        );
+    }
+    assert!(link.begin_quit());
+    link.finish_quit();
+}

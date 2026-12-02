@@ -61,7 +61,7 @@ pub fn session_id() -> io::Result<u32> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn launch_detached(_: &Path) -> io::Result<()> {
+pub(crate) fn launch_detached(_: &Path) -> io::Result<std::process::Child> {
     Err(io::ErrorKind::Unsupported.into())
 }
 

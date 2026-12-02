@@ -71,6 +71,8 @@ pub enum LinkState {
     Reconnecting,
     Failed,
     OutputUnavailable,
+    /// The brain we started exited because Credential Manager is full; Retry starts it again.
+    StoreFull,
 }
 
 /// What the link tells the UI thread, in the order it happened. Nothing from the brain comes
@@ -2128,7 +2130,7 @@ impl Link {
                         self.refuse(events, error.refusal());
                         return;
                     }
-                    if !wait_for_retry(events, retries) {
+                    if !wait_for_retry(events, retries, error.state()) {
                         return;
                     }
                     (state, last_loss, repair_of) = (LinkState::Connecting, None, None);
@@ -2195,7 +2197,11 @@ impl Link {
             || refused_tail == Some(output::RefusedTail::Quiet)
             || last_loss.is_some_and(|at| now.duration_since(at) < REPEAT_WINDOW)
         {
-            return wait_for_retry(events, retries).then_some((LinkState::Connecting, None, None));
+            return wait_for_retry(events, retries, LinkState::Failed).then_some((
+                LinkState::Connecting,
+                None,
+                None,
+            ));
         }
         Some((LinkState::Reconnecting, Some(now), None))
     }
@@ -2608,12 +2614,10 @@ fn spawn_helper(
     Ok(())
 }
 
-/// Shows `Failed` and waits for the user's Retry; false when the UI has gone.
-fn wait_for_retry(events: &Sender<LinkEvent>, retries: &Receiver<()>) -> bool {
-    events
-        .send_blocking(LinkEvent::State(LinkState::Failed))
-        .is_ok()
-        && retries.recv_blocking().is_ok()
+/// Shows `state`, `Failed` or `StoreFull`, and waits for the user's Retry; false when the UI has
+/// gone.
+fn wait_for_retry(events: &Sender<LinkEvent>, retries: &Receiver<()>, state: LinkState) -> bool {
+    events.send_blocking(LinkEvent::State(state)).is_ok() && retries.recv_blocking().is_ok()
 }
 
 /// Reads the control pipe until the connection ends: answers pings and passes run states and
