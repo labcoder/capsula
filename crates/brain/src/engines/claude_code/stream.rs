@@ -252,10 +252,19 @@ pub(crate) struct StreamMapper {
     pictured: bool,
     unknown: u32,
     held: HeldText,
-    /// Some reply text was passed on.
-    texted: bool,
-    /// A content block ended after reply text, so the next text starts a new paragraph.
-    parted: bool,
+    paragraph: Paragraph,
+}
+
+/// Where the reply text stands, so text in a later block starts a new paragraph.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Paragraph {
+    /// No reply text was passed on yet.
+    #[default]
+    None,
+    /// Reply text was passed on in the current block.
+    Open,
+    /// A content block ended after reply text.
+    Ended,
 }
 
 /// Reply text that could still open a records envelope, never more than [`MAX_HELD_TEXT`].
@@ -490,11 +499,13 @@ impl StreamMapper {
             StreamEvent::ContentBlockStop if !self.held.text.is_empty() => {
                 let text = std::mem::take(&mut self.held.text);
                 let text = self.passed(text);
-                self.parted = true;
+                self.paragraph = Paragraph::Ended;
                 Mapped::Event(TurnEvent::TextDelta(text))
             }
             StreamEvent::ContentBlockStop => {
-                self.parted = self.texted;
+                if self.paragraph == Paragraph::Open {
+                    self.paragraph = Paragraph::Ended;
+                }
                 Mapped::Ignored
             }
             StreamEvent::ContentBlockDelta {
@@ -507,8 +518,8 @@ impl StreamMapper {
     /// Reply text passed on. Text in a later block, such as the reply after a tool call, starts
     /// a new paragraph instead of joining the sentence before it.
     fn passed(&mut self, text: String) -> String {
-        self.texted = true;
-        if std::mem::take(&mut self.parted) && !text.starts_with(char::is_whitespace) {
+        let ended = std::mem::replace(&mut self.paragraph, Paragraph::Open) == Paragraph::Ended;
+        if ended && !text.starts_with(char::is_whitespace) {
             format!("\n\n{text}")
         } else {
             text
