@@ -10,7 +10,9 @@
 pub(crate) mod memory;
 pub(crate) mod supervisor;
 
-use kumochi_protocol::constants::VOICE_CONTAINER;
+use std::io;
+
+use kumochi_protocol::constants::{VOICE_CONTAINER, VOICE_LOG};
 use kumochi_protocol::frame::FrameError;
 
 use crate::platform::{self, Container, Mode};
@@ -75,11 +77,17 @@ pub fn fetch_check() -> u8 {
     }
 }
 
-/// Serves stdin/stdout after the caller initializes content-free logging.
+/// Serves stdin/stdout in the worker's container, with content-free logging in its folder. Outside
+/// an `AppContainer` with no capabilities it refuses first, before logging or anything native.
 ///
 /// # Errors
-/// Returns an unsupported-runtime, framing or transport failure, never request contents.
+/// Returns `PermissionDenied` outside a container, an unsupported-runtime, logging, framing or
+/// transport failure, never request contents.
 pub fn serve() -> Result<(), FrameError> {
+    if !Container::holds_this_process() {
+        return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+    }
+    crate::logging::init_contained(VOICE_LOG).map_err(io::Error::other)?;
     platform::require_mode(Mode::Detached)?;
     platform::serve_voice()
 }

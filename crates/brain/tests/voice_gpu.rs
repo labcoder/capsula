@@ -174,6 +174,77 @@ async fn a_supervised_worker_is_confined_and_needs_its_natives() {
     job.terminate().expect("the worker exits");
 }
 
+/// Started outside a container, the worker refuses at once, while its stdin is still open.
+#[test]
+fn an_uncontained_worker_refuses_to_serve() {
+    let job = Job::limited(1).expect("job");
+    let (worker, pipes) =
+        Job::spawn_piped(Path::new(WORKER), kumochi_brain::VOICE_WORKER, &[&job]).expect("started");
+    assert!(
+        worker
+            .exits_within(Duration::from_secs(10))
+            .expect("waited"),
+        "the worker exits"
+    );
+    assert_eq!(worker.exit_code().expect("its code"), 1);
+    drop(pipes);
+}
+
+/// Leaves `exe` readable and runnable by its owner and every app package, with no right to change
+/// its DACL, as Program Files does, and full control for the system.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "this test runs icacls as an owned child under the shared spawn lock"
+)]
+fn read_and_run_only(exe: &Path) {
+    let _spawning = kumochi_brain::platform::spawn_lock();
+    let status = std::process::Command::new("icacls")
+        .arg(exe)
+        .args([
+            "/inheritance:r",
+            "/grant:r",
+            "*S-1-3-4:(RX)",
+            "*S-1-15-2-1:(RX)",
+            "*S-1-5-18:(F)",
+        ])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .expect("icacls runs");
+    assert!(status.success(), "the copy's DACL is set");
+}
+
+/// Where the user can't change the worker's DACL, as under Program Files, every app package may
+/// already read and run it: the grant is refused, and the worker starts contained anyway.
+#[tokio::test]
+async fn a_worker_the_user_cant_grant_still_starts_contained() {
+    let local = kumochi_storage::known_folder(FOLDERID_LocalAppData).expect("local app data");
+    let folder = scratch::Scratch::under(&local, "voice-readonly-exe");
+    let exe = folder.to_path_buf().join("kumochid.exe");
+    std::fs::copy(WORKER, &exe).expect("a copy of the worker");
+    read_and_run_only(&exe);
+    let profile = Profile::new("readonly");
+    assert_eq!(
+        Container::open(&profile.0)
+            .expect("the profile")
+            .grant_file(&exe)
+            .map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::PermissionDenied)
+    );
+    let part = scratch::Scratch::under(&local, "voice-readonly-part");
+    for file in VoicePart::SpokenRepliesGpu.files() {
+        std::fs::write(part.to_path_buf().join(file.name), b"").expect("an empty weight");
+    }
+    let job = Arc::new(Job::new().expect("job"));
+    let voice = GpuVoiceSupervisor::with_deadlines(exe, Arc::clone(&job), DEADLINES, &profile.0)
+        .expect("the worker starts");
+    assert_eq!(
+        voice.load(part.to_path_buf()).await,
+        Err(GpuVoiceError::Load(LoadFailure::Natives))
+    );
+    drop(voice);
+    job.terminate().expect("the worker exits");
+}
+
 /// `VOICE_GPU_NATIVES` and `VOICE_GPU_WEIGHTS` name the folders holding the pinned files. Don't
 /// run it while measuring.
 #[tokio::test]

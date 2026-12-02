@@ -174,7 +174,7 @@ fn a_contained_child_has_no_capabilities_its_own_environment_and_no_loopback() {
     let profile = Profile::new();
     profile
         .container
-        .grant(&exe())
+        .grant_file(&exe())
         .expect("the test binary granted");
     let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
     listener.set_nonblocking(true).expect("nonblocking");
@@ -219,7 +219,10 @@ fn a_grant_is_read_and_run_inherited_and_passes_the_chain_check() {
     std::fs::create_dir_all(scratch.dir()).expect("a folder");
     let file = scratch.dir().join("weights");
     std::fs::write(&file, b"w").expect("a file");
-    profile.container.grant(scratch.dir()).expect("granted");
+    profile
+        .container
+        .grant_folder(scratch.dir())
+        .expect("granted");
     let ours = |path: &std::path::Path| {
         dacl_entries(path)
             .into_iter()
@@ -230,6 +233,58 @@ fn a_grant_is_read_and_run_inherited_and_passes_the_chain_check() {
     assert_eq!(ours(scratch.dir()), [(true, 0x3, false, 0x0012_00A9)]);
     assert_eq!(ours(&file), [(true, 0, true, 0x0012_00A9)]);
     hold_chain(&file).expect("the chain check holds a granted folder");
+    profile
+        .container
+        .grant_folder(scratch.dir())
+        .expect("granted again");
+    profile
+        .container
+        .grant_file(&file)
+        .expect("the file granted");
+    assert_eq!(ours(scratch.dir()), [(true, 0x3, false, 0x0012_00A9)]);
+    assert_eq!(
+        ours(&file),
+        [(true, 0, false, 0x0012_00A9), (true, 0, true, 0x0012_00A9)]
+    );
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "this test runs mklink as an owned child under the shared spawn lock"
+)]
+fn junction(link: &std::path::Path, target: &std::path::Path) {
+    let _spawning = crate::platform::spawn_lock();
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .expect("mklink runs");
+    assert!(status.success(), "the junction is made");
+}
+
+/// A junction the container left in its folder is deleted as itself: what it points at survives
+/// the profile's delete.
+#[test]
+fn a_profiles_delete_never_follows_a_junction_in_its_folder() {
+    let profile = Profile::new();
+    let scratch = Scratch::trusted("container-junction");
+    let canary = scratch.dir().join("canary");
+    std::fs::create_dir_all(&canary).expect("a canary folder");
+    std::fs::write(canary.join("keep"), b"keep").expect("a canary file");
+    let link = profile.container.folder().join("link");
+    junction(&link, &canary);
+    assert!(
+        link.join("keep").is_file(),
+        "the junction reaches the canary"
+    );
+    Container::delete(&profile.name).expect("deleted");
+    assert!(!profile.container.folder().exists());
+    assert_eq!(
+        std::fs::read(canary.join("keep")).expect("the canary"),
+        b"keep"
+    );
 }
 
 /// Opening an existing profile gives its SID and folder again; deleting it removes the folder,
@@ -253,7 +308,7 @@ fn a_contained_child_cant_connect_out() {
     let profile = Profile::new();
     profile
         .container
-        .grant(&exe())
+        .grant_file(&exe())
         .expect("the test binary granted");
     let outside = "1.1.1.1:443".parse().expect("an address");
     TcpStream::connect_timeout(&outside, Duration::from_secs(3))
@@ -272,7 +327,7 @@ fn a_contained_child_cant_resolve_names() {
     let profile = Profile::new();
     profile
         .container
-        .grant(&exe())
+        .grant_file(&exe())
         .expect("the test binary granted");
     ("example.com", 443)
         .to_socket_addrs()
