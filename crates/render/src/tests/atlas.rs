@@ -19,7 +19,7 @@ use kumochi_shell_core::presenter::Stage as _;
 use super::{FAMILY, fixture, handle, label::steps, render};
 use crate::{
     BuildInput, Cursor, Failure, Measure, Placed, RenderCache, Sheet, Stager,
-    limits::PAGE,
+    limits::{LABEL_WIDTH, PAGE},
     stage::{Raster, extent},
 };
 
@@ -163,16 +163,19 @@ fn overreach(raster: &Raster, placed: Placed, bounds: [f32; 4]) -> Option<f32> {
 
 /// Each of `labels` rastered alone with its shape scaled by `scale`, against its layout box
 /// scaled alike: how many the raster refused, how many have no ink, how many reach past the box
-/// by more than a pixel and the farthest reach. Each drawn label's raster time goes into `spent`.
+/// by more than a pixel and the farthest reach, then how many have a scaled box wider than the
+/// page holds, which the raster wraps narrower, and their farthest reach. Each drawn label's
+/// raster time goes into `spent`.
 fn inked(
     raster: &mut Raster,
     measure: &mut Measure,
     labels: &[Prim],
     scale: f32,
     spent: &mut Vec<Duration>,
-) -> (usize, usize, usize, f32) {
+) -> (usize, usize, usize, f32, usize, f32) {
     let (mut input, mut sheet) = (BuildInput::new(), Sheet::new());
     let (mut refused, mut blank, mut over, mut worst) = (0, 0, 0, 0.0_f32);
+    let (mut past, mut past_worst) = (0, 0.0_f32);
     for prim in labels {
         let Prim::Text {
             origin,
@@ -220,15 +223,20 @@ fn inked(
         if drew.is_err() {
             refused += 1;
         } else if let Some(reach) = overreach(raster, sheet.placed()[0], bounds) {
-            worst = worst.max(reach);
-            over += usize::from(reach > 1.0);
+            if bounds[2] - bounds[0] > LABEL_WIDTH {
+                past += 1;
+                past_worst = past_worst.max(reach);
+            } else {
+                worst = worst.max(reach);
+                over += usize::from(reach > 1.0);
+            }
         } else {
             blank += 1;
         }
         sheet.wipe();
         raster.wipe();
     }
-    (refused, blank, over, worst)
+    (refused, blank, over, worst, past, past_worst)
 }
 
 #[test]
@@ -251,7 +259,7 @@ fn measure_label_raster() {
     let mut raster = Raster::new(FAMILY).expect("Windows ships Segoe UI, WIC and Direct2D");
     let mut measure = Measure::new(FAMILY).expect("Windows ships Segoe UI");
     let (mut input, mut sheet) = (BuildInput::new(), Sheet::new());
-    let (mut times, mut over_total, mut refused_total) = (Vec::new(), 0, 0);
+    let (mut times, mut over_total, mut refused_total, mut past_total) = (Vec::new(), 0, 0, 0);
     for (name, steps) in corpus() {
         let view = fixture::measured(name, &steps, &mut GlobalBudget::default(), &mut measure);
         let staged = Stager::new().stage(&view);
@@ -280,18 +288,20 @@ fn measure_label_raster() {
             .collect();
         for (scale, timed) in [(1.0_f32, true), (1.5, false)] {
             let mut spent = Vec::new();
-            let (refused, blank, over, worst) =
+            let (refused, blank, over, worst, past, past_worst) =
                 inked(&mut raster, &mut measure, &labels, scale, &mut spent);
             if timed {
                 times.extend(spent);
             }
             println!(
                 "label_raster ink drawing={name} scale={scale} labels={} refused={refused} \
-                 blank={blank} over_1px={over} max_over_px={worst:.3}",
+                 blank={blank} over_1px={over} max_over_px={worst:.3} past_page={past} \
+                 max_past_over_px={past_worst:.3}",
                 labels.len()
             );
             over_total += over;
             refused_total += refused;
+            past_total += past;
         }
     }
     times.sort_unstable();
@@ -303,5 +313,7 @@ fn measure_label_raster() {
         at(95),
         at(100)
     );
-    println!("label_raster verdict over_1px={over_total} refused={refused_total}");
+    println!(
+        "label_raster verdict over_1px={over_total} past_page={past_total} refused={refused_total}"
+    );
 }
