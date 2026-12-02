@@ -982,6 +982,13 @@ thread sends on bounded channels and never waits: with no connection or a full c
 fails at once, so a typed turn shows it wasn't sent, and `Stop` or `ClearDrawing` is logged as
 unsent after its local effect already happened.
 
+`link/reader.rs` reads the data pipe. One exhaustive match, `scene_naming`, decides which frames
+are scene data: the seven scene kinds (`SceneBegin`, `SceneStepCommit`, `SceneSnapshotV1`,
+`SceneCutApplied`, `SceneEnd`, `ScenesRemoved`, `ScenesReplaced`) reach the UI as `SceneData`,
+whose payload is destroyed on the scene dropper, and every other frame as `Data`. Each carries
+its exact frame size for credit. The match names every frame kind, so a new one doesn't compile
+until it's decided there how it's delivered, dropped and credited.
+
 `link/policy.rs` decides what the shell does with what arrives, and the shell applies it one
 event at a time in batch order. It drops events another pair sent, decides what a link state
 does first and whether the models come up on that pair or go down, accepts a run's `Focus` only
