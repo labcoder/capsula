@@ -451,7 +451,7 @@ mod tests {
     /// against the profile sampled on it. It prints numbers only, never a label's text.
     #[cfg(windows)]
     #[test]
-    #[ignore = "manual quiet-Rez real-font text engine measurement, no window or input"]
+    #[ignore = "manual real-font text engine measurement on a quiet machine, no window or input"]
     fn measure_text_engine() {
         use std::time::{Duration, Instant};
 

@@ -240,7 +240,7 @@ fn inked(
 }
 
 #[test]
-#[ignore = "manual quiet-Rez label raster measurement, no window, input or GPU"]
+#[ignore = "manual label raster measurement on a quiet machine, no window, input or GPU"]
 fn measure_label_raster() {
     let made: Vec<u128> = (0..6)
         .map(|_| {
