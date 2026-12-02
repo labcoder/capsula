@@ -204,6 +204,7 @@ impl Coordinator {
         if current.progress.text_bytes + delta.len() > MAX_TEXT {
             return self.fail(run, Failure::Budget, effects);
         }
+        let first = current.progress.text_bytes == 0 && !delta.is_empty();
         current.progress.text_bytes += delta.len();
         current.unstored.accept(delta);
         if delayed {
@@ -211,7 +212,7 @@ impl Coordinator {
             let output = self.drawing.hold_reply_text(key, delta);
             self.drawing_output(output, effects);
         } else {
-            if !current.answering {
+            if first {
                 narration(current, "text", None);
             }
             Self::carry_reply_text(current, delta, effects);

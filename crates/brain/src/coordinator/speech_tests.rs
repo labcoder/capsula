@@ -1173,6 +1173,11 @@ fn a_pictured_hold_s_plain_reply_speaks_each_sentence_as_it_streams_and_logs_no_
     let capturing = captured.install();
     let mut core = pictured_hold_reply();
 
+    say(&mut core, "");
+    assert!(
+        !captured.text().contains(" narration "),
+        "an empty delta sends no text"
+    );
     let first = say(&mut core, "The Moon is round.");
     assert!(first.contains(&text("The Moon is round.")), "{first:?}");
     assert_eq!(
