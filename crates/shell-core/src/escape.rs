@@ -10,6 +10,7 @@ use kumochi_protocol::message::{
     ControlToBrain, GestureId, MAX_VISIBLE_SCENES, RunId, SceneId, ThreadId,
 };
 
+use crate::link::output::ActiveRun;
 use crate::presence::drag::Generation;
 use crate::presenter::{Broken, Effect, Presenter};
 use crate::runs::Runs;
@@ -81,6 +82,34 @@ impl SpeechPress {
             SpeechStop::Run
         }
     }
+
+    /// The stop of a hold or turn that cuts this speech, with `active` the run the pair's queue
+    /// holds. Unlike a press, a run the UI hasn't been told of yet is no proof of a terminal tail:
+    /// the queue's own terminal flag says so, or the stop waits for the run's state.
+    pub fn interrupt(
+        self,
+        runs: &Runs,
+        moving: Option<RunId>,
+        active: Option<ActiveRun>,
+    ) -> Interrupt {
+        match active {
+            Some(active) if active.run() != self.run => Interrupt::Gone,
+            None => Interrupt::Gone,
+            Some(ActiveRun::Ended(_)) => Interrupt::Stop(SpeechStop::Speaker),
+            Some(ActiveRun::Live(_)) if runs.newest_run() < self.run => Interrupt::Wait,
+            Some(ActiveRun::Live(_)) => Interrupt::Stop(self.stop(runs, moving)),
+        }
+    }
+}
+
+/// What a hold or turn that cuts speech does about that speech.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Interrupt {
+    Stop(SpeechStop),
+    /// Its run's state hasn't reached the UI: decide once it has.
+    Wait,
+    /// The queue no longer holds that run, so there's nothing of it to stop.
+    Gone,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -583,11 +612,12 @@ mod tests {
     };
 
     use super::{
-        Activity, AfterClear, AfterPull, Edit, Escape, EscapeHold, Lead, MarkedAnswer, MovingStop,
-        Panel, PlainEscape, PlainMatch, Press, RunStop, SpeechEscapeOwner, SpeechPress,
+        Activity, AfterClear, AfterPull, Edit, Escape, EscapeHold, Interrupt, Lead, MarkedAnswer,
+        MovingStop, Panel, PlainEscape, PlainMatch, Press, RunStop, SpeechEscapeOwner, SpeechPress,
         SpeechRoute, SpeechStop, TalkEscape, TalkEscapeRefused, clear, decide, moving_run,
         run_stop, stop_drawing, stop_moving,
     };
+    use crate::link::output::ActiveRun;
     use crate::presenter::fixture::{begin, commit_as, live, presenter, rect};
     use crate::runs::Runs;
     use crate::settings::Field;
@@ -1030,6 +1060,42 @@ mod tests {
         runs.apply_state(RunId(6), ThreadId(1), Phase::Answering, None);
         assert_eq!(runs.stoppable(), Some(RunId(6)));
         assert!(press.speaker_only(&runs, runs.stoppable()));
+    }
+
+    #[test]
+    fn a_cut_stops_a_live_run_and_only_the_speaker_of_a_terminal_tail() {
+        let mut runs = Runs::default();
+        let press = SpeechPress {
+            session: 1,
+            run: RunId(5),
+            owner: SpeechEscapeOwner::Outside,
+        };
+        let cut = |runs: &Runs, active| press.interrupt(runs, runs.stoppable(), active);
+        let (live, ended) = (ActiveRun::Live(press.run), ActiveRun::Ended(press.run));
+        assert_eq!(
+            cut(&runs, Some(live)),
+            Interrupt::Wait,
+            "the UI hasn't been told of the run"
+        );
+        assert_eq!(
+            cut(&runs, Some(ended)),
+            Interrupt::Stop(SpeechStop::Speaker),
+            "the queue's terminal flag is proof"
+        );
+        runs.apply_state(press.run, ThreadId(1), Phase::Answering, None);
+        assert_eq!(cut(&runs, Some(live)), Interrupt::Stop(SpeechStop::Run));
+        assert_eq!(cut(&runs, None), Interrupt::Gone);
+        assert_eq!(
+            cut(&runs, Some(ActiveRun::Live(RunId(6)))),
+            Interrupt::Gone,
+            "a replacement isn't the cut speech's run"
+        );
+        runs.apply_state(press.run, ThreadId(1), Phase::Done, None);
+        assert_eq!(
+            cut(&runs, Some(live)),
+            Interrupt::Stop(SpeechStop::Speaker),
+            "Done came before RunEnd"
+        );
     }
 
     #[test]
