@@ -4334,6 +4334,7 @@ dependencies = [
  "keyring",
  "kumochi-brain",
  "kumochi-protocol",
+ "kumochi-render",
  "kumochi-scene",
  "kumochi-shell-core",
  "kumochi-storage",
