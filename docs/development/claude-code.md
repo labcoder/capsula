@@ -785,6 +785,8 @@ sequenceDiagram
   dispatch, a store acknowledgement, or a reply write. End of pipe fails the launch's existing
   audit gate, so the coordinator revokes its tool binding before handling the next input. An
   already issued drawing write can settle, but no later step or tool reply comes from that call.
+  That covers a screen mark too: it was stamped with the run's own picture while the binding was
+  live, and Show Screen off, a withdrawn picture or another display still clear it.
 - **Stopped draws.** A draw that stopped part way answers with its committed steps and its typed
   failure as text, with `isError` true. The ledger keeps that per call key, so a replay of the
   key answers the same way.
