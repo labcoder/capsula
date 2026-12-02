@@ -3,10 +3,13 @@
 //!
 //! Text comes only from `stream_event` deltas, which Claude Code sends only with
 //! `--include-partial-messages`; without that flag a question maps to an empty answer.
-//! `assistant` messages repeat the streamed text and are ignored.
+//! `assistant` messages repeat the streamed text and are ignored. Text that opens a records
+//! envelope ends the question before the envelope is passed on: a model that writes a drawing out
+//! instead of calling `draw` never shows or speaks it.
 
 use std::fmt;
 
+use kumochi_protocol::message::ErrorKey;
 use serde::de::{self, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use zeroize::{Zeroize, Zeroizing};
@@ -23,6 +26,15 @@ pub(crate) const MAX_NATIVE_TURNS: u8 = 8;
 
 /// Where the framer stops doubling: a partial line of [`MAX_LINE`] and one [`CHUNK`] read.
 const MAX_HELD: usize = MAX_LINE + CHUNK;
+
+/// Whitespace a written-records opener may have after its fence: a line break.
+const FENCE_SPACE: usize = 2;
+/// Whitespace it may have after its brace: a line break and pretty-printing's indent.
+const BRACE_SPACE: usize = 8;
+/// The most reply text held back, in bytes: the longest opener prefix that isn't one yet, a fence
+/// with `json` and its whitespace, the brace and its whitespace, and `"records` without its quote.
+pub(crate) const MAX_HELD_TEXT: usize =
+    "```json".len() + FENCE_SPACE + "{".len() + BRACE_SPACE + "\"records".len();
 
 /// Splits stdout into lines, charging every byte to [`MAX_STDOUT`] before it's framed.
 ///
@@ -124,6 +136,13 @@ impl LineFramer {
 pub(crate) enum Mapped {
     /// Part of the answer.
     Event(TurnEvent),
+    /// The last of the answer, then the end without usage: send the event, then `Finished(finish)`.
+    Last {
+        /// The answer's last part.
+        event: TurnEvent,
+        /// How it ended.
+        finish: Finish,
+    },
     /// The question ended: send `Usage` (when the result carried it), then `Finished(finish)`.
     End {
         /// The question's tokens.
@@ -232,11 +251,143 @@ pub(crate) struct StreamMapper {
     policy_broken: bool,
     pictured: bool,
     unknown: u32,
+    held: HeldText,
+}
+
+/// Reply text that could still open a records envelope, never more than [`MAX_HELD_TEXT`].
+#[derive(Default)]
+struct HeldText {
+    text: String,
+    /// Whether the launch offers tools, so records written as text end the question.
+    armed: bool,
+}
+
+impl fmt::Debug for HeldText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HeldText")
+            .field("len", &self.text.len())
+            .field("armed", &self.armed)
+            .finish()
+    }
+}
+
+/// What a text delta let through.
+enum Sorted {
+    /// Text to pass on now; the rest stays held.
+    Text(String),
+    /// The text before a written-records opener; the opener and everything after it are dropped.
+    Written(String),
+}
+
+impl HeldText {
+    fn push(&mut self, delta: String) -> Sorted {
+        let opener = |byte: &u8| matches!(byte, b'`' | b'{');
+        if self.text.is_empty() {
+            if !self.armed || !delta.as_bytes().iter().any(opener) {
+                return Sorted::Text(delta);
+            }
+            self.text = delta;
+        } else {
+            self.text.push_str(&delta);
+        }
+        let bytes = self.text.as_bytes();
+        let found = (0..bytes.len())
+            .filter(|&at| opener(&bytes[at]))
+            .find_map(|at| match opens(&bytes[at..]) {
+                Opens::No => None,
+                opens => Some((at, opens)),
+            });
+        match found {
+            Some((at, Opens::Yes)) => {
+                self.text.truncate(at);
+                Sorted::Written(std::mem::take(&mut self.text))
+            }
+            Some((at, _)) => {
+                let held = self.text.split_off(at);
+                debug_assert!(held.len() <= MAX_HELD_TEXT, "only an opener prefix is held");
+                Sorted::Text(std::mem::replace(&mut self.text, held))
+            }
+            None => Sorted::Text(std::mem::take(&mut self.text)),
+        }
+    }
+}
+
+enum Opens {
+    Yes,
+    /// `rest` ended while it could still become an opener.
+    Maybe,
+    No,
+}
+
+/// Whether `rest` starts with a records envelope written as text: `{"records"`, after an optional
+/// fence of three backticks with or without `json`, with a little whitespace between the parts.
+fn opens(rest: &[u8]) -> Opens {
+    let mut at = 0;
+    let literal = |at: &mut usize, word: &[u8]| {
+        let left = &rest[*at..];
+        if left.len() < word.len() {
+            return Err(if word.starts_with(left) {
+                Opens::Maybe
+            } else {
+                Opens::No
+            });
+        }
+        if !left.starts_with(word) {
+            return Err(Opens::No);
+        }
+        *at += word.len();
+        Ok(())
+    };
+    let space = |at: &mut usize, most: usize| {
+        let run = rest[*at..]
+            .iter()
+            .take(most + 1)
+            .take_while(|byte| byte.is_ascii_whitespace())
+            .count();
+        *at += run;
+        if run > most {
+            Err(Opens::No)
+        } else if *at == rest.len() {
+            Err(Opens::Maybe)
+        } else {
+            Ok(())
+        }
+    };
+    let mut read = || {
+        if rest[0] == b'`' {
+            literal(&mut at, b"```")?;
+            let left = &rest[at..];
+            if left.starts_with(b"json") {
+                at += 4;
+            } else if !left.is_empty() && b"json".starts_with(left) {
+                return Err(Opens::Maybe);
+            }
+            space(&mut at, FENCE_SPACE)?;
+        }
+        literal(&mut at, b"{")?;
+        space(&mut at, BRACE_SPACE)?;
+        literal(&mut at, b"\"records\"")
+    };
+    match read() {
+        Ok(()) => Opens::Yes,
+        Err(opens) => opens,
+    }
+}
+
+/// How a question ends when the model wrote records out instead of calling `draw`.
+fn written_out() -> Finish {
+    Finish::Failed(EngineFailure::Claude(ErrorKey::ClaudeCodeDrawAsText.into()))
 }
 
 impl StreamMapper {
     pub(super) fn refuse_picture_echo(&mut self) {
         self.pictured = true;
+    }
+
+    /// Ends the question when the reply writes records out instead of calling `draw`; armed only
+    /// for launches that offer tools, so a tool-free job may quote records.
+    pub(crate) fn refuse_written_records(&mut self) {
+        self.held.armed = true;
     }
 
     /// Maps one complete line.
@@ -312,10 +463,33 @@ impl StreamMapper {
             }
             StreamEvent::ContentBlockDelta {
                 delta: Delta::Text { text },
-            } => Mapped::Event(TurnEvent::TextDelta(text)),
+            } => match self.held.push(text) {
+                Sorted::Text(text) if text.is_empty() => Mapped::Ignored,
+                Sorted::Text(text) => Mapped::Event(TurnEvent::TextDelta(text)),
+                Sorted::Written(before) => {
+                    self.ended = true;
+                    let finish = written_out();
+                    if before.is_empty() {
+                        Mapped::End {
+                            usage: None,
+                            finish,
+                        }
+                    } else {
+                        Mapped::Last {
+                            event: TurnEvent::TextDelta(before),
+                            finish,
+                        }
+                    }
+                }
+            },
+            // A text block that ended on a held prefix never opened an envelope.
+            StreamEvent::ContentBlockStop if !self.held.text.is_empty() => {
+                Mapped::Event(TurnEvent::TextDelta(std::mem::take(&mut self.held.text)))
+            }
             StreamEvent::ContentBlockDelta {
                 delta: Delta::Other,
             }
+            | StreamEvent::ContentBlockStop
             | StreamEvent::Other => Mapped::Ignored,
         }
     }
@@ -428,6 +602,7 @@ enum StreamEvent {
     ContentBlockDelta {
         delta: Delta,
     },
+    ContentBlockStop,
     #[serde(other)]
     Other,
 }
