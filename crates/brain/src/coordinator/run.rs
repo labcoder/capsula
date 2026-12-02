@@ -8,6 +8,7 @@ use kumochi_protocol::message::{
     DataToShell, MAX_STEP_LABEL, MAX_STEPS, Phase, RunId, SceneId, Step,
 };
 
+use super::speech::narration;
 use super::{
     BuildKey, Coordinator, Effect, MAX_DELTA, MAX_TEXT, Notify, Run, Stale, StoreOp, admission,
     run_state, unstored,
@@ -203,6 +204,7 @@ impl Coordinator {
         if current.progress.text_bytes + delta.len() > MAX_TEXT {
             return self.fail(run, Failure::Budget, effects);
         }
+        let first = current.progress.text_bytes == 0 && !delta.is_empty();
         current.progress.text_bytes += delta.len();
         current.unstored.accept(delta);
         if delayed {
@@ -210,6 +212,9 @@ impl Coordinator {
             let output = self.drawing.hold_reply_text(key, delta);
             self.drawing_output(output, effects);
         } else {
+            if first {
+                narration(current, "text", None);
+            }
             Self::carry_reply_text(current, delta, effects);
             self.spoken_text(run, delta, effects);
         }
@@ -220,11 +225,9 @@ impl Coordinator {
     /// is still held.
     fn text_closed(&mut self, key: BuildKey, effects: &mut Vec<Effect>) {
         let run = key.run;
-        if !self
-            .current(run)
-            .is_ok_and(|current| current.reply.is_some())
-        {
-            return;
+        match self.current(run) {
+            Ok(current) if current.reply.is_some() => narration(current, "closed", None),
+            _ => return,
         }
         if self.drawing.pending_for(run) {
             self.drawing.close_reply_text(key);
@@ -244,6 +247,7 @@ impl Coordinator {
             return;
         };
         if !delta.is_empty() {
+            narration(current, "text", None);
             current.unstored.released(delta.len());
             Self::carry_reply_text(current, delta, effects);
             self.spoken_text(key.run, delta, effects);
