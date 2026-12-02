@@ -8,8 +8,6 @@
 //! image before sending that leg's greeting. The link starts attendance after the handshake.
 
 use std::fmt;
-#[cfg(test)]
-use std::io::Read;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -45,8 +43,6 @@ mod queued;
 mod reader;
 
 pub use narrated::Wake as NarrationWake;
-#[cfg(all(test, windows))]
-use reader::Counted;
 use reader::read_data;
 pub use reader::scene_naming;
 
@@ -3124,6 +3120,8 @@ fn watch(
 #[cfg(test)]
 #[doc(hidden)]
 pub mod credit_fixture {
+    use std::io::Read;
+
     use super::*;
 
     /// Runs the production legacy data receiver on input bounded by the test.
