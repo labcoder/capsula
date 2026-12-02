@@ -52,6 +52,7 @@ impl Profile {
             Arc::clone(job),
             DEADLINES,
             &self.0,
+            Container::grant_file,
         )
         .expect("the worker starts")
     }
@@ -194,8 +195,8 @@ fn an_uncontained_worker_refuses_to_serve() {
     drop(pipes);
 }
 
-/// Leaves `exe` readable and runnable by its owner and every app package, with no right to change
-/// its DACL, as Program Files does, and full control for the system.
+/// Leaves `exe` readable and runnable by its owner and every app package, and fully controlled by
+/// the system alone, as Program Files does.
 #[expect(
     clippy::disallowed_methods,
     reason = "this test runs icacls as an owned child under the shared spawn lock"
@@ -218,35 +219,39 @@ fn read_and_run_only(exe: &Path) {
 }
 
 /// Where the user can't change the worker's DACL, as under Program Files, every app package may
-/// already read and run it: the grant is refused, and the worker starts contained anyway.
+/// already read and run it, so the worker starts contained whatever its grant does: first with the
+/// grant refused, as no account's privileges can undo, then with the real grant.
 #[tokio::test]
-async fn a_worker_the_user_cant_grant_still_starts_contained() {
+async fn a_worker_whose_grant_is_refused_still_starts_contained() {
     let local = kumochi_storage::known_folder(FOLDERID_LocalAppData).expect("local app data");
     let folder = scratch::Scratch::under(&local, "voice-readonly-exe");
     let exe = folder.to_path_buf().join("kumochid.exe");
     std::fs::copy(WORKER, &exe).expect("a copy of the worker");
     read_and_run_only(&exe);
-    let profile = Profile::new("readonly");
-    assert_eq!(
-        Container::open(&profile.0)
-            .expect("the profile")
-            .grant_file(&exe)
-            .map_err(|error| error.kind()),
-        Err(std::io::ErrorKind::PermissionDenied)
-    );
     let part = scratch::Scratch::under(&local, "voice-readonly-part");
     for file in VoicePart::SpokenRepliesGpu.files() {
         std::fs::write(part.to_path_buf().join(file.name), b"").expect("an empty weight");
     }
-    let job = Arc::new(Job::new().expect("job"));
-    let voice = GpuVoiceSupervisor::with_deadlines(exe, Arc::clone(&job), DEADLINES, &profile.0)
+    let profile = Profile::new("readonly");
+    let refused: fn(&Container, &Path) -> std::io::Result<()> =
+        |_, _| Err(std::io::ErrorKind::PermissionDenied.into());
+    for grant in [refused, Container::grant_file] {
+        let job = Arc::new(Job::new().expect("job"));
+        let voice = GpuVoiceSupervisor::with_deadlines(
+            exe.clone(),
+            Arc::clone(&job),
+            DEADLINES,
+            &profile.0,
+            grant,
+        )
         .expect("the worker starts");
-    assert_eq!(
-        voice.load(part.to_path_buf()).await,
-        Err(GpuVoiceError::Load(LoadFailure::Natives))
-    );
-    drop(voice);
-    job.terminate().expect("the worker exits");
+        assert_eq!(
+            voice.load(part.to_path_buf()).await,
+            Err(GpuVoiceError::Load(LoadFailure::Natives))
+        );
+        drop(voice);
+        job.terminate().expect("the worker exits");
+    }
 }
 
 /// `VOICE_GPU_NATIVES` and `VOICE_GPU_WEIGHTS` name the folders holding the pinned files. Don't
