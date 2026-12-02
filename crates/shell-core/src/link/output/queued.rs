@@ -258,20 +258,23 @@ impl Queued {
         }
     }
 
-    /// What keeps a hold out, asked about `run`: any other active run is `Other`, and only that
-    /// run's speech (its owed quiet receipt, delivery or narration) counts as speech.
+    /// What keeps a hold out, asked about `run`: any other active run, or a stop sent for a later
+    /// one, is `Other`; a pair that takes holds is `Open` even once `run` left it; and only
+    /// `run`'s own speech (its owed quiet receipt, delivery or narration) counts as speech.
     fn hold_block(&self, run: RunId) -> TurnBlock {
+        let active = self.active.as_ref().map(|active| active.id);
         if !self.ready()
             || self.show_screen.is_none()
             || self.closing.load(Ordering::Acquire)
             || self.pending.is_some()
             || self.predecessor.is_some()
-            || self.active.as_ref().map(|active| active.id) != Some(run)
+            || active.is_some_and(|active| active != run)
+            || self.stopped > run
         {
             TurnBlock::Other
         } else if self.hold_ready() {
             TurnBlock::Open
-        } else if self.talk_back == Some(true) {
+        } else if active == Some(run) && self.talk_back == Some(true) {
             TurnBlock::Speech
         } else {
             TurnBlock::Other

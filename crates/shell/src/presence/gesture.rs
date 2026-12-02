@@ -70,6 +70,8 @@ struct PendingGesture {
     collection: u64,
     /// The speech this delivery's chord cuts: its `Warm` takes nothing, its recognition waits.
     cut: Option<Cut>,
+    /// This Esc revoked the input of a hold that cut speech: the press is that hold's alone.
+    cut_escape: bool,
 }
 
 impl PendingGesture {
@@ -216,7 +218,7 @@ pub(super) fn deliver(
         .detach();
         crate::platform::listen_rearm(rearms);
     };
-    let escaped = Cell::new(None);
+    let escaped = Cell::new(None::<((GestureId, u64), bool)>);
     let escape_down = Cell::new(false);
     let recovered_hold = Cell::new(None);
     let modifier_presses = Cell::new(HoldPresses::default());
@@ -240,6 +242,12 @@ pub(super) fn deliver(
             press
         } else {
             None
+        };
+        // The input an Esc revokes while a chord that cut speech is held, recognized, is that
+        // chord's hold: tracked at its recognition and the only one it lets start.
+        let owner_of = |target: (GestureId, u64)| {
+            let cut = matches!(entered.get(), Some(Entered::Cut(cut)) if cut.fresh != 0);
+            (target, cut)
         };
         let (serial, reset) = input.get();
         if matches!(event, Event::Reset | Event::Escape) {
@@ -294,20 +302,23 @@ pub(super) fn deliver(
         {
             if edge == Edge::Down && !escape_down.replace(true) {
                 wire_cancel = link.revoke_input_for_dispatch();
-                escaped.set(wire_cancel.as_ref().map(InputCancel::target));
+                escaped.set(wire_cancel.as_ref().map(|cancel| owner_of(cancel.target())));
             } else if edge == Edge::Up {
                 escape_down.set(false);
                 escaped.set(None);
             }
         }
         let escape = event == Event::Escape;
-        let mut cancelled = if escape {
-            escaped.take().or_else(|| {
-                wire_cancel = link.revoke_input_for_dispatch();
-                wire_cancel.as_ref().map(InputCancel::target)
-            })
+        let (mut cancelled, cut_escape) = if escape {
+            escaped
+                .take()
+                .or_else(|| {
+                    wire_cancel = link.revoke_input_for_dispatch();
+                    wire_cancel.as_ref().map(|cancel| owner_of(cancel.target()))
+                })
+                .map_or((None, false), |(target, cut)| (Some(target), cut))
         } else {
-            None
+            (None, false)
         };
         let mut state = gesture.get();
         let mut recovered = false;
@@ -346,6 +357,7 @@ pub(super) fn deliver(
                                     fresh: 0,
                                 }))
                             }
+                            Some((_, Ok(TurnBlock::Open))) => Some(Entered::Ready),
                             _ => ready().then_some(Entered::Ready),
                         },
                         Some(Entered::Ready) => ready().then_some(Entered::Ready),
@@ -355,8 +367,10 @@ pub(super) fn deliver(
                                     classified: true,
                                     ..cut
                                 })),
-                                Err(_) => Some(Entered::Cut(cut)),
-                                Ok(_) => ready().then_some(Entered::Cut(cut)),
+                                // `Open` is the pair's readiness, read once; a busy read stays open,
+                                // and any other blocker refuses the cut.
+                                Ok(TurnBlock::Open) | Err(_) => Some(Entered::Cut(cut)),
+                                Ok(TurnBlock::Other) => None,
                             }
                         }
                         Some(Entered::Cut(_)) => None,
@@ -443,6 +457,7 @@ pub(super) fn deliver(
                         link.track_input_on(*gesture, session);
                         if let Some(cut) = &mut cut {
                             cut.fresh = gates.stamp_input();
+                            entered.set(Some(Entered::Cut(*cut)));
                         }
                     }
                     gates.recognized(*gesture, generation.is_ok());
@@ -456,9 +471,13 @@ pub(super) fn deliver(
                 _ => {}
             }
         }
+        // What a key-down saw is that chord's alone: the next chord, even one in this chord's
+        // double-tap window, reads the pair afresh.
+        if !state.held() {
+            entered.set(None);
+        }
         if !state.engaged() {
             gates.disengaged();
-            entered.set(None);
         }
         if delivery
             .effects
@@ -533,6 +552,7 @@ pub(super) fn deliver(
                 choice: link.choice_revision(),
             },
             cut,
+            cut_escape,
         };
         if !cancellation
             && wire_cancel.is_none()
@@ -711,6 +731,7 @@ fn apply(
             let (escaping, cancelled, speech) =
                 (pending.escape.clone(), pending.cancelled, pending.speech);
             let (plain, collection, cut) = (pending.plain, pending.collection, pending.cut);
+            let cut_escape = pending.cut_escape;
             let escape = escaping.is_some();
             let intents = move |app: &mut App| {
                 #[cfg(all(test, windows))]
@@ -765,7 +786,9 @@ fn apply(
                     if !escape {
                         return;
                     }
-                    let result = if matches!(cancel, CancelDispatch::Inline)
+                    let result = if let Some((gesture, _)) = cancelled.filter(|_| cut_escape) {
+                        this.native_cut_escape(gesture, cx)
+                    } else if matches!(cancel, CancelDispatch::Inline)
                         || cancelled.is_some()
                         || speech.is_some()
                     {
@@ -887,6 +910,7 @@ pub(super) fn deliver_intent(
         plain: None,
         collection: 0,
         cut: None,
+        cut_escape: false,
     };
     matches!(
         apply(cx, dock, owner, &pending, CancelDispatch::Clear),

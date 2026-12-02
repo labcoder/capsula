@@ -226,7 +226,17 @@ impl Presence {
         speech: Option<SpeechPress>,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), OpenError> {
-        self.native_escape_after_wake(gesture, speech, None, cx)
+        self.native_escape_after_wake(gesture, false, speech, None, cx)
+    }
+
+    /// An Esc that revoked the input of a hold that cut speech: the press is that hold's alone,
+    /// waiting, admitted or already gone.
+    pub(super) fn native_cut_escape(
+        &mut self,
+        gesture: GestureId,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), OpenError> {
+        self.native_escape_after_wake(Some(gesture), true, None, None, cx)
     }
 
     pub(super) fn native_plain_escape(
@@ -244,12 +254,17 @@ impl Presence {
             PlainMatch::Unchanged => None,
             PlainMatch::MarkGone(run) => Some(run),
         };
-        self.native_escape_after_wake(None, None, mark, cx)
+        self.native_escape_after_wake(None, false, None, mark, cx)
     }
 
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "whether the revoked hold cut speech"
+    )]
     fn native_escape_after_wake(
         &mut self,
         gesture: Option<GestureId>,
+        cut: bool,
         speech: Option<SpeechPress>,
         mark: Option<RunId>,
         cx: &mut Context<'_, Self>,
@@ -281,7 +296,7 @@ impl Presence {
                 return Ok(());
             }
             let Some(revoked) = self.voice.state.revoked(gesture) else {
-                return if self.voice_working() {
+                return if cut || self.voice_working() {
                     Ok(())
                 } else {
                     self.escape_with_speech(speech, cx)

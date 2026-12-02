@@ -6,7 +6,7 @@ use std::time::Duration;
 use kumochi_protocol::constants::CONFIG_FILE;
 use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::message::{
-    ControlToBrain, ControlToShell, Cursor, DataToShell, RunId, SceneId, SegmentStart,
+    ControlToBrain, ControlToShell, Cursor, DataToShell, GestureId, RunId, SceneId, SegmentStart,
     SpeechDecision, SpeechDispatch, SpeechRetirement, StepRef,
 };
 use tokio::sync::Notify;
@@ -134,6 +134,7 @@ pub struct AudioProbe {
     applied_credit: AtomicU64,
     pub(super) sent: AtomicU64,
     stop: AtomicU64,
+    key_down: AtomicU32,
     clears: AtomicU32,
     heard: AtomicU32,
     speech: Mutex<SpeechEvidence>,
@@ -447,6 +448,12 @@ impl AudioProbe {
         RunId(self.stop.load(Ordering::Acquire))
     }
 
+    /// The gesture named by the last key-down warm hint received on control, or zero.
+    #[must_use]
+    pub fn key_down(&self) -> GestureId {
+        GestureId(self.key_down.load(Ordering::Acquire))
+    }
+
     /// Single-scene clears received on the real Brain control pipe.
     #[must_use]
     pub fn clears(&self) -> u32 {
@@ -575,6 +582,9 @@ impl AudioProbe {
             }
             ControlToBrain::Stop { run, .. } | ControlToBrain::StopScenes { run, .. } => {
                 self.stop.store(run.0, Ordering::Release);
+            }
+            ControlToBrain::KeyDown { gesture, .. } => {
+                self.key_down.store(gesture.0, Ordering::Release);
             }
             ControlToBrain::ClearDrawing { scene_ids } if scene_ids.len() == 1 => {
                 self.clears.fetch_add(1, Ordering::Release);

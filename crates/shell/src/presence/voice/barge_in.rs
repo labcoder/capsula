@@ -7,12 +7,12 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::Task;
 use kumochi_protocol::geometry::PhysicalPoint;
-use kumochi_protocol::message::{GestureId, RunId};
+use kumochi_protocol::message::{ControlToBrain, GestureId, RunId};
 use kumochi_shell_core::link::output::TurnBlock;
 
 use super::super::escape::Stopped;
 use super::super::text::HeldSubmit;
-use super::{Context, Offer, Presence, Session, Stamp};
+use super::{Context, FailureReason, FailureStage, Offer, Presence, Session, Stamp};
 use crate::escape::{Interrupt, SpeechEscapeOwner, SpeechPress};
 use crate::platform::microphone::{Generation, Mode};
 use crate::strings::Text;
@@ -77,10 +77,14 @@ impl Presence {
         (qpc, pointer): (u64, Option<PhysicalPoint>),
         cx: &mut Context<'_, Self>,
     ) {
-        // A stale chord is refused before anything is stopped.
-        let owned = !self.link.is_quitting()
-            && self.voice.gates.after_enter(cut.fresh)
-            && self.hold_owned(gesture, &token, cut.stamp)
+        // A stale chord is refused before anything is stopped, and one an ordinary hold would be
+        // refused as before it takes Esc or the waiting input's place.
+        let stale = self.link.is_quitting()
+            || !self.voice.gates.after_enter(cut.fresh)
+            || !self.hold_owned(gesture, &token, cut.stamp);
+        let refusal = if stale { None } else { self.hold_refusal(cx) };
+        let owned = !stale
+            && refusal.is_none()
             && self
                 .talk_escape
                 .acquire(|| self.native.register_talk_escape())
@@ -94,7 +98,7 @@ impl Presence {
             offer: cut.offer,
         };
         if !owned {
-            self.drop_next(next, None, cx);
+            self.drop_next(next, refusal, cx);
             return;
         }
         self.voice.state.lost = None;
@@ -180,6 +184,17 @@ impl Presence {
             && self.session.as_ref().is_some_and(|session| {
                 token.mode(&session.alive(), Instant::now()) == Ok(Mode::Preparing)
             })
+    }
+
+    /// What an ordinary hold would be refused for now beside its pair: hold-to-talk off or its
+    /// model unavailable (an unloaded one still takes holds), a screen change or a stop still
+    /// owed. The pair's own blockers, its consent among them, are `hold_block`'s.
+    fn hold_refusal(&self, cx: &Context<'_, Self>) -> Option<Text> {
+        let settings = self.settings.read(cx);
+        settings.hold_to_talk_notice().or_else(|| {
+            (settings.show_screen_pending() || self.link.voice_stop_pending())
+                .then_some(Text::TurnBusy)
+        })
     }
 
     /// Ends the waiting input. A drain whose stop went out keeps its run and deadline for a
@@ -268,19 +283,22 @@ impl Presence {
         }) else {
             return self.end_cut(waiting, Some(Text::HoldCancelled), cx);
         };
-        let current = match &waiting.next {
-            None => true,
+        // A hold is still the ordinary hold it would be at every wake, so a stop it defers is
+        // never sent for one that was turned off, revoked or changed meanwhile.
+        let refused = match &waiting.next {
+            None => None,
             Some(Next::Hold {
                 gesture,
                 token,
                 stamp,
                 ..
-            }) => self.hold_owned(*gesture, token, *stamp),
-            Some(Next::Typed { held, opening }) => self.held_unchanged(held, *opening, cx),
+            }) if self.hold_owned(*gesture, token, *stamp) => self.hold_refusal(cx),
+            Some(Next::Typed { held, opening }) if self.held_unchanged(held, *opening, cx) => None,
+            Some(_) => Some(Text::HoldCancelled),
         };
-        if !current {
+        if let Some(notice) = refused {
             if let Some(next) = waiting.next.take() {
-                self.drop_next(next, Some(Text::HoldCancelled), cx);
+                self.drop_next(next, Some(notice), cx);
             }
             if !waiting.stopped {
                 return self.voice.gates.drain(None);
@@ -290,7 +308,9 @@ impl Presence {
             return self.end_cut(waiting, Some(Text::TurnBusy), cx);
         }
         let hold = matches!(waiting.next, Some(Next::Hold { .. }));
-        if !waiting.classified {
+        // A hold reads its pair once a wake: `Open` is the readiness it goes on with, read once,
+        // and a busy owner leaves it undecided.
+        if !waiting.classified || hold {
             let block = if hold {
                 self.link.hold_block(waiting.session, waiting.run)
             } else {
@@ -299,8 +319,9 @@ impl Presence {
             match block {
                 Ok(TurnBlock::Speech) => waiting.classified = true,
                 Ok(TurnBlock::Open) => return self.go_on(waiting, cx),
-                // A hold's run may have gone quiet on its own: below decides.
-                Ok(TurnBlock::Other) if hold => {}
+                // A stopped hold's drain waits for its quiet or deadline; before the stop, a known
+                // blocker other than the run's speech ends the input, whatever an earlier read said.
+                Ok(TurnBlock::Other) if hold && waiting.stopped => {}
                 Ok(TurnBlock::Other) => return self.end_cut(waiting, Some(Text::HoldFailed), cx),
                 Err(_) => return self.wait_cut(waiting, cx),
             }
@@ -314,10 +335,6 @@ impl Presence {
             return self.end_cut(waiting, Some(Text::HoldFailed), cx);
         }
         if !waiting.stopped {
-            // The still-current chord whose speech went quiet on its own has nothing to stop.
-            if hold && self.link.can_start_voice_gesture(waiting.session) {
-                return self.go_on(waiting, cx);
-            }
             if !waiting.classified {
                 return self.end_cut(waiting, Some(Text::HoldFailed), cx);
             }
@@ -371,16 +388,40 @@ impl Presence {
     /// Ends the drain; its input, if one waits, goes on the ordinary way.
     fn go_on(&mut self, waiting: Waiting, cx: &mut Context<'_, Self>) {
         self.voice.gates.drain(None);
-        match waiting.next {
-            None => {}
-            Some(Next::Hold {
+        let Some(next) = waiting.next else {
+            return;
+        };
+        // A hold's key-down warm hint was held back with its inhibit: the quiet pair takes it now,
+        // before recognition, and a hold whose hint is refused goes no further.
+        if let Next::Hold {
+            gesture,
+            stamp,
+            qpc,
+            ..
+        } = &next
+            && !self.session.as_ref().is_some_and(|session| {
+                session.generation() == stamp.session
+                    && self.link.send_control(
+                        session,
+                        ControlToBrain::KeyDown {
+                            gesture: *gesture,
+                            t_qpc: *qpc,
+                        },
+                    )
+            })
+        {
+            tracing::debug!(stage = ?FailureStage::Admission, reason = ?FailureReason::WarmSend, "held speech input refused");
+            return self.drop_next(next, Some(Text::HoldFailed), cx);
+        }
+        match next {
+            Next::Hold {
                 gesture,
                 token,
                 stamp,
                 qpc,
                 pointer,
                 offer,
-            }) => {
+            } => {
                 // The normal sequence from here: the inhibit, then recognition, once.
                 let gates = &self.voice.gates;
                 gates.warm_with(
@@ -393,7 +434,7 @@ impl Presence {
                 gates.recognized(gesture, true);
                 self.recognize_voice(gesture, Ok(token), stamp, qpc, pointer, cx);
             }
-            Some(Next::Typed { .. }) => {
+            Next::Typed { .. } => {
                 if let Err(error) = self.send_draft(cx) {
                     tracing::error!(%error, "can't send the question that cut a reply");
                 }

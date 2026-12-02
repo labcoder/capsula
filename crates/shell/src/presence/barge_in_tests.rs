@@ -9,8 +9,10 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{Entity, TestAppContext};
 use kumochi_protocol::message::{
-    GestureId, HoldStatus, PartState, Phase, RunId, RunOrigin, VoiceView,
+    ControlToBrain, GestureId, HoldStatus, PartState, Phase, RunId, RunOrigin, SettingsOp,
+    VoiceView,
 };
+use kumochi_shell_core::link::output::TurnBlock;
 
 use super::super::Presence;
 use super::super::run_fence_tests::submit_draft;
@@ -329,6 +331,11 @@ fn a_held_chord_stops_the_live_reply_and_listens_only_once_it_is_quiet(cx: &mut 
         reply.run,
         "the brain had the stopped reply's quiet before the hold"
     );
+    assert_eq!(
+        reply.probe.key_down(),
+        GestureId(1),
+        "the brain had the hold's warm hint before the hold"
+    );
     started.recv_timeout(Duration::from_secs(3)).unwrap();
     open.send(()).unwrap();
     until(cx, |cx| {
@@ -348,6 +355,153 @@ fn a_held_chord_stops_the_live_reply_and_listens_only_once_it_is_quiet(cx: &mut 
         thread::sleep(Duration::from_millis(2));
     }
     reply.quiet();
+    reply.end(cx);
+}
+
+/// Shows the reply still answering, unstopped, and no hold of the chord anywhere.
+fn uncut(reply: &Speaking, started: &Receiver<()>, cx: &mut TestAppContext) {
+    reply.settle(cx, |event| {
+        assert!(
+            !matches!(event, LinkEvent::VoiceHold { .. }),
+            "no hold reaches the brain"
+        );
+    });
+    assert_ne!(reply.probe.stop(), reply.run, "nothing stops the reply");
+    assert_ne!(status(&reply.owner, cx), Some(Text::HoldPreparing));
+    assert_eq!(started.try_recv(), Err(mpsc::TryRecvError::Empty));
+    reply.owner.read_with(cx, |owner, _| {
+        assert_eq!(
+            owner.runs.stoppable(),
+            Some(reply.run),
+            "the reply still answers"
+        );
+    });
+}
+
+#[gpui::test]
+fn a_held_chord_once_hold_to_talk_is_off_stops_nothing(cx: &mut TestAppContext) {
+    let _device = fixture::serialize_playback();
+    let reply = speaking(cx);
+    let (_open, _finish, started, _samples) = source(&reply.owner, cx, None);
+    let deliver = native(&reply.owner, cx);
+    let off = ControlToBrain::Settings(SettingsOp::SetHoldToTalk(false));
+    assert!(reply.pipe.handle.send_control(&reply.session, off));
+    // Presence shows the reply speaking, and its speech is all that keeps a hold out.
+    let cuts = |reply: &Speaking, cx: &mut TestAppContext| {
+        let generation = reply.session.generation();
+        reply
+            .owner
+            .read_with(cx, |owner, _| owner.voice.gates.presenting(generation))
+            == Some(reply.run)
+            && matches!(
+                reply.pipe.handle.hold_block(generation, reply.run),
+                Ok(TurnBlock::Speech)
+            )
+    };
+    // The pair answers the change before the chord goes down, under the new choice.
+    let deadline = Instant::now() + WAIT;
+    while reply.owner.read_with(cx, |owner, cx| {
+        owner.settings.read(cx).hold_to_talk_notice()
+    }) != Some(Text::HoldDisabled)
+        || !cuts(&reply, cx)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "hold-to-talk turns off: {}",
+            reply.context(cx)
+        );
+        reply.apply_events(cx, |_| {});
+        thread::sleep(Duration::from_millis(2));
+    }
+    let at = Instant::now();
+    chord(&deliver, Edge::Down, at);
+    cx.run_until_parked();
+    assert!(cuts(&reply, cx), "the reply still speaks at recognition");
+    deliver(Event::Deadline, after(at, 301));
+    uncut(&reply, &started, cx);
+    assert_eq!(
+        status(&reply.owner, cx),
+        Some(Text::HoldDisabled),
+        "the hold is refused the ordinary way"
+    );
+    chord(&deliver, Edge::Up, at + Duration::from_millis(400));
+    reply.end(cx);
+}
+
+#[gpui::test]
+fn a_chord_in_a_taps_window_cuts_only_speech_its_own_key_down_saw(cx: &mut TestAppContext) {
+    let _device = fixture::serialize_playback();
+    let reply = speaking(cx);
+    let (_open, _finish, started, _samples) = source(&reply.owner, cx, None);
+    let deliver = native(&reply.owner, cx);
+    let at = Instant::now();
+    chord(&deliver, Edge::Down, at);
+    chord(&deliver, Edge::Up, at + Duration::from_millis(100));
+    cx.run_until_parked();
+    // Inside the tap's window the worker no longer presents the reply's speech: the next chord's
+    // key-down sees a pair that is neither speaking nor ready.
+    reply
+        .owner
+        .update(cx, |owner, _| owner.voice.gates.present(None));
+    let again = at + Duration::from_millis(200);
+    chord(&deliver, Edge::Down, again);
+    deliver(Event::Deadline, after(again, 301));
+    uncut(&reply, &started, cx);
+    chord(&deliver, Edge::Up, again + Duration::from_millis(400));
+    reply.end(cx);
+}
+
+#[gpui::test]
+fn an_esc_that_ends_a_waiting_cut_hold_is_that_holds_alone(cx: &mut TestAppContext) {
+    let _device = fixture::serialize_playback();
+    let reply = speaking(cx);
+    let (_open, _finish, started, _samples) = source(&reply.owner, cx, None);
+    let deliver = native(&reply.owner, cx);
+    // The canary: an ordinary Esc with nothing working or speaking dismisses the open composer.
+    reply.owner.update(cx, |owner, _| {
+        owner
+            .text
+            .as_mut()
+            .expect("the typing panel exists")
+            .typing
+            .open();
+    });
+    let at = Instant::now();
+    chord(&deliver, Edge::Down, at);
+    deliver(Event::Deadline, after(at, 301));
+    cx.run_until_parked();
+    assert_eq!(status(&reply.owner, cx), Some(Text::HoldPreparing));
+    reply.stop_sent(cx);
+    // The stopped run ends while its quiet is still withheld, so the hold still waits.
+    let deadline = Instant::now() + WAIT;
+    while reply.owner.read_with(cx, |owner, _| owner.runs.working()) {
+        assert!(
+            Instant::now() < deadline,
+            "the stopped run ends: {}",
+            reply.context(cx)
+        );
+        reply.apply_events(cx, |_| {});
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(status(&reply.owner, cx), Some(Text::HoldPreparing));
+    // The press's own capture finds no speech: the presentation is already cleared.
+    reply.owner.update(cx, |owner, _| owner.speech.set(None));
+    deliver(Event::Escape, after(at, 500));
+    cx.run_until_parked();
+    assert_eq!(status(&reply.owner, cx), Some(Text::HoldCancelled));
+    reply.owner.read_with(cx, |owner, _| {
+        assert!(
+            owner
+                .text
+                .as_ref()
+                .expect("the typing panel exists")
+                .typing
+                .visible,
+            "the press ended the hold and did nothing else"
+        );
+    });
+    assert_eq!(started.try_recv(), Err(mpsc::TryRecvError::Empty));
+    chord(&deliver, Edge::Up, at + Duration::from_millis(600));
     reply.end(cx);
 }
 

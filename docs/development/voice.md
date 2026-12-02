@@ -1315,30 +1315,49 @@ ordinary way, and `Other` for anything else (a pending turn, a predecessor, a ca
 another active run, the pair), left to the ordinary refusal. A busy outbox or output owner makes
 the input wait and ask again about that run alone, never about whoever speaks later.
 
-The chord keeps that run and its key-down stamp (target, pair, choice) through recognition. A
-tap, and the chord's `Warm`, take no inhibit and stop nothing. Only recognition, or an Enter whose
-draft the runs model would accept (`Runs::check_draft`, which builds no message: blank, size,
-offline, a New target's first turn, turn capacity), can stop the run. A recognized hold whose
-stamp, input or generation went stale, or that can't hold Esc, is refused before anything stops.
-An Enter held for a pair still starting never cuts speech.
+The chord keeps that run and its key-down stamp (target, pair, choice) through recognition, which
+binds them to its hold; a pair that then reads anything but that run's speech, or open, refuses
+the cut. They are that chord's alone: the next chord, even one inside a tap's
+double-tap window, reads the pair afresh at its own key-down. A tap, and the chord's `Warm`, take
+no inhibit and stop nothing. Only recognition, or an Enter whose draft the runs model would accept
+(`Runs::check_draft`, which builds no message: blank, size, offline, a New target's first turn,
+turn capacity), can stop the run. A recognized hold is refused before it stops anything, takes
+Esc or replaces a waiting input when its stamp, input or generation went stale, or when an
+ordinary hold would be refused for something outside its pair (`hold_refusal`): hold-to-talk off
+or its model unavailable, though an unloaded model still takes holds; a screen change; or a stop
+still owed. The pair's own blockers, its consent among them, are the exact `hold_block` read's,
+so no wake takes the outbox's blocking lock. An Enter held for a pair still starting never cuts
+speech.
 
 The stop is decided once, from the queue's exact active run (`SpeechPress::interrupt`): a live
 run is fenced and its `Stop` or `StopScenes` queued before its speaker stops; a run whose
 control ended stops at its speaker only; a run whose state hasn't reached the UI waits for it.
 That route goes straight into Esc's stop (`stop_speech_as`), never reclassified from a lagging
 view. A queue that no longer holds the run, or holds a successor, ends the input: nothing stops
-or follows another run. A still-current hold whose run went quiet on its own before the stop,
-on a pair that takes holds again, goes on without one. A refused stop ends the pair.
+or follows another run. For a hold, `hold_block` answers `Open` when the pair takes holds, even
+once the hold's run left it, unless a stop went out for a later run. That one read is the hold's
+readiness, never asked again, so a contended owner only makes it wait: a still-current hold whose
+run went quiet on its own before the stop goes on without one. Until its stop is decided, any
+other blocker it reads (`Other`: a pending turn, a predecessor, a successor, a reserved hold, a
+consent answer, the pair) ends the hold, whatever an earlier read said; once the stop went out,
+the drain waits for its quiet or deadline. A refused stop ends the pair.
 
 One stopped run drains at a time, with a 3 s deadline and at most one input waiting on it. A
 fresher input replaces that input on the same stop and deadline: an accepted Enter outranks a
 hold recognized before it, and a later hold outranks the Enter. Keys up or Esc end only the
-waiting hold, and a waiting hold keeps Esc. An accepted ordinary send drops a waiting question,
+waiting hold, and a waiting hold keeps Esc. An Esc whose raw revocation took a recognized cut
+hold's input is that hold's press alone (`native_cut_escape`), even when the hold's own cancelled
+`End` or its drain removed it before the press is applied: it ends that hold, or is the admitted
+hold's Esc, and never falls through to an ordinary Esc.
+An accepted ordinary send drops a waiting question,
 even when that send then fails. Once the stop went out, the drain stays until quiet or its
 deadline, so a later hold or question still waits on it instead of being refused. The drain goes
 on from dispatcher wakes, plus one recheck timer, because the quiet receipt, `RunEnd` and the
-narration handoff don't all wake the dispatcher. Each wake checks the pair, the drain, the input
-and the queue's active run again. A hold goes on once the ordinary hold-ready check passes, then
+narration handoff don't all wake the dispatcher. Each wake checks the pair, the drain, the input,
+a hold's ordinary eligibility and the queue's active run again, so a stop it deferred is never
+sent for a hold turned off or revoked meanwhile. A hold goes on once its pair reads `Open`. Its
+key-down `KeyDown` warm hint, held back while the pair spoke (the queue refuses one before the
+quiet), goes to the brain first, so an unloaded model loads; a refused hint ends the hold. Then
 its inhibit, binding, quiet claim and recognition run once, in the normal order. A question is
 sent through the ordinary send once the pair would take it (`try_admits_text`, which never
 waits); its draft stays in the composer until then. Any edit to the composer
@@ -1358,6 +1377,7 @@ sequenceDiagram
   P->>B: Stop(run) (live run only)
   P->>L: stop run's speaker
   L-->>P: quiet receipt, RunEnd (dispatcher wake or recheck)
+  P->>B: KeyDown (a hold only)
   P->>B: VoiceHoldRecognized / typed turn, once
 ```
 
