@@ -776,9 +776,9 @@ struct TurnProgress {
 /// every paragraph break, so text after a closed item or a narrated say gets exactly one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Paragraph {
-    /// Nothing delivered yet.
+    /// At a paragraph's start: nothing delivered yet, or the last text ended on a blank line.
     #[default]
-    Empty,
+    Start,
     /// The last delivered text may go on.
     Open,
     /// An item closed after delivered text, so the next text starts a new paragraph.
@@ -791,7 +791,12 @@ impl Paragraph {
         if text.is_empty() {
             return "";
         }
-        let parted = std::mem::replace(self, Self::Open) == Self::Parted;
+        let next = if text.ends_with("\n\n") {
+            Self::Start
+        } else {
+            Self::Open
+        };
+        let parted = std::mem::replace(self, next) == Self::Parted;
         if parted && !text.starts_with(char::is_whitespace) {
             "\n\n"
         } else {

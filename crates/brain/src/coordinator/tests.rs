@@ -1407,3 +1407,28 @@ fn formatting_a_runs_carriers_shows_lengths_never_text() {
         assert!(shown.contains(&length), "the length is missing");
     }
 }
+
+#[test]
+fn one_blank_line_parts_closed_items_unless_the_text_already_has_one() {
+    let mut paragraph = super::Paragraph::default();
+    assert_eq!(paragraph.before("a"), "", "nothing before the first text");
+    paragraph.close();
+    paragraph.close();
+    assert_eq!(
+        paragraph.before("b\n\n"),
+        "\n\n",
+        "one break however often it closed"
+    );
+    paragraph.close();
+    assert_eq!(
+        paragraph.before("c"),
+        "",
+        "the text before already ended on a blank line"
+    );
+    paragraph.close();
+    assert_eq!(
+        paragraph.before(" d"),
+        "",
+        "text that starts with whitespace"
+    );
+}

@@ -440,6 +440,7 @@ fn without_speech_a_held_text_close_still_parts_the_next_text() {
         .filter_map(|line| line.strip_prefix("text "))
         .collect();
     assert_eq!(chat, "a\n\nb");
+    assert_eq!(&*core.current.as_ref().expect("the run").unstored, "a\n\nb");
 }
 
 #[test]

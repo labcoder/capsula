@@ -602,8 +602,8 @@ flowchart LR
   in that same buffer before the deferred suffix.
   One paragraph state on the run decides every break, in the order the shell receives the text:
   text after a closed text item or a narrated say, in this round or a later one, starts with one
-  blank line unless it already starts with whitespace, and a say gets one before it after earlier
-  text. Held text closes when it's released, so chat and the stored reply get the same breaks. A crash before the round or outcome write
+  blank line unless it already starts with whitespace or the text before it ended on one, and a
+  say gets one before it after earlier text. Held text closes when it's released, so chat and the stored reply get the same breaks. A crash before the round or outcome write
   keeps the committed drawing but loses its unflushed Chat line along with the unflushed reply.
   The round counter is the build key's: a round that would be the 9th is refused before its build,
   so no ninth ask or send happens. A delete's rebuild keeps `(run, round)` and the counters,

@@ -67,7 +67,7 @@ fn answered() -> Vec<Mapped> {
     vec![
         text("Hello from "),
         text("the fake. Caf\u{e9} \u{2713}"),
-        Mapped::Closed(String::new()),
+        Mapped::Closed(None),
         Mapped::End {
             usage: Some(Usage {
                 whole: ANSWER,
@@ -108,9 +108,9 @@ fn a_text_block_s_stop_closes_its_text_and_a_tool_block_s_stop_does_not() {
         [
             text("I'll draw a sunset over the sea "),
             text("with a cliff in the foreground."),
-            Mapped::Closed(String::new()),
+            Mapped::Closed(None),
             text("The sunset drawing is on screen."),
-            Mapped::Closed(String::new()),
+            Mapped::Closed(None),
         ]
     );
 }
@@ -306,7 +306,13 @@ fn debug_shows_shapes_and_counts_never_stream_content() {
         "{output}"
     );
     assert!(
-        output.contains("held: HeldText { len: 5, armed: true }"),
+        output.contains("held: HeldText { len: 5, armed: true, passed: true }"),
+        "{output}"
+    );
+    let closed = mapper.line(BLOCK_STOP).expect("a stop");
+    let output = format!("{closed:?}");
+    assert!(
+        !output.contains("rec") && !output.contains("114, 101, 99"),
         "{output}"
     );
 }
@@ -1037,7 +1043,7 @@ fn a_reply_that_mentions_records_passes_through_whole() {
             text(texts[0]),
             text("`code` and ```rust\nfn x() {}\n"),
             text("``` plus {\"recorded\": true}, { \"name\": 1 } and\n"),
-            Mapped::Closed("```".to_owned()),
+            Mapped::Closed(Some(TurnEvent::TextDelta("```".to_owned()))),
             Mapped::End {
                 usage: Some(Usage {
                     whole: ANSWER,
@@ -1064,7 +1070,9 @@ fn at_most_the_longest_opener_prefix_is_held_and_a_stop_stays_final() {
     assert_eq!(mapper.line(&delta_line(longest)), Ok(Mapped::Ignored));
     assert_eq!(
         mapper.line(BLOCK_STOP),
-        Ok(Mapped::Closed(longest.to_owned()))
+        Ok(Mapped::Closed(Some(TurnEvent::TextDelta(
+            longest.to_owned()
+        ))))
     );
     assert_eq!(mapper.line(BLOCK_STOP), Ok(Mapped::Ignored));
     let wider = "{         \"records\"";
@@ -1074,7 +1082,9 @@ fn at_most_the_longest_opener_prefix_is_held_and_a_stop_stays_final() {
         assert_eq!(mapper.line(&delta_line(&delta)), Ok(text(fence)));
         assert_eq!(
             mapper.line(BLOCK_STOP),
-            Ok(Mapped::Closed("{\"rec".to_owned()))
+            Ok(Mapped::Closed(Some(TurnEvent::TextDelta(
+                "{\"rec".to_owned()
+            ))))
         );
     }
     assert_eq!(mapper.line(&delta_line("{\"records\"")), Ok(ended()));

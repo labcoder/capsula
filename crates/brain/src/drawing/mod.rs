@@ -718,6 +718,13 @@ impl Drawing {
             })
     }
 
+    /// Reply text of `key` waits in the queue, so its close waits behind it.
+    pub(crate) fn holds_reply_text(&self, key: BuildKey) -> bool {
+        self.queue
+            .iter()
+            .any(|job| matches!(job, Job::ReplyText { key: owner, .. } if *owner == key))
+    }
+
     pub(crate) fn hold_reply_text(&mut self, key: BuildKey, text: &str) -> Output {
         let mut out = Output::default();
         if let Some(Job::ReplyText {

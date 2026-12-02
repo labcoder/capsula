@@ -225,15 +225,17 @@ impl Coordinator {
     /// tail is spoken now, unless text of the run is still held, which closes when released.
     fn text_closed(&mut self, key: BuildKey, effects: &mut Vec<Effect>) {
         let run = key.run;
+        let held = self.drawing.holds_reply_text(key);
         let pending = self.drawing.pending_for(run);
         let Ok(current) = self.current(run) else {
             return;
         };
-        if current.reply.is_some() {
+        let spoken = current.reply.is_some();
+        if spoken {
             narration(current, "closed", None);
         }
-        // Held text closes in delivery order, when it's released.
-        if pending {
+        // Held text closes when released; a spoken run's tail waits for the step.
+        if held || (pending && spoken) {
             self.drawing.close_reply_text(key);
         } else {
             current.progress.paragraph.close();
