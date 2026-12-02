@@ -10,6 +10,8 @@ const MARGIN: f32 = 32.0;
 const MIN_STAGE_SIZE: Vec2 = Vec2::new(240.0, 160.0);
 /// Retain a usable band within 1% of the largest raw area.
 const NEAR_TIE_RATIO: f32 = 0.99;
+/// Slack for one edge reached by two `f32` paths at fractional scales, in logical pixels.
+const EDGE_SLACK: f32 = 0.01;
 
 /// The stage drawings were given and the physical geometry it was chosen from.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -65,10 +67,10 @@ fn occupied(layout: Layout, scale: f32, panel: Option<[i32; 4]>) -> Rect {
 }
 
 fn contains(outer: Rect, inner: Rect) -> bool {
-    outer.origin.x <= inner.origin.x
-        && outer.origin.y <= inner.origin.y
-        && inner.max().x <= outer.max().x
-        && inner.max().y <= outer.max().y
+    outer.origin.x <= inner.origin.x + EDGE_SLACK
+        && outer.origin.y <= inner.origin.y + EDGE_SLACK
+        && inner.max().x <= outer.max().x + EDGE_SLACK
+        && inner.max().y <= outer.max().y + EDGE_SLACK
 }
 
 #[expect(
@@ -432,27 +434,30 @@ mod tests {
 
     #[test]
     fn a_panel_closing_beside_a_corner_dock_keeps_the_shown_drawing_in_its_band() {
-        let area = [0, 0, 2560, 1400];
-        for position in [
-            Position::BottomRight,
-            Position::BottomLeft,
-            Position::TopRight,
-            Position::TopLeft,
+        let at_100 = ([0, 0, 2560, 1400], 1.0, [58, 21], [380, 124], [480, 544]);
+        // At 150% on an offset work area, the kept edge and the freed band's differ by f32 rounding.
+        let at_150 = ([64, 0, 2496, 1440], 1.5, [87, 32], [570, 186], [720, 816]);
+        for (position, (area, scale, dock, peek, panel)) in [
+            (Position::BottomRight, at_100),
+            (Position::BottomLeft, at_100),
+            (Position::TopRight, at_100),
+            (Position::TopLeft, at_100),
+            (Position::TopLeft, at_150),
         ] {
-            let layout = position.layout(area, [58, 21], [380, 124], 0);
-            let panel = Some(layout.anchored_panel(area, [480, 544]));
-            let open = settle(None, area, layout, 1.0, panel);
-            let closed = settle(Some(open), area, layout, 1.0, None);
-            assert_eq!(closed.stage(), open.stage(), "{position:?}");
+            let layout = position.layout(area, dock, peek, 0);
+            let panel = Some(layout.anchored_panel(area, panel));
+            let open = settle(None, area, layout, scale, panel);
+            let closed = settle(Some(open), area, layout, scale, None);
+            assert_eq!(closed.stage(), open.stage(), "{position:?} at {scale}");
             assert_eq!(
-                settle(Some(closed), area, layout, 1.0, panel).stage(),
+                settle(Some(closed), area, layout, scale, panel).stage(),
                 open.stage(),
-                "{position:?}"
+                "{position:?} at {scale}"
             );
             assert_ne!(
-                settle(None, area, layout, 1.0, None).stage(),
+                settle(None, area, layout, scale, None).stage(),
                 open.stage(),
-                "{position:?}: a fresh placement uses the freed room"
+                "{position:?} at {scale}: a fresh placement uses the freed room"
             );
         }
     }
