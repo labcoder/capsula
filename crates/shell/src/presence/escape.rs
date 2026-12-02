@@ -21,6 +21,25 @@ pub(super) type PlainEscapeCell = Rc<RefCell<Option<PublishedEscape>>>;
 
 pub(super) struct EditSlot<T>(Cell<(u64, Option<T>)>);
 
+/// What a speech stop did, apart from whether the run views need refreshing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stopped {
+    /// The press's pair is gone: nothing was stopped.
+    Stale,
+    /// Only the speaker of a terminal tail stopped.
+    Speaker,
+    /// The run was fenced, and its brain told, or it had already ended.
+    Run,
+    /// The brain's queue refused the stop, which ends the pair.
+    Refused,
+}
+
+impl Stopped {
+    pub(super) fn refresh(self) -> bool {
+        matches!(self, Self::Run | Self::Refused)
+    }
+}
+
 impl<T> Default for EditSlot<T> {
     fn default() -> Self {
         Self(Cell::new((0, None)))
@@ -240,7 +259,7 @@ impl Presence {
         {
             match press.route(self.open_pair()) {
                 SpeechRoute::Outside => {
-                    return if self.stop_speech(press, cx) {
+                    return if self.stop_speech(press, cx).refresh() {
                         self.runs_changed(cx)
                     } else {
                         Ok(())
@@ -305,21 +324,30 @@ impl Presence {
             .map(Session::generation)
     }
 
-    /// Stops the press's exact run. Returns whether the run view needs refreshing.
-    fn stop_speech(&mut self, press: SpeechPress, cx: &mut Context<'_, Self>) -> bool {
+    /// Stops the press's exact run, on its own pair only.
+    fn stop_speech(&mut self, press: SpeechPress, cx: &mut Context<'_, Self>) -> Stopped {
+        let stop = press.stop(&self.runs, self.moving_run(std::time::Instant::now()));
+        self.stop_speech_as(press, stop, cx)
+    }
+
+    /// Carries out `stop`, decided for the press's exact run, on its own pair only.
+    pub(super) fn stop_speech_as(
+        &mut self,
+        press: SpeechPress,
+        stop: SpeechStop,
+        cx: &mut Context<'_, Self>,
+    ) -> Stopped {
         let Some(current) = self.speech_session(press).cloned() else {
-            return false;
+            return Stopped::Stale;
         };
-        match press.stop(&self.runs, self.moving_run(std::time::Instant::now())) {
+        match stop {
             SpeechStop::Speaker => {
                 // The lease observer follows the quiet, so no refresh here can fail the pair.
                 self.stop_speech_locally(current, press.run, cx);
-                false
+                Stopped::Speaker
             }
-            SpeechStop::Run => {
-                self.fence_spoken(press.run, &current, cx);
-                true
-            }
+            SpeechStop::Run if self.fence_spoken(press.run, &current, cx) => Stopped::Run,
+            SpeechStop::Run => Stopped::Refused,
         }
     }
 
