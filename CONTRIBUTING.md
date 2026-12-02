@@ -2,6 +2,18 @@
 
 Kumochi is a local-first desktop AI presence: a shell and a headless brain. `AGENTS.md` holds the short rules every change follows, including the rules that protect users. This page holds the detail: where things live, what CI runs, how to fix a bug, how to test, and how to change the wire. How Kumochi works inside is in `docs/development/`, starting with `architecture.md`.
 
+## Our bar
+
+Every design, change and review answers these seven questions, briefly:
+
+1. **Built fresh today, would it look like this?** If not, name the better shape, then take it or file it.
+2. **Cross-platform by default.** Shared code unless the OS truly requires otherwise, with OS code behind a narrow platform adapter, never in scattered `cfg` checks.
+3. **Fixes change the design, not the symptom.** A fix changes the state, type, ownership or contract that allowed the bug; an `if` for the case you hit isn't one. See "Fixing a bug".
+4. **Organized to pass a strict review:** clear ownership, small focused modules, and boundaries the compiler checks.
+5. **The least code for the same behavior,** with no loss of function, performance, or visual and animation fidelity.
+6. **Tests earn their place:** fast, behavioral, no bloat. A custom harness needs a reason the existing tools can't meet; see "Tests and harnesses".
+7. **Dependencies are deliberate:** each is truly needed, and a foundational one is the best choice available. Parsers, crypto and rendering are never rewritten just to lower the count.
+
 ## Layout
 
 ```
