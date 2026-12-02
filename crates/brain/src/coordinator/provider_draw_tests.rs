@@ -3592,44 +3592,114 @@ fn failure_of(
 }
 
 /// A typed Claude Code turn after a pictured one carries that turn's private overlay in its digest
-/// under a revocable grant. Turning showing the screen off ends the run at once, written or not,
-/// because its launch resends a written digest on every native turn.
+/// under a revocable grant. Turning showing the screen off ends the run and cancels its launch even
+/// once its seed was written, because the launch resends a written digest on every native turn.
 #[test]
 fn a_claude_code_digest_send_is_granted_and_screen_off_ends_its_run() {
     use crate::connections::model::Lease as _;
     use kumochi_protocol::message::{ConnectionKind::ClaudeCode, ErrorKey, RunId};
 
-    for written in [false, true] {
-        let scratch = Scratch::new(&format!("code-digest-screen-off-{written}"));
-        let (mut core, mut store, snapshot, recipient, _) =
+    let scratch = Scratch::new("code-digest-screen-off");
+    let (mut core, mut store, snapshot, recipient, _) =
+        seed_private_overlay_only(&scratch, ClaudeCode);
+    let next = RunId(R.0 + 1);
+    let key = begin_typed_key_turn(&mut core, &mut store, next);
+    let request = built_key(
+        &store,
+        &snapshot,
+        next,
+        Some(&recipient),
+        &[],
+        core.drawing.digest(T),
+    );
+    let lease = grant_key_build(&mut core, key, &snapshot, request);
+    let grant = core
+        .picture_grant(lease)
+        .expect("a Claude Code digest send's grant");
+    let (inputs, _settled) = tokio::sync::mpsc::unbounded_channel();
+    let mut send = crate::engines::SendLease::new(lease, inputs).with_picture(Some(grant));
+    drop(send.admit().expect("an open grant admits"));
+    send.wrote();
+    let effects = core.handle(Input::ShowScreenOff).unwrap();
+    assert_eq!(
+        failure_of(&effects, next),
+        Some(ErrorKey::ScreenUnavailable.into())
+    );
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::CancelEngine { run } if *run == next)),
+        "the launch is cancelled"
+    );
+    assert!(send.admit().is_none());
+}
+
+/// The page reader builds a typed Claude Code turn from the coordinator's own build job: the
+/// private drawings line reaches the model and sign-in that drew it, and neither another
+/// picture-capable model on that route nor another sign-in.
+#[test]
+fn the_page_reader_gives_a_claude_code_private_line_only_to_its_author() {
+    use crate::coordinator::Arrived;
+    use crate::runtime::{Schedule, StoreThread};
+    use kumochi_protocol::message::{ConnectionKind::ClaudeCode, ModelSlug, RunId};
+
+    for reader in ["author", "other-model", "other-tag"] {
+        let scratch = Scratch::new(&format!("code-digest-page-reader-{reader}"));
+        let (mut core, mut store, defaults, recipient, _) =
             seed_private_overlay_only(&scratch, ClaudeCode);
         let next = RunId(R.0 + 1);
-        let key = begin_typed_key_turn(&mut core, &mut store, next);
-        let request = built_key(
-            &store,
-            &snapshot,
-            next,
-            Some(&recipient),
-            &[],
-            core.drawing.digest(T),
-        );
-        let lease = grant_key_build(&mut core, key, &snapshot, request);
-        let grant = core
-            .picture_grant(lease)
-            .expect("a Claude Code digest send's grant");
-        let (inputs, _settled) = tokio::sync::mpsc::unbounded_channel();
-        let mut send = crate::engines::SendLease::new(lease, inputs).with_picture(Some(grant));
-        if written {
-            drop(send.admit().expect("an open grant admits"));
-            send.wrote();
+        core.handle(Input::Turn {
+            turn: 2,
+            thread: Some(T),
+            text: "typed follow-up".into(),
+        })
+        .unwrap();
+        store.begin_turn(T, None, next, "typed follow-up").unwrap();
+        let mut job = core
+            .handle(Input::TurnStored { run: next })
+            .unwrap()
+            .into_iter()
+            .find_map(|effect| match effect {
+                Effect::Store(StoreOp::BuildContext(job)) => Some(job),
+                _ => None,
+            })
+            .expect("the typed turn's build");
+        // As the runtime seeds a run's first build: the default model, the tag read from arrival.
+        assert!(job.snapshot.is_none());
+        let mut snapshot = RunSnapshot {
+            connection: ConnectionTag(0),
+            ..defaults
+        };
+        let choice = snapshot.choice.as_mut().expect("the default model");
+        let mut route = recipient.route;
+        match reader {
+            "other-model" => choice.model = ModelSlug::new("n").unwrap(),
+            "other-tag" => {
+                route.tag = ConnectionTag(6);
+                job.arrived = Arrived::of(ClaudeCode, route.tag);
+            }
+            _ => {}
         }
-        let effects = core.handle(Input::ShowScreenOff).unwrap();
+        if reader != "author" {
+            job.picture_models.push((route, vec![choice.model.clone()]));
+        }
+        job.snapshot = Some(snapshot);
+        let (acks, mut replies) = tokio::sync::mpsc::unbounded_channel();
+        let custody = crate::test_support::custody(&store);
+        let thread = StoreThread::spawn(store, custody, acks, Schedule::default()).unwrap();
+        assert!(thread.send(StoreOp::BuildContext(job)));
+        let Some(Input::ContextBuilt(built)) = replies.blocking_recv() else {
+            panic!("a build: {reader}")
+        };
+        let request = built.result.expect("built").request;
+        let seed = String::from_utf8(crate::engines::claude_code::seed::encode(&request)).unwrap();
+        assert!(seed.contains("Drawings on screen: "), "{reader}");
         assert_eq!(
-            failure_of(&effects, next),
-            Some(ErrorKey::ScreenUnavailable.into()),
-            "written: {written}"
+            seed.contains("digest_copy_private"),
+            reader == "author",
+            "{reader}"
         );
-        assert!(send.admit().is_none(), "written: {written}");
+        thread.close().blocking_recv().unwrap();
     }
 }
 

@@ -791,6 +791,8 @@ async fn queue_seed(
             writer.granted(seed.bytes(), until).await
         }
         // A protected drawing digest without a picture: written only while its grant is open.
+        // shortcut: a grant that closes for drift between chunks of a seed over 64 KiB ends the run
+        // as a provider failure; rebuild instead if long digests start hitting it.
         Some(SendKey::Build(_)) => writer.granted(&seed::encode(&request.request), until).await,
         None if !image => writer.seed(&seed::encode(&request.request), until).await,
         _ => Err(StdinRefused::Revoked),
