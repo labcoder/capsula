@@ -176,6 +176,10 @@ the framework. What it does with each event:
   settings and account state arrive unasked on connect and owe no reply, and the rest answer flows
   this shell never starts.
 
+The last match names every link event, with no wildcard, so a new event doesn't compile until
+its disposition is chosen there. The capture pass before it keeps its wildcard, so a new event is
+checked against that pass by hand.
+
 When the event channel ends, the pump retires the binding (below) and asks for quit. Neither the
 pump nor the reducer logs, and no log carries a frame's content.
 

@@ -640,7 +640,12 @@ impl Shell {
     }
 
     /// Applies one event, in the order the link sent it, and says what the root must do.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the final match names every link event, so a new one needs its disposition"
+    )]
     pub(crate) fn apply(&mut self, event: LinkEvent) -> Option<Act> {
+        // Capture bookkeeping runs before the event is handled: ask whether a new event needs it.
         match &event {
             LinkEvent::State(_) => self.capture.revoke(),
             LinkEvent::CaptureDone {
@@ -726,9 +731,41 @@ impl Shell {
                 self.want_saved(restore);
                 None
             }
-            // Control lists owe no credit, account state comes unasked on connect, and the rest
-            // answer flows this shell never starts.
-            _ => None,
+            // The capture pass above settled these.
+            LinkEvent::CaptureDone { .. }
+            | LinkEvent::CaptureFailed { .. }
+            // Stale: an error from another connection, or with none open, has no save to undo.
+            | LinkEvent::Error { .. }
+            // Control lists owe no credit.
+            | LinkEvent::Scenes(_)
+            | LinkEvent::ScenesV1 { .. }
+            // State the brain pushes unasked, on connect or on change, owes no reply.
+            | LinkEvent::Account { .. }
+            | LinkEvent::Connections { .. }
+            | LinkEvent::Voice { .. }
+            | LinkEvent::GitHub { .. }
+            | LinkEvent::ScreenHolds { .. }
+            | LinkEvent::ThreadsChanged
+            // The rest answer flows this shell never starts: turns, holds, queued audio, requests.
+            | LinkEvent::TurnRefused { .. }
+            | LinkEvent::RunState { .. }
+            | LinkEvent::Focus { .. }
+            | LinkEvent::DrawingNotice { .. }
+            | LinkEvent::NarrationReady(_)
+            | LinkEvent::VoiceHold { .. }
+            | LinkEvent::HoldScreen { .. }
+            | LinkEvent::TextReady { .. }
+            | LinkEvent::SpokenRepliesDefaulted { .. }
+            | LinkEvent::ModelChoice { .. }
+            | LinkEvent::KeyStage { .. }
+            | LinkEvent::GitHubError { .. }
+            | LinkEvent::ActionState { .. }
+            | LinkEvent::IssueRefused { .. }
+            | LinkEvent::IssueUnavailable { .. }
+            | LinkEvent::ThreadDeleted { .. } => None,
+            // A debug brain's fixture-engine notice comes unasked on connect and owes no reply.
+            #[cfg(debug_assertions)]
+            LinkEvent::FixtureEngineActive { .. } => None,
         };
         self.excluding();
         act
