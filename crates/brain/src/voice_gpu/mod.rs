@@ -31,6 +31,52 @@ pub(crate) fn forget_container() {
     }
 }
 
+/// Dev builds only: `cargo xtask live voice-fetch`. Fetches the pinned natives archive once,
+/// through the production downloader, into a folder of its own in the data folder, then deletes
+/// the folder. Returns 0 when the archive and every native matched its pin, 20 when the folder or
+/// the runtime can't be made, and 30 and up for the download's error.
+#[cfg(debug_assertions)]
+#[must_use]
+pub fn fetch_check() -> u8 {
+    use crate::voice::download::{DownloadError, Downloader, FetchPhase, Progress};
+
+    let Some(models) = platform::data_dir().map(|data| data.join("voice-fetch-check")) else {
+        return 20;
+    };
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return 20;
+    };
+    let (progress, _) = tokio::sync::watch::channel(Progress {
+        phase: FetchPhase::Downloading,
+        done: 0,
+        total: 0,
+    });
+    let (_cancel, cancelled) = tokio::sync::watch::channel(false);
+    let fetched = runtime.block_on(async {
+        Downloader::new(models.clone())?
+            .fetch_natives(&progress, &cancelled)
+            .await
+    });
+    let removed = std::fs::remove_dir_all(&models);
+    match fetched {
+        Ok(()) if removed.is_ok() => 0,
+        Ok(()) => 20,
+        Err(DownloadError::UnsupportedPlatform) => 30,
+        Err(DownloadError::NoSpace { .. }) => 31,
+        Err(DownloadError::Refused) => 32,
+        Err(DownloadError::Size) => 33,
+        Err(DownloadError::Hash) => 34,
+        Err(DownloadError::Timeout) => 35,
+        Err(DownloadError::Transport) => 36,
+        Err(DownloadError::Io) => 37,
+        Err(DownloadError::Cancelled) => 38,
+        Err(DownloadError::ModelPath) => 39,
+    }
+}
+
 /// Serves stdin/stdout in the worker's container, with content-free logging in its folder. Outside
 /// an `AppContainer` with no capabilities it refuses, before logging or anything native.
 ///

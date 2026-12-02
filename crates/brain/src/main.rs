@@ -40,6 +40,7 @@ enum DevCheck {
     Marks,
     Draw,
     CatalogProvenance,
+    VoiceFetch,
 }
 
 fn route(mut args: impl Iterator<Item = OsString>) -> Route {
@@ -67,6 +68,9 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
         Some(arg) if arg == constants::DRAW_CHECK_ARG => Route::Diagnostic(DevCheck::Draw),
         Some(arg) if arg == constants::CATALOG_PROVENANCE_ARG => {
             Route::Diagnostic(DevCheck::CatalogProvenance)
+        }
+        Some(arg) if arg == constants::VOICE_FETCH_CHECK_ARG => {
+            Route::Diagnostic(DevCheck::VoiceFetch)
         }
         _ => Route::Detached,
     }
@@ -150,6 +154,7 @@ fn run_diagnostic(diagnostic: DevCheck) -> ExitCode {
         DevCheck::Marks => marks_check::run(),
         DevCheck::Draw => draw_check::run(),
         DevCheck::CatalogProvenance => provenance::run().code(),
+        DevCheck::VoiceFetch => kumochi_brain::voice_gpu::fetch_check(),
     })
 }
 

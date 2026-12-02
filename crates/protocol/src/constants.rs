@@ -442,6 +442,10 @@ pub const MARKS_CHECK_ARG: &str = "--marks-check";
 /// without it exits 10.
 pub const DRAW_CHECK_ARG: &str = "--draw-check";
 
+/// Dev builds only: one fetch of the GPU voice's natives archive through the brain's downloader,
+/// which `cargo xtask live voice-fetch` runs. A brain built without it exits 10.
+pub const VOICE_FETCH_CHECK_ARG: &str = "--voice-fetch-check";
+
 /// The capture's one output file, in its `target\live\<time>` run folder.
 pub const CATALOG_PROVENANCE_FILE: &str = "catalog-provenance.json";
 
