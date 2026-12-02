@@ -796,6 +796,39 @@ fn a_full_store_reveals_the_status(cx: &mut TestAppContext) {
     });
 }
 
+/// The whole store-full message wraps beside Kumo and leaves Retry inside the 380×124 peek.
+#[gpui::test]
+fn a_full_store_message_and_retry_fit_the_peek(cx: &mut TestAppContext) {
+    use gpui_kit::{Bounds, VisualTestContext, WindowBounds, WindowOptions, point, px, size};
+
+    use crate::link::LinkState;
+    use crate::platform::work_area_fixture;
+
+    let _area = work_area_fixture::set([0, 0, 2560, 1392]);
+    let panel = test_fixture::presence(cx).update(cx, |this, _| this.panel.clone());
+    panel.update(cx, |panel, _| panel.state = LinkState::StoreFull);
+    let peek = Bounds {
+        origin: point(px(0.0), px(0.0)),
+        size: size(px(380.0), px(124.0)),
+    };
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(peek)),
+        ..WindowOptions::default()
+    };
+    let window = cx
+        .update(|cx| gpui_kit::open_window(options, cx, move |_, _| panel))
+        .expect("a GPUI test window opens")
+        .0;
+    let mut frame = VisualTestContext::from_window(window, cx);
+    frame.run_until_parked();
+    frame.update(|window, cx| window.draw(cx).clear(cx));
+    let status = frame.debug_bounds("presence-status").expect("the status shows");
+    let retry = frame.debug_bounds("presence-retry").expect("Retry shows");
+    assert!(status.right() <= peek.right(), "the message wraps: {status:?}");
+    assert!(status.bottom() <= retry.top(), "{status:?} {retry:?}");
+    assert!(retry.bottom() <= peek.bottom(), "Retry stays in the peek: {retry:?}");
+}
+
 #[gpui::test]
 fn an_accepted_retry_offer_takes_no_second_press(cx: &mut TestAppContext) {
     use super::PresenceEvent;

@@ -52,8 +52,9 @@ executable maps it to a code:
 
 Detached keeps 75 for a busy profile, and exits 77, `BRAIN_EXIT_STORE_FULL`, when Credential
 Manager refuses to publish the instance capability with os error 8 (`ERROR_NOT_ENOUGH_MEMORY`,
-which `CredWriteW` returns for a full store: observed, not documented). Only the shell that started it reads that code. The GPUI shell shows
-how to make room, then Retry; the NativeShell shell has no status surface yet, so it only offers
+which `CredWriteW` returns for a full store: observed, not documented). Only the shell that started it reads that code. The GPUI shell opens
+its peek with a two-line "Credential Manager is full" message and Retry, and the how-to lives in
+the user guide's quitting-and-recovery page; the NativeShell shell has no status surface yet, so it only offers
 the tray's Retry once its dock is placed, and quits otherwise. Without the feature every ParentBound start exits 69 at the
 support check. A `first-light` Dev build with no pair exits 76 and touches nothing; with a pair it
 goes through the parent, custody (which refuses an existing root with 76), the item's

@@ -867,6 +867,7 @@ impl Render for Panel {
                     .child(
                         div().flex().items_center().gap_1p5().text_sm().child(
                             div()
+                                .min_w_0()
                                 .id("presence-status")
                                 .debug_selector(|| "presence-status".into())
                                 .role(gpui_kit::Role::Status)

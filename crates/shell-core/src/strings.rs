@@ -842,11 +842,7 @@ mod tests {
     fn a_full_store_says_where_to_make_room_and_to_choose_retry() {
         let text = Strings::english().get(Text::StoreFull);
         assert!(
-            text.starts_with("Windows Credential Manager is full"),
-            "{text}"
-        );
-        assert!(
-            text.contains("Credential Manager → Windows Credentials"),
+            text.starts_with("Credential Manager is full."),
             "{text}"
         );
         assert!(text.ends_with("then choose Retry."), "{text}");

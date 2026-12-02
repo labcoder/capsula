@@ -953,8 +953,8 @@ state as any other failed start. A full credential store is the exception. When 
 shell started can't publish its instance capability because Credential Manager is full, it
 exits with `BRAIN_EXIT_STORE_FULL` (77). The shell keeps the child that `launch_detached`
 returns only to read that exit after a failed handshake, and drops it once connected. The
-attempt ends at once as `StoreFull`, and the link shows `LinkState::StoreFull`: how to make
-room in Credential Manager, then Retry. Any other exit keeps retrying until the deadline. A
+attempt ends at once as `StoreFull`, and the link shows `LinkState::StoreFull`: a short message
+that Credential Manager is full, with Retry. The user guide says how to make room. Any other exit keeps retrying until the deadline. A
 brain of another build replaces the child to poll, since the shell starts ours again after it. Dev diagnostics run as their own processes and still take
 their own lock, so they're Busy while a brain runs.
 
