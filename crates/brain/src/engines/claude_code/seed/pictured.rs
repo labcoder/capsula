@@ -1,13 +1,10 @@
 use std::{fmt, io::Write as _};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use serde::Serialize;
-use serde_json::Value;
 use zeroize::Zeroizing;
 
 use super::{input_text, instructions};
-use crate::connections::model::serialized_len;
-use crate::context::{BOUND, InputItem, ModelRequest, Role, ToolSchema};
+use crate::context::{BOUND, InputItem, ModelRequest, Role};
 
 const JPEG_CAP: usize = 2 * 1024 * 1024;
 const LINE_CAP: usize = 4 * 1024 * 1024;
@@ -58,29 +55,26 @@ impl fmt::Debug for PicturedSeed {
 /// Packs the one sealed capture attached to the newest user message, not permission to send it.
 pub(in crate::engines::claude_code) fn attached(
     request: &ModelRequest,
-    tools: &[ToolSchema],
 ) -> Result<PicturedSeed, PictureSeedError> {
     let at = newest_user(request).ok_or(PictureSeedError::NoUser)? + 1;
     let Some(InputItem::Image(image)) = request.input.get(at) else {
         return Err(PictureSeedError::NoCapture);
     };
     let (jpeg, size) = image.capture().ok_or(PictureSeedError::NoCapture)?;
-    pack(request, tools, jpeg, size, Some(at))
+    pack(request, jpeg, size, Some(at))
 }
 
 #[cfg(test)]
 fn encode(
     request: &ModelRequest,
-    tools: &[ToolSchema],
     jpeg: &[u8],
     size: [u32; 2],
 ) -> Result<PicturedSeed, PictureSeedError> {
-    pack(request, tools, jpeg, size, None)
+    pack(request, jpeg, size, None)
 }
 
 fn pack(
     request: &ModelRequest,
-    tools: &[ToolSchema],
     jpeg: &[u8],
     [width, height]: [u32; 2],
     attached: Option<usize>,
@@ -109,14 +103,13 @@ fn pack(
         None => newest_user(request).ok_or(Error::NoUser)?,
     };
 
-    check_non_image_lower_bound(request, tools)?;
+    check_non_image_lower_bound(request)?;
 
     let mut non_image = Zeroizing::new(vec![0; BOUND]);
     let mut room = non_image.as_mut_slice();
     room.write_all(LINE_START)
         .map_err(|_| Error::NonImageSize)?;
-    serde_json::to_writer(&mut room, &instructions(request, tools))
-        .map_err(|_| Error::NonImageSize)?;
+    serde_json::to_writer(&mut room, &instructions(request)).map_err(|_| Error::NonImageSize)?;
     let mut insert_at = 0;
     for (index, item) in request.input.iter().enumerate() {
         if Some(index) == attached {
@@ -161,17 +154,7 @@ fn newest_user(request: &ModelRequest) -> Option<usize> {
     })
 }
 
-fn check_non_image_lower_bound(
-    request: &ModelRequest,
-    tools: &[ToolSchema],
-) -> Result<(), PictureSeedError> {
-    #[derive(Serialize)]
-    struct BorrowedTool<'a> {
-        name: &'a str,
-        description: &'a str,
-        parameters: &'a Value,
-    }
-
+fn check_non_image_lower_bound(request: &ModelRequest) -> Result<(), PictureSeedError> {
     let mut remaining = BOUND;
     let mut charge = |len| -> Result<(), PictureSeedError> {
         remaining = remaining
@@ -195,13 +178,6 @@ fn check_non_image_lower_bound(
             }
             InputItem::Native(_) | InputItem::Image(_) => {}
         }
-    }
-    for tool in tools {
-        charge(serialized_len(&BorrowedTool {
-            name: tool.name,
-            description: tool.description,
-            parameters: &tool.parameters,
-        }))?;
     }
     Ok(())
 }
