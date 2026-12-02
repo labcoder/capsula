@@ -1104,3 +1104,112 @@ fn speech_effects_and_inputs_show_no_text_or_audio() {
         );
     }
 }
+
+/// A spoken `ChatGPT` run from a hold with a screen picture, on a conducted pair, sent.
+fn pictured_hold_reply() -> Coordinator {
+    use super::routes::{built_for, choice, held, jpeg, key, pictured};
+    use crate::context::{Geometry, Screen};
+    use crate::coordinator::{PictureRoutes, SendKey};
+    use kumochi_protocol::message::ConnectionKind::ChatGpt;
+
+    let model = choice(ChatGpt, "m");
+    let (mut core, hold) = held(
+        vec![Input::Engines(ChatGpt, pictured(7, &["m"]))],
+        model.clone(),
+        Some(T),
+    );
+    core.register_queued_output(RATE, OutputGeneration(1), Narration::Conducted)
+        .unwrap();
+    core.handle(Input::SpokenReplies { loaded: true }).unwrap();
+    core.set_pictures(PictureRoutes::new(true, false));
+    core.submit_hold(
+        hold,
+        "words".into(),
+        Some(Screen::Picture(jpeg(), None, Geometry::FIXTURE)),
+    )
+    .unwrap();
+    core.handle(Input::TurnStored { run: R }).unwrap();
+    core.handle(built_for(key(), &model)).unwrap();
+    let lease = core
+        .handle_with_screen_grant(Input::SendReady {
+            key: SendKey::Build(key()),
+            hold: None,
+        })
+        .unwrap()
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::Grant(lease) => Some(lease),
+            _ => None,
+        })
+        .expect("the pictured round entered write admission");
+    assert!(core.picture_grant(lease).is_some());
+    core.handle(Input::SendSettled { lease }).unwrap();
+    let current = core.current(R).unwrap();
+    assert!(current.hold.is_some() && current.pictured && current.reply.is_some());
+    core
+}
+
+#[test]
+fn a_pictured_hold_s_plain_reply_speaks_each_sentence_as_it_streams_and_logs_no_text() {
+    let queued = |effects: &[Effect]| -> Vec<u32> {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Data(DataToShell::SegmentQueued { segment, .. }) => Some(segment.0),
+                _ => None,
+            })
+            .collect()
+    };
+    let spoken = |effects: &[Effect]| -> Vec<(u32, String)> {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Speak { segment, text, .. } => Some((segment.0, text.to_string())),
+                _ => None,
+            })
+            .collect()
+    };
+    let captured = crate::test_support::Captured::default();
+    let capturing = captured.install();
+    let mut core = pictured_hold_reply();
+
+    let first = say(&mut core, "The Moon is round.");
+    assert!(first.contains(&text("The Moon is round.")), "{first:?}");
+    assert_eq!(
+        queued(&first),
+        Vec::<u32>::new(),
+        "a mark waits for the next character"
+    );
+    let second = say(&mut core, " It orbits Earth.");
+    assert_eq!(
+        queued(&second),
+        [0],
+        "the first sentence is cut as the next text streams"
+    );
+    assert_eq!(spoken(&second), [(0, "The Moon is round.".to_owned())]);
+    assert_eq!(queued(&say(&mut core, " It has craters.")), [1]);
+    assert_eq!(
+        queued(&text_closed(&mut core)),
+        [2],
+        "the closed text item queues the tail, not the run's end"
+    );
+    drop(capturing);
+
+    let log = captured.text();
+    let lines: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains(" narration "))
+        .collect();
+    let expected = [
+        r#"kind="text""#,
+        r#"kind="sentence" segment=0"#,
+        r#"kind="closed""#,
+    ];
+    assert_eq!(lines.len(), expected.len(), "{lines:?}");
+    for (line, kind) in lines.iter().zip(expected) {
+        assert!(line.contains("run=10") && line.ends_with(kind), "{line}");
+    }
+    for private in ["Moon", "orbits", "craters", "words"] {
+        assert!(!log.contains(private), "{private}");
+    }
+}
