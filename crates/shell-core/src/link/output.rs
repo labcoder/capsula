@@ -27,7 +27,8 @@ mod queued;
     expect(unused_imports, reason = "only the crate's own tests use it")
 )]
 pub(super) use queued::hold_input_installs;
-pub(super) use queued::{NarratedReservation, PlaybackStop, Queued, RefusedTail};
+pub use queued::{ActiveRun, TurnBlock};
+pub(super) use queued::{NarratedReservation, PlaybackStop, Queued, RefusedTail, Speaking};
 
 #[cfg(test)]
 #[path = "output_tests.rs"]
