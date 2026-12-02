@@ -608,14 +608,16 @@ on:
   included, and yields complete lines of at most 1 MiB [guess], line feed excluded. A partial line
   past the bound fails at once. When more bytes arrive, newline search resumes at the first
   unsearched byte, even after compacting away earlier complete lines.
-- **`StreamMapper::line`** maps one line to `Event` (a text delta), `End` (the question's usage
+- **`StreamMapper::line`** maps one line to `Event` (a text delta), `Last` (a last text delta and how the
+  question ended), `End` (the question's usage
   and how it ended), `Control` (a `control_response`, for the server wait before the seed), `Init`
   (the tools and MCP servers for the start check) or `Ignored`. Unknown types are counted and
   ignored.
 
 | Line | Maps to |
 |---|---|
-| `stream_event` `content_block_delta` with `text_delta` | `TextDelta`; text comes only from here, so without `--include-partial-messages` an answer is empty. No `TextClosed` is emitted, so a preamble before an MCP draw waits for a say, more text or the run's end |
+| `stream_event` `content_block_delta` with `text_delta` | `TextDelta`; text comes only from here, so without `--include-partial-messages` an answer is empty. No `TextClosed` is emitted, so a preamble before an MCP draw waits for a say, more text or the run's end. Text that opens a records envelope (`{"records"`, after an optional ```` ``` ```` or ```` ```json ```` fence) is never passed on: the same line yields the text before it and ends the question with `Claude(ClaudeCodeDrawAsText)` and no usage (`Last`, or `End` when nothing came before it). Only launches that offer tools check, so a tool-free job may quote records. While a delta's tail could still become an opener, at most `MAX_HELD_TEXT` (26 bytes) waits |
+| `stream_event` `content_block_stop` | the held tail of a text block that never opened an envelope |
 | `assistant`, `user`, `system:status`, `system:api_retry` | ignored; `assistant` repeats streamed text. After a pictured seed, a structured `user` image echo fails the stream without returning its payload |
 | `stream_event` `message_start` | one native request; the first one's usage is kept for the prompt-cache decision. A 9th fails the question with `TurnCap` and marks the version's turn cap broken |
 | `result` | `Usage { whole, first_request }`, then `Completed`, `Failed(TurnCap)` for `error_max_turns` (the cap working, not broken), or `Failed(Provider)`; anything after it is ignored |
