@@ -305,6 +305,19 @@ fn reply_final(run: &Run) -> bool {
     run.reply.as_ref().is_none_or(Reply::is_final)
 }
 
+/// One narration timing line for a spoken run: the run, its kind and a sentence's segment, never
+/// text. The line's own time says when. A run without speech logs none.
+pub(super) fn narration(run: &Run, kind: &'static str, segment: Option<SegmentId>) {
+    if run.reply.is_some() {
+        tracing::info!(
+            run = run.id.0,
+            kind,
+            segment = segment.map(|s| s.0),
+            "narration"
+        );
+    }
+}
+
 /// Carries out a run's speech. Frames for the shell wait behind a pending step like the run's
 /// text, so the shell sees them in the engine's order.
 pub(super) fn carry(run: &mut Run, out: Vec<Speech>, effects: &mut Vec<Effect>) {
@@ -335,12 +348,15 @@ pub(super) fn carry(run: &mut Run, out: Vec<Speech>, effects: &mut Vec<Effect>) 
                 Effect::Data(DataToShell::SpeechPcm(pcm))
             }
             Speech::DecisionTaken(key) => Effect::Control(ControlToShell::SpeechDecisionTaken(key)),
-            Speech::Speak { segment, text } => Effect::Speak {
-                run: id,
-                segment,
-                rate,
-                text: text.into(),
-            },
+            Speech::Speak { segment, text } => {
+                narration(run, "sentence", Some(segment));
+                Effect::Speak {
+                    run: id,
+                    segment,
+                    rate,
+                    text: text.into(),
+                }
+            }
             Speech::Credit(samples) => Effect::Credit { run: id, samples },
             Speech::Cancel => Effect::CancelSpeech { run: id },
             Speech::Revoke { tell_shell } => {
