@@ -2833,9 +2833,9 @@ fn a_key_continuation_stops_when_its_first_round_screen_digest_is_cleared() {
     }
 }
 
-/// Seeds a pictured run on `kind` that authors only a `Surface::Overlay` (no screen scene) and
-/// finishes cleanly, returning the coordinator, store, snapshot, recipient and overlay scene id.
-fn seed_private_overlay_only(
+/// Run `R` on `kind`, its build granted with a picture of the screen and that send settled,
+/// returning the coordinator, store, snapshot and picture recipient.
+fn pictured_run(
     scratch: &Scratch,
     kind: kumochi_protocol::message::ConnectionKind,
 ) -> (
@@ -2843,12 +2843,10 @@ fn seed_private_overlay_only(
     Store,
     RunSnapshot,
     crate::context::PictureRecipient,
-    kumochi_protocol::message::SceneId,
 ) {
     use super::super::routes::{built_for, choice, held, jpeg, key, pictured};
     use crate::context::{PictureRecipient, Route, Screen};
     use crate::coordinator::{PictureRoutes, SendKey};
-    use crate::drawing::{Input as DrawInput, Reply, Write};
     use kumochi_protocol::message::ConnectionKind;
 
     let store = store(scratch);
@@ -2901,6 +2899,24 @@ fn seed_private_overlay_only(
         },
         model: model.model,
     };
+    (core, store, snapshot, recipient)
+}
+
+/// Seeds a pictured run on `kind` that authors only a `Surface::Overlay` (no screen scene) and
+/// finishes cleanly, returning the coordinator, store, snapshot, recipient and overlay scene id.
+fn seed_private_overlay_only(
+    scratch: &Scratch,
+    kind: kumochi_protocol::message::ConnectionKind,
+) -> (
+    Coordinator,
+    Store,
+    RunSnapshot,
+    crate::context::PictureRecipient,
+    kumochi_protocol::message::SceneId,
+) {
+    use crate::drawing::{Input as DrawInput, Reply, Write};
+
+    let (mut core, store, snapshot, recipient) = pictured_run(scratch, kind);
     core.drawing.author(R, Some(&recipient));
     let mut effects = core
         .handle(Input::Drawing(DrawInput::Call {
@@ -2941,6 +2957,67 @@ fn seed_private_overlay_only(
     core.handle(Input::RunStored { run: R }).unwrap();
     assert!(core.drawing.visible_to(T, &recipient));
     (core, store, snapshot, recipient, scene)
+}
+
+/// A pictured Claude Code run's screen call over its bound MCP launch is stamped with that run's
+/// own picture and display, and its scene is that picture recipient's alone.
+#[test]
+fn a_claude_code_screen_call_over_mcp_is_stamped_with_its_run_s_picture() {
+    use crate::context::{ConnectionTag, Geometry, PictureRecipient, Route};
+    use crate::engines::claude_code::audit::AuditGate;
+    use crate::engines::claude_code::launch::{Bind, Offer};
+    use kumochi_protocol::message::ConnectionKind::ClaudeCode;
+    use kumochi_scene::record::Surface;
+
+    let scratch = Scratch::new("code-screen-mcp");
+    let (mut core, mut store, snapshot, recipient) = pictured_run(&scratch, ClaudeCode);
+    let build = super::super::routes::key();
+    let launch = crate::bridge::LaunchId(1);
+    let gate = AuditGate::new();
+    gate.pass();
+    let bind = Bind {
+        build,
+        launch,
+        offer: Offer::for_tests(snapshot.origin, vec![crate::engines::ToolName::Draw]),
+        until: std::time::Instant::now() + std::time::Duration::from_secs(3600),
+        reply: tokio::sync::oneshot::channel().0,
+    };
+    assert!(core.mcp_bound(&bind, T, gate).is_some());
+    let marked = br#"{"records":[{"begin":{"scene":"marks","surface":"screen","alt":"marks"}},{"step":{"id":"s1","put":[{"highlight":{"id":"d","target":{"box":[186,598,450,78]},"style":"box"}}]}},{"end":{}}]}"#;
+    let mut effects = Vec::new();
+    assert_eq!(
+        core.mcp_call(
+            build,
+            launch,
+            crate::bridge::CallKey("m:n:1".into()),
+            (crate::engines::ToolName::Draw, marked),
+            &mut effects,
+        ),
+        Dispatch::Committing
+    );
+    let effects = drain(&mut core, &mut store, effects);
+    assert_eq!(
+        result(&effects).output,
+        ToolOutput::Text("drawn: [s1]; the marks' positions are not kept after this turn".into())
+    );
+    let scenes = store.drawing_scenes().expect("stored scene").scenes;
+    assert_eq!(scenes.len(), 1);
+    let begin = &scenes[0].header.begin;
+    assert_eq!(begin.surface, Surface::Screen);
+    assert_eq!(begin.display, Some(Geometry::FIXTURE.display));
+    assert_eq!(
+        serde_json::to_value(begin.size).expect("size"),
+        json!([1280.0, 720.0])
+    );
+    assert!(core.drawing.visible_to(T, &recipient));
+    let other = PictureRecipient {
+        route: Route {
+            kind: ClaudeCode,
+            tag: ConnectionTag(6),
+        },
+        ..recipient
+    };
+    assert!(!core.drawing.visible_to(T, &other));
 }
 
 /// Turning off Show Screen revokes outbound digest permission for private overlays too (not only

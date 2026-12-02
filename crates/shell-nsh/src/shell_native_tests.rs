@@ -45,6 +45,8 @@ fn next_name(next: &Next) -> &'static str {
         Next::Offer(_) => "offer",
         Next::Note(_) => "note",
         Next::Typing(_) => "typing",
+        Next::Exclusion(..) => "exclusion",
+        Next::Wake(_) => "wake",
     }
 }
 

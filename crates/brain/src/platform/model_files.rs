@@ -30,6 +30,9 @@ use std::path::Path;
 
 use super::{Untrusted, hold_model_chain, model_file, validate_model_path};
 
+/// Files in a part folder, each held against writers, deleters and renames, after the folder's
+/// path is checked and every folder on it from the root is held open. On Windows a folder with an
+/// open handle below it can't be renamed or replaced, so the path stays put while this lives.
 pub(crate) struct ModelFiles {
     pub(crate) files: Vec<File>,
     _parents: Vec<File>,
@@ -39,13 +42,22 @@ impl ModelFiles {
     pub(crate) fn open(dir: &Path, names: &[&str]) -> Result<Self, Untrusted> {
         validate_model_path(dir)?;
         let parents = hold_model_chain(dir)?;
+        Ok(Self {
+            _parents: parents,
+            ..Self::open_inside(dir, names)?
+        })
+    }
+
+    /// The files alone, for the GPU voice's worker: it can't open the folders above its part from
+    /// its container, so the brain checks and holds them with [`ModelFiles::open`] for the Load.
+    pub(crate) fn open_inside(dir: &Path, names: &[&str]) -> Result<Self, Untrusted> {
         let files = names
             .iter()
             .map(|name| model_file(&dir.join(name)))
             .collect::<Result<_, _>>()?;
         Ok(Self {
             files,
-            _parents: parents,
+            _parents: Vec::new(),
         })
     }
 }

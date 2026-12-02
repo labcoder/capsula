@@ -581,6 +581,15 @@ impl<R> Exclusion<R> {
         self.lease.as_ref().map(|lease| lease.deadline)
     }
 
+    /// When the acquire in force fails whatever snapshot or exclude is still out, for its owner's
+    /// timer; `None` once it is granted or revoked, or with no lease.
+    pub fn bound(&self) -> Option<Instant> {
+        match self.lease.as_ref()?.stage {
+            Stage::Snapshots(until) | Stage::Excludes(until) => Some(until),
+            Stage::Granted | Stage::Revoked => None,
+        }
+    }
+
     /// Whether `generation`'s lease still protects capture: granted, every bound surface covered
     /// or proved gone, and not revoked.
     pub fn live(&self, generation: LeaseGeneration) -> bool {

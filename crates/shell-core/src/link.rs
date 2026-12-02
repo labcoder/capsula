@@ -369,12 +369,15 @@ impl Session {
     /// The run whose audio this pair presents now, from its worker's own evidence and without
     /// waiting on the output owner. None before the first presented frame and after a stop.
     pub fn speaking(&self) -> Option<RunId> {
-        self.io
-            .speaking
-            .load()
-            .as_deref()
-            .filter(|(_, speech)| speech.until().is_some())
-            .map(|(run, _)| *run)
+        presented(&self.io.speaking)
+    }
+
+    /// A read-only handle on the same evidence, for code that holds no session.
+    pub fn presentation(&self) -> Presentation {
+        Presentation {
+            generation: self.generation,
+            speaking: Arc::clone(&self.io.speaking),
+        }
     }
 
     #[cfg(all(windows, debug_assertions))]
@@ -1023,6 +1026,31 @@ impl InputCancel {
     }
 }
 
+/// A pair's presented run for code that holds no [`Session`], read from the same publication
+/// as [`Session::speaking`].
+#[derive(Clone, Debug)]
+pub struct Presentation {
+    generation: u64,
+    speaking: Arc<output::Speaking>,
+}
+
+impl Presentation {
+    /// The run whose audio pair `generation` presents now; None for any other pair.
+    pub fn speaking(&self, generation: u64) -> Option<RunId> {
+        (generation == self.generation)
+            .then(|| presented(&self.speaking))
+            .flatten()
+    }
+}
+
+fn presented(speaking: &output::Speaking) -> Option<RunId> {
+    speaking
+        .load()
+        .as_deref()
+        .filter(|(_, speech)| speech.until().is_some())
+        .map(|(run, _)| *run)
+}
+
 /// The UI's handle on the link.
 #[derive(Clone, Debug)]
 pub struct LinkHandle {
@@ -1123,10 +1151,38 @@ impl LinkHandle {
         session: &Session,
         run: RunId,
     ) -> Result<output::TurnBlock, output::Denied> {
+        if !session.open() {
+            return Ok(output::TurnBlock::Other);
+        }
+        self.cut_block(session.generation, run, false)
+    }
+
+    /// What keeps a hold out of pair `generation` now, in one read of its blockers: `Speech`
+    /// only when `run`'s speech is all. Never waits.
+    ///
+    /// # Errors
+    /// `Busy` when the outbox or the output owner is contended: ask again, about the same run.
+    pub fn hold_block(
+        &self,
+        generation: u64,
+        run: RunId,
+    ) -> Result<output::TurnBlock, output::Denied> {
+        self.cut_block(generation, run, true)
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "whether the input is a hold or a turn"
+    )]
+    fn cut_block(
+        &self,
+        generation: u64,
+        run: RunId,
+        hold: bool,
+    ) -> Result<output::TurnBlock, output::Denied> {
         if self.worker.is_none()
             || self.is_quitting()
             || self.audio_session() == AudioSession::Legacy
-            || !session.open()
         {
             return Ok(output::TurnBlock::Other);
         }
@@ -1136,13 +1192,20 @@ impl LinkHandle {
             Err(std::sync::TryLockError::Poisoned(_)) => return Ok(output::TurnBlock::Other),
         };
         if !outbox.as_ref().is_some_and(|outbox| {
-            outbox.generation == session.generation
+            outbox.generation == generation
                 && !outbox.pipe.is_aborted()
                 && outbox.queued_input.hold.is_none()
+                && (!hold
+                    || !outbox.closing.load(Ordering::Acquire)
+                        && outbox.queued_input.consent_answers == 0)
         }) {
             return Ok(output::TurnBlock::Other);
         }
-        self.shared.output.try_turn_block(session.generation, run)
+        if hold {
+            self.shared.output.try_hold_block(generation, run)
+        } else {
+            self.shared.output.try_turn_block(generation, run)
+        }
     }
 
     /// A queued key-down needs a strictly older readiness stamp; equal ticks are ambiguous.

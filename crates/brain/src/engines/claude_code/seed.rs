@@ -9,7 +9,9 @@ use crate::context::{InputItem, ModelRequest, Role};
 pub(super) mod pictured;
 
 /// The rule block 1 ends with: an MCP tool runs only when it's called, and a records envelope in
-/// the reply ends the answer (`stream.rs`).
+/// the reply ends the answer (`stream.rs`). Tool-free launches carry it too, so block 1 still
+/// depends only on the instructions; they offer no `draw`, and the launch arms that end only for a
+/// tool offer.
 const TOOL_RULE: &str = "Tools work only when you call them. Records written in your reply are never drawn, and they end the answer.";
 
 /// The question as one line and its line feed. Block 1 depends only on the instructions, so two

@@ -224,7 +224,12 @@ pub(super) fn delete(models: &Path, part: VoicePart) -> Folder {
         Err(error) => Err(error),
     };
     match deleted {
-        Ok(()) => Folder::Missing,
+        Ok(()) => {
+            if part == VoicePart::SpokenRepliesGpu {
+                crate::voice_gpu::forget_container();
+            }
+            Folder::Missing
+        }
         Err(error) => {
             tracing::warn!(?part, ?error, "a removed voice part wasn't deleted");
             Folder::Refused(if platform::is_unsupported(error) {

@@ -556,6 +556,8 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Post(post)) => format!("{:?}", post.request.op),
             Owed::Next(Next::Bound(_) | Next::Destroyed) => "log".to_owned(),
             Owed::Next(Next::Typing(ask)) => format!("{ask:?}"),
+            Owed::Next(Next::Exclusion(ask, _)) => format!("{:?} {:?}", ask.op, ask.slot),
+            Owed::Next(Next::Wake(_)) => "wake".to_owned(),
         })
         .collect()
 }

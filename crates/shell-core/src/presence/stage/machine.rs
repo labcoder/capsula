@@ -10,6 +10,8 @@ const MARGIN: f32 = 32.0;
 const MIN_STAGE_SIZE: Vec2 = Vec2::new(240.0, 160.0);
 /// Retain a usable band within 1% of the largest raw area.
 const NEAR_TIE_RATIO: f32 = 0.99;
+/// Slack for one edge reached by two `f32` paths at fractional scales, in logical pixels.
+const EDGE_SLACK: f32 = 0.01;
 
 /// The stage drawings were given and the physical geometry it was chosen from.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,7 +30,8 @@ impl Placed {
 }
 
 /// Keep a usable side through near-ties. At unchanged display and dock geometry, also keep an
-/// already placed stage that still fits, so a panel closing needn't move the drawing.
+/// already placed stage that the new stage or its own side still holds, so a panel closing
+/// needn't move the drawing even when it frees a larger side.
 pub fn settle(
     shown: Option<Placed>,
     area: [i32; 4],
@@ -39,24 +42,35 @@ pub fn settle(
     let shown =
         shown.filter(|kept| kept.scale.to_bits() == scale.to_bits() && kept.area[..2] == area[..2]);
     let (stage, band) = pick_stage(area, layout, scale, panel, shown.and_then(|kept| kept.band));
+    let kept = shown.filter(|kept| {
+        kept.area == area
+            && kept.layout == layout
+            && (contains(stage, kept.stage)
+                || kept.band.is_some_and(|side| {
+                    let bands = free_bands(logical(area, scale), occupied(layout, scale, panel));
+                    contains(inset(bands[side]), kept.stage)
+                }))
+    });
     Placed {
         area,
         layout,
         scale,
-        stage: shown
-            .filter(|kept| {
-                kept.area == area && kept.layout == layout && contains(stage, kept.stage)
-            })
-            .map_or(stage, |kept| kept.stage),
-        band,
+        stage: kept.map_or(stage, |kept| kept.stage),
+        band: kept.map_or(band, |kept| kept.band),
     }
 }
 
+/// The dock, its status peek's room and any open panel, in logical pixels.
+fn occupied(layout: Layout, scale: f32, panel: Option<[i32; 4]>) -> Rect {
+    let peek = logical(layout.dock, scale).union(logical(layout.panel, scale));
+    panel.map_or(peek, |panel| peek.union(logical(panel, scale)))
+}
+
 fn contains(outer: Rect, inner: Rect) -> bool {
-    outer.origin.x <= inner.origin.x
-        && outer.origin.y <= inner.origin.y
-        && inner.max().x <= outer.max().x
-        && inner.max().y <= outer.max().y
+    outer.origin.x <= inner.origin.x + EDGE_SLACK
+        && outer.origin.y <= inner.origin.y + EDGE_SLACK
+        && inner.max().x <= outer.max().x + EDGE_SLACK
+        && inner.max().y <= outer.max().y + EDGE_SLACK
 }
 
 #[expect(
@@ -79,19 +93,17 @@ fn pick_stage(
     panel: Option<[i32; 4]>,
     preferred: Option<usize>,
 ) -> (Rect, Option<usize>) {
-    let area = logical(area, scale);
-    let peek = logical(layout.dock, scale).union(logical(layout.panel, scale));
-    let occupied = panel.map_or(peek, |panel| peek.union(logical(panel, scale)));
-    if let Some((stage, band)) = free_stage(area, occupied, preferred) {
+    let area_rect = logical(area, scale);
+    if let Some((stage, band)) = free_stage(area_rect, occupied(layout, scale, panel), preferred) {
         return (stage, Some(band));
     }
     // shortcut: on a display too small for both, an open panel can cover a drawing and its entrance can play unseen; hold the entrance until a usable stage exists.
     if panel.is_some()
-        && let Some((stage, band)) = free_stage(area, peek, preferred)
+        && let Some((stage, band)) = free_stage(area_rect, occupied(layout, scale, None), preferred)
     {
         return (stage, Some(band));
     }
-    (inset(area), None)
+    (inset(area_rect), None)
 }
 
 fn free_stage(area: Rect, occupied: Rect, preferred: Option<usize>) -> Option<(Rect, usize)> {
@@ -418,6 +430,36 @@ mod tests {
             place(Some(below), 1131).stage(),
             rect(32.0, 32.0, 240.0, 1067.0)
         );
+    }
+
+    #[test]
+    fn a_panel_closing_beside_a_corner_dock_keeps_the_shown_drawing_in_its_band() {
+        let at_100 = ([0, 0, 2560, 1400], 1.0, [58, 21], [380, 124], [480, 544]);
+        // At 150% on an offset work area, the kept edge and the freed band's differ by f32 rounding.
+        let at_150 = ([64, 0, 2496, 1440], 1.5, [87, 32], [570, 186], [720, 816]);
+        for (position, (area, scale, dock, peek, panel)) in [
+            (Position::BottomRight, at_100),
+            (Position::BottomLeft, at_100),
+            (Position::TopRight, at_100),
+            (Position::TopLeft, at_100),
+            (Position::TopLeft, at_150),
+        ] {
+            let layout = position.layout(area, dock, peek, 0);
+            let panel = Some(layout.anchored_panel(area, panel));
+            let open = settle(None, area, layout, scale, panel);
+            let closed = settle(Some(open), area, layout, scale, None);
+            assert_eq!(closed.stage(), open.stage(), "{position:?} at {scale}");
+            assert_eq!(
+                settle(Some(closed), area, layout, scale, panel).stage(),
+                open.stage(),
+                "{position:?} at {scale}"
+            );
+            assert_ne!(
+                settle(None, area, layout, scale, None).stage(),
+                open.stage(),
+                "{position:?} at {scale}: a fresh placement uses the freed room"
+            );
+        }
     }
 
     #[test]

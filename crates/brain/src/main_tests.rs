@@ -21,6 +21,7 @@ fn only_the_first_flag_selects_a_route_and_only_parent_bound_rejects_a_tail() {
         ("--marks-check", DevCheck::Marks),
         ("--draw-check", DevCheck::Draw),
         ("--catalog-provenance", DevCheck::CatalogProvenance),
+        ("--voice-fetch-check", DevCheck::VoiceFetch),
     ];
     for (args, expected) in [
         (&[][..], Route::Detached),

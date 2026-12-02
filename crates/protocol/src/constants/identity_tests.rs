@@ -74,6 +74,7 @@ fn identities_preserve_stored_names_and_profile_aliases() {
     assert_eq!(OBJECT_PREFIX, expected.object_prefix);
     assert_eq!(SHELL_LOCK, expected.shell_lock);
     assert_eq!(SHELL_APP_ID, expected.shell_app_id);
+    assert_eq!(VOICE_CONTAINER, expected.voice_container);
 }
 
 #[test]
@@ -123,6 +124,18 @@ fn each_edition_has_its_own_shell_app_id() {
             "ai.kumochi.dev.shell",
             "ai.kumochi.gate.shell"
         ]
+    );
+}
+
+#[test]
+fn each_edition_has_its_own_voice_container() {
+    assert_eq!(
+        [
+            ProductIdentity::RELEASE.voice_container,
+            ProductIdentity::DEV.voice_container,
+            ProductIdentity::GATE.voice_container,
+        ],
+        ["Kumochi.Voice", "KumochiDev.Voice", "KumochiGate.Voice"]
     );
 }
 

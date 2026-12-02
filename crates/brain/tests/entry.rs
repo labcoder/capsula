@@ -13,6 +13,7 @@ use std::process::Command;
 use kumochi_brain::{MCP_BRIDGE, PARENT_BOUND, SCREEN_WORKER, SPEECH_WORKER};
 use kumochi_protocol::constants::{
     CATALOG_PROVENANCE_ARG, DRAW_CHECK_ARG, IMAGE_CHECK_ARG, IMAGE_DIAGNOSTIC_ARG, MARKS_CHECK_ARG,
+    VOICE_FETCH_CHECK_ARG,
 };
 
 const DIRECT_LOGGING_CHILD: &str = "KUMOCHI_TEST_DIRECT_LOGGING_CHILD";
@@ -116,6 +117,7 @@ fn native_executable_modes_refuse_without_touching_app_data() {
         (&[MARKS_CHECK_ARG], 69),
         (&[DRAW_CHECK_ARG], 69),
         (&[CATALOG_PROVENANCE_ARG], 69),
+        (&[VOICE_FETCH_CHECK_ARG], 69),
         (&[PARENT_BOUND], bare),
         (&[PARENT_BOUND, ""], 64),
         (&[PARENT_BOUND, SCREEN_WORKER], 64),

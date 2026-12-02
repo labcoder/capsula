@@ -320,7 +320,7 @@ impl Presence {
     /// later text revives it, and Enter sends.
     fn composer_event(&mut self, event: &InputEvent, cx: &mut Context<'_, Self>) {
         match event {
-            InputEvent::Change => self.drop_cut_typed(),
+            InputEvent::Change => self.drop_cut_typed(cx),
             InputEvent::PressEnter { shift: false, .. } => {
                 if let Err(error) = self.submit(cx) {
                     tracing::error!(%error, "can't send the typed turn");
@@ -383,11 +383,14 @@ impl Presence {
         }
     }
 
-    /// An Enter its pair admits. A draft that would be accepted replaces a question waiting on
-    /// stopped speech, even if the send then fails.
+    /// An Enter its pair admits. A draft that would be accepted is the newest explicit input: no
+    /// hold recognized before it overtakes it, and a question waiting on stopped speech gives
+    /// way, even if the send then fails.
     fn accept_submit(&mut self, cx: &mut Context<'_, Self>) -> Result<(), OpenError> {
-        if self.cut_waits() && self.cut_draft(cx).is_some() {
-            self.drop_cut_typed();
+        if (self.cut_waits() || self.voice.gates.held_since_enter()) && self.cut_draft(cx).is_some()
+        {
+            self.voice.gates.enter();
+            self.drop_cut_typed(cx);
         }
         self.send_draft(cx)
     }

@@ -9,7 +9,9 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, RecvError, Sender};
-use kumochi_protocol::message::{AudioSession, ControlToBrain, DockPosition, GestureId, Narration};
+use kumochi_protocol::message::{
+    AudioSession, CaptureFor, ControlToBrain, DockPosition, GestureId, Narration,
+};
 use kumochi_shell_core::chat_notice::Source;
 use kumochi_shell_core::link::{
     self, DrawingText, LinkEvent, LinkHandle, LinkState, Session, batch, scene_naming,
@@ -26,6 +28,7 @@ use kumochi_shell_core::presenter::{Naming, Refuser};
 use kumochi_shell_core::settings::{Save, Settings, Update};
 
 use super::backstop::{Backstop, Order};
+use super::capture::{Answer, Ask, Capture, Held, Refusal, Reply};
 
 /// How long a request that asks the UI thread for something new, a bind or a place, waits for its
 /// answer, and how long a quit waits for the binding's retire; an undo, a hide or a retire, has no
@@ -97,6 +100,10 @@ pub(crate) enum NativeEvent {
     Keys { stamp: u64, effect: KeyEffect },
     /// The dock's keys couldn't be armed.
     KeysLost,
+    /// The UI thread's answer to one of the capture exclusion's asks.
+    Exclusion(Answer),
+    /// The capture exclusion's bound or deadline came.
+    Tick,
 }
 
 /// What the dock's keys tell the pump: no key, layout or content.
@@ -138,6 +145,15 @@ pub(crate) enum TypingEvent {
     Deactivated(u64),
     /// Escape in its field.
     Dismissed(u64),
+}
+
+/// Whether the hold a capture is for was admitted as a screen hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Admission {
+    /// Nothing here admits one yet: there is no voice owner.
+    NoVoiceOwner,
+    /// Only the tests admit one until this shell has a voice owner.
+    Screen,
 }
 
 /// What the shell asks of the typing panel, each for one opening.
@@ -183,6 +199,10 @@ pub(crate) enum Next {
     Typing(TypingAsk),
     /// A fixed line to log off the engine thread.
     Note(&'static str),
+    /// One of the capture exclusion's asks, with the receipt it carries.
+    Exclusion(Ask, Option<Held>),
+    /// Tell the pump `Tick` at this instant.
+    Wake(Instant),
 }
 
 /// What an event owes the root beyond its one answer, in order.
@@ -241,6 +261,8 @@ pub(crate) struct Shell {
     typing: Typing,
     panel: Panel,
     keys: KeysRole,
+    /// The capture exclusion's lease; this shell's one request for it is refused.
+    capture: Capture,
     owed: Vec<Owed>,
 }
 
@@ -263,6 +285,7 @@ impl Shell {
             typing: Typing::default(),
             panel: Panel::Closed,
             keys: KeysRole::default(),
+            capture: Capture::default(),
             owed: Vec::new(),
         }
     }
@@ -290,6 +313,7 @@ impl Shell {
     /// wait ends once nothing is bound, out or owed. The event that ends the bind still out decides
     /// its outcome: `done` only as it binds, `late` once it is due, else the failure it answered or
     /// `gone` for its window's destruction; a bind the quit retires first decides none.
+    #[expect(clippy::too_many_lines, reason = "one arm per native event")]
     pub(crate) fn native(&mut self, event: NativeEvent, now: Instant) -> Option<Post> {
         let out = self.dock.due();
         let decides = !matches!(event, NativeEvent::Quitting(_));
@@ -324,6 +348,7 @@ impl Shell {
                 self.quitting = Some(told);
                 self.offer = Offer::None;
                 self.placing.stop();
+                self.capture.revoke();
                 // Its hide goes right behind the retire, both ahead of the quit's barrier.
                 let hide = self.close_panel();
                 self.owed.extend(hide.map(Owed::Next));
@@ -359,11 +384,26 @@ impl Shell {
                 None
             }
             NativeEvent::Keys { stamp, effect } => {
-                self.keyed(stamp, effect);
+                self.keyed(stamp, effect, now);
                 None
             }
             NativeEvent::KeysLost => {
                 self.keys.failed = true;
+                None
+            }
+            NativeEvent::Exclusion(mut answer) => {
+                // A shown panel the UI thread can't find would stay uncovered: the lease fails.
+                if matches!(self.panel, Panel::Shown(_))
+                    && answer.ask.slot == Slot::Text
+                    && answer.reply == Reply::Read(None)
+                {
+                    answer.reply = Reply::Failed;
+                }
+                self.capture.answered(answer, now);
+                None
+            }
+            NativeEvent::Tick => {
+                self.capture.tick(now);
                 None
             }
         };
@@ -384,7 +424,9 @@ impl Shell {
         if self.dock.settled() {
             self.quitting = None;
         }
-        next.map(|request| self.post(request))
+        let post = next.map(|request| self.post(request));
+        self.excluding();
+        post
     }
 
     /// A tray pick: a position is saved and wanted, a Retry counts only while the tray shows it,
@@ -427,6 +469,8 @@ impl Shell {
         if self.quit || self.panel != Panel::Closed || !self.typing.open() {
             return;
         }
+        // A window that opens under a lease would show before it is covered: the lease goes first.
+        self.capture.revoke();
         let opening = self.typing.opening();
         self.panel = Panel::Asked(opening);
         let open = TypingAsk::Open { opening, position };
@@ -434,8 +478,9 @@ impl Shell {
     }
 
     /// An effect from the `stamp`th keys made: newer keys start over, and an older one's
-    /// is dropped. Nothing reaches the brain: a recognized hold collects nothing here.
-    fn keyed(&mut self, stamp: u64, effect: KeyEffect) {
+    /// is dropped. Nothing reaches the brain: a recognized hold collects nothing here, and its
+    /// end's capture is refused.
+    fn keyed(&mut self, stamp: u64, effect: KeyEffect, now: Instant) {
         if self.keys.failed || stamp < self.keys.stamp {
             return;
         }
@@ -450,6 +495,11 @@ impl Shell {
             KeyEffect::Recognized(gesture) => self.keys.current = Some(gesture),
             KeyEffect::Ended(gesture) if self.keys.current == Some(gesture) => {
                 self.keys.current = None;
+                // shortcut: no voice owner admits a screen hold here, so every hold's end is
+                // refused; the owner that collects a hold passes its admission, and only a release.
+                let refused = Admission::NoVoiceOwner;
+                self.request_capture(CaptureFor::Gesture(gesture), refused, now)
+                    .ok();
             }
             KeyEffect::Ended(_) => {}
         }
@@ -522,7 +572,65 @@ impl Shell {
         Some(self.post(request))
     }
 
-    fn post(&self, request: Request) -> Post {
+    /// Begins the capture exclusion's lease for `input`, refused first unless its hold was
+    /// `admitted` as a screen hold, and asks the UI thread for its snapshots. The quit refuses it,
+    /// and so does a typing panel only asked to open; a shown one is covered with the rest.
+    fn request_capture(
+        &mut self,
+        input: CaptureFor,
+        admitted: Admission,
+        now: Instant,
+    ) -> Result<(), Refusal> {
+        if admitted != Admission::Screen {
+            return Err(Refusal::NoAdmission);
+        }
+        if self.quit || self.panel == Panel::Ended {
+            return Err(Refusal::Quitting);
+        }
+        if matches!(self.panel, Panel::Asked(_)) {
+            return Err(Refusal::TypingAsked);
+        }
+        let session = self.session.as_ref().map(Session::generation);
+        let begun = self.capture.request(session, input, now);
+        self.excluding();
+        begun
+    }
+
+    /// Hands the root the capture exclusion's asks and its next wake, and tells the brain, once,
+    /// of a published lease that stopped protecting capture before its capture ended.
+    fn excluding(&mut self) {
+        while let Some((ask, held)) = self.capture.next() {
+            self.owed.push(Owed::Next(Next::Exclusion(ask, held)));
+        }
+        if let Some(at) = self.capture.wake() {
+            self.owed.push(Owed::Next(Next::Wake(at)));
+        }
+        // shortcut: a link event that ends the connection revokes after the session is gone, so
+        // its lapse is never sent; bind the lapse to that session once a release can publish.
+        let (Some(lease), Some(session)) = (self.capture.lapsed(), &self.session) else {
+            return;
+        };
+        if self
+            .link
+            .send_control(session, ControlToBrain::ExclusionLapsed { lease })
+        {
+            return;
+        }
+        // As a scene's refusal: a lapse the brain can't hear ends its connection.
+        if let Some(session) = self.session.take() {
+            session.close();
+            self.scenes.disconnected();
+            self.owed
+                .push(Owed::Act(Act::End(self.link.clone(), session)));
+        }
+    }
+
+    /// The request for the UI thread, with its deadline; a placement, which can make the dock's
+    /// proxy, revokes a capture exclusion's lease first.
+    fn post(&mut self, request: Request) -> Post {
+        if matches!(request.op, Op::Place(_)) {
+            self.capture.revoke();
+        }
         let due = match request.op {
             Op::Bind => self.dock.due(),
             Op::Place(_) | Op::Hide => self.placing.due(),
@@ -533,10 +641,24 @@ impl Shell {
 
     /// Applies one event, in the order the link sent it, and says what the root must do.
     pub(crate) fn apply(&mut self, event: LinkEvent) -> Option<Act> {
+        match &event {
+            LinkEvent::State(_) => self.capture.revoke(),
+            LinkEvent::CaptureDone {
+                generation,
+                capture_for,
+            }
+            | LinkEvent::CaptureFailed {
+                generation,
+                capture_for,
+                ..
+            } => self.capture.finished(*generation, *capture_for),
+            _ => {}
+        }
         if self.quit {
+            self.excluding();
             return None;
         }
-        match event {
+        let act = match event {
             LinkEvent::Connected(session) => {
                 self.scenes.connected(session.generation());
                 let open = session.open();
@@ -607,7 +729,9 @@ impl Shell {
             // Control lists owe no credit, account state comes unasked on connect, and the rest
             // answer flows this shell never starts.
             _ => None,
-        }
+        };
+        self.excluding();
+        act
     }
 
     /// The event channel ended, so the link is gone: quit, unless a failure already asked.
@@ -741,10 +865,6 @@ fn settle(shell: &mut Shell, act: &mut impl FnMut(Act), post: &mut impl FnMut(Ne
     }
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one on the stack per event; boxing would allocate for every link event"
-)]
 enum Heard {
     Link(Result<LinkEvent, RecvError>),
     Native(Result<NativeEvent, RecvError>),
@@ -892,6 +1012,10 @@ impl Quit {
 #[cfg(test)]
 #[path = "shell_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "capture_tests.rs"]
+mod capture_tests;
 
 #[cfg(test)]
 #[path = "shell_native_tests.rs"]
