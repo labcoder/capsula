@@ -265,7 +265,8 @@ fn junction(link: &std::path::Path, target: &std::path::Path) {
 }
 
 /// A junction the container left in its folder is deleted as itself: what it points at survives
-/// the profile's delete.
+/// the profile's delete. `DeleteAppContainerProfile` alone didn't follow it either, so this can't
+/// tell the emptying from that delete: the emptying is a second guard.
 #[test]
 fn a_profiles_delete_never_follows_a_junction_in_its_folder() {
     let profile = Profile::new();

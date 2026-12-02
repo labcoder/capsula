@@ -703,9 +703,10 @@ flowchart LR
   creates the profile, or derives its SID when it exists, and deletes it when the GPU part is
   removed or found missing at start. Before the delete it empties the profile's folder, each
   entry through the platform's `remove_tree`, which deletes a junction or link as itself and never
-  follows it, so a junction the worker left there can't make the delete reach outside the folder;
-  a folder that can't be emptied keeps the profile until the next try. With no capabilities Windows refuses the worker every
-  connection: outbound, loopback and name lookups. Its token has no capability SIDs, and it
+  follows it. That is a second guard: on Windows 11 `DeleteAppContainerProfile` didn't follow a
+  junction the worker left there either. A folder that can't be emptied keeps the profile until the
+  next try; a folder Windows can't look up is left to the profile delete. With no capabilities
+  Windows refuses the worker every connection: outbound, loopback and name lookups. Its token has no capability SIDs, and it
   launches with `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` beside the job list and the two
   inherited pipe ends, which need no access check. The container SID is granted read and execute
   only (`FILE_GENERIC_READ | FILE_GENERIC_EXECUTE`) on `kumochid.exe` and, inheritably, on the part
