@@ -785,7 +785,11 @@ fn a_full_store_reveals_the_status(cx: &mut TestAppContext) {
     owner.update(cx, |this, cx| {
         assert_eq!(this.panel_visibility, PanelVisibility::Hidden);
         this.link_state(LinkState::Failed, cx);
-        assert_eq!(this.panel_visibility, PanelVisibility::Hidden, "a failure waits for a hover");
+        assert_eq!(
+            this.panel_visibility,
+            PanelVisibility::Hidden,
+            "a failure waits for a hover"
+        );
         this.link_state(LinkState::StoreFull, cx);
         assert_eq!(this.panel_visibility, PanelVisibility::Visible);
         assert_eq!(this.panel.read(cx).state, LinkState::StoreFull);
@@ -794,8 +798,8 @@ fn a_full_store_reveals_the_status(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn an_accepted_retry_offer_takes_no_second_press(cx: &mut TestAppContext) {
-    use crate::link::LinkState;
     use super::PresenceEvent;
+    use crate::link::LinkState;
 
     let owner = test_fixture::presence(cx);
     owner.update(cx, |this, cx| {
@@ -803,8 +807,14 @@ fn an_accepted_retry_offer_takes_no_second_press(cx: &mut TestAppContext) {
         this.on_event(PresenceEvent::Retry, cx).expect("retry");
         assert_eq!(this.state, LinkState::Connecting);
         assert_eq!(this.panel.read(cx).state, LinkState::Connecting);
-        assert!(!this.state.lead().retry, "the offer is gone until the link fails again");
+        assert!(
+            !this.state.lead().retry,
+            "the offer is gone until the link fails again"
+        );
         this.link_state(LinkState::Failed, cx);
-        assert!(this.panel.read(cx).state.lead().retry, "a new failure offers it again");
+        assert!(
+            this.panel.read(cx).state.lead().retry,
+            "a new failure offers it again"
+        );
     });
 }
