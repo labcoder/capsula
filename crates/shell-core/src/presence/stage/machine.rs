@@ -28,7 +28,8 @@ impl Placed {
 }
 
 /// Keep a usable side through near-ties. At unchanged display and dock geometry, also keep an
-/// already placed stage that still fits, so a panel closing needn't move the drawing.
+/// already placed stage that the new stage or its own side still holds, so a panel closing
+/// needn't move the drawing even when it frees a larger side.
 pub fn settle(
     shown: Option<Placed>,
     area: [i32; 4],
@@ -39,17 +40,28 @@ pub fn settle(
     let shown =
         shown.filter(|kept| kept.scale.to_bits() == scale.to_bits() && kept.area[..2] == area[..2]);
     let (stage, band) = pick_stage(area, layout, scale, panel, shown.and_then(|kept| kept.band));
+    let kept = shown.filter(|kept| {
+        kept.area == area
+            && kept.layout == layout
+            && (contains(stage, kept.stage)
+                || kept.band.is_some_and(|side| {
+                    let bands = free_bands(logical(area, scale), occupied(layout, scale, panel));
+                    contains(inset(bands[side]), kept.stage)
+                }))
+    });
     Placed {
         area,
         layout,
         scale,
-        stage: shown
-            .filter(|kept| {
-                kept.area == area && kept.layout == layout && contains(stage, kept.stage)
-            })
-            .map_or(stage, |kept| kept.stage),
-        band,
+        stage: kept.map_or(stage, |kept| kept.stage),
+        band: kept.map_or(band, |kept| kept.band),
     }
+}
+
+/// The dock, its status peek's room and any open panel, in logical pixels.
+fn occupied(layout: Layout, scale: f32, panel: Option<[i32; 4]>) -> Rect {
+    let peek = logical(layout.dock, scale).union(logical(layout.panel, scale));
+    panel.map_or(peek, |panel| peek.union(logical(panel, scale)))
 }
 
 fn contains(outer: Rect, inner: Rect) -> bool {
@@ -79,19 +91,17 @@ fn pick_stage(
     panel: Option<[i32; 4]>,
     preferred: Option<usize>,
 ) -> (Rect, Option<usize>) {
-    let area = logical(area, scale);
-    let peek = logical(layout.dock, scale).union(logical(layout.panel, scale));
-    let occupied = panel.map_or(peek, |panel| peek.union(logical(panel, scale)));
-    if let Some((stage, band)) = free_stage(area, occupied, preferred) {
+    let area_rect = logical(area, scale);
+    if let Some((stage, band)) = free_stage(area_rect, occupied(layout, scale, panel), preferred) {
         return (stage, Some(band));
     }
     // shortcut: on a display too small for both, an open panel can cover a drawing and its entrance can play unseen; hold the entrance until a usable stage exists.
     if panel.is_some()
-        && let Some((stage, band)) = free_stage(area, peek, preferred)
+        && let Some((stage, band)) = free_stage(area_rect, occupied(layout, scale, None), preferred)
     {
         return (stage, Some(band));
     }
-    (inset(area), None)
+    (inset(area_rect), None)
 }
 
 fn free_stage(area: Rect, occupied: Rect, preferred: Option<usize>) -> Option<(Rect, usize)> {
@@ -418,6 +428,33 @@ mod tests {
             place(Some(below), 1131).stage(),
             rect(32.0, 32.0, 240.0, 1067.0)
         );
+    }
+
+    #[test]
+    fn a_panel_closing_beside_a_corner_dock_keeps_the_shown_drawing_in_its_band() {
+        let area = [0, 0, 2560, 1400];
+        for position in [
+            Position::BottomRight,
+            Position::BottomLeft,
+            Position::TopRight,
+            Position::TopLeft,
+        ] {
+            let layout = position.layout(area, [58, 21], [380, 124], 0);
+            let panel = Some(layout.anchored_panel(area, [480, 544]));
+            let open = settle(None, area, layout, 1.0, panel);
+            let closed = settle(Some(open), area, layout, 1.0, None);
+            assert_eq!(closed.stage(), open.stage(), "{position:?}");
+            assert_eq!(
+                settle(Some(closed), area, layout, 1.0, panel).stage(),
+                open.stage(),
+                "{position:?}"
+            );
+            assert_ne!(
+                settle(None, area, layout, 1.0, None).stage(),
+                open.stage(),
+                "{position:?}: a fresh placement uses the freed room"
+            );
+        }
     }
 
     #[test]

@@ -126,8 +126,9 @@ then use the inset work area as a last resort. On a display too small for both, 
 can cover a drawing and its entrance can play unseen. Opening or closing a panel updates
 placement before the next paint;
 when the dock lands, panels re-anchor before the stage is recomputed. While a drawing is on
-screen it keeps its stage as long as that stage still fits inside the newly chosen one for the
-same work area, dock layout and scale: a drawing that stays put is easier to follow than one
+screen it keeps its stage as long as that stage still fits inside the newly chosen one, or
+inside its own band's stage, for the same work area, dock layout and scale. The second check
+matters beside a corner dock, where closing a panel can make another band the largest. A drawing that stays put is easier to follow than one
 that re-centres every time space frees up. So closing a panel, including the typing panel a
 held voice request hides while it runs, leaves the drawing where it is. Losing usable space
 to a panel, a dock move or a display change can re-place it, and a drawing that starts on a cleared
