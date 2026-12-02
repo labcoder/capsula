@@ -1,7 +1,8 @@
 # Drawings
 
-Claude Code can draw diagrams and other 2D visuals over your windows. It can’t mark a spot
-in a screenshot; screen annotations need the ChatGPT connection and a shared picture.
+Kumochi can draw diagrams and other 2D visuals over your windows. When a turn shares a picture
+of your screen with a model that can see pictures, Claude Code included, it can also mark a spot
+in that picture.
 
 Conversation history marks stored steps with **Drawing step**, and a step whose drawing is on
 screen right now with **Drawing shown on screen**. History keeps surrounding text but doesn't
