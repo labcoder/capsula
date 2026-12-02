@@ -338,7 +338,7 @@ mod tests {
     fn a_listing_returns_names_and_stamps_and_never_a_value() {
         isolated(|target| {
             let secret = Secret::new(Zeroizing::new(b"test-only-listed-sentinel".to_vec()));
-            let longest = usize::try_from(CRED_MAX_STRING_LENGTH).expect("the comment limit");
+            let longest = usize::try_from(CRED_MAX_STRING_LENGTH - 1).expect("the comment limit");
             let room = longest - "kumochi-owner/1:C:\\\\credentials.db".len();
             let path = format!("C:\\{}\\credentials.db", "p".repeat(room));
             let authority = std::path::Path::new(&path);
@@ -356,10 +356,18 @@ mod tests {
             assert_eq!(listed.len(), 1);
             assert_eq!(listed[0].target, target);
             assert_eq!(listed[0].owner.as_deref(), Some(authority));
-            store.set(target, &secret).expect("plain write");
+            let over = format!("C:\\{}\\credentials.db", "p".repeat(room + 1));
+            let unstamped = Owner::new(std::path::Path::new(&over));
+            assert!(unstamped.is_none(), "one unit over gets no stamp");
+            store
+                .set_owned(target, &secret, unstamped.as_ref())
+                .expect("the write goes ahead unstamped");
             let listed = store.owned(target).expect("listing");
             assert_eq!(listed.len(), 1);
-            assert_eq!(listed[0].owner, None, "a plain write replaces the stamp");
+            assert_eq!(
+                listed[0].owner, None,
+                "the unstamped write replaces the stamp"
+            );
         });
     }
 

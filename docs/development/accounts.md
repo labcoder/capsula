@@ -1169,10 +1169,10 @@ it. So when a profile folder was deleted, wiped or reinstalled, its names stayed
 
 Every generation write now stamps each name's Credential Manager comment with
 `kumochi-owner/1:<absolute authority path>`. The vault builds the stamp once, at open, from the
-lock's `authority_path`. A stamp longer than the comment's 256 UTF-16 units isn't written, and
-then the name is written unstamped, like every name from before stamps. The stamp never fails
-a write, and on macOS `set_owned` just calls `set`. Names keep their shape, so nothing
-migrates.
+lock's `authority_path`. A stamp longer than 255 UTF-16 units, the comment's limit without its
+terminator, isn't written, and then the name is written unstamped, like every name from before
+stamps. The stamp never fails a write, and on macOS `set_owned` just calls `set`. Names keep
+their shape, so nothing migrates.
 
 After its own sweep, each open lists `<service>/gen/*` with the store's one enumeration,
 `CredentialStore::owned`. On Windows that is `CredEnumerateW`: it copies each generic name and

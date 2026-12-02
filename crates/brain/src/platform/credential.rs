@@ -200,8 +200,9 @@ pub enum CredentialStoreError {
 
 /// What every stamp starts with: the owner format and its version.
 const OWNER_PREFIX: &str = "kumochi-owner/1:";
-/// Credential Manager's comment limit in UTF-16 units, `CRED_MAX_STRING_LENGTH`.
-const MAX_STAMP: usize = 256;
+/// Credential Manager's comment limit in UTF-16 units: `CRED_MAX_STRING_LENGTH` (256) counts the
+/// terminator, and `CredWriteW` refuses a 256-unit comment with `RPC_X_INVALID_BOUND` (1734).
+const MAX_STAMP: usize = 255;
 
 /// The profile a generation's names belong to: `kumochi-owner/1:` and its authority file's
 /// absolute path, which Windows keeps as each name's comment. Its Debug output carries no path.
@@ -430,17 +431,17 @@ mod stamp_tests {
     use super::{MAX_STAMP, OWNER_PREFIX, Owner};
 
     #[test]
-    fn an_owner_stamps_a_path_of_256_utf16_units_and_not_257() {
+    fn an_owner_stamps_a_path_of_255_utf16_units_and_not_256() {
         let root = if cfg!(windows) { "C:\\" } else { "/" };
         let units = MAX_STAMP - OWNER_PREFIX.len() - root.len();
         let fits = format!("{root}{}", "\u{e9}".repeat(units));
         assert!(fits.len() > units + root.len(), "two UTF-8 bytes per unit");
-        let owner = Owner::new(Path::new(&fits)).expect("exactly 256 units");
-        assert_eq!(owner.stamp().encode_utf16().count(), 256);
+        let owner = Owner::new(Path::new(&fits)).expect("exactly 255 units");
+        assert_eq!(owner.stamp().encode_utf16().count(), 255);
         assert_eq!(Owner::parse(owner.stamp()), Some(PathBuf::from(&fits)));
         assert!(
             Owner::new(Path::new(&format!("{fits}a"))).is_none(),
-            "257 units"
+            "256 units"
         );
     }
 
@@ -450,9 +451,9 @@ mod stamp_tests {
             "{OWNER_PREFIX}{}",
             "a".repeat(MAX_STAMP - OWNER_PREFIX.len())
         );
-        assert_eq!(fits.encode_utf16().count(), 256);
-        assert!(Owner::parse(&fits).is_some(), "exactly 256 units");
-        assert_eq!(Owner::parse(&format!("{fits}a")), None, "257 units");
+        assert_eq!(fits.encode_utf16().count(), 255);
+        assert!(Owner::parse(&fits).is_some(), "exactly 255 units");
+        assert_eq!(Owner::parse(&format!("{fits}a")), None, "256 units");
         for foreign in [
             "",
             "kumochi-owner/1",
