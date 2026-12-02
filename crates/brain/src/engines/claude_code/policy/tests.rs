@@ -22,6 +22,25 @@ fn claude_code_never_times_out_a_call_while_its_launch_lives() {
     assert_eq!(switch("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"), Some("0"));
 }
 
+/// The seed doesn't repeat the tools, so each MCP description must reach the model whole; Claude
+/// Code counts the cap in UTF-16 units.
+#[test]
+fn every_mcp_description_reaches_the_model_whole() {
+    let cap: usize = SWITCHES
+        .iter()
+        .find(|(name, _)| *name == "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH")
+        .map(|(_, value)| *value)
+        .expect("pinned")
+        .parse()
+        .expect("a count");
+    let tools = crate::dispatch::mcp_schemas(crate::context::Origin::Kumo);
+    assert!(tools.iter().any(|tool| tool.name == "draw"));
+    for tool in &tools {
+        let units = tool.description.encode_utf16().count();
+        assert!(units <= cap, "{} is {units} units", tool.name);
+    }
+}
+
 fn folders() -> OwnedFolders {
     let at = |name: &str| PathBuf::from(format!(r"C:\k\claude-code\{name}"));
     OwnedFolders {
@@ -157,6 +176,7 @@ fn environment<'a>(profile: &'a str, appdata: &'a str, local: &'a str) -> Vec<(&
         ("ENABLE_CLAUDEAI_MCP_SERVERS", "false"),
         ("MCP_TOOL_TIMEOUT", "300000"),
         ("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "0"),
+        ("CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH", "16384"),
         ("SystemRoot", r"C:\Windows"),
         ("SystemDrive", "C:"),
         ("PATH", r"C:\Windows\System32;C:\Windows"),
@@ -303,6 +323,6 @@ fn launch_data_debug_prints_counts_only() {
     let printed = format!("{data:?}");
     assert_eq!(
         printed,
-        format!("LaunchData {{ args: {}, env: 20 }}", data.args.len())
+        format!("LaunchData {{ args: {}, env: 21 }}", data.args.len())
     );
 }

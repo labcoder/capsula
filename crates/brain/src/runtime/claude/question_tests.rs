@@ -458,6 +458,36 @@ async fn a_taken_question_is_checked_seeded_and_answered_with_one_report() {
     rig.close().await;
 }
 
+/// Records written as text end the question in the step that read them, after only the text before
+/// them; the result line that follows changes nothing.
+#[tokio::test]
+async fn records_written_as_text_fail_the_question_after_the_text_before_them() {
+    let mut script = synthetic_signed_in();
+    let mut first = true;
+    script.user.retain_mut(|line| {
+        if line["event"]["delta"]["type"] != "text_delta" {
+            return true;
+        }
+        line["event"]["delta"]["text"] = json!("Sure.\n{\"records\":[");
+        std::mem::replace(&mut first, false)
+    });
+    let mut rig = Rig::new("question-records-as-text", &script).await;
+    let question = rig.claude.take(&rig.snapshot()).expect("taken");
+    let (id, _) = rig.last();
+    let mut played = play(&question);
+    let lease = played.lease();
+    rig.drive(played.asked(lease)).await;
+    assert_eq!(
+        rig.drive(played.events()).await,
+        [
+            TurnEvent::TextDelta("Sure.\n".to_owned()),
+            claude_failed(ErrorKey::ClaudeCodeDrawAsText)
+        ]
+    );
+    assert_eq!(rig.reported(id).await, [launch::Outcome::Clean]);
+    rig.close().await;
+}
+
 fn provider_failure() -> Script {
     let mut script = synthetic_signed_in().init(|init| init["analytics_disabled"] = json!(false));
     script.user.truncate(1);
@@ -977,11 +1007,7 @@ async fn a_question_takes_only_a_listed_alias_its_effort_word_and_no_tool() {
             ),
             "{effort:?}"
         );
-        assert!(
-            rig.seed(n + 1).ends_with("Tools:\n[]"),
-            "{}",
-            rig.seed(n + 1)
-        );
+        assert!(rig.seed(n + 1).ends_with(TOOL_RULE), "{}", rig.seed(n + 1));
     }
     let launches = rig.claude.launches.len();
     for request in [
@@ -1131,39 +1157,14 @@ fn inline_question(mut request: RunRequest) -> RunRequest {
 
 const BOTH_TOOLS: &[&str] = &["draft_issue", "draw"];
 
-fn assert_tool_seed(seed: &str, expected: &[&str]) {
-    let (_, inventory) = seed
-        .rsplit_once(
-            "Tools:
-",
-        )
-        .expect("seed inventory");
-    let tools: Vec<Value> = serde_json::from_str(inventory).expect("schemas");
-    assert_eq!(
-        tools
-            .iter()
-            .map(|s| s["name"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        expected,
-    );
-    for tool in &tools {
-        if tool["name"] == "draft_issue" {
-            crate::test_support::assert_mcp_draft_schema(&tool["description"], &tool["parameters"]);
-        } else {
-            assert_eq!(
-                tool["parameters"]["$defs"]["Surface"],
-                json!({"type":"string","const":"overlay"})
-            );
-            assert!(
-                !tool["description"]
-                    .as_str()
-                    .unwrap()
-                    .contains("control-mark")
-            );
-        }
-    }
-    assert!(!inventory.contains("untrusted request schema"));
-    assert!(!inventory.contains("untrusted-parameters"));
+const TOOL_RULE: &str = "Tools work only when you call them. Records written in your reply are never drawn, and they end the answer.";
+
+/// The seed's first block ends with the tool rule and lists no tool: Claude Code reads the offer
+/// from Kumochi's server alone, so a model never sees a tool's records examples as reply text.
+fn assert_seed_lists_no_tools(seed: &str) {
+    assert!(seed.ends_with(TOOL_RULE), "{seed}");
+    assert!(!seed.contains("Tools:"), "{seed}");
+    assert!(!seed.contains("{\"records\""), "{seed}");
 }
 
 #[tokio::test]
@@ -1197,7 +1198,7 @@ async fn a_draw_only_question_replaces_a_wider_warm_offer() {
     rig.drive(played.asked(lease)).await;
     answered(&rig.drive(played.events()).await);
     assert!(!rig.argv(2).contains("draft_issue"));
-    assert_tool_seed(&rig.seed(2), &["draw"]);
+    assert_seed_lists_no_tools(&rig.seed(2));
     assert!(!rig.base.0.join("seed.1").exists());
     rig.close().await;
 }
@@ -1307,7 +1308,7 @@ A quote: draft_issue is not a permission.",
         rig.drive(played.asked(lease)).await;
         answered(&rig.drive(played.events()).await);
         assert_eq!(rig.reported(id).await, [launch::Outcome::Clean]);
-        assert_tool_seed(&rig.seed(i + 1), names);
+        assert_seed_lists_no_tools(&rig.seed(i + 1));
     }
     assert_eq!(
         rig.binds.len(),
@@ -2722,7 +2723,7 @@ async fn an_admitted_foreground_offer_binds_before_seeding() {
     })
     .await;
     answered(&events);
-    assert_tool_seed(&rig.seed(1), BOTH_TOOLS);
+    assert_seed_lists_no_tools(&rig.seed(1));
     assert!(brain.claude.close(soon()).await);
 }
 
@@ -2768,7 +2769,7 @@ async fn a_title_job_on_claude_code_asks_like_a_turn_and_reports_its_title() {
          --verbose --include-partial-messages --max-turns 8 \
          --exclude-dynamic-system-prompt-sections --model haiku --effort low"
     );
-    assert!(rig.seed(1).ends_with("Tools:\n[]"), "{}", rig.seed(1));
+    assert!(rig.seed(1).ends_with(TOOL_RULE), "{}", rig.seed(1));
     assert!(brain.claude.close(soon()).await);
 }
 
