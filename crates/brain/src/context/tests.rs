@@ -2595,9 +2595,7 @@ fn a_route_without_screen_pictures_is_sent_no_screen_scene() {
         )
         .expect("built");
         let sent = match connection {
-            ConnectionKind::ClaudeCode => {
-                crate::engines::claude_code::seed::encode(&built.request, &[])
-            }
+            ConnectionKind::ClaudeCode => crate::engines::claude_code::seed::encode(&built.request),
             ConnectionKind::AnthropicKey => {
                 crate::engines::anthropic::encode::body(&built.request, ConnectionTag(7))
                     .expect("a body")
