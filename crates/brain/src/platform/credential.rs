@@ -432,9 +432,9 @@ mod stamp_tests {
     #[test]
     fn an_owner_stamps_a_path_of_256_utf16_units_and_not_257() {
         let root = if cfg!(windows) { "C:\\" } else { "/" };
-        let room = MAX_STAMP - OWNER_PREFIX.len() - root.len();
-        let fits = format!("{root}{}", "\u{e9}".repeat(room));
-        assert!(fits.len() > room + root.len(), "two UTF-8 bytes per unit");
+        let units = MAX_STAMP - OWNER_PREFIX.len() - root.len();
+        let fits = format!("{root}{}", "\u{e9}".repeat(units));
+        assert!(fits.len() > units + root.len(), "two UTF-8 bytes per unit");
         let owner = Owner::new(Path::new(&fits)).expect("exactly 256 units");
         assert_eq!(owner.stamp().encode_utf16().count(), 256);
         assert_eq!(Owner::parse(owner.stamp()), Some(PathBuf::from(&fits)));
@@ -529,6 +529,11 @@ mod stamp_tests {
         );
         let present = ("C:\\profile\\inner\\credentials.db", Other);
         assert!(!gone(file, true, &[root, profile, inner, present]));
+        let folder = ("C:\\profile\\inner\\credentials.db", Directory);
+        assert!(
+            !gone(file, true, &[root, profile, inner, folder]),
+            "a folder at the file's path"
+        );
         assert!(
             !gone(file, false, &[root, profile, inner]),
             "not a fixed drive"
