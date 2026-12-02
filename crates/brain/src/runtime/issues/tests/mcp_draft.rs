@@ -306,7 +306,7 @@ async fn mcp_draft_raw_stdio_uses_only_the_bound_inventory_and_waits_for_ack() {
             );
             assert_eq!(
                 tools[0]["inputSchema"]["$defs"]["Surface"],
-                json!({"type":"string","const":"overlay"})
+                json!({"type":"string","enum":["overlay","screen"]})
             );
             if let [_, draft] = tools.as_slice() {
                 crate::test_support::assert_mcp_draft_schema(

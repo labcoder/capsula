@@ -447,8 +447,39 @@ thread's typing calls answer `None` inside a dock turn and are asked again behin
 lives only in the native field: Enter keeps it, nothing in this crate reads, logs or carries it,
 and no model send exists yet.
 
-Capture exclusion has no caller in this shell yet. The first one inherits this rule: refuse a
-capture while any typing open is `Asked`, and cover the panel before it is eligible.
+## Capture exclusion
+
+Core's lease (`presence::exclusion::machine`) runs on the engine thread, in `capture.rs`, and the
+UI thread answers its asks one window at a time (`platform/windows/capture.rs`). The asks go down
+the same first-in, first-out route as every other request, so one window's asks arrive in the order
+the lease took them. The engine holds a receipt only as a serial (`Held`); the window's affinity,
+which isn't `Send`, stays on the UI thread under it. Three slots have windows here: the dock (the
+main window the binding adopted, which its placements show), its hit proxy and the typing panel.
+Each is read at every ask with its destruction witness, so an exclude or restore acts only for the
+receipt its slot holds now, and a destroyed window answers `Gone`, which settles only that
+receipt. Every other slot answers that it has no window.
+
+- A typing open that is only `Asked` refuses a capture; a shown panel is covered with the rest,
+  and a shown panel the UI thread can't find fails the lease. The quit refuses every capture.
+- A window that opens under a lease would show before it is covered, so a typing open, or a
+  placement, which can make the proxy, revokes the lease first.
+- A failed snapshot or exclude, one still out at the 250 ms acquire bound, a lost UI route, the
+  link's failure or reconnect, the quit and the lease's 3 s deadline each revoke it. Its restores
+  are asked; a failed one stays as debt, which refuses the next lease until the deadline, or a
+  later revoke, asks it again and it lands. Debt made at or after the deadline, the deadline's own
+  failed restores included, waits for a later revoke: a link state, a placement, a typing open or
+  the quit. A lost route is final: an ask the UI thread drops unanswered revokes any lease, granted
+  or not. An ask the UI thread never gets to isn't lost; the bound fails a snapshot or exclude, and
+  a restore waits.
+- The pump wakes once for each instant, the bound and then the deadline, and again for one whose
+  tick came early.
+- `CaptureDone` or `CaptureFailed` for the lease's own connection and input releases it.
+  `ExclusionLapsed` goes to the brain once, only for a lease a `ScreenRelease` named that stopped
+  protecting capture before its capture ended.
+
+Nothing here admits a screen hold yet. A hold's end asks for its capture, and the request is
+refused (`NoAdmission`) before any lease begins, so no window's affinity changes and no
+`ScreenRelease` is written. The tests drive the lease with an admitted request.
 
 ## The dock's keys
 

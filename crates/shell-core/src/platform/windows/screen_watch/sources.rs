@@ -626,7 +626,7 @@ fn mouse_window(class: &HSTRING) -> windows::core::Result<(HINSTANCE, HWND)> {
 /// The mouse window's procedure. A record costs one read and one mask unless it is a press or
 /// a wheel turn, which also asks which window is under the pointer. An arm's one wake is
 /// called without waiting; what it queues, and any allocation that takes, is the shell's. No
-/// record takes a lock, and none logs unless the UI has stopped listening.
+/// record takes a lock, and none logs; what a failed wake does is the shell's.
 unsafe extern "system" fn mouse_proc(
     hwnd: HWND,
     message: u32,

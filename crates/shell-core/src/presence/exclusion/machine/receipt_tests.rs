@@ -246,6 +246,28 @@ fn the_bound_fires_at_its_exact_instant_and_not_a_nanosecond_before() {
 }
 
 #[test]
+fn the_acquire_bound_is_told_only_while_the_acquire_is_out() {
+    let mut owner = Exclusion::default();
+    let now = Instant::now();
+    assert_eq!(owner.bound(), None, "no lease");
+    owner.begin(9, TURN, now).unwrap();
+    let snapshots = drain(&mut owner);
+    assert_eq!(owner.bound(), Some(now + ACQUIRE_BOUND), "snapshots out");
+    read(&mut owner, &snapshots, now);
+    assert_eq!(owner.bound(), Some(now + ACQUIRE_BOUND), "excludes out");
+    let excludes = drain(&mut owner);
+    confirm(&mut owner, &excludes, now);
+    assert_eq!(owner.stand(), Stand::Granted);
+    assert_eq!(
+        (owner.bound(), owner.deadline()),
+        (None, Some(now + LIFETIME)),
+        "granted: only the lifetime is left"
+    );
+    owner.revoke();
+    assert_eq!(owner.bound(), None, "revoked");
+}
+
+#[test]
 fn a_snapshot_unanswered_at_the_bound_leaves_no_lease_and_asks_nothing() {
     let mut owner = Exclusion::default();
     let now = Instant::now();

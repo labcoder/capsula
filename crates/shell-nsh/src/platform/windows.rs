@@ -12,6 +12,14 @@ mod binding;
     test,
     expect(
         unsafe_code,
+        reason = "the tests read back the affinity of hidden windows of their own"
+    )
+)]
+mod capture;
+#[cfg_attr(
+    test,
+    expect(
+        unsafe_code,
         reason = "the tests make and destroy hidden windows of their own"
     )
 )]
@@ -50,6 +58,7 @@ use nsh_core::element::{
 use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, Components, Root, run_app};
 
 use super::backstop::{Backstop, Order};
+use super::capture::{Answer, Ask, Held, Reply};
 use super::shell::{self, ANSWER, Act, Begun, NativeEvent, Next, Post, Quit, Verdict, before};
 use crate::launch::{Launch, LaunchError};
 use crate::ui::theme::{self, Look};
@@ -147,6 +156,8 @@ impl Component for EmptyApp {
                 Next::Post(next) => post(&next, &poster, root),
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
+                Next::Exclusion(ask, held) => exclude(ask, held, &poster, root),
+                Next::Wake(at) => wake(at, &poster, root),
                 Next::Note(note) => drop(blocking(move || tracing::warn!("{note}"))),
                 // From the blocking pool, since this crate writes no log on the engine thread.
                 Next::Bound(Verdict { kind, ms }) => drop(blocking(move || {
@@ -223,6 +234,38 @@ fn post(next: &Post, natives: &Sender<NativeEvent>, root: Owner) {
             natives.try_send(event).ok();
         },
     );
+}
+
+/// Applies one of the capture exclusion's asks on the UI thread and hands the pump its reply, as
+/// `Lost` if it never comes back.
+fn exclude(asked: Ask, held: Option<Held>, natives: &Sender<NativeEvent>, root: Owner) {
+    let natives = natives.clone();
+    ask(
+        move || Some(capture::answer(asked.slot, asked.op, held)),
+        None,
+        root,
+        move |answered| {
+            let reply = answered.flatten().unwrap_or(Reply::Lost);
+            let answer = Answer {
+                ask: asked,
+                held,
+                reply,
+            };
+            // A pump that has ended needs no answer.
+            natives.try_send(NativeEvent::Exclusion(answer)).ok();
+        },
+    );
+}
+
+/// Tells the pump `Tick` at `at`, from a task `root` owns.
+fn wake(at: Instant, natives: &Sender<NativeEvent>, root: Owner) {
+    let natives = natives.clone();
+    root.run(|| {
+        spawn(async move {
+            timer_until(at).await;
+            natives.try_send(NativeEvent::Tick).ok();
+        })
+    });
 }
 
 /// Offers the tray's Retry under `id`, or withdraws it. An offer's answer goes to the pump as

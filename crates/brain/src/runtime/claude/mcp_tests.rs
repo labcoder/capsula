@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::message::ThreadId;
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
@@ -43,18 +42,12 @@ fn a_cloned_offer_reuses_the_canonical_schema_set_without_copying() {
     assert_eq!(schema.name, "draw");
     assert_eq!(
         schema.parameters["$defs"]["Surface"],
-        json!({"type":"string","const":"overlay"})
+        json!({"type":"string","enum":["overlay","screen"]})
     );
-    let description_digest: [u8; 32] =
-        Sha256::digest(schema.description.replace("\r\n", "\n")).into();
     assert_eq!(
-        description_digest,
-        [
-            0x4b, 0x6a, 0xce, 0x4d, 0xd1, 0x87, 0xe3, 0x15, 0xd2, 0xac, 0xd0, 0x5f, 0x30, 0x76,
-            0x43, 0x63, 0xae, 0x6f, 0xbf, 0x23, 0xf2, 0xb6, 0x64, 0x4a, 0x8d, 0xf1, 0x6d, 0x3d,
-            0x7a, 0x67, 0x93, 0xba,
-        ],
-        "canonical overlay description, with LF line endings"
+        schema.description,
+        include_str!("../../../prompts/draw.md"),
+        "the canonical description"
     );
     assert!(std::ptr::eq(offer.schemas(), copy.schemas()));
 }
