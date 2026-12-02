@@ -64,6 +64,9 @@ impl TextPanel {
             })
             .expect("a GPUI test window opens");
         let input = view.read(cx).input.clone();
+        let submit = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+            this.composer_event(event, cx);
+        });
         Self {
             window,
             view,
@@ -74,9 +77,7 @@ impl TextPanel {
             previous: None,
             draft: None,
             activation: None,
-            _submit: cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
-                this.composer_event(event, cx);
-            }),
+            _submit: submit,
         }
     }
 }

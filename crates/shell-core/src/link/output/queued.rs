@@ -235,8 +235,8 @@ impl Queued {
         self.turn_block(capturing, None) == TurnBlock::Open
     }
 
-    /// What keeps a turn out; only `run`'s owed quiet receipt, with nothing captured, counts as
-    /// speech.
+    /// What keeps a turn out; asked about `run`, any other active run is `Other`, and only its
+    /// owed quiet receipt, with nothing captured, counts as speech.
     #[expect(
         clippy::fn_params_excessive_bools,
         reason = "the microphone's capture state is a boolean"
@@ -246,12 +246,12 @@ impl Queued {
             || !self.ready()
             || self.pending.is_some()
             || self.predecessor.is_some()
+            || run.is_some() && self.active.as_ref().map(|active| active.id) != run
         {
             TurnBlock::Other
         } else if !self.owes_proof(RECEIPT_QUEUED) {
             TurnBlock::Open
-        } else if !capturing && run.is_some() && self.active.as_ref().map(|active| active.id) == run
-        {
+        } else if !capturing && run.is_some() {
             TurnBlock::Speech
         } else {
             TurnBlock::Other

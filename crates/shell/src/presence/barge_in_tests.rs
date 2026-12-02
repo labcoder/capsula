@@ -240,7 +240,7 @@ impl Speaking {
         self.settle(cx, |event| {
             assert_eq!(typed_turn(event, 2), None, "the question is sent once");
         });
-        assert_eq!(draft(self, cx), "");
+        assert_eq!(draft(self, cx), "", "the sent question leaves the composer");
         self.owner.read_with(cx, |owner, _| {
             assert_eq!(owner.refusal, None, "nothing refuses the sent question");
         });
@@ -348,7 +348,7 @@ fn draft(reply: &Speaking, cx: &mut TestAppContext) -> String {
         owner
             .text
             .as_ref()
-            .unwrap()
+            .expect("the typing panel exists")
             .input
             .read(cx)
             .value()
@@ -359,7 +359,12 @@ fn draft(reply: &Speaking, cx: &mut TestAppContext) -> String {
 /// Opens the composer and submits `QUESTION` while the reply speaks.
 fn ask(reply: &Speaking, cx: &mut TestAppContext) {
     reply.owner.update(cx, |owner, _| {
-        owner.text.as_mut().unwrap().typing.open();
+        owner
+            .text
+            .as_mut()
+            .expect("the typing panel exists")
+            .typing
+            .open();
     });
     submit_draft(&reply.owner, QUESTION, cx);
 }
@@ -369,7 +374,7 @@ const QUESTION: &str = "the next question";
 /// Edits the composer through its input and back to the same words: each edit is a change.
 fn edit_back(reply: &Speaking, cx: &mut TestAppContext) {
     reply.owner.update(cx, |owner, cx| {
-        let text = owner.text.as_ref().unwrap();
+        let text = owner.text.as_ref().expect("the typing panel exists");
         text.window
             .update(cx, |_, window, cx| {
                 text.input.update(cx, |input, cx| {
@@ -377,9 +382,13 @@ fn edit_back(reply: &Speaking, cx: &mut TestAppContext) {
                     input.replace_all(QUESTION, window, cx);
                 });
             })
-            .unwrap();
+            .expect("the typing window is open");
     });
-    assert_eq!(draft(reply, cx), QUESTION);
+    assert_eq!(
+        draft(reply, cx),
+        QUESTION,
+        "the draft is edited back to the question"
+    );
 }
 
 #[gpui::test]
