@@ -36,7 +36,7 @@ fn a_screen_name_does_not_change_an_overlay_draw_live_or_cleared() {
             let overlay = store.run(&mut drawing, call(1, "overlay", overlay));
             assert_eq!(
                 overlay.calls[0].tool_text(),
-                "drawn: [card]",
+                "drawn: [card]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put",
                 "screen name {screen_name}, cleared {cleared}"
             );
             assert_eq!(
@@ -58,7 +58,7 @@ fn a_screen_name_does_not_change_an_overlay_draw_live_or_cleared() {
                 &mut drawing,
                 call(1, "more-overlay", args("guessed", &[text("next", "extra")])),
             );
-            assert_eq!(continued.calls[0].tool_text(), "drawn: [next]");
+            assert_eq!(continued.calls[0].tool_text(), "drawn: [next]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put");
             assert_eq!(
                 trace(&continued),
                 ["write step 2", "step 2#1", "end 2 true"]

@@ -605,8 +605,32 @@ fn the_receipt_names_each_step_whose_label_the_shell_cuts() {
     );
     assert_eq!(
         out.calls[0].tool_text(),
-        "drawn: [tall, short]; labels cut to fit: [tall]",
+        "drawn: [tall, short]; labels cut to fit: [tall]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put",
         "three 150 px lines pass the page's 318 rows; one 22.5 px line doesn't"
+    );
+}
+
+#[test]
+fn a_complete_call_says_its_steps_were_drawn_with_every_object_they_put() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    let pair = |step: &str, first: &str, second: &str| {
+        format!(
+            r#"{{"id":"{step}","put":[{{"text":{{"id":"{first}","text":"","at":[0,0]}}}},{{"text":{{"id":"{second}","text":"","at":[0,40]}}}}]}}"#
+        )
+    };
+    let out = store.run(
+        &mut drawing,
+        call(
+            1,
+            "c",
+            args("sunset", &[pair("sky", "sky", "sun"), pair("sea", "sea", "cliff")]),
+        ),
+    );
+    assert_eq!(
+        out.calls[0].tool_text(),
+        "drawn: [sky, sea]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put",
+        "a sun and a cliff put in steps named sky and sea are drawn too"
     );
 }
 
@@ -3375,7 +3399,7 @@ fn a_refusal_says_whether_a_repair_follows_and_the_repair_reuses_the_unsaved_sce
     assert_eq!(first.calls[0].tool_text(), format!("{stopped}{RETRY}"));
     assert!(store.scenes.is_empty(), "the refused call saved no scene");
     let repaired = store.run(&mut drawing, call(1, "c2", args("sky", &[text("a", "x")])));
-    assert_eq!(repaired.calls[0].tool_text(), "drawn: [a]");
+    assert_eq!(repaired.calls[0].tool_text(), "drawn: [a]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put");
     assert_eq!(store.scenes.len(), 1);
     store.run(&mut drawing, call(2, "c3", args("sea", &[refused()])));
     let repair = store.run(&mut drawing, call(2, "c4", args("sea", &[refused()])));
@@ -3439,7 +3463,7 @@ fn a_refusal_after_the_run_s_last_step_says_no_further_step_while_replays_still_
     let replay = store.run(&mut drawing, call(2, "c6", args("t", &steps("b", 1))));
     assert_eq!(
         replay.calls[0].tool_text(),
-        "drawn: []",
+        "drawn: []; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put",
         "a replay still runs"
     );
 }

@@ -45,6 +45,9 @@ const RETRY_HINT: &str = "; drawn lists what this call added, and earlier steps 
 const DRAWN_RETRY_HINT: &str = "; the steps in drawn are on screen, and earlier steps stay as they were; correct this by drawing only what is missing, with new step and object ids, and call draw again";
 /// Follows a complete call whose arguments went on after its records array.
 const AFTER_RECORDS_NOTE: &str = "; text after the records array was ignored";
+/// Follows a call that drew all its records, so step ids aren't read as the only parts drawn.
+const COMPLETE_NOTE: &str =
+    "; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put";
 /// Follows a model error once the run drew its whole step budget but still takes calls.
 const FULL_HINT: &str = "; no further step can be drawn in this turn";
 /// What everything on screen together can paint, in shapes a model can plan with. The draw
@@ -225,6 +228,8 @@ impl CallEnd {
                 (Remaining::Steps, CallError::TooMuchToPaint { cleared: true }) => CLEARED_HINT,
                 _ => "",
             });
+        } else {
+            text.push_str(COMPLETE_NOTE);
         }
         if self.picture.is_some() {
             text.push_str(NOT_KEPT_NOTE);

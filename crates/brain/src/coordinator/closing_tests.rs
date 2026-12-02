@@ -337,8 +337,8 @@ fn a_real_and_an_empty_draw_keep_the_closing_round() {
     assert_eq!(
         written(&stored)[0].calls,
         [
-            (id("d1"), ToolOutput::Text("drawn: [s1, s2]".into())),
-            (id("d2"), ToolOutput::Text("drawn: []".into())),
+            (id("d1"), ToolOutput::Text("drawn: [s1, s2]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put".into())),
+            (id("d2"), ToolOutput::Text("drawn: []; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put".into())),
         ]
     );
     assert_eq!(acked(&mut core, R, 1), closing());
@@ -355,8 +355,8 @@ fn two_real_draws_end_the_run() {
     assert_eq!(
         written(&stored)[0].calls,
         [
-            (id("d1"), ToolOutput::Text("drawn: [s1, s2]".into())),
-            (id("d2"), ToolOutput::Text("drawn: [t1]".into())),
+            (id("d1"), ToolOutput::Text("drawn: [s1, s2]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put".into())),
+            (id("d2"), ToolOutput::Text("drawn: [t1]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put".into())),
         ]
     );
     assert_eq!(acked(&mut core, R, 1), done());
@@ -377,7 +377,7 @@ fn a_draw_with_text_after_its_records_keeps_the_closing_round() {
         written(&stored)[0].calls,
         [(
             id("d1"),
-            ToolOutput::Text("drawn: [t1]; text after the records array was ignored".into())
+            ToolOutput::Text("drawn: [t1]; text after the records array was ignored; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put".into())
         )]
     );
     assert_eq!(acked(&mut core, R, 1), closing());
@@ -409,7 +409,7 @@ fn an_unconfirmed_release_keeps_the_closing_round() {
     let stored = commit(&mut core, &mut store, &effects);
     assert_eq!(
         written(&stored)[0].calls,
-        [(id("d1"), ToolOutput::Text("drawn: [s1, s2]".into()))]
+        [(id("d1"), ToolOutput::Text("drawn: [s1, s2]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put".into()))]
     );
     assert_eq!(acked(&mut core, R, 1), closing());
 }
@@ -498,7 +498,7 @@ fn continued(core: &mut Coordinator, store: &mut Store) -> (SceneId, RunId) {
     let stored = finish(core, store, next, streamed);
     assert_eq!(
         written(&stored)[0].calls,
-        [(id("d3"), ToolOutput::Text("drawn: [s3]".into()))]
+        [(id("d3"), ToolOutput::Text("drawn: [s3]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put".into()))]
     );
     (scene, next)
 }
@@ -578,7 +578,7 @@ fn a_skipped_screen_scene_before_the_ack_builds_the_closing_round() {
         [(
             id("d1"),
             ToolOutput::Text(
-                "drawn: [s1]; the marks' positions are not kept after this turn".into()
+                "drawn: [s1]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put; the marks' positions are not kept after this turn".into()
             )
         )]
     );
@@ -653,7 +653,7 @@ fn a_draw_beside_another_tool_keeps_the_closing_round() {
     assert_eq!(
         written(&stored)[0].calls,
         [
-            (id("d1"), ToolOutput::Text("drawn: [s1, s2]".into())),
+            (id("d1"), ToolOutput::Text("drawn: [s1, s2]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put".into())),
             (id("lookup"), ToolOutput::Error(ToolError::Unknown)),
         ]
     );
@@ -730,7 +730,7 @@ fn a_clean_draw_after_a_voided_typed_failure_keeps_the_closing_round() {
     let stored = finish(&mut core, &mut store, R, streamed);
     assert_eq!(
         written(&stored)[0].calls,
-        [(id("fresh"), ToolOutput::Text("drawn: [t1]".into()))]
+        [(id("fresh"), ToolOutput::Text("drawn: [t1]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put".into()))]
     );
     assert_eq!(acked(&mut core, R, 1), closing());
 }

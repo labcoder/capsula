@@ -740,7 +740,7 @@ fn a_stopped_draw_answers_as_an_error_through_its_replay_and_a_whole_one_does_no
     let reply = core.mcp_reply(&origin, &settled);
     assert_eq!(
         (reply.text.as_str(), reply.error),
-        ("drawn: [s1, s2]", false)
+        ("drawn: [s1, s2]; complete: drawn lists step ids, and each of those steps was drawn in full, with every object it put", false)
     );
 }
 
