@@ -32,7 +32,7 @@ const TURNS: &[u8] = include_bytes!("../../../../fixtures/claude-code/turns.json
 /// Feeds `chunks` through one framer and one mapper, keeping everything but `Ignored`.
 fn map(chunks: &[&[u8]]) -> (Result<Vec<Mapped>, ClaudeStreamFailure>, StreamMapper) {
     let mut framer = LineFramer::default();
-    let mut mapper = StreamMapper::default();
+    let mut mapper = armed();
     let mut out = Vec::new();
     let mut run = || -> Result<(), ClaudeStreamFailure> {
         for chunk in chunks {
@@ -273,6 +273,18 @@ fn debug_shows_shapes_and_counts_never_stream_content() {
     assert_eq!(
         format!("{init:?}"),
         "Init(InitFacts { tools: 1, mcp_servers: [McpServer { name: len=11, status: len=11 }] })"
+    );
+
+    let mut mapper = armed();
+    assert_eq!(mapper.line(&delta_line("x {\"rec")), Ok(self::text("x ")));
+    let output = format!("{mapper:?}");
+    assert!(
+        !output.contains("rec") && !output.contains("114, 101, 99"),
+        "{output}"
+    );
+    assert!(
+        output.contains("held: HeldText { len: 5, armed: true }"),
+        "{output}"
     );
 }
 
@@ -585,7 +597,7 @@ fn ordinary_text_maps_the_same_and_holds_no_more_than_double_its_longest_need() 
     let longest = TEXT.split(|&byte| byte == b'\n').map(<[u8]>::len).max();
     let need = longest.expect("lines") + 1 + read;
     let mut framer = LineFramer::default();
-    let mut mapper = StreamMapper::default();
+    let mut mapper = armed();
     let mut out = Vec::new();
     for chunk in TEXT.chunks(read) {
         framer.push(chunk).expect("within the budget");
@@ -764,7 +776,8 @@ fn the_recorded_fixtures_hold_no_absolute_path_or_real_uuid() {
 }
 
 /// The recorded text answer with its two text deltas repeated until the stream passes 1 MiB.
-/// The same bytes feed `agent-spike`'s parser for the before number.
+/// The same bytes feed `agent-spike`'s parser for the before number. Its text has no brace or
+/// backtick, so the measurement also runs a copy whose every delta has both.
 fn one_mib_stream() -> Vec<u8> {
     let lines: Vec<&[u8]> = TEXT
         .split(|&byte| byte == b'\n')
@@ -793,12 +806,22 @@ fn one_mib_stream() -> Vec<u8> {
 #[test]
 #[ignore = "a measurement, run by hand"]
 fn measure_claude_stream() {
-    let bytes = one_mib_stream();
+    let text = one_mib_stream();
+    let braces = String::from_utf8(text.clone())
+        .expect("UTF-8")
+        .replace("Hello from ", "if x { `y` } ")
+        .into_bytes();
+    for (name, bytes) in [("text", text), ("braces", braces)] {
+        measure(name, &bytes);
+    }
+}
+
+fn measure(name: &str, bytes: &[u8]) {
     let mut times = Vec::new();
     for _ in 0..200 {
         let started = std::time::Instant::now();
         let mut framer = LineFramer::default();
-        let mut mapper = StreamMapper::default();
+        let mut mapper = armed();
         let mut deltas = 0_u32;
         for chunk in bytes.chunks(64 * 1024) {
             framer.push(chunk).expect("within the budget");
@@ -813,7 +836,7 @@ fn measure_claude_stream() {
     }
     times.sort();
     println!(
-        "claude stream: {} bytes, median {:?}, p95 {:?}",
+        "claude stream {name}: {} bytes, median {:?}, p95 {:?}",
         bytes.len(),
         times[times.len() / 2],
         times[times.len() * 95 / 100]
@@ -824,11 +847,53 @@ const RECORDS_AS_TEXT: &[u8] =
     include_bytes!("../../../../fixtures/claude-code/records-as-text.jsonl");
 
 /// How a question that wrote records out ends.
-fn written_out() -> Mapped {
+fn written_out() -> Finish {
+    Finish::Failed(EngineFailure::Claude(ErrorKey::ClaudeCodeDrawAsText.into()))
+}
+
+/// The end that comes when nothing before the records is left to show.
+fn ended() -> Mapped {
     Mapped::End {
         usage: None,
-        finish: Finish::Failed(EngineFailure::Claude(ErrorKey::ClaudeCodeDrawAsText.into())),
+        finish: written_out(),
     }
+}
+
+/// The text before the records and the end, from the line that completed the opener.
+fn last(before: &str) -> Mapped {
+    Mapped::Last {
+        event: TurnEvent::TextDelta(before.to_owned()),
+        finish: written_out(),
+    }
+}
+
+/// A mapper for a launch that offers tools.
+fn armed() -> StreamMapper {
+    let mut mapper = StreamMapper::default();
+    mapper.refuse_written_records();
+    mapper
+}
+
+/// The text an answer shows and how it ends, whichever deltas carried it.
+fn shown(mapped: &[Mapped]) -> (String, Option<&Finish>) {
+    let mut text = String::new();
+    let mut end = None;
+    for item in mapped {
+        assert_eq!(end, None, "nothing after the end: {mapped:?}");
+        match item {
+            Mapped::Event(TurnEvent::TextDelta(delta)) => text.push_str(delta),
+            Mapped::Last {
+                event: TurnEvent::TextDelta(delta),
+                finish,
+            } => {
+                text.push_str(delta);
+                end = Some(finish);
+            }
+            Mapped::End { finish, .. } => end = Some(finish),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    (text, end)
 }
 
 /// [`RECORDS_AS_TEXT`] with its text deltas replaced by one delta per text.
@@ -864,7 +929,7 @@ const BLOCK_STOP: &[u8] =
 
 #[test]
 fn records_written_as_text_end_the_question_before_any_of_them_is_passed_on() {
-    let whole = vec![text("I'll draw the sunset.\n\n"), written_out()];
+    let whole = vec![text("I'll draw the sunset.\n\n"), ended()];
     let (out, mapper) = map(&[RECORDS_AS_TEXT]);
     assert_eq!(after_init(out.expect("maps")), whole);
     assert!(!mapper.policy_broken());
@@ -875,26 +940,56 @@ fn records_written_as_text_end_the_question_before_any_of_them_is_passed_on() {
 }
 
 #[test]
+fn an_opener_split_across_deltas_anywhere_shows_only_the_text_before_it() {
+    let before = "Caf\u{e9} \u{2713} \u{96f2} ";
+    let openers = [
+        "{\"records\"",
+        "```{\"records\"",
+        "```\n{\"records\"",
+        "```json\n{\n  \"records\"",
+        "``` \t{        \"records\"",
+    ];
+    for opener in openers {
+        let whole = format!("{before}{opener}:[{{\"begin\":{{}}}}]}}\n```");
+        let chars: Vec<String> = whole.chars().map(String::from).collect();
+        let one_per_char: Vec<&str> = chars.iter().map(String::as_str).collect();
+        let splits = whole
+            .char_indices()
+            .map(|(at, _)| at)
+            .chain([whole.len()])
+            .map(|at| vec![&whole[..at], &whole[at..]]);
+        for texts in splits.chain([one_per_char]) {
+            let (out, _) = map(&[&with_texts(&texts)]);
+            let out = after_init(out.expect("maps"));
+            assert_eq!(
+                shown(&out),
+                (before.to_owned(), Some(&written_out())),
+                "{texts:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_fenced_envelope_is_caught_with_or_without_json() {
-    let cases: [(&[&str], &str); 3] = [
+    let cases: [(&[&str], &[Mapped]); 3] = [
         (
             &[
                 "Here it is:\n```js",
                 "on\n{\"records\":[{\"begin\":{}}]}\n```",
                 " Done.",
             ],
-            "Here it is:\n",
+            &[text("Here it is:\n"), ended()],
         ),
-        (&["Sure.\n```\n{\"records\":[]}\n```"], "Sure.\n"),
-        (&["Sure. ``` {", "\n    \"records\": []}"], "Sure. "),
+        (&["Sure.\n```\n{\"records\":[]}\n```"], &[last("Sure.\n")]),
+        (
+            &["Sure. ``` {", "\n    \"records\": []}"],
+            &[text("Sure. "), ended()],
+        ),
     ];
-    for (texts, shown) in cases {
+    for (texts, expected) in cases {
         let (out, _) = map(&[&with_texts(texts)]);
-        assert_eq!(
-            after_init(out.expect("maps")),
-            [text(shown), written_out()],
-            "{texts:?}"
-        );
+        assert_eq!(after_init(out.expect("maps")), expected, "{texts:?}");
     }
 }
 
@@ -925,31 +1020,40 @@ fn a_reply_that_mentions_records_passes_through_whole() {
 }
 
 #[test]
+fn a_launch_without_tools_passes_written_records_through() {
+    let quoted = "Sure.\n{\"records\":[";
+    let mut mapper = StreamMapper::default();
+    assert_eq!(mapper.line(&delta_line(quoted)), Ok(text(quoted)));
+}
+
+#[test]
 fn at_most_the_longest_opener_prefix_is_held_and_a_stop_stays_final() {
-    assert_eq!(MAX_HELD_TEXT, 26);
     let longest = "```json\n\n{        \"records";
     assert_eq!(longest.len(), MAX_HELD_TEXT);
-    let mut mapper = StreamMapper::default();
+    let mut mapper = armed();
     assert_eq!(mapper.line(&delta_line(longest)), Ok(Mapped::Ignored));
     assert_eq!(mapper.line(BLOCK_STOP), Ok(text(longest)));
     assert_eq!(mapper.line(BLOCK_STOP), Ok(Mapped::Ignored));
     let wider = "{         \"records\"";
     assert_eq!(mapper.line(&delta_line(wider)), Ok(text(wider)));
-    assert_eq!(mapper.line(&delta_line("{\"records\"")), Ok(written_out()));
+    for fence in ["```   ", "```json\n\n\n"] {
+        let delta = format!("{fence}{{\"rec");
+        assert_eq!(mapper.line(&delta_line(&delta)), Ok(text(fence)));
+        assert_eq!(mapper.line(BLOCK_STOP), Ok(text("{\"rec")));
+    }
+    assert_eq!(mapper.line(&delta_line("{\"records\"")), Ok(ended()));
     assert_eq!(mapper.line(&delta_line("more")), Ok(Mapped::Ignored));
     assert_eq!(mapper.finish(), None);
 }
 
 #[test]
-fn eof_after_the_text_before_an_opener_still_names_the_stop() {
-    let mut mapper = StreamMapper::default();
+fn the_text_before_an_opener_and_the_end_come_from_one_line() {
+    let mut mapper = armed();
     assert_eq!(
         mapper.line(&delta_line("Sure.\n{\"records\":[")),
-        Ok(text("Sure.\n"))
+        Ok(last("Sure.\n"))
     );
-    let Mapped::End { finish, .. } = written_out() else {
-        unreachable!("an end")
-    };
-    assert_eq!(mapper.finish(), Some(TurnEvent::Finished(finish)));
+    let success = br#"{"type":"result","subtype":"success","is_error":false}"#;
+    assert_eq!(mapper.line(success), Ok(Mapped::Ignored));
     assert_eq!(mapper.finish(), None);
 }

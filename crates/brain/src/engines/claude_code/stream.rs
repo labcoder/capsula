@@ -136,6 +136,13 @@ impl LineFramer {
 pub(crate) enum Mapped {
     /// Part of the answer.
     Event(TurnEvent),
+    /// The last of the answer, then the end without usage: send the event, then `Finished(finish)`.
+    Last {
+        /// The answer's last part.
+        event: TurnEvent,
+        /// How it ended.
+        finish: Finish,
+    },
     /// The question ended: send `Usage` (when the result carried it), then `Finished(finish)`.
     End {
         /// The question's tokens.
@@ -251,15 +258,15 @@ pub(crate) struct StreamMapper {
 #[derive(Default)]
 struct HeldText {
     text: String,
-    /// The text before a written-records opener went out: the next line ends the question.
-    written: bool,
+    /// Whether the launch offers tools, so records written as text end the question.
+    armed: bool,
 }
 
 impl fmt::Debug for HeldText {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HeldText")
             .field("len", &self.text.len())
-            .field("written", &self.written)
+            .field("armed", &self.armed)
             .finish()
     }
 }
@@ -275,10 +282,14 @@ enum Sorted {
 impl HeldText {
     fn push(&mut self, delta: String) -> Sorted {
         let opener = |byte: &u8| matches!(byte, b'`' | b'{');
-        if self.text.is_empty() && !delta.as_bytes().iter().any(opener) {
-            return Sorted::Text(delta);
+        if self.text.is_empty() {
+            if !self.armed || !delta.as_bytes().iter().any(opener) {
+                return Sorted::Text(delta);
+            }
+            self.text = delta;
+        } else {
+            self.text.push_str(&delta);
         }
-        self.text.push_str(&delta);
         let bytes = self.text.as_bytes();
         let found = (0..bytes.len())
             .filter(|&at| opener(&bytes[at]))
@@ -293,6 +304,7 @@ impl HeldText {
             }
             Some((at, _)) => {
                 let held = self.text.split_off(at);
+                debug_assert!(held.len() <= MAX_HELD_TEXT, "only an opener prefix is held");
                 Sorted::Text(std::mem::replace(&mut self.text, held))
             }
             None => Sorted::Text(std::mem::take(&mut self.text)),
@@ -372,6 +384,12 @@ impl StreamMapper {
         self.pictured = true;
     }
 
+    /// Ends the question when the reply writes records out instead of calling `draw`; armed only
+    /// for launches that offer tools, so a tool-free job may quote records.
+    pub(crate) fn refuse_written_records(&mut self) {
+        self.held.armed = true;
+    }
+
     /// Maps one complete line.
     ///
     /// # Errors
@@ -380,13 +398,6 @@ impl StreamMapper {
     pub(crate) fn line(&mut self, line: &[u8]) -> Result<Mapped, ClaudeStreamFailure> {
         if self.ended || line.is_empty() {
             return Ok(Mapped::Ignored);
-        }
-        if self.held.written {
-            self.ended = true;
-            return Ok(Mapped::End {
-                usage: None,
-                finish: written_out(),
-            });
         }
         // Checked whole, since serde skips the strings of fields it ignores without checking them.
         let line = std::str::from_utf8(line).map_err(|_| ClaudeStreamFailure::NotJson)?;
@@ -411,16 +422,10 @@ impl StreamMapper {
         })
     }
 
-    /// At EOF: `Finished(Truncated)`, or the written-records failure once its opener came, unless
-    /// a result already ended the question. Text still held is dropped with the cut stream.
+    /// At EOF: `Finished(Truncated)` unless a result already ended the question.
     pub(crate) fn finish(&mut self) -> Option<TurnEvent> {
-        (!std::mem::replace(&mut self.ended, true)).then(|| {
-            TurnEvent::Finished(if self.held.written {
-                written_out()
-            } else {
-                Finish::Truncated
-            })
-        })
+        (!std::mem::replace(&mut self.ended, true))
+            .then_some(TurnEvent::Finished(Finish::Truncated))
     }
 
     /// Whether a 9th native request appeared, which means the version's turn cap didn't hold.
@@ -461,16 +466,20 @@ impl StreamMapper {
             } => match self.held.push(text) {
                 Sorted::Text(text) if text.is_empty() => Mapped::Ignored,
                 Sorted::Text(text) => Mapped::Event(TurnEvent::TextDelta(text)),
-                Sorted::Written(before) if before.is_empty() => {
-                    self.ended = true;
-                    Mapped::End {
-                        usage: None,
-                        finish: written_out(),
-                    }
-                }
                 Sorted::Written(before) => {
-                    self.held.written = true;
-                    Mapped::Event(TurnEvent::TextDelta(before))
+                    self.ended = true;
+                    let finish = written_out();
+                    if before.is_empty() {
+                        Mapped::End {
+                            usage: None,
+                            finish,
+                        }
+                    } else {
+                        Mapped::Last {
+                            event: TurnEvent::TextDelta(before),
+                            finish,
+                        }
+                    }
                 }
             },
             // A text block that ended on a held prefix never opened an envelope.

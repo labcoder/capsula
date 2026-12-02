@@ -58,8 +58,8 @@ impl fmt::Debug for Clock {
     }
 }
 
-/// The tools a launch offers, frozen with it: the launch's allow list, its start check's expected
-/// set and its seed all read this one value.
+/// The tools a launch offers, frozen with it: the launch's allow list and its start check's
+/// expected set both read this one value.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Offer {
     /// No tools: a text answer.
@@ -400,7 +400,10 @@ async fn connected(
                         Some(Waiting::Ready) => return Ok(()),
                         None => return Err(Outcome::Start),
                     },
-                    Mapped::Event(_) | Mapped::End { .. } | Mapped::Init(_) => {
+                    Mapped::Event(_)
+                    | Mapped::Last { .. }
+                    | Mapped::End { .. }
+                    | Mapped::Init(_) => {
                         return Err(Outcome::Start);
                     }
                 }
@@ -572,6 +575,9 @@ impl Question<'_> {
                 return Some(Finish::Failed(EngineFailure::Provider));
             }
         }
+        if attempt.snapshot.offer != Offer::Nothing {
+            mapper.refuse_written_records();
+        }
         let answer = Reading {
             pipes: &mut pipes,
             framer: &mut framer,
@@ -702,6 +708,12 @@ impl Question<'_> {
                         if self.events.send(event).await.is_err() {
                             return Err(Outcome::Clean);
                         }
+                    }
+                    Mapped::Last { event, finish } => {
+                        if self.events.send(event).await.is_err() {
+                            return Err(Outcome::Clean);
+                        }
+                        return Ok((None, finish));
                     }
                     Mapped::End { usage, finish } => return Ok((usage, finish)),
                 }

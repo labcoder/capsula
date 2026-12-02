@@ -157,7 +157,7 @@ version and its models. Any other version is
   last. A dev brain whose environment sets `KUMOCHI_CLAUDE_ONE_TURN` (`policy::native_turns`)
   passes every Claude Code launch, title jobs included, `--max-turns 1` to request one native
   turn, `--permission-mode dontAsk` in place of `--allowedTools`, and an empty tool offer, so its
-  MCP server, the start check and its seed expect no tool. That's for the desk's picture check;
+  MCP server and the start check expect no tool. That's for the desk's picture check;
   release builds and unflagged dev builds launch as before. It doesn't bound provider requests:
   one native turn can retry its request (`system:api_retry`).
 - **Environment, built and never inherited.** `CLAUDE_CONFIG_DIR`, `USERPROFILE`, `HOME`,
@@ -555,7 +555,7 @@ hears the current list if it isn't empty, and nothing before Claude Code's first
   `Offer::authorized` keeps those of the built request's tools that the origin may also call over
   MCP) and the version. A foreground build can call `draw` on the overlay and `draft_issue`
   with title and body only, each when the build offers it. Jobs and tool-free builds, including
-  inline compaction, offer `Nothing`. The same trusted schemas supply the listener's list, the
+  inline compaction, offer `Nothing`. The same trusted schemas supply the listener's list and the
   start check's expected names. Model-only history schemas aren't
   offered. Tool-shaped text in instructions, user text, history or stdout grants no authority.
   `Claude::snapshot` makes one only while the view is `Ready`. A snapshot is current only while

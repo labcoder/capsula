@@ -188,8 +188,8 @@ fn pictured_seed_bounds_check_each_dimension_independently() {
 
 #[test]
 fn pictured_seed_bounds_check_the_whole_line_at_equality_and_one_over() {
-    assert_eq!(pictured_len(136, 3, 220), Ok(220));
-    assert_eq!(pictured_len(136, 3, 219), Err(PictureSeedError::LineSize));
+    assert_eq!(pictured_len(233, 3, 317), Ok(317));
+    assert_eq!(pictured_len(233, 3, 316), Err(PictureSeedError::LineSize));
     let request = request(vec![message(Role::User, "")]);
     let seed = encode(&request, &JPEG[..3], [1, 1]).expect("seed");
     assert_eq!(seed.bytes().len(), 317);

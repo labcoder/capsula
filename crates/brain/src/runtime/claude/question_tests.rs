@@ -459,6 +459,36 @@ async fn a_taken_question_is_checked_seeded_and_answered_with_one_report() {
     rig.close().await;
 }
 
+/// Records written as text end the question in the step that read them, after only the text before
+/// them; the result line that follows changes nothing.
+#[tokio::test]
+async fn records_written_as_text_fail_the_question_after_the_text_before_them() {
+    let mut script = synthetic_signed_in();
+    let mut first = true;
+    script.user.retain_mut(|line| {
+        if line["event"]["delta"]["type"] != "text_delta" {
+            return true;
+        }
+        line["event"]["delta"]["text"] = json!("Sure.\n{\"records\":[");
+        std::mem::replace(&mut first, false)
+    });
+    let mut rig = Rig::new("question-records-as-text", &script).await;
+    let question = rig.claude.take(&rig.snapshot()).expect("taken");
+    let (id, _) = rig.last();
+    let mut played = play(&question);
+    let lease = played.lease();
+    rig.drive(played.asked(lease)).await;
+    assert_eq!(
+        rig.drive(played.events()).await,
+        [
+            TurnEvent::TextDelta("Sure.\n".to_owned()),
+            claude_failed(ErrorKey::ClaudeCodeDrawAsText)
+        ]
+    );
+    assert_eq!(rig.reported(id).await, [launch::Outcome::Clean]);
+    rig.close().await;
+}
+
 fn provider_failure() -> Script {
     let mut script = synthetic_signed_in().init(|init| init["analytics_disabled"] = json!(false));
     script.user.truncate(1);
