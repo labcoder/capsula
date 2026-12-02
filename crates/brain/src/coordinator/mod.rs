@@ -774,15 +774,21 @@ struct TurnProgress {
 
 /// Where the delivered answer stands, in the order the shell sees it. This one state decides
 /// every paragraph break, so text after a closed item or a narrated say gets exactly one.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Paragraph {
-    /// At a paragraph's start: nothing delivered yet, or the last text ended on a blank line.
-    #[default]
-    Start,
-    /// The last delivered text may go on.
-    Open,
-    /// An item closed after delivered text, so the next text starts a new paragraph.
-    Parted,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Paragraph {
+    /// Newlines ending the delivered text, at most two. A reply starts as if after a blank line.
+    newlines: usize,
+    /// The item delivered last closed, so the next text starts a new paragraph.
+    closed: bool,
+}
+
+impl Default for Paragraph {
+    fn default() -> Self {
+        Self {
+            newlines: 2,
+            closed: false,
+        }
+    }
 }
 
 impl Paragraph {
@@ -791,24 +797,24 @@ impl Paragraph {
         if text.is_empty() {
             return "";
         }
-        let next = if text.ends_with("\n\n") {
-            Self::Start
-        } else {
-            Self::Open
-        };
-        let parted = std::mem::replace(self, next) == Self::Parted;
-        if parted && !text.starts_with(char::is_whitespace) {
-            "\n\n"
+        let owed = if std::mem::take(&mut self.closed) && !text.starts_with(char::is_whitespace) {
+            &"\n\n"[self.newlines..]
         } else {
             ""
-        }
+        };
+        let ending = text.len() - text.trim_end_matches('\n').len();
+        let carried = if ending == text.len() {
+            self.newlines
+        } else {
+            0
+        };
+        self.newlines = (carried + ending).min(2);
+        owed
     }
 
     /// The item being delivered closed.
     fn close(&mut self) {
-        if *self == Self::Open {
-            *self = Self::Parted;
-        }
+        self.closed = true;
     }
 }
 

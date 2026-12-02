@@ -1409,8 +1409,9 @@ fn formatting_a_runs_carriers_shows_lengths_never_text() {
 }
 
 #[test]
-fn one_blank_line_parts_closed_items_unless_the_text_already_has_one() {
+fn one_blank_line_parts_closed_items_counting_the_newlines_already_delivered() {
     let mut paragraph = super::Paragraph::default();
+    paragraph.close();
     assert_eq!(paragraph.before("a"), "", "nothing before the first text");
     paragraph.close();
     paragraph.close();
@@ -1421,14 +1422,26 @@ fn one_blank_line_parts_closed_items_unless_the_text_already_has_one() {
     );
     paragraph.close();
     assert_eq!(
-        paragraph.before("c"),
+        paragraph.before("c\n"),
         "",
-        "the text before already ended on a blank line"
+        "the text before ended on a blank line"
+    );
+    assert_eq!(
+        paragraph.before("\n"),
+        "",
+        "a delta that starts with whitespace"
     );
     paragraph.close();
     assert_eq!(
-        paragraph.before(" d"),
+        paragraph.before("d"),
         "",
-        "text that starts with whitespace"
+        "a blank line split across deltas"
+    );
+    assert_eq!(paragraph.before("e\n"), "");
+    paragraph.close();
+    assert_eq!(
+        paragraph.before("f"),
+        "\n",
+        "one newline was already delivered"
     );
 }

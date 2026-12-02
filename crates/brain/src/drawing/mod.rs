@@ -718,11 +718,12 @@ impl Drawing {
             })
     }
 
-    /// Reply text of `key` waits in the queue, so its close waits behind it.
+    /// Reply text of `key` waits in the queue, so its close waits behind it. An empty delta holds
+    /// none.
     pub(crate) fn holds_reply_text(&self, key: BuildKey) -> bool {
-        self.queue
-            .iter()
-            .any(|job| matches!(job, Job::ReplyText { key: owner, .. } if *owner == key))
+        self.queue.iter().any(
+            |job| matches!(job, Job::ReplyText { key: owner, text, .. } if *owner == key && !text.is_empty()),
+        )
     }
 
     pub(crate) fn hold_reply_text(&mut self, key: BuildKey, text: &str) -> Output {
