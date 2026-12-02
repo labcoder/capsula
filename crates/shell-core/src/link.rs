@@ -366,6 +366,17 @@ impl Session {
         }
     }
 
+    /// The run whose audio this pair presents now, from its worker's own evidence and without
+    /// waiting on the output owner. None before the first presented frame and after a stop.
+    pub fn speaking(&self) -> Option<RunId> {
+        self.io
+            .speaking
+            .load()
+            .as_deref()
+            .filter(|(_, speech)| speech.until().is_some())
+            .map(|(run, _)| *run)
+    }
+
     #[cfg(all(windows, debug_assertions))]
     #[cfg(any(test, feature = "test-support"))]
     pub fn playback_stop_requested(&self, run: RunId) -> Option<bool> {
@@ -478,6 +489,7 @@ struct SessionIo {
     narrated: Option<Arc<narrated::Narrated>>,
     control: Option<WeakSender<ControlToBrain>>,
     playback_stop: Arc<output::PlaybackStop>,
+    speaking: Arc<output::Speaking>,
     bytes: AtomicU32,
     wake: WeakSender<DataOut>,
     drawing_font_family: Option<Arc<str>>,
@@ -1101,6 +1113,38 @@ impl LinkHandle {
         })
     }
 
+    /// What keeps a typed turn out of `session`'s queued pair now, in one read of its blockers:
+    /// `Speech` only when `run`'s owed quiet receipt is all. Never waits.
+    ///
+    /// # Errors
+    /// `Busy` when the outbox or the output owner is contended: ask again, about the same run.
+    pub fn text_block(
+        &self,
+        session: &Session,
+        run: RunId,
+    ) -> Result<output::TurnBlock, output::Denied> {
+        if self.worker.is_none()
+            || self.is_quitting()
+            || self.audio_session() == AudioSession::Legacy
+            || !session.open()
+        {
+            return Ok(output::TurnBlock::Other);
+        }
+        let outbox = match self.shared.outbox.try_lock() {
+            Ok(outbox) => outbox,
+            Err(std::sync::TryLockError::WouldBlock) => return Err(output::Denied::Busy),
+            Err(std::sync::TryLockError::Poisoned(_)) => return Ok(output::TurnBlock::Other),
+        };
+        if !outbox.as_ref().is_some_and(|outbox| {
+            outbox.generation == session.generation
+                && !outbox.pipe.is_aborted()
+                && outbox.queued_input.hold.is_none()
+        }) {
+            return Ok(output::TurnBlock::Other);
+        }
+        self.shared.output.try_turn_block(session.generation, run)
+    }
+
     /// A queued key-down needs a strictly older readiness stamp; equal ticks are ambiguous.
     pub fn voice_ready_before(&self, press: u64) -> bool {
         let ready = self.shared.voice_ready_at.load(Ordering::Acquire);
@@ -1708,6 +1752,7 @@ impl Session {
                 narrated: None,
                 control: None,
                 playback_stop: Arc::default(),
+                speaking: Arc::default(),
                 bytes: AtomicU32::new(0),
                 wake: wake.downgrade(),
                 drawing_font_family: None,
@@ -2226,6 +2271,7 @@ impl Link {
             narrated,
             control: Some(control_out.downgrade()),
             playback_stop: Arc::default(),
+            speaking: Arc::default(),
             bytes: AtomicU32::new(0),
             wake: data_out.downgrade(),
             drawing_font_family,
@@ -2276,7 +2322,11 @@ impl Link {
                         deadline,
                         ack,
                         Arc::clone(reader),
-                        (Arc::clone(&closing), Arc::clone(&credit.playback_stop)),
+                        (
+                            Arc::clone(&closing),
+                            Arc::clone(&credit.playback_stop),
+                            Arc::clone(&credit.speaking),
+                        ),
                         credit.narrated.clone(),
                     )
                 },
@@ -3133,6 +3183,7 @@ pub mod credit_fixture {
             narrated: None,
             control: None,
             playback_stop: Arc::default(),
+            speaking: Arc::default(),
             bytes: AtomicU32::new(0),
             wake: async_channel::bounded(1).0.downgrade(),
             drawing_font_family: None,

@@ -34,6 +34,16 @@ impl TextMeasure for Measure {
 
 /// An overlay scene named `name` with every step of `steps` committed and activated at 0.
 pub(crate) fn view(name: &str, steps: &[String], budget: &mut GlobalBudget) -> SceneView {
+    measured(name, steps, budget, &mut Measure)
+}
+
+/// `view`, laid out with `measure`.
+pub(crate) fn measured(
+    name: &str,
+    steps: &[String],
+    budget: &mut GlobalBudget,
+    measure: &mut impl TextMeasure,
+) -> SceneView {
     let begin = format!(r#"{{"begin":{{"v":1,"scene":"{name}","surface":"overlay","alt":""}}}}"#);
     let Ok(Record::Begin(begin)) = parse_record(begin.as_bytes()) else {
         panic!("begin fixture");
@@ -58,7 +68,7 @@ pub(crate) fn view(name: &str, steps: &[String], budget: &mut GlobalBudget) -> S
         )
         .expect("consecutive preparation")
         .with_paint_cap(Some(PaintWork::LIMITS));
-        let prepared = prepare(input, &mut Measure, &AtomicBool::new(false)).expect("prepared");
+        let prepared = prepare(input, measure, &AtomicBool::new(false)).expect("prepared");
         let segment = synthetic_duration_ms(prepared.step().say.as_ref());
         view.activate(prepared, 0, segment, &mut Frame::new())
             .expect("fresh activation");

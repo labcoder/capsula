@@ -569,8 +569,8 @@ impl Question<'_> {
             Ok(Answer::Rebuild) => return None,
             Err(_) => return Some(expired(launch, report)),
         };
-        let picture = lease.carries_picture().then_some(request.key);
-        *self.receipt = picture.map(|_| lease.track_picture_receipt());
+        let grant = lease.carries_picture().then_some(request.key);
+        *self.receipt = grant.map(|_| lease.track_picture_receipt());
         if Instant::now() >= until {
             return Some(expired(launch, report));
         }
@@ -581,7 +581,7 @@ impl Question<'_> {
             drop(lease);
             return Some(refused(launch, report));
         }
-        match queue_seed(&mut writer, &mut mapper, request, picture, until).await {
+        match queue_seed(&mut writer, &mut mapper, request, grant, until).await {
             Ok(()) => {}
             Err(StdinRefused::Deadline) => return Some(expired(launch, report)),
             Err(StdinRefused::Revoked) => return Some(refused(launch, report)),
@@ -775,25 +775,28 @@ async fn queue_seed(
     writer: &mut StdinWriter,
     mapper: &mut StreamMapper,
     request: &RunRequest,
-    picture: Option<SendKey>,
+    grant: Option<SendKey>,
     until: Instant,
 ) -> Result<(), StdinRefused> {
-    if matches!(picture, Some(SendKey::Build(_))) {
-        let seed = seed::pictured::attached(&request.request).map_err(|_| StdinRefused::Revoked)?;
-        mapper.refuse_picture_echo();
-        return writer.picture(&seed, until).await;
+    let image = request
+        .request
+        .input
+        .iter()
+        .any(|item| matches!(item, InputItem::Image(_)));
+    match grant {
+        Some(SendKey::Build(_)) if image => {
+            let seed =
+                seed::pictured::attached(&request.request).map_err(|_| StdinRefused::Revoked)?;
+            mapper.refuse_picture_echo();
+            writer.granted(seed.bytes(), until).await
+        }
+        // A protected drawing digest without a picture: written only while its grant is open.
+        // shortcut: a grant that closes for drift between chunks of a seed over 64 KiB ends the run
+        // as a provider failure; rebuild instead if long digests start hitting it.
+        Some(SendKey::Build(_)) => writer.granted(&seed::encode(&request.request), until).await,
+        None if !image => writer.seed(&seed::encode(&request.request), until).await,
+        _ => Err(StdinRefused::Revoked),
     }
-    if picture.is_some()
-        || request
-            .request
-            .input
-            .iter()
-            .any(|item| matches!(item, InputItem::Image(_)))
-    {
-        return Err(StdinRefused::Revoked);
-    }
-    let seed = seed::encode(&request.request);
-    writer.seed(&seed, until).await
 }
 
 fn claude(key: ErrorKey) -> Finish {

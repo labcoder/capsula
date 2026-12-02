@@ -30,7 +30,6 @@ use super::lane::Failure;
 use super::lane::POLL;
 use super::lane::{Folders, Host, PIPE_GRACE, Program};
 use super::policy::{self, EntryPoint, OwnedFolders};
-use super::seed::pictured::PicturedSeed;
 use crate::bridge::LaunchId;
 use crate::bridge::listener::{Binding, McpCall};
 use crate::bridge::listener::{LaunchContext, Listener};
@@ -199,13 +198,14 @@ impl StdinWriter {
         Ok(())
     }
 
-    pub(super) async fn picture(
+    /// The launch's one seed, written only while the held send's grant admits each chunk.
+    pub(super) async fn granted(
         &mut self,
-        seed: &PicturedSeed,
+        seed: &[u8],
         until: Instant,
     ) -> Result<(), StdinRefused> {
-        self.start_seed(seed.bytes().len())?;
-        let mut chunks = seed.bytes().chunks(CHUNK);
+        self.start_seed(seed.len())?;
+        let mut chunks = seed.chunks(CHUNK);
         let first = chunks.next().ok_or(StdinRefused::Revoked)?;
         let (sent, written) = oneshot::channel();
         self.enqueue(until, || {

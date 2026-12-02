@@ -11,7 +11,7 @@ use gpui_kit::{
     AnyWindowHandle, AppContext as _, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, Styled as _, WeakEntity, Window, div,
 };
-use kumochi_protocol::message::Action;
+use kumochi_protocol::message::{Action, RunId};
 use kumochi_shell_core::presence::typing::{self, Admission, Submission};
 pub(super) use kumochi_shell_core::presence::typing::{Hide, Typing};
 
@@ -22,6 +22,8 @@ use super::{
     send,
 };
 use crate::chat_notice::{Notice, Route};
+use crate::link::Session;
+use crate::link::output::TurnBlock;
 use crate::runs::Target;
 use crate::settings::Settings;
 use crate::strings::{Strings, Text};
@@ -41,14 +43,14 @@ pub(super) struct TextPanel {
     /// Input diagnostics only: the draft at the last dismiss, compared on the next open.
     draft: Option<SharedString>,
     activation: Option<gpui_kit::Subscription>,
-    /// Enter sends the draft as a turn.
+    /// Enter sends the draft as a turn; an edit ends a question waiting on stopped speech.
     _submit: gpui_kit::Subscription,
 }
 
 #[cfg(test)]
 impl TextPanel {
-    /// A hidden typing panel with its real view and input in a GPUI test window, without
-    /// `create_text`'s native surface, capture, activation or Enter wiring.
+    /// A hidden typing panel with its real view, input and input events in a GPUI test window,
+    /// without `create_text`'s native surface, capture or activation.
     pub(super) fn detached(
         model: Entity<Threads>,
         settings: Entity<Settings>,
@@ -62,6 +64,9 @@ impl TextPanel {
             })
             .expect("a GPUI test window opens");
         let input = view.read(cx).input.clone();
+        let submit = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+            this.composer_event(event, cx);
+        });
         Self {
             window,
             view,
@@ -72,7 +77,7 @@ impl TextPanel {
             previous: None,
             draft: None,
             activation: None,
-            _submit: gpui_kit::Subscription::new(|| {}),
+            _submit: submit,
         }
     }
 }
@@ -238,11 +243,7 @@ impl Presence {
         });
         let input = view.read(cx).input.clone();
         let submit = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
-            if let InputEvent::PressEnter { shift: false, .. } = event
-                && let Err(error) = this.submit(cx)
-            {
-                tracing::error!(%error, "can't send the typed turn");
-            }
+            this.composer_event(event, cx);
         });
         Ok(TextPanel {
             window,
@@ -306,6 +307,7 @@ impl Presence {
 }
 
 /// An Enter pressed before its pair admitted turns: what it would have sent, and where.
+#[derive(PartialEq)]
 pub(super) struct HeldSubmit {
     generation: u64,
     draft: SharedString,
@@ -314,53 +316,166 @@ pub(super) struct HeldSubmit {
 }
 
 impl Presence {
+    /// The composer's own events: an edit ends a question waiting on stopped speech, so no
+    /// later text revives it, and Enter sends.
+    fn composer_event(&mut self, event: &InputEvent, cx: &mut Context<'_, Self>) {
+        match event {
+            InputEvent::Change => self.drop_cut_typed(),
+            InputEvent::PressEnter { shift: false, .. } => {
+                if let Err(error) = self.submit(cx) {
+                    tracing::error!(%error, "can't send the typed turn");
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Sends the Enter held for pair `generation` once it admits turns, only while the draft and
     /// its destination are the ones that Enter saw; otherwise the draft waits for another Enter.
+    /// A pair that refuses turns then refuses it: it was no Enter on speech, so it cuts nothing.
     pub(super) fn send_held(&mut self, generation: u64, cx: &mut Context<'_, Self>) {
-        let Some(held) = self.held_submit.take() else {
-            return;
-        };
-        let draft = self.text.as_ref().map(|text| text.input.read(cx).value());
-        if held.generation != generation
-            || self.link.is_quitting()
-            || draft.as_ref() != Some(&held.draft)
-            || held.revision != self.runs.revision()
-            || held.target != self.runs.target()
-        {
+        let current = self.held_submit.as_ref().is_some_and(|held| {
+            held.generation == generation && self.held_opening(held, cx).is_some()
+        });
+        let admission = typing::admit(&self.link, self.session.as_ref());
+        if current && admission == Admission::Wait {
             return;
         }
-        if let Err(error) = self.submit(cx) {
-            tracing::error!(%error, "can't send the turn held for its pair");
+        self.held_submit = None;
+        if !current {
+            return;
+        }
+        match admission {
+            Admission::Proceed => {
+                if let Err(error) = self.accept_submit(cx) {
+                    tracing::error!(%error, "can't send the turn held for its pair");
+                }
+            }
+            Admission::Refused(text) => self.refuse_submit(text, cx),
+            Admission::Wait | Admission::Ignore => {}
         }
     }
 
     pub(super) fn submit(&mut self, cx: &mut Context<'_, Self>) -> Result<(), OpenError> {
+        // The worker's own presentation, read before anything below can wait on a lock or the
+        // pair can bind another run.
+        if let Some(run) = self.session.as_ref().and_then(Session::speaking)
+            && self.cut_speaking(run, cx)
+        {
+            return Ok(());
+        }
         match typing::admit(&self.link, self.session.as_ref()) {
-            Admission::Ignore => return Ok(()),
+            Admission::Ignore => Ok(()),
             Admission::Wait => {
-                self.held_submit =
-                    self.session
-                        .as_ref()
-                        .zip(self.text.as_ref())
-                        .and_then(|(session, text)| {
-                            let draft = text.input.read(cx).value();
-                            (!draft.trim().is_empty()).then(|| HeldSubmit {
-                                generation: session.generation(),
-                                draft,
-                                revision: self.runs.revision(),
-                                target: self.runs.target(),
-                            })
-                        });
-                return Ok(());
+                self.held_submit = self.held_now(cx).map(|(held, _)| held);
+                Ok(())
             }
             Admission::Refused(text) => {
-                let previous_error = self.error.clone();
-                Submission::Refused(text).update_notice(&mut self.error, &mut self.refusal);
-                self.notices_changed(previous_error.as_ref(), cx);
-                return Ok(());
+                if !self.cut_submit(cx) {
+                    self.refuse_submit(text, cx);
+                }
+                Ok(())
             }
-            Admission::Proceed => self.held_submit = None,
+            Admission::Proceed => {
+                self.held_submit = None;
+                self.accept_submit(cx)
+            }
         }
+    }
+
+    /// An Enter its pair admits. A draft that would be accepted replaces a question waiting on
+    /// stopped speech, even if the send then fails.
+    fn accept_submit(&mut self, cx: &mut Context<'_, Self>) -> Result<(), OpenError> {
+        if self.cut_waits() && self.cut_draft(cx).is_some() {
+            self.drop_cut_typed();
+        }
+        self.send_draft(cx)
+    }
+
+    /// What an Enter now would send, and where, with the composer opening that shows it.
+    fn held_now(&self, cx: &gpui_kit::App) -> Option<(HeldSubmit, u64)> {
+        let (session, text) = self.session.as_ref().zip(self.text.as_ref())?;
+        let draft = text.input.read(cx).value();
+        (!draft.trim().is_empty()).then(|| {
+            let held = HeldSubmit {
+                generation: session.generation(),
+                draft,
+                revision: self.runs.revision(),
+                target: self.runs.target(),
+            };
+            (held, text.typing.opening())
+        })
+    }
+
+    /// The composer opening that shows `held`, while it still is what Enter would send.
+    fn held_opening(&self, held: &HeldSubmit, cx: &gpui_kit::App) -> Option<u64> {
+        self.held_now(cx)
+            .filter(|(now, _)| now == held && !self.link.is_quitting())
+            .map(|(_, opening)| opening)
+    }
+
+    /// Whether `held` still is what Enter would send, in the visible composer opening that
+    /// showed it.
+    pub(super) fn held_unchanged(
+        &self,
+        held: &HeldSubmit,
+        opening: u64,
+        cx: &gpui_kit::App,
+    ) -> bool {
+        self.held_opening(held, cx) == Some(opening)
+            && self.text.as_ref().is_some_and(|text| text.typing.visible)
+    }
+
+    /// The draft an Enter now would send, while the runs model would accept it.
+    fn cut_draft(&self, cx: &gpui_kit::App) -> Option<(HeldSubmit, u64)> {
+        self.held_now(cx)
+            .filter(|(held, _)| self.runs.check_draft(&held.draft).is_ok())
+    }
+
+    /// An Enter while `run`'s audio presents, read without waiting: when only that run's owed
+    /// quiet keeps the turn out it stops the run and waits, and while the pair is busy it waits
+    /// to read again about that run alone. False sends the Enter the ordinary way.
+    fn cut_speaking(&mut self, run: RunId, cx: &mut Context<'_, Self>) -> bool {
+        let Some(session) = self.session.clone() else {
+            return false;
+        };
+        let classified = match self.link.text_block(&session, run) {
+            Ok(TurnBlock::Speech) => true,
+            Ok(TurnBlock::Open | TurnBlock::Other) => return false,
+            Err(_) => false,
+        };
+        let Some((held, opening)) = self.cut_draft(cx) else {
+            return false;
+        };
+        self.cut_text(
+            session.generation(),
+            Some((run, classified)),
+            held,
+            opening,
+            cx,
+        )
+    }
+
+    /// An Enter refused while this pair's stopped speech drains: a draft the pair would take
+    /// waits on that drain.
+    fn cut_submit(&mut self, cx: &mut Context<'_, Self>) -> bool {
+        let Some(pair) = self.session.as_ref().map(Session::generation) else {
+            return false;
+        };
+        let Some((held, opening)) = self.cut_draft(cx) else {
+            return false;
+        };
+        self.cut_text(pair, None, held, opening, cx)
+    }
+
+    pub(super) fn refuse_submit(&mut self, text: Text, cx: &mut Context<'_, Self>) {
+        let previous_error = self.error.clone();
+        Submission::Refused(text).update_notice(&mut self.error, &mut self.refusal);
+        self.notices_changed(previous_error.as_ref(), cx);
+    }
+
+    /// Sends the composer's draft on an admitted pair, clearing it only once it's sent.
+    pub(super) fn send_draft(&mut self, cx: &mut Context<'_, Self>) -> Result<(), OpenError> {
         self.cancel_voice(cx);
         self.voice.state.lost = None;
         let Some(text) = &self.text else {

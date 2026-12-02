@@ -200,7 +200,7 @@ impl Gates {
         let _woken = self.poke.try_send(());
     }
 
-    fn after(&self, executor: &BackgroundExecutor, delay: Duration) -> Task<()> {
+    pub(super) fn after(&self, executor: &BackgroundExecutor, delay: Duration) -> Task<()> {
         let (poke, timer) = (self.poke.clone(), executor.timer(delay));
         executor.spawn(async move {
             timer.await;
@@ -552,6 +552,7 @@ impl Presence {
                 }
             }
         }
+        self.resume_cut(cx);
         self.refresh_speech(cx);
     }
 
