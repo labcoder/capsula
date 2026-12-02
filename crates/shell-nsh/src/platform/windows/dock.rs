@@ -527,15 +527,17 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_rebuilt_dock_leaves_capture_its_new_proxy() {
+    fn a_dropped_dock_clears_only_its_own_proxy_for_capture() {
         let _turn = turn();
-        let first = DockUi::new(DOCK_SURFACE, 1.0).expect("a hidden proxy");
-        let second = DockUi::new(DOCK_SURFACE, 1.0).expect("a hidden proxy");
-        drop(first);
+        let ui = DockUi::new(DOCK_SURFACE, 1.0).expect("a hidden proxy");
+        let other = hidden();
+        PROXY.set(Some((other, Rc::default())));
+        drop(ui);
         let named = PROXY.with_borrow(|proxy| proxy.as_ref().map(|(hwnd, _)| *hwnd));
-        assert_eq!(named, Some(second.proxy.hwnd()));
-        drop(second);
-        assert!(PROXY.with_borrow(Option::is_none));
+        assert_eq!(named, Some(other), "another proxy's entry stays");
+        drop(DockUi::new(DOCK_SURFACE, 1.0).expect("a hidden proxy"));
+        assert!(PROXY.with_borrow(Option::is_none), "its own goes");
+        destroy(other);
     }
 
     #[test]
