@@ -5,7 +5,6 @@
 
 use std::ops::{Index, IndexMut};
 
-use kumochi_protocol::constants::GATE_IDENTITY;
 use kumochi_protocol::message::ConnectionKind;
 
 const COUNT: usize = 4;
@@ -62,8 +61,7 @@ pub(crate) const fn of(kind: ConnectionKind) -> Facts {
             index: 2,
             stored: "claude_code",
             replay: Replay::Text,
-            // On only in a Gate-identity build until the owner's desk check passes (OSC-1007).
-            pictures: GATE_IDENTITY,
+            pictures: true,
         },
         ConnectionKind::LocalChat => Facts {
             index: 3,
@@ -124,7 +122,7 @@ mod tests {
                 2,
                 "claude_code",
                 Replay::Text,
-                false,
+                true,
             ),
             (
                 ConnectionKind::LocalChat,

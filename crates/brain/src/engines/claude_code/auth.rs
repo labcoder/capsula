@@ -1,8 +1,9 @@
 //! `claude auth status --json`: whether Claude Code is signed in, and that it chose Kumochi's
-//! folder. Nothing else it prints is kept.
+//! folder when it says which. Nothing else it prints is kept.
 
 use std::path::Path;
 
+use kumochi_protocol::message::ClaudeVersion;
 use serde::Deserialize;
 
 /// Why a status couldn't be used. It carries nothing Claude Code printed.
@@ -16,27 +17,47 @@ pub(crate) enum StatusFailure {
     OtherFolder,
 }
 
+/// The first version that prints `configDirectory`.
+const PRINTS_FOLDER: ClaudeVersion = ClaudeVersion {
+    major: 2,
+    minor: 1,
+    patch: 268,
+};
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Fields {
     logged_in: bool,
-    config_directory: String,
+    #[serde(default, deserialize_with = "present")]
+    config_directory: Option<String>,
+}
+
+/// A `configDirectory` that's there must be text: `null` is malformed, not absent.
+fn present<'de, D: serde::Deserializer<'de>>(field: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(field).map(Some)
 }
 
 /// Whether the status says signed in. `config` is the `CLAUDE_CONFIG_DIR` it was given, which
-/// `configDirectory` must equal exactly, or the route fails closed. Whatever sign-in the user chose
-/// in Claude Code's own window counts; `authMethod` and `apiProvider` aren't judged.
-pub(crate) fn parse_status(stdout: &[u8], exit: u32, config: &Path) -> Result<bool, StatusFailure> {
+/// `configDirectory` must equal exactly, or the route fails closed. `version` is the one found:
+/// only a version before [`PRINTS_FOLDER`] may leave `configDirectory` out. Whatever sign-in the
+/// user chose in Claude Code's own window counts; `authMethod` and `apiProvider` aren't judged.
+pub(crate) fn parse_status(
+    stdout: &[u8],
+    exit: u32,
+    config: &Path,
+    version: ClaudeVersion,
+) -> Result<bool, StatusFailure> {
     if exit > 1 {
         return Err(StatusFailure::Exit);
     }
     let fields: Fields = serde_json::from_slice(stdout).map_err(|_| StatusFailure::Malformed)?;
-    if Path::new(&fields.config_directory) != config
-        || fields.config_directory.as_str() != config.as_os_str()
-    {
-        return Err(StatusFailure::OtherFolder);
+    match fields.config_directory {
+        Some(dir) if Path::new(&dir) != config || dir.as_str() != config.as_os_str() => {
+            Err(StatusFailure::OtherFolder)
+        }
+        None if version >= PRINTS_FOLDER => Err(StatusFailure::Malformed),
+        _ => Ok(fields.logged_in),
     }
-    Ok(fields.logged_in)
 }
 
 #[cfg(test)]

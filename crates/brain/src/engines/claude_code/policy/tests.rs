@@ -70,48 +70,6 @@ fn strings(values: &[OsString]) -> Vec<&str> {
         .collect()
 }
 
-const V2_1_306: ClaudeVersion = ClaudeVersion {
-    major: 2,
-    minor: 1,
-    patch: 306,
-};
-
-#[test]
-fn version_2_1_332_is_reviewed_with_no_stock_pictures() {
-    let row = reviewed(ClaudeVersion {
-        patch: 332,
-        ..V2_1_306
-    })
-    .expect("2.1.332 is reviewed");
-    assert!(row.images.is_empty(), "no stock picture alias");
-    assert!(reviewed(V2_1_306).expect("2.1.306").images.is_empty());
-}
-
-#[test]
-fn only_a_reviewed_version_has_a_row() {
-    let row = reviewed(V2_1_306).expect("2.1.306 is reviewed");
-    assert_eq!(row.version, V2_1_306);
-    for other in [
-        ClaudeVersion {
-            patch: 307,
-            ..V2_1_306
-        },
-        ClaudeVersion {
-            patch: 305,
-            ..V2_1_306
-        },
-        ClaudeVersion {
-            major: 3,
-            ..V2_1_306
-        },
-    ] {
-        assert_eq!(
-            reviewed(other).map(|row| row.version),
-            Err(Unsupported::Unreviewed(other))
-        );
-    }
-}
-
 #[test]
 fn each_entry_point_gets_exactly_its_arguments() {
     let tools: BTreeSet<String> = ["mcp__kumochi__see", "mcp__kumochi__draw"]
@@ -123,7 +81,6 @@ fn each_entry_point_gets_exactly_its_arguments() {
         allowed_tools: &tools,
         model: "sonnet",
         effort,
-        max_turns: MAX_NATIVE_TURNS,
     };
     let head = [
         "-p",
@@ -181,7 +138,6 @@ fn each_entry_point_gets_exactly_its_arguments() {
             allowed_tools: &none,
             model: "haiku",
             effort: None,
-            max_turns: MAX_NATIVE_TURNS,
         },
     );
     let without_tools: Vec<&str> = head
@@ -197,73 +153,6 @@ fn each_entry_point_gets_exactly_its_arguments() {
         without_tools,
         "no tools, no switch to swallow the next one, and the built-in tools still off"
     );
-}
-
-/// The desk's picture check: one native turn, no Kumochi tool even with tools frozen for the
-/// launch, and `dontAsk`, so anything that would prompt is denied; every other word as a stock
-/// question has. A stock question keeps 8 and no permission mode.
-#[test]
-fn a_one_turn_question_permits_no_tool() {
-    let tools: BTreeSet<String> = ["mcp__kumochi__see", "mcp__kumochi__draw"]
-        .map(String::from)
-        .into();
-    let mcp = PathBuf::from(r"C:\k\engine\0a\work\mcp.json");
-    let args = |max_turns| {
-        launch_data(
-            &folders(),
-            &system(),
-            &EntryPoint::Question {
-                mcp_config: &mcp,
-                allowed_tools: &tools,
-                model: "haiku",
-                effort: Some("low"),
-                max_turns,
-            },
-        )
-        .args
-    };
-    assert_eq!(
-        strings(&args(1)),
-        [
-            "-p",
-            "--restricted",
-            "--strict-mcp-config",
-            "--mcp-config",
-            r"C:\k\engine\0a\work\mcp.json",
-            "--disable-slash-commands",
-            "--tools",
-            "",
-            "--no-session-persistence",
-            "--permission-mode",
-            "dontAsk",
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--include-partial-messages",
-            "--max-turns",
-            "1",
-            "--exclude-dynamic-system-prompt-sections",
-            "--model",
-            "haiku",
-            "--effort",
-            "low",
-        ]
-    );
-    let stock = args(MAX_NATIVE_TURNS);
-    let stock = strings(&stock);
-    assert_eq!(
-        native_turns(),
-        8,
-        "a test brain's environment never sets the check"
-    );
-    assert_eq!(
-        stock[9..12],
-        ["--allowedTools", "mcp__kumochi__draw", "mcp__kumochi__see"]
-    );
-    assert_eq!(stock[18..20], ["--max-turns", "8"]);
-    assert!(!stock.contains(&"--permission-mode"));
 }
 
 /// The exact environment a launch gets, with `profile`, `appdata` and `local` as its user's
@@ -331,7 +220,6 @@ fn every_entry_point_but_sign_in_gets_only_kumochis_folders() {
             allowed_tools: &tools,
             model: "opus",
             effort: None,
-            max_turns: MAX_NATIVE_TURNS,
         },
     ] {
         assert_eq!(env_of(&entry), expected, "{entry:?}");
@@ -406,7 +294,6 @@ fn the_system_values_come_from_the_os_and_no_parent_path_entry_reaches_the_child
             allowed_tools: &tools,
             model: "opus",
             effort: None,
-            max_turns: MAX_NATIVE_TURNS,
         },
     );
     let planted = planted.to_string_lossy().replace('/', "\\");
@@ -431,7 +318,6 @@ fn launch_data_debug_prints_counts_only() {
             allowed_tools: &tools,
             model: "planted",
             effort: None,
-            max_turns: MAX_NATIVE_TURNS,
         },
     );
     let printed = format!("{data:?}");

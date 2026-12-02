@@ -49,7 +49,7 @@ fn on(connection: ConnectionKind) -> ScreenHolds {
 const BOTH: PictureRoutes = PictureRoutes::new(true, true);
 
 #[test]
-fn only_the_shipped_key_route_shows_its_picture_capable_model() {
+fn the_shipped_claude_routes_show_their_picture_capable_models() {
     use ConnectionKind::{AnthropicKey, ClaudeCode};
 
     assert!(PictureRoutes::SHIPPED.allows(ConnectionKind::ChatGpt));
@@ -65,9 +65,10 @@ fn only_the_shipped_key_route_shows_its_picture_capable_model() {
             &[][..],
             ScreenHolds::Off(ScreenOff::ModelCantSee),
         ),
+        (ClaudeCode, &["seen"][..], on(ClaudeCode)),
         (
             ClaudeCode,
-            &["seen"][..],
+            &[][..],
             ScreenHolds::Off(ScreenOff::ModelCantSee),
         ),
     ] {

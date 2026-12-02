@@ -166,6 +166,9 @@ for the caller's key. The reducer takes the typed records from complete prefligh
 decoding them again. It checks its current canvas policy in record order, then admits each
 record semantically; either check can stop a call after earlier steps have committed.
 
+After `drawn`, a result names the drawn steps holding a label the shell may cut to fit its label
+page, as `; labels cut to fit: [...]`, step ids only ([scene.md](scene.md#the-brains-count)).
+
 A stopped result can end with a fixed phrase saying what follows, judged from the drawing's own
 run state. After a record or envelope error, while a corrected call can still draw, it adds
 `; drawn lists what this call added, and earlier steps stay as they were; correct this and call

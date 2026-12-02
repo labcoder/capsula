@@ -277,16 +277,45 @@ fn an_empty_or_blank_label_still_takes_a_cell_one_line_tall() {
 }
 
 #[test]
-fn a_label_taller_or_wider_than_the_page_fails_without_a_panic() {
+fn a_line_past_the_largest_coordinate_fails_without_a_panic() {
     let mut page = raster();
-    let tall = vec!["a"; 18].join("\n");
-    for (prim, what) in [
-        (text(&tall, None, Align::Left), "eighteen lines"),
-        (sized("x", 20_000.0, None, Align::Left), "the largest size"),
-    ] {
-        let (sheet, drawn) = rastered(&mut page, &[prim]);
-        assert_eq!(drawn, Err(Failure::Label), "{what}");
-        assert!(sheet.placed().is_empty(), "{what}");
+    let (sheet, drawn) = rastered(&mut page, &[sized("x", 20_000.0, None, Align::Left)]);
+    assert_eq!(drawn, Err(Failure::Label));
+    assert!(sheet.placed().is_empty());
+}
+
+/// A line taller than the page is kept whole and clipped: at 300 px it is (2,210 + 514) / 2,048
+/// em, 399 px, so the measure is the page's 318 rows and the cell its 320.
+#[test]
+fn a_line_taller_than_the_page_is_kept_and_clipped() {
+    let mut measure = Measure::new(FAMILY).expect("Windows ships Segoe UI");
+    assert_eq!(
+        measure.measure("x", style(300.0), None).map(|size| size[1]),
+        Ok(318.0)
+    );
+    let mut page = raster();
+    let (sheet, drawn) = rastered(&mut page, &[sized("x", 300.0, None, Align::Left)]);
+    assert_eq!(drawn, Ok(()));
+    assert_eq!(only(&sheet)[3], 320);
+}
+
+/// A label wider than the page wraps at the page's width less a cell's margin, between words or
+/// inside one: 400 characters at 14 px take two 18.62 px lines, a cell as wide as the page and
+/// 40 rows tall.
+#[test]
+fn a_label_wider_than_the_page_wraps_at_its_width() {
+    let line = (2210.0 + 514.0) / 2048.0 * 14.0;
+    let mut measure = Measure::new(FAMILY).expect("Windows ships Segoe UI");
+    for (content, what) in [("word ".repeat(80), "words"), ("x".repeat(400), "one word")] {
+        assert_eq!(
+            measure.measure(&content, style(14.0), None),
+            Ok([2046.0, 2.0 * line]),
+            "{what}"
+        );
+        let mut page = raster();
+        let (sheet, drawn) = rastered(&mut page, &[text(&content, None, Align::Left)]);
+        assert_eq!(drawn, Ok(()), "{what}");
+        assert_eq!(only(&sheet)[2..], [PAGE[0], 40], "{what}");
     }
 }
 
@@ -298,9 +327,16 @@ fn every_refusal_zeroes_the_label_copy_and_closes_the_pass() {
         !copy.is_empty() && copy.iter().all(|unit| *unit == 0)
     };
     let good = |page: &mut Raster| rastered(page, &[empty_rect(), text("a", None, Align::Left)]);
-    let wide = text(&"x".repeat(400), None, Align::Left);
-    let (_, drawn) = rastered(&mut page, &[text("SENTINEL", None, Align::Left), wide]);
-    assert_eq!(drawn, Err(Failure::Label), "a cell wider than the page");
+    let big = sized(&"x".repeat(400), 100.0, None, Align::Left);
+    let (_, drawn) = rastered(
+        &mut page,
+        &[text("SENTINEL", None, Align::Left), big.clone(), big],
+    );
+    assert_eq!(
+        drawn,
+        Err(Failure::Label),
+        "two 268-row cells, two 133 px lines each, past the page's 320 rows"
+    );
     assert!(zeroed(&page), "after the place is refused");
     assert_eq!(good(&mut page).1, Ok(()), "the refused pass was closed");
     let (_, drawn) = rastered(&mut page, &[sized("SENTINEL", 0.0, None, Align::Left)]);
@@ -356,5 +392,58 @@ fn the_raster_gives_back_its_own_apartment_count_and_never_another_s() {
         apartment(Some(COINIT_MULTITHREADED)),
         (Ok(()), S_FALSE),
         "a multithreaded thread still rasters and keeps its count"
+    );
+}
+
+/// A label past the page's height keeps the whole lines that fit, in the cell its measure sizes,
+/// and ends the last of them in an ellipsis, whether it breaks inside one word or between words.
+/// At 14 px a line is (2,210 + 514) / 2,048 em, 18.62 px, so 17 lines fit the page's 318 rows:
+/// 316.56 px, 319 rows with the margin. The ellipsis's dots sit just above the baseline, where a
+/// W's right edge is its top.
+#[test]
+fn a_label_past_the_page_height_keeps_its_whole_lines_and_ends_in_an_ellipsis() {
+    let line = (2210.0 + 514.0) / 2048.0 * 14.0;
+    let mut measure = Measure::new(FAMILY).expect("Windows ships Segoe UI");
+    for (content, what) in [("W".repeat(400), "one word"), ("WWW ".repeat(100), "words")] {
+        assert_eq!(
+            measure.measure(&content, style(14.0), Some(200.0)),
+            Ok([200.0, 17.0 * line]),
+            "{what}"
+        );
+        let mut page = raster();
+        let (sheet, drawn) = rastered(
+            &mut page,
+            &[sized(&content, 14.0, Some(200.0), Align::Left)],
+        );
+        assert_eq!(drawn, Ok(()), "{what}");
+        assert_eq!(only(&sheet)[2..], [202, 319], "{what}");
+        trimmed(&page, &sheet, line, what);
+    }
+}
+
+/// Checks that line 16 of the label on `sheet` ends in a W and line 17 in the ellipsis.
+fn trimmed(page: &Raster, sheet: &Sheet, line: f32, what: &str) {
+    let cell = pixels(&page.read().expect("the page"), only(sheet));
+    let row = |index: usize| f32::from(u16::try_from(index).expect("a cell row"));
+    let first = f32::from(sheet.placed()[0].label.baseline);
+    // How far above the line's baseline the line's rightmost ink reaches, in rows.
+    let reach = |kept: f32| {
+        let baseline = first + (kept - 1.0) * line;
+        let band: Vec<usize> = (0..cell.len())
+            .filter(|&at| row(at) > baseline - line && row(at) <= baseline)
+            .collect();
+        let right = (0..cell[0].len())
+            .rev()
+            .find(|&column| band.iter().any(|&at| cell[at][column][3] > 0))
+            .expect("the line has ink");
+        band.iter()
+            .filter(|&&at| cell[at][right][3] > 0)
+            .map(|&at| baseline - row(at))
+            .fold(0.0_f32, f32::max)
+    };
+    assert!(reach(16.0) > 6.0, "{what}: a W's right edge is its top");
+    assert!(
+        reach(17.0) <= 4.0,
+        "{what}: the last line ends in the ellipsis's dots"
     );
 }

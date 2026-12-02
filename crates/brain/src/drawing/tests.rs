@@ -580,6 +580,7 @@ fn a_stop_for_a_cleared_scene_never_says_its_drawn_steps_are_on_screen() {
         call: CallId::new("c").expect("call id"),
         scene: Some(SceneId(1)),
         drawn: vec![wire("a")],
+        shortened: Vec::new(),
         error: Some(CallError::Step(StepError::new(ErrorCode::SceneCleared))),
         remaining: Remaining::Steps,
         after_records: false,
@@ -589,6 +590,23 @@ fn a_stop_for_a_cleared_scene_never_says_its_drawn_steps_are_on_screen() {
     assert_eq!(
         end.tool_text(),
         format!("drawn: [a]; stopped: $: scene.SceneCleared{RETRY}")
+    );
+}
+
+#[test]
+fn the_receipt_names_each_step_whose_label_the_shell_cuts() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    let tall =
+        r#"{"id":"tall","put":[{"text":{"id":"t","text":"a\nb\nc","at":[0,0],"size":100}}]}"#;
+    let out = store.run(
+        &mut drawing,
+        call(1, "c", args("one", &[tall.to_owned(), text("short", "s")])),
+    );
+    assert_eq!(
+        out.calls[0].tool_text(),
+        "drawn: [tall, short]; labels cut to fit: [tall]",
+        "three 150 px lines pass the page's 318 rows; one 22.5 px line doesn't"
     );
 }
 
@@ -3497,6 +3515,10 @@ fn snapshots_carry_whole_logs_in_checked_chunks() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "every drawing carrier in one sentinel"
+)]
 fn debug_and_display_never_carry_drawing_content() {
     const SECRET: &str = "sentinel";
     let Record::Step(step) = parse_record(
@@ -3536,6 +3558,7 @@ fn debug_and_display_never_carry_drawing_content() {
         call: CallId::new("c").expect("a short ASCII id"),
         scene: None,
         drawn: vec![wire(SECRET)],
+        shortened: vec![wire(SECRET)],
         error: Some(CallError::Step(StepError::in_step(
             &wire(SECRET),
             kumochi_scene::FieldPath::default(),

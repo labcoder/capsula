@@ -15,7 +15,7 @@ use kumochi_scene::layout::{
 use kumochi_scene::theme::Theme;
 use kumochi_scene::{Begin, ErrorCode, FieldPath, SceneEvent, SceneState, StepError};
 
-use super::{CallError, Drawing, Input, Output, Pend, Pending, StepWait, Wait, Write};
+use super::{CallError, Drawing, Fit, Input, Output, Pend, Pending, StepWait, Wait, Write};
 use crate::coordinator::{Effect, Stale};
 
 /// The shell's drawing surface.
@@ -237,8 +237,9 @@ impl Drawing {
             }) if self.paint_metrics.is_some() => Prepared::Geometry,
             outcome => outcome,
         };
+        step.fit = outcome.fit();
         step.laid = match outcome {
-            Prepared::Layout { layout, bytes } => Some((Arc::unwrap_or_clone(layout.0), bytes)),
+            Prepared::Layout { layout, bytes, .. } => Some((Arc::unwrap_or_clone(layout.0), bytes)),
             Prepared::Geometry => {
                 self.fail(
                     at,
@@ -418,6 +419,7 @@ impl PrepareJob {
             Ok(Some(after)) => Prepared::Layout {
                 bytes: after.resident_bytes(),
                 layout: Shared(Arc::new(after)),
+                shortened: measure.shortened(),
             },
             Ok(None) => Prepared::VerifiedUncounted,
             Err(error) => match Prepared::from(error) {
@@ -455,6 +457,8 @@ pub enum Prepared {
         layout: Shared<LayoutState>,
         /// Its resident bytes, counted off the coordinator thread.
         bytes: usize,
+        /// A label of it is taller than the shell's label page, which cuts it to fit.
+        shortened: bool,
     },
     /// Detached replay verified the geometry, but yields no live layout or paint charge.
     VerifiedUncounted,
@@ -468,6 +472,23 @@ pub enum Prepared {
     Refused(StepError),
     /// Validation could not finish. Without negotiated metrics the shell's guard checks the step.
     Failed,
+}
+
+impl Prepared {
+    /// Whether the shell cuts a label of the prepared layout to fit its label page.
+    fn fit(&self) -> Fit {
+        if matches!(
+            self,
+            Self::Layout {
+                shortened: true,
+                ..
+            }
+        ) {
+            Fit::Cut
+        } else {
+            Fit::Whole
+        }
+    }
 }
 
 impl From<PrepareError> for Prepared {

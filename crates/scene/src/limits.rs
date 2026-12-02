@@ -10,6 +10,12 @@ pub const MAX_JSON_DEPTH: usize = 16;
 pub const MAX_ID_CHARS: usize = 40;
 /// Maximum Unicode scalar values in text.
 pub const MAX_TEXT_CHARS: usize = 400;
+/// The widest a label lays out, in logical pixels: the shell's label page less a cell's margin.
+/// Wider text wraps at it, in the brain's measure as in the shell's.
+pub const MAX_LABEL_WIDTH: f32 = 2_046.0;
+/// The tallest a label draws, in logical pixels: the shell's label page less a cell's margin. The
+/// shell cuts a taller label at its last whole line that fits and ends it in an ellipsis.
+pub const MAX_LABEL_HEIGHT: f32 = 318.0;
 /// Maximum UTF-8 bytes in path data or Mermaid source.
 pub const MAX_SOURCE_BYTES: usize = 8 * 1024;
 /// Maximum committed steps per scene.

@@ -86,13 +86,15 @@ impl Ui {
 
 /// A keyboard or lifecycle event the proxy heard, already reduced by the keyboard adapter.
 pub fn heard(event: Event, modifier: Option<PhysicalKey>) {
-    UI.with_borrow_mut(|ui| {
-        ui.key(event, modifier, || {
+    // A proxy disarmed as the thread's locals are torn down may find this one gone: nothing hears.
+    UI.try_with(|ui| {
+        ui.borrow_mut().key(event, modifier, || {
             // SAFETY: a plain query with no arguments.
             let front = unsafe { GetForegroundWindow() };
             foreign(front)
         });
-    });
+    })
+    .ok();
 }
 
 /// The display or its scaling changed, or an input record couldn't be read: an answer a

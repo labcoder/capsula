@@ -500,7 +500,10 @@ impl StreamMapper {
             // The cap working, not broken: the policy stays as it is.
             "error_max_turns" => Finish::Failed(EngineFailure::TurnCap),
             "success" if !result.is_error => Finish::Completed,
-            _ => Finish::Failed(EngineFailure::Provider),
+            _ => {
+                tracing::warn!("claude code ended with an error result");
+                Finish::Failed(EngineFailure::Provider)
+            }
         };
         Mapped::End {
             usage: result.usage.map(|whole| Usage {
