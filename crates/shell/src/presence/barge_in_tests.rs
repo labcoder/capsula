@@ -14,6 +14,7 @@ use super::super::run_fence_tests::submit_draft;
 use super::tests::until;
 use crate::link::fixture::{self, Authenticated, FixturePlayback};
 use crate::link::{Batch, LinkEvent, Session};
+use crate::strings::Text;
 
 const WAIT: Duration = Duration::from_secs(4);
 const TONE: f32 = 15_430.0 / 32_768.0;
@@ -200,6 +201,52 @@ impl Speaking {
         assert_eq!(samples.map(f32::to_bits), [0; 48], "no old reply returns");
     }
 
+    /// Waits for the brain's Stop of the speaking run and its stopped device, rendering nothing,
+    /// so the stop's quiet is still withheld.
+    fn stop_sent(&self, cx: &mut TestAppContext) {
+        let deadline = Instant::now() + WAIT;
+        while self.probe.stop() != self.run || !self.playback.stopped() {
+            assert!(Instant::now() < deadline, "the speaking run stops");
+            self.pump(cx, |_| {});
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert_ne!(self.probe.quiet(), self.run, "the stop's quiet is withheld");
+    }
+
+    /// Applies events for a few rechecks, showing each to `seen`.
+    fn settle(&self, cx: &mut TestAppContext, mut seen: impl FnMut(&LinkEvent)) {
+        let until = Instant::now() + RECHECK * 8;
+        while Instant::now() < until {
+            self.pump(cx, &mut seen);
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Renders the stopped reply's quiet until the question is sent as typed turn 2, then shows
+    /// nothing refuses or repeats it.
+    fn sent_once(&mut self, cx: &mut TestAppContext) -> RunId {
+        let deadline = Instant::now() + WAIT;
+        let mut next = None;
+        while next.is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "the question is sent: {}",
+                self.context(cx)
+            );
+            self.quiet();
+            self.pump(cx, |event| next = next.or(typed_turn(event, 2)));
+            thread::sleep(Duration::from_millis(2));
+        }
+        self.settle(cx, |event| {
+            assert_eq!(typed_turn(event, 2), None, "the question is sent once");
+        });
+        assert_eq!(draft(self, cx), "");
+        self.owner.read_with(cx, |owner, _| {
+            assert_eq!(owner.refusal, None, "nothing refuses the sent question");
+        });
+        next.expect("the question named its run")
+    }
+
     fn end(self, cx: &mut TestAppContext) {
         self.pipe.handle.end(&self.session);
         assert!(
@@ -280,5 +327,162 @@ fn a_submitted_question_stops_the_live_reply_and_is_sent_once_it_is_quiet(cx: &m
         "the brain had the stopped reply's quiet before the question"
     );
     assert_eq!(draft(&reply, cx), "");
+    reply.end(cx);
+}
+
+/// The run a typed `turn` named as it started, if `event` is that.
+fn typed_turn(event: &LinkEvent, turn: u32) -> Option<RunId> {
+    match event {
+        LinkEvent::RunState {
+            run,
+            phase: Phase::Thinking,
+            origin: Some(RunOrigin::Typed { turn: typed }),
+            ..
+        } if *typed == turn => Some(*run),
+        _ => None,
+    }
+}
+
+fn draft(reply: &Speaking, cx: &mut TestAppContext) -> String {
+    reply.owner.read_with(cx, |owner, cx| {
+        owner
+            .text
+            .as_ref()
+            .unwrap()
+            .input
+            .read(cx)
+            .value()
+            .to_string()
+    })
+}
+
+/// Opens the composer and submits `QUESTION` while the reply speaks.
+fn ask(reply: &Speaking, cx: &mut TestAppContext) {
+    reply.owner.update(cx, |owner, _| {
+        owner.text.as_mut().unwrap().typing.open();
+    });
+    submit_draft(&reply.owner, QUESTION, cx);
+}
+
+const QUESTION: &str = "the next question";
+
+/// Edits the composer through its input and back to the same words: each edit is a change.
+fn edit_back(reply: &Speaking, cx: &mut TestAppContext) {
+    reply.owner.update(cx, |owner, cx| {
+        let text = owner.text.as_ref().unwrap();
+        text.window
+            .update(cx, |_, window, cx| {
+                text.input.update(cx, |input, cx| {
+                    input.insert("!", window, cx);
+                    input.replace_all(QUESTION, window, cx);
+                });
+            })
+            .unwrap();
+    });
+    assert_eq!(draft(reply, cx), QUESTION);
+}
+
+#[gpui::test]
+fn a_question_cuts_speech_presence_has_not_leased_yet(cx: &mut TestAppContext) {
+    let _device = fixture::serialize_playback();
+    let mut reply = speaking(cx);
+    // Only the worker names the run: the dispatcher hasn't carried its first sample to the lease.
+    reply.owner.update(cx, |owner, _| owner.speech.set(None));
+    assert_eq!(reply.session.speaking(), Some(reply.run));
+    ask(&reply, cx);
+    reply.owner.read_with(cx, |owner, _| {
+        assert_eq!(
+            owner.refusal, None,
+            "the question waits instead of being refused"
+        );
+    });
+    reply.stopped(cx);
+    assert!(reply.sent_once(cx) > reply.run);
+    assert_eq!(reply.probe.quiet(), reply.run);
+    reply.end(cx);
+}
+
+#[gpui::test]
+fn a_stale_lease_without_presented_speech_cuts_nothing(cx: &mut TestAppContext) {
+    let _device = fixture::serialize_playback();
+    let reply = speaking(cx);
+    // Nothing renders, so the worker's evidence lapses while the reply still answers.
+    let deadline = Instant::now() + WAIT;
+    while reply.session.speaking().is_some() {
+        assert!(Instant::now() < deadline, "the worker's evidence lapses");
+        thread::sleep(Duration::from_millis(2));
+    }
+    let pair = reply.session.generation();
+    reply.owner.update(cx, |owner, _| {
+        owner
+            .speech
+            .set(Some((pair, reply.run, Instant::now() + WAIT)));
+    });
+    ask(&reply, cx);
+    reply.settle(cx, |_| {});
+    reply.owner.read_with(cx, |owner, _| {
+        assert_eq!(
+            owner.refusal,
+            Some(Text::TurnBusy),
+            "the pair refuses the question"
+        );
+        assert_eq!(
+            owner.runs.stoppable(),
+            Some(reply.run),
+            "the reply still answers"
+        );
+    });
+    assert_ne!(reply.probe.stop(), reply.run, "nothing stops the reply");
+    assert_eq!(draft(&reply, cx), QUESTION);
+    reply.end(cx);
+}
+
+#[gpui::test]
+fn a_question_edited_while_it_waits_is_not_sent_by_the_quiet(cx: &mut TestAppContext) {
+    let _device = fixture::serialize_playback();
+    let mut reply = speaking(cx);
+    ask(&reply, cx);
+    reply.stop_sent(cx);
+    edit_back(&reply, cx);
+    reply.stopped(cx);
+    let deadline = Instant::now() + WAIT;
+    let unsent = |event: &LinkEvent| {
+        assert_eq!(typed_turn(event, 2), None, "the edited question isn't sent");
+    };
+    while reply.probe.quiet() != reply.run {
+        assert!(Instant::now() < deadline, "the stopped reply is quiet");
+        reply.quiet();
+        reply.pump(cx, unsent);
+        thread::sleep(Duration::from_millis(2));
+    }
+    reply.settle(cx, unsent);
+    assert_eq!(draft(&reply, cx), QUESTION);
+    reply
+        .owner
+        .read_with(cx, |owner, _| assert_eq!(owner.refusal, None));
+    // A fresh Enter on the quiet pair sends it the ordinary way.
+    submit_draft(&reply.owner, QUESTION, cx);
+    assert!(reply.sent_once(cx) > reply.run);
+    reply.end(cx);
+}
+
+#[gpui::test]
+fn a_fresh_enter_after_an_edit_waits_on_the_same_stop(cx: &mut TestAppContext) {
+    let _device = fixture::serialize_playback();
+    let mut reply = speaking(cx);
+    ask(&reply, cx);
+    reply.stop_sent(cx);
+    edit_back(&reply, cx);
+    submit_draft(&reply.owner, QUESTION, cx);
+    reply.owner.read_with(cx, |owner, _| {
+        assert_eq!(owner.refusal, None, "the fresh Enter waits on the drain");
+    });
+    reply.stopped(cx);
+    assert!(reply.sent_once(cx) > reply.run);
+    assert_eq!(
+        reply.probe.stop(),
+        reply.run,
+        "only the cut reply was stopped"
+    );
     reply.end(cx);
 }

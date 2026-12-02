@@ -61,9 +61,25 @@ pub(in crate::link) enum NarratedReservation {
 
 pub(in crate::link) type PlaybackStop = arc_swap::ArcSwapOption<(RunId, StopSignal)>;
 
+/// The bound run's presentation evidence, read without the owner's lock. Unlike
+/// [`PlaybackStop`], it outlives `RunEnd` so a terminal tail is still named.
+pub(in crate::link) type Speaking = arc_swap::ArcSwapOption<(RunId, Speech)>;
+
+/// What keeps a typed turn out of a queued pair, as one read of its blockers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnBlock {
+    /// Nothing: the pair takes the turn the ordinary way.
+    Open,
+    /// Only the named run's owed quiet receipt.
+    Speech,
+    /// Anything else: a pending turn, a predecessor, a capture, registration or the pair.
+    Other,
+}
+
 pub(in crate::link) struct Queued {
     closing: Arc<AtomicBool>,
     playback_stop: Arc<PlaybackStop>,
+    speaking: Arc<Speaking>,
     deadline: Instant,
     ack: Option<SyncSender<()>>,
     talk_back: Option<bool>,
@@ -121,12 +137,13 @@ impl Queued {
         deadline: Instant,
         ack: SyncSender<()>,
         wake: Arc<OnceLock<Thread>>,
-        (closing, playback_stop): (Arc<AtomicBool>, Arc<PlaybackStop>),
+        (closing, playback_stop, speaking): (Arc<AtomicBool>, Arc<PlaybackStop>, Arc<Speaking>),
         narrated: Option<Arc<Narrated>>,
     ) -> Self {
         Self {
             closing,
             playback_stop,
+            speaking,
             deadline,
             ack: Some(ack),
             talk_back: None,
@@ -156,6 +173,7 @@ impl Queued {
     }
 
     pub(super) fn close(&mut self) {
+        self.speaking.store(None);
         self.ack = None;
         self.predecessor = None;
         if let Some(active) = &mut self.active {
@@ -214,11 +232,30 @@ impl Queued {
         reason = "the microphone's capture state is a boolean"
     )]
     fn admits_turn(&self, capturing: bool) -> bool {
-        (!capturing || self.talk_back != Some(true))
-            && self.ready()
-            && !self.owes_proof(RECEIPT_QUEUED)
-            && self.pending.is_none()
-            && self.predecessor.is_none()
+        self.turn_block(capturing, None) == TurnBlock::Open
+    }
+
+    /// What keeps a turn out; only `run`'s owed quiet receipt, with nothing captured, counts as
+    /// speech.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the microphone's capture state is a boolean"
+    )]
+    fn turn_block(&self, capturing: bool, run: Option<RunId>) -> TurnBlock {
+        if (capturing && self.talk_back == Some(true))
+            || !self.ready()
+            || self.pending.is_some()
+            || self.predecessor.is_some()
+        {
+            TurnBlock::Other
+        } else if !self.owes_proof(RECEIPT_QUEUED) {
+            TurnBlock::Open
+        } else if !capturing && run.is_some() && self.active.as_ref().map(|active| active.id) == run
+        {
+            TurnBlock::Speech
+        } else {
+            TurnBlock::Other
+        }
     }
 
     /// A speaking pair also needs the previous run's delivered quiet receipt and nothing reserved.
@@ -335,16 +372,20 @@ impl OutputOwner {
         }))
     }
 
-    /// Whether only `run`, the active run of `session`'s speaking queue, keeps a new turn out:
-    /// registered, nothing reserved and nothing captured. Never waits; a busy owner answers false.
-    pub(in crate::link) fn try_only_speech(&self, session: u64, run: RunId) -> bool {
-        self.try_lock().is_ok_and(|mut state| {
-            state.inhibit.is_none()
-                && state.speech_queue(session).is_some_and(|(_, owner)| {
-                    owner.pending.is_none()
-                        && owner.active.as_ref().is_some_and(|active| active.id == run)
-                })
-        })
+    /// What keeps a typed turn out of `session`'s queue, with `run` the one speech may block it.
+    ///
+    /// # Errors
+    /// `Busy` on contention: ask again, about the same run.
+    pub(in crate::link) fn try_turn_block(
+        &self,
+        session: u64,
+        run: RunId,
+    ) -> Result<TurnBlock, Denied> {
+        let mut state = self.try_lock()?;
+        let capturing = state.inhibit.is_some();
+        Ok(state.queue(session).map_or(TurnBlock::Other, |(_, owner)| {
+            owner.turn_block(capturing, Some(run))
+        }))
     }
 
     /// Stops `run`'s audio on `session` locally; nothing it finds refuses the pair.
@@ -679,6 +720,7 @@ impl OutputOwner {
                 run_end_by: None,
                 speech: speech.clone(),
             });
+            owner.speaking.store(Some(Arc::new((run, speech.clone()))));
             if silent {
                 owner.wake();
                 return true;

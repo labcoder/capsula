@@ -395,7 +395,8 @@ impl Runs {
         }
     }
 
-    fn capture(&self, text: &str) -> Result<(DataToBrain, u32, u64), Refused> {
+    /// The turn `text` would be sent as now, or why it wouldn't be, building nothing.
+    fn next_turn(&self, text: &str) -> Result<u32, Refused> {
         if text.trim().is_empty() {
             return Err(Refused::Blank);
         }
@@ -414,7 +415,11 @@ impl Runs {
         {
             return Err(Refused::Busy);
         }
-        let turn = self.turns_sent.checked_add(1).ok_or(Refused::Busy)?;
+        self.turns_sent.checked_add(1).ok_or(Refused::Busy)
+    }
+
+    fn capture(&self, text: &str) -> Result<(DataToBrain, u32, u64), Refused> {
+        let turn = self.next_turn(text)?;
         Ok((
             DataToBrain::TextSubmit {
                 turn,
@@ -680,7 +685,7 @@ impl Runs {
     /// # Errors
     /// [`Refused`] says why it wouldn't be sent.
     pub fn check_draft(&self, text: &str) -> Result<(), Refused> {
-        self.capture(text).map(drop)
+        self.next_turn(text).map(drop)
     }
 
     /// Queued refusal preserves earlier recovery until a fresh turn is actually accepted.

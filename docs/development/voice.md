@@ -1295,10 +1295,17 @@ there is no second queue of recognized words waiting for capacity.
 
 While a queued pair speaks a reply, its turn checks refuse a typed question until that reply's
 quiet receipt is in. A submitted question cuts the reply the way Esc does instead
-(`presence/voice/barge_in.rs`). The composer asks the link's `speech_blocks_text`, which says
-yes only when the exact speaking run Presence's speech lease names is all that keeps the turn
-out. Only an Enter whose draft the runs model would accept (`Runs::check_draft`: blank, size,
-offline, a New target's first turn, turn capacity) can stop the run. An Enter held for a pair
+(`presence/voice/barge_in.rs`). At the Enter, before the ordinary typed admission can wait on
+a lock, the composer reads the run the pair's speaker worker presents (`Session::speaking`: the
+run's speech evidence, published when the run binds and cleared when the pair closes, so a
+terminal tail is still named). It then asks the link's `text_block` about that run, in one read
+that never waits: `Speech` when only that run's owed quiet receipt keeps the turn out, `Open`
+when nothing does, so the turn goes the ordinary way, and `Other` for anything else (a pending
+turn, a predecessor, a capture, a hold, the pair), left to the ordinary refusal. A busy outbox or
+output owner makes the question wait and ask again about that run alone, never about whoever
+speaks later. Only an Enter whose draft the runs model would accept (`Runs::check_draft`, which
+builds no message: blank, size, offline, a New target's first turn, turn capacity) can stop the
+run. An Enter held for a pair
 still starting never cuts speech.
 
 The stop is decided once, from the queue's exact active run (`SpeechPress::interrupt`): a live
@@ -1314,9 +1321,11 @@ waiting question, even when that send then fails; once the stop went out, the dr
 quiet or its deadline, so a later question still waits on it instead of being refused. The drain
 goes on from dispatcher wakes, plus one recheck timer, because the quiet receipt, `RunEnd` and
 the narration handoff don't all wake the dispatcher. Each wake checks the pair, the draft and the
-queue's active run again. The question is sent once the ordinary typed admission passes; its
-draft stays in the composer until then. A pair change, an edited or closed draft, or the deadline
-end the wait instead, and the draft is left as it was.
+queue's active run again. The question is sent through the ordinary send once the pair would
+take it (`try_admits_text`, which never waits); its draft stays in the composer until then. Any
+edit to the composer (`InputEvent::Change`) drops the waiting question, so a draft edited back to
+the same words isn't sent by the quiet; a fresh Enter waits on the same stop and deadline. A pair
+change, a closed draft or the deadline end the wait too, and the draft is left as it was.
 
 ```mermaid
 sequenceDiagram
@@ -1324,8 +1333,8 @@ sequenceDiagram
   participant P as Presence
   participant L as Link and queue
   participant B as Brain
-  In->>P: valid draft, speech lease names run
-  P->>L: speech_blocks_text(run), active_run
+  In->>P: valid draft, worker presents run
+  P->>L: text_block(run), active_run
   P->>B: Stop(run) (live run only)
   P->>L: stop run's speaker
   L-->>P: quiet receipt, RunEnd (dispatcher wake or recheck)

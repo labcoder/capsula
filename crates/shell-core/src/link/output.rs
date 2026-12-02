@@ -20,7 +20,6 @@ use crate::speaker::{Command, FAULT, RELEASED, Tail};
 use super::{HANDSHAKE_TIMEOUT, RETRY_DELAY};
 
 mod queued;
-pub use queued::ActiveRun;
 #[cfg(all(windows, debug_assertions))]
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(
@@ -28,7 +27,8 @@ pub use queued::ActiveRun;
     expect(unused_imports, reason = "only the crate's own tests use it")
 )]
 pub(super) use queued::hold_input_installs;
-pub(super) use queued::{NarratedReservation, PlaybackStop, Queued, RefusedTail};
+pub use queued::{ActiveRun, TurnBlock};
+pub(super) use queued::{NarratedReservation, PlaybackStop, Queued, RefusedTail, Speaking};
 
 #[cfg(test)]
 #[path = "output_tests.rs"]
