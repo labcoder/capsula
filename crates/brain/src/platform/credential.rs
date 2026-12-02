@@ -310,7 +310,23 @@ pub(crate) fn authority_gone(_: &Path) -> bool {
     false
 }
 
-/// [`authority_gone`] with the drive check and the metadata read supplied.
+/// What one path component is, read without following it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "only Windows stamps an owner")
+)]
+pub(crate) enum Entry {
+    Directory,
+    /// A junction, a symbolic link or a mount point, which may lead anywhere.
+    Reparse,
+    Other,
+}
+
+/// [`authority_gone`] with the drive check and the entry read supplied. It walks the stamped
+/// path from its drive root one component at a time and answers gone only when the first missing
+/// component's parent is a plain directory. A reparse point on the way, an existing file, or any
+/// error but not-found keeps the names.
 #[cfg_attr(
     not(windows),
     expect(dead_code, reason = "only Windows stamps an owner")
@@ -318,7 +334,7 @@ pub(crate) fn authority_gone(_: &Path) -> bool {
 pub(crate) fn gone(
     path: &Path,
     fixed: impl FnOnce(&[u16; 4]) -> bool,
-    metadata: impl Fn(&Path) -> io::Result<()>,
+    entry: impl Fn(&Path) -> io::Result<Entry>,
 ) -> bool {
     let mut components = path.components();
     let Some(Component::Prefix(prefix)) = components.next() else {
@@ -337,10 +353,19 @@ pub(crate) fn gone(
         return false;
     }
     let root = [u16::from(drive), u16::from(b':'), u16::from(b'\\'), 0];
-    if !fixed(&root) || metadata(Path::new(&format!("{}:\\", char::from(drive)))).is_err() {
+    let mut walked = PathBuf::from(format!("{}:\\", char::from(drive)));
+    if !fixed(&root) || !matches!(entry(&walked), Ok(Entry::Directory)) {
         return false;
     }
-    matches!(metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
+    for component in path.components().skip(2) {
+        walked.push(component);
+        match entry(&walked) {
+            Ok(Entry::Directory) => {}
+            Ok(Entry::Reparse | Entry::Other) => return false,
+            Err(error) => return error.kind() == io::ErrorKind::NotFound,
+        }
+    }
+    false
 }
 
 #[cfg(all(test, not(windows)))]
@@ -396,10 +421,28 @@ mod tests {
 
 #[cfg(test)]
 mod stamp_tests {
+    #[cfg(windows)]
     use std::io;
     use std::path::{Path, PathBuf};
 
-    use super::{MAX_STAMP, OWNER_PREFIX, Owner, Stamped};
+    #[cfg(windows)]
+    use super::Stamped;
+    use super::{MAX_STAMP, OWNER_PREFIX, Owner};
+
+    #[test]
+    fn an_owner_stamps_a_path_of_256_utf16_units_and_not_257() {
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        let room = MAX_STAMP - OWNER_PREFIX.len() - root.len();
+        let fits = format!("{root}{}", "\u{e9}".repeat(room));
+        assert!(fits.len() > room + root.len(), "two UTF-8 bytes per unit");
+        let owner = Owner::new(Path::new(&fits)).expect("exactly 256 units");
+        assert_eq!(owner.stamp().encode_utf16().count(), 256);
+        assert_eq!(Owner::parse(owner.stamp()), Some(PathBuf::from(&fits)));
+        assert!(
+            Owner::new(Path::new(&format!("{fits}a"))).is_none(),
+            "257 units"
+        );
+    }
 
     #[test]
     fn a_stamp_parses_only_whole_and_at_this_version() {
@@ -446,31 +489,63 @@ mod stamp_tests {
 
     #[cfg(windows)]
     #[test]
-    fn only_a_missing_file_on_a_present_fixed_drive_is_gone() {
-        let gone = |path: &str, fixed: bool, answer: fn(&Path) -> io::Result<()>| {
-            super::gone(Path::new(path), |_| fixed, answer)
+    fn only_a_missing_component_under_plain_directories_is_gone() {
+        use super::Entry::{self, Directory, Other, Reparse};
+
+        let gone = |path: &str, fixed: bool, entries: &[(&str, Entry)]| {
+            super::gone(
+                Path::new(path),
+                |_| fixed,
+                |at: &Path| {
+                    entries
+                        .iter()
+                        .find(|(path, _)| Path::new(path) == at)
+                        .map(|(_, entry)| *entry)
+                        .ok_or_else(|| io::ErrorKind::NotFound.into())
+                },
+            )
         };
-        let missing = |path: &Path| {
-            if path == Path::new("C:\\") {
-                Ok(())
-            } else {
-                Err(io::ErrorKind::NotFound.into())
-            }
-        };
-        let file = "C:\\profile\\credentials.db";
-        assert!(gone(file, true, missing));
-        assert!(!gone(file, true, |_| Ok(())), "present");
-        assert!(!gone(file, false, missing), "not a fixed drive");
+        let file = "C:\\profile\\inner\\credentials.db";
+        let root = ("C:\\", Directory);
+        let profile = ("C:\\profile", Directory);
+        let inner = ("C:\\profile\\inner", Directory);
+        assert!(gone(file, true, &[root, profile, inner]), "a missing leaf");
+        assert!(gone(file, true, &[root, profile]), "a missing intermediate");
         assert!(
-            !gone(file, true, |_| Err(io::ErrorKind::NotFound.into())),
-            "the volume root is missing too"
+            !gone(
+                file,
+                true,
+                &[root, profile, ("C:\\profile\\inner", Reparse)]
+            ),
+            "an ancestor junction, whose target may be absent for now"
         );
         assert!(
-            !gone(file, true, |path| if path == Path::new("C:\\") {
-                Ok(())
-            } else {
-                Err(io::ErrorKind::PermissionDenied.into())
-            }),
+            !gone(file, true, &[root, ("C:\\profile", Reparse)]),
+            "a mount point further up"
+        );
+        assert!(
+            !gone(file, true, &[root, ("C:\\profile", Other)]),
+            "a file where a folder should be"
+        );
+        let present = ("C:\\profile\\inner\\credentials.db", Other);
+        assert!(!gone(file, true, &[root, profile, inner, present]));
+        assert!(
+            !gone(file, false, &[root, profile, inner]),
+            "not a fixed drive"
+        );
+        assert!(!gone(file, true, &[]), "the volume root is missing too");
+        assert!(
+            !super::gone(
+                Path::new(file),
+                |_| true,
+                |at: &Path| {
+                    if at == Path::new("C:\\") {
+                        Ok(Directory)
+                    } else {
+                        Err(io::ErrorKind::PermissionDenied.into())
+                    }
+                }
+            ),
             "any other error keeps it"
         );
         for other in [
@@ -483,7 +558,7 @@ mod stamp_tests {
             "C:\\profile/credentials.db",
             "C:\\profile\\credentials.db:stream",
         ] {
-            assert!(!gone(other, true, missing), "{other}");
+            assert!(!gone(other, true, &[root, profile, inner]), "{other}");
         }
     }
 }

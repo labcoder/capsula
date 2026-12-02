@@ -916,8 +916,9 @@ as the same Windows user can read these entries. The session lock coordinates co
 brain instances; it does not provide isolation from other processes running as that user.
 
 Account targets belong under `CREDENTIAL_SERVICE` (`Kumochi Dev` in debug builds), never
-`INSTANCE_SERVICE`. A caller supplies the full target; the store doesn't rewrite it or
-enumerate credentials. Secret bytes are held as `Secret<Zeroizing<Vec<u8>>>`; temporary
+`INSTANCE_SERVICE`. A caller supplies the full target, and the store doesn't rewrite it. Its
+one enumeration, `owned`, lists the names under one prefix with their comments for the orphan
+sweep and never reads a value. Secret bytes are held as `Secret<Zeroizing<Vec<u8>>>`; temporary
 copies are bounded and wiped, and debug/error output contains no credential data.
 
 The credentials thread is the production caller. Callers must run these synchronous operations
@@ -1061,7 +1062,8 @@ The real Windows persistence tests run on every `cargo test`, under isolated ran
 `<CREDENTIAL_SERVICE>-vault-test-<nonce>/...`. Cleanup follows assertions and panic unwinding,
 but a terminated process can leave persistent test-only entries containing fixture strings.
 The owner can remove stray entries matching those exact test patterns in Windows Credential
-Manager; there is no automatic enumeration or cleanup of other test runs.
+Manager. Nothing cleans up other test runs automatically: the orphan sweep lists only its own
+service's names, and each run has its own service.
 
 ## Credential authority
 
@@ -1185,16 +1187,24 @@ Other stores answer `Unsupported`, which turns the sweep off. Only a name of exa
 3. An unknown generation stamped with this profile's own path is an orphan. Its authority was
    recreated, for example by a reinstall.
 4. Any other stamp is an orphan only when its path has the plain `X:\…` form on a
-   `DRIVE_FIXED` volume whose root exists, and its file is `NotFound`. Each distinct path is
-   checked once per open. A removable or network drive, any other path form, and any other
-   error all keep the name.
+   `DRIVE_FIXED` volume and is missing for good. The check walks the path from the drive root
+   one component at a time with `symlink_metadata`, which never follows a link, and answers
+   missing only when the first component that is `NotFound` sits under plain directories all
+   the way up. A junction, symbolic link or mount point on the way, a file where a folder
+   should be, a path that exists in full, and any other error all keep the name, so a profile
+   behind a link that is offline or not yet mounted keeps its sign-ins. Each distinct path is
+   checked once per open. A removable or network drive and any other path form keep the name
+   too.
 
 An open deletes at most 64 orphaned names (`ORPHAN_LIMIT`), in name order, and tries at most
 as many refused deletes. The rest wait for the next open. It logs one line of counts:
 `orphans_seen`, `deleted`, `refused`, `kept_unstamped`.
 
 A live profile creates `credentials.db` before its first name, so its names are never orphans
-while its file exists. Two cases cost the user a sign-in. A profile restored from a backup taken
-before a sweep comes back signed out. A drive letter remapped to another fixed volume, where
-the stamped path doesn't exist, has the same effect. Both follow from "a deleted profile's
-credentials don't outlive it".
+while its file exists. Three cases cost the user a sign-in. A profile restored from a backup
+taken before a sweep comes back signed out. A drive letter remapped to another fixed volume,
+where the stamped path doesn't exist, has the same effect. A moved or renamed tool profile (Gate
+or Dev overrides) can lose its sign-ins to another same-service profile's sweep. The cost is a
+sign-out, with no data loss. A release profile lives at a fixed Known Folder path, and each
+edition has its own service. All three follow from "a deleted profile's credentials don't
+outlive it".

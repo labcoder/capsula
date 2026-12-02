@@ -4,6 +4,7 @@
 use std::fmt;
 use std::fs;
 use std::io;
+use std::os::windows::fs::MetadataExt as _;
 use std::path::Path;
 use std::ptr::{self, NonNull};
 use std::slice;
@@ -18,12 +19,13 @@ use windows_sys::Win32::Security::Credentials::{
     CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredEnumerateW,
     CredFree, CredReadW, CredWriteW,
 };
-use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, GetDriveTypeW};
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::platform::credential::{
-    CredentialError, CredentialStore, CredentialStoreError, Owner, SecretBytes, Stamped, gone,
+    CredentialError, CredentialStore, CredentialStoreError, Entry as PathEntry, Owner, SecretBytes,
+    Stamped, gone,
 };
 
 /// Stores the capability for Windows session `session`, replacing the previous brain's there.
@@ -138,9 +140,12 @@ impl CredentialStore for WindowsCredentialStore {
             .credentials()
             .filter(|credential| credential.Type == CRED_TYPE_GENERIC)
             .filter_map(|credential| {
-                let target = wide(credential.TargetName, CRED_MAX_GENERIC_TARGET_NAME_LENGTH)?;
-                let owner = wide(credential.Comment, CRED_MAX_STRING_LENGTH)
-                    .and_then(|comment| Owner::parse(&comment));
+                // SAFETY: a listed entry's name is null or a live null-terminated string.
+                let target =
+                    unsafe { wide(credential.TargetName, CRED_MAX_GENERIC_TARGET_NAME_LENGTH) }?;
+                // SAFETY: a listed entry's comment is null or a live null-terminated string.
+                let comment = unsafe { wide(credential.Comment, CRED_MAX_STRING_LENGTH) };
+                let owner = comment.and_then(|comment| Owner::parse(&comment));
                 Some(Stamped { target, owner })
             })
             .collect();
@@ -188,7 +193,11 @@ impl Drop for Listed {
 
 /// A listed null-terminated string, or none for a null pointer, an unterminated one within
 /// `max` units, or one that isn't UTF-16.
-fn wide(text: *const u16, max: u32) -> Option<String> {
+///
+/// # Safety
+/// `text` is null, or points to a live string readable up to its terminator or `max` units,
+/// whichever comes first.
+unsafe fn wide(text: *const u16, max: u32) -> Option<String> {
     if text.is_null() {
         return None;
     }
@@ -205,9 +214,10 @@ fn wide(text: *const u16, max: u32) -> Option<String> {
     None
 }
 
-/// Whether the authority a stamp names is gone for good: a plain `X:\\…` path on a fixed
-/// drive whose root is there and whose file isn't. A removable or network drive, another path
-/// form, or any error but not-found keeps the names.
+/// Whether the authority a stamp names is gone for good: a plain `X:\…` path on a fixed
+/// drive, walked from its root through plain directories to a missing component. A removable or
+/// network drive, another path form, a junction, symbolic link or mount point on the way, or any
+/// error but not-found keeps the names.
 pub(crate) fn authority_gone(path: &Path) -> bool {
     gone(
         path,
@@ -215,7 +225,18 @@ pub(crate) fn authority_gone(path: &Path) -> bool {
             // SAFETY: `root` is a live NUL-terminated drive-root string.
             unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED }
         },
-        |path| fs::symlink_metadata(path).map(drop),
+        |path| {
+            let metadata = fs::symlink_metadata(path)?;
+            Ok(
+                if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    PathEntry::Reparse
+                } else if metadata.is_dir() {
+                    PathEntry::Directory
+                } else {
+                    PathEntry::Other
+                },
+            )
+        },
     )
 }
 
@@ -317,8 +338,16 @@ mod tests {
     fn a_listing_returns_names_and_stamps_and_never_a_value() {
         isolated(|target| {
             let secret = Secret::new(Zeroizing::new(b"test-only-listed-sentinel".to_vec()));
-            let authority = std::path::Path::new("C:\\test-only-profile\\credentials.db");
+            let longest = usize::try_from(CRED_MAX_STRING_LENGTH).expect("the comment limit");
+            let room = longest - "kumochi-owner/1:C:\\\\credentials.db".len();
+            let path = format!("C:\\{}\\credentials.db", "p".repeat(room));
+            let authority = std::path::Path::new(&path);
             let owner = Owner::new(authority).expect("a stamp");
+            assert_eq!(
+                owner.stamp().encode_utf16().count(),
+                longest,
+                "the longest stamp"
+            );
             let store = WindowsCredentialStore;
             store
                 .set_owned(target, &secret, Some(&owner))
