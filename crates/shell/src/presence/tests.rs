@@ -767,3 +767,11 @@ fn a_delete_that_fails_before_hiding_rereads_only_its_open_thread(cx: &mut TestA
         assert_eq!(sent, Vec::from_iter(expected), "deleted {deleted:?}");
     }
 }
+
+#[test]
+fn a_full_store_shows_its_own_text() {
+    assert_eq!(
+        super::status_text(crate::link::LinkState::StoreFull),
+        crate::strings::Text::StoreFull
+    );
+}

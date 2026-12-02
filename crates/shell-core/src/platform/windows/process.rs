@@ -3,7 +3,7 @@
 use std::io;
 use std::os::windows::process::CommandExt as _;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
 use windows::Win32::System::Threading::{
@@ -12,10 +12,11 @@ use windows::Win32::System::Threading::{
 
 /// Starts `exe` with no console, outside the shell's process group, and outside any job the
 /// shell is in where that job allows it, so the brain outlives whatever started the shell.
+/// Returns the child, whose handle only reads how it exited; dropping it leaves the brain running.
 ///
 /// # Errors
 /// Fails when the process can't be created.
-pub(crate) fn launch_detached(exe: &Path) -> io::Result<()> {
+pub(crate) fn launch_detached(exe: &Path) -> io::Result<Child> {
     let base = DETACHED_PROCESS.0 | CREATE_NEW_PROCESS_GROUP.0;
     let spawn = |flags: u32| command(exe).creation_flags(flags).spawn();
     // A job that forbids breakaway refuses the flag; then the brain stays in that job.
@@ -24,7 +25,7 @@ pub(crate) fn launch_detached(exe: &Path) -> io::Result<()> {
         result => result,
     }?;
     tracing::info!(pid = child.id(), "started the brain");
-    Ok(())
+    Ok(child)
 }
 
 /// What [`launch_detached`] starts, before its creation flags: this shell's environment, unchanged.

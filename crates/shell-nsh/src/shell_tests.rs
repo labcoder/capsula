@@ -1015,3 +1015,15 @@ fn a_double_tap_opens_the_panel_again_once_it_was_dismissed() {
     keyed(&mut shell, 1, KeyEffect::OpenInput);
     assert_eq!(owed(&mut shell), ["Open { opening: 2, position: Center }"]);
 }
+
+#[test]
+fn a_full_store_offers_retry_like_a_failure() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    let full = || LinkEvent::State(LinkState::StoreFull);
+    assert!(shell.apply(full()).is_none(), "no quit yet");
+    assert_eq!(owed(&mut shell), ["offer 1"]);
+
+    let mut unplaced = Shell::new(LinkHandle::detached());
+    assert_eq!(name(unplaced.apply(full()).as_ref()), "quit");
+}

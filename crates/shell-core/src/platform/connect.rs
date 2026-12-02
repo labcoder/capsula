@@ -8,6 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::BUILD_ID;
+#[cfg(not(target_os = "macos"))]
+use kumochi_protocol::constants::BRAIN_EXIT_STORE_FULL;
 use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
     AudioSession, ControlToBrain, ControlToShell, DataToBrain, Hello, IssueSession, ShellTuning,
@@ -22,7 +24,7 @@ use crate::credential;
 use crate::credential::CredentialError;
 #[cfg(target_os = "macos")]
 use crate::instance::FirstTouchError;
-use crate::link::{AtReady, DrawingText, Refusal};
+use crate::link::{AtReady, DrawingText, LinkState, Refusal};
 
 const LINK_LOG_TARGET: &str = concat!(env!("CARGO_CRATE_NAME"), "::link");
 
@@ -61,6 +63,9 @@ pub(crate) enum LinkError {
     #[cfg(not(target_os = "macos"))]
     #[error("the pipe isn't served by the brain beside the shell")]
     NotOurBrain,
+    #[cfg(not(target_os = "macos"))]
+    #[error("Credential Manager is full")]
+    StoreFull,
     #[error("no capability yet")]
     Capability(#[from] CredentialError),
     #[error("the brain closed the connection during the handshake")]
@@ -102,6 +107,15 @@ impl LinkError {
             _ => Refusal::Connect,
         }
     }
+
+    /// What a link that waits for Retry shows for this failure.
+    pub(crate) fn state(&self) -> LinkState {
+        #[cfg(not(target_os = "macos"))]
+        if matches!(self, Self::StoreFull) {
+            return LinkState::StoreFull;
+        }
+        LinkState::Failed
+    }
 }
 
 /// An authenticated connection. Dropping it closes both pipes.
@@ -140,20 +154,33 @@ pub(crate) fn connect_brain(
                 text_metrics(deadline)
             })
         },
-        || launch_detached(brain),
+        || {
+            launch_detached(brain).map(|mut child| {
+                move || {
+                    child
+                        .try_wait()
+                        .ok()
+                        .flatten()
+                        .and_then(|status| status.code())
+                }
+            })
+        },
     )
 }
 
+/// [`connect_brain`] with its handshake and launch supplied. `launch` returns a poll of the
+/// started brain's exit code, `None` while it runs; after any failed handshake an exit with
+/// [`BRAIN_EXIT_STORE_FULL`] is `StoreFull`, and any other keeps retrying until the deadline.
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn connect_with(
+pub(crate) fn connect_with<Exit: FnMut() -> Option<i32>>(
     deadline: Instant,
     quitting: impl Fn() -> bool,
     quit_parked: impl Fn(&PipeClient),
     mut handshake: impl FnMut(Option<Instant>) -> Result<Connection, LinkError>,
-    mut launch: impl FnMut() -> std::io::Result<()>,
+    mut launch: impl FnMut() -> std::io::Result<Exit>,
 ) -> Result<Connection, LinkError> {
     let attempt = Some(deadline);
-    let mut launched = false;
+    let mut launched: Option<Exit> = None;
     loop {
         check_attempt(attempt)?;
         let error = match handshake(attempt) {
@@ -164,18 +191,17 @@ pub(crate) fn connect_with(
                 return Err(LinkError::ConnectExpired);
             }
             Ok(connection) => return Ok(connection),
-            Err(LinkError::NoBrain) if quitting() && !launched => {
+            Err(LinkError::NoBrain) if quitting() && launched.is_none() => {
                 return Err(LinkError::Quitting);
             }
-            Err(LinkError::NoBrain) if !launched => {
+            Err(LinkError::NoBrain) if launched.is_none() => {
                 check_attempt(attempt)?;
-                launch().map_err(LinkError::Launch)?;
-                launched = true;
+                launched = Some(launch().map_err(LinkError::Launch)?);
                 continue;
             }
             // That brain exits by itself; start ours once its pipe is gone.
             Err(LinkError::BuildMismatch) => {
-                launched = false;
+                launched = None;
                 LinkError::BuildMismatch
             }
             Err(error @ LinkError::NotOurBrain) => {
@@ -183,8 +209,12 @@ pub(crate) fn connect_with(
             }
             Err(error) => error,
         };
+        // Our brain refused a full store, which no retry makes room in.
+        if launched.as_mut().and_then(|exit| exit()) == Some(i32::from(BRAIN_EXIT_STORE_FULL)) {
+            return Err(LinkError::StoreFull);
+        }
         // A brain we started is kept so it can be told to quit; otherwise nothing waits on us.
-        if quitting() && !launched {
+        if quitting() && launched.is_none() {
             return Err(LinkError::Quitting);
         }
         if Instant::now() >= deadline {

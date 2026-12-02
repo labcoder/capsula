@@ -949,7 +949,13 @@ the store before it takes any lock. The shell starts a brain that doesn't answer
 connection attempt (it starts another within the attempt only after a brain of a different build
 exits), and gives up after `CONNECT_TIMEOUT` (10 s), then waits for Retry, so a refused brain is
 never restarted in a loop; it shows the same can't-reach-the-brain
-state as any other failed start. Dev diagnostics run as their own processes and still take
+state as any other failed start. A full credential store is the exception. When the brain the
+shell started can't publish its instance capability because Credential Manager is full, it
+exits with `BRAIN_EXIT_STORE_FULL` (77). The shell keeps the child that `launch_detached`
+returns only to read that exit after a failed handshake, and drops it once connected. The
+attempt ends at once as `StoreFull`, and the link shows `LinkState::StoreFull`: how to make
+room in Credential Manager, then Retry. Any other exit keeps retrying until the deadline. A
+brain of another build replaces the child to poll, since the shell starts ours again after it. Dev diagnostics run as their own processes and still take
 their own lock, so they're Busy while a brain runs.
 
 

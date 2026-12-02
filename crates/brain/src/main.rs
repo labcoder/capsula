@@ -8,7 +8,7 @@ use kumochi_brain::{
     BrainError, MCP_BRIDGE, PARENT_BOUND, ParentBoundError, SCREEN_WORKER, SPEECH_WORKER,
     VOICE_WORKER, logging,
 };
-use kumochi_protocol::constants::{self, BRAIN_EXIT_BUSY, ProductIdentity};
+use kumochi_protocol::constants::{self, BRAIN_EXIT_BUSY, BRAIN_EXIT_STORE_FULL, ProductIdentity};
 
 #[path = "main/platform.rs"]
 mod platform;
@@ -187,15 +187,25 @@ fn run_detached() -> ExitCode {
     };
     let ran = runtime.block_on(kumochi_brain::run());
     kumochi_brain::shut_down(runtime);
+    ExitCode::from(detached_exit(ran))
+}
+
+/// The detached brain's exit code for how `run` ended: a busy profile and a full credential store
+/// are refusals with codes of their own, which the shell that started it reads.
+fn detached_exit(ran: Result<(), BrainError>) -> u8 {
     match ran {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(BrainError::ProfileBusy) => {
             tracing::warn!("another session is using this profile");
-            ExitCode::from(BRAIN_EXIT_BUSY)
+            BRAIN_EXIT_BUSY
         }
         Err(error) => {
             log_brain_stopped(&error);
-            ExitCode::FAILURE
+            if matches!(error, BrainError::CredentialStoreFull) {
+                BRAIN_EXIT_STORE_FULL
+            } else {
+                1
+            }
         }
     }
 }

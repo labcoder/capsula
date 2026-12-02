@@ -679,7 +679,7 @@ impl Presence {
                 }
             }
             PresenceEvent::Retry => {
-                if self.state == LinkState::Failed {
+                if self.state.lead().retry {
                     self.cancel_voice(cx);
                     self.link.retry();
                 }
@@ -811,7 +811,7 @@ impl Render for Panel {
         let chat_owner = self.threads.clone();
         let threads_owner = self.threads.clone();
         let settings_owner = self.threads.clone();
-        let retry = (self.state == LinkState::Failed).then(|| {
+        let retry = self.state.lead().retry.then(|| {
             let events = self.events.clone();
             Button::new("retry")
                 .small()
@@ -975,6 +975,7 @@ fn status_text(state: LinkState) -> Text {
         LinkState::Reconnecting => Text::Reconnecting,
         LinkState::Failed => Text::Failed,
         LinkState::OutputUnavailable => Text::OutputUnavailable,
+        LinkState::StoreFull => Text::StoreFull,
     }
 }
 

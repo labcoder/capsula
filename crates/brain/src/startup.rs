@@ -173,7 +173,8 @@ impl Lifecycle {
             incarnation: Incarnation(getrandom::u64()?),
             shell_image: self.exe.with_file_name(SHELL_EXE),
         };
-        credential::store(self.session, &identity.capability)?;
+        credential::store(self.session, &identity.capability)
+            .map_err(BrainError::publish_refused)?;
         self.published = true;
         Ok(identity)
     }

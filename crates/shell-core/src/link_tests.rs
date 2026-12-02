@@ -34,7 +34,11 @@ impl Link {
                 self.quit_parked(control);
             },
             handshake,
-            || Err(std::io::Error::other("fixture connector cannot launch")),
+            || {
+                Err::<fn() -> Option<i32>, _>(std::io::Error::other(
+                    "fixture connector cannot launch",
+                ))
+            },
         )
     }
 }
