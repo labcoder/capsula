@@ -259,7 +259,8 @@ fn measure_label_raster() {
     let mut raster = Raster::new(FAMILY).expect("Windows ships Segoe UI, WIC and Direct2D");
     let mut measure = Measure::new(FAMILY).expect("Windows ships Segoe UI");
     let (mut input, mut sheet) = (BuildInput::new(), Sheet::new());
-    let (mut times, mut over_total, mut refused_total, mut past_total) = (Vec::new(), 0, 0, 0);
+    let (mut limit, mut rest) = (Vec::new(), Vec::new());
+    let (mut over_total, mut refused_total, mut past_total) = (0, 0, 0);
     for (name, steps) in corpus() {
         let view = fixture::measured(name, &steps, &mut GlobalBudget::default(), &mut measure);
         let staged = Stager::new().stage(&view);
@@ -291,7 +292,11 @@ fn measure_label_raster() {
             let (refused, blank, over, worst, past, past_worst) =
                 inked(&mut raster, &mut measure, &labels, scale, &mut spent);
             if timed {
-                times.extend(spent);
+                if name == "at_limit" {
+                    limit.extend(spent);
+                } else {
+                    rest.extend(spent);
+                }
             }
             println!(
                 "label_raster ink drawing={name} scale={scale} labels={} refused={refused} \
@@ -304,15 +309,18 @@ fn measure_label_raster() {
             past_total += past;
         }
     }
-    times.sort_unstable();
-    let at = |share: usize| times[(times.len() - 1) * share / 100].as_nanos();
-    println!(
-        "label_raster raster_label_ns labels={} p50={} p95={} max={}",
-        times.len(),
-        at(50),
-        at(95),
-        at(100)
-    );
+    let all = [&limit[..], &rest[..]].concat();
+    for (set, mut times) in [("", all), (" set=at_limit", limit), (" set=rest", rest)] {
+        times.sort_unstable();
+        let at = |share: usize| times[(times.len() - 1) * share / 100].as_nanos();
+        println!(
+            "label_raster raster_label_ns{set} labels={} p50={} p95={} max={}",
+            times.len(),
+            at(50),
+            at(95),
+            at(100)
+        );
+    }
     println!(
         "label_raster verdict over_1px={over_total} past_page={past_total} refused={refused_total}"
     );
