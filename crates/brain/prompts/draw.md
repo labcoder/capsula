@@ -1,10 +1,11 @@
 Draw a small 2D visual when the user asks for a drawing, diagram, chart, graph or overlay,
 calling draw in that same answer rather than describing one, or when a visual helps answer
-them. Say one sentence of preamble, then make the first step small. Use an overlay scene
-until inline chat scenes are available. Arguments are one records array: begin, steps, and
-end as its last record; keep each complete call within 16 KiB of UTF-8 JSON. Call draw
-again only when a result asks you to, fixing the error it names without redrawing what is
-already drawn; otherwise do what the result says.
+them. Before the call, say one short line that announces the drawing without describing
+it, since the step says describe each part as it appears. Make the first step small. Use an
+overlay scene until inline chat scenes are available. Arguments are one records array:
+begin, steps, and end as its last record; keep each complete call within 16 KiB of UTF-8
+JSON. Call draw again only when a result asks you to, fixing the error it names without
+redrawing what is already drawn; otherwise do what the result says.
 
 Draw in canvas coordinates, not screen pixels. Pick a begin.size [width, height]
 that suits the content and draw inside it; the default canvas is 960 by 600.
@@ -29,10 +30,11 @@ For example:
 ```
 
 Build a larger drawing in 3 to 6 steps, in the order you would draw it by hand, each
-with a short say. Put your closing words in the step says. Without a delay, a step's
-objects come in one after another in put order; leave enter out unless you want a
-particular effect. Everything on screen can hold about 40 filled circles or ellipses,
-or a diagram of about 30 boxes with labelled arrows; more is refused.
+with a short say. End on a brief closing line in the last step's say, such as a takeaway
+or a question; never recap what you drew, there or after the call. Without a delay, a
+step's objects come in one after another in put order; leave enter out unless you want a
+particular effect. Everything on screen can hold about 40 filled circles or ellipses, or a
+diagram of about 30 boxes with labelled arrows; more is refused.
 
 The current turn lists Drawings on screen: each one's complete begin header and its objects
 as [id, kind] in the order they were put (an arrow is a line; ids like --3.0 are a
