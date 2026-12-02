@@ -505,7 +505,6 @@ enum Prepared {
         query: crate::recall::Query,
     },
     Draw(Result<draw::DrawArgs, crate::drawing::CallError>),
-    RefusedDraw(kumochi_scene::StepError),
 }
 
 /// One tool.
@@ -572,9 +571,9 @@ fn model_schema(tool: &Tool) -> ToolSchema {
 
 fn mcp_schema(tool: &Tool) -> ToolSchema {
     match tool.name {
-        ToolName::Draw => draw::overlay(),
         ToolName::DraftIssue => draft_issue::mcp_schema(),
-        ToolName::Focus
+        ToolName::Draw
+        | ToolName::Focus
         | ToolName::CreateTask
         | ToolName::SearchHistory
         | ToolName::ReadHistory
@@ -697,7 +696,6 @@ pub(crate) fn call<'a>(
             Step::Read(call)
         }
         Ok((_, Prepared::Draw(draw))) => draw::complete(run.ledger, key, caller, draw),
-        Ok((_, Prepared::RefusedDraw(error))) => draw::refuse(run.ledger, &key, &error),
         Ok((
             tool,
             Prepared::Local {
@@ -758,11 +756,7 @@ fn first(
     if args.len() > MAX_ARGS {
         return Err(ToolError::TooLarge);
     }
-    let prepared = if name == ToolName::Draw && matches!(route, Route::Mcp(_)) {
-        draw::prepare_overlay(args)
-    } else {
-        prepare(tool, route, args)?
-    };
+    let prepared = prepare(tool, route, args)?;
     if let Prepared::Local { write, output, .. } = &prepared {
         if let (Origin::Task(_), LocalWrite::Focus(target)) = (run.reach, write)
             && *target != run.main
@@ -797,6 +791,6 @@ fn rehash(route: Route, name: ToolName, args: &[u8]) -> Option<[u8; 32]> {
         .and_then(|prepared| match prepared {
             Prepared::Local { hash, .. } | Prepared::Read { hash, .. } => Some(hash),
             Prepared::Draw(Ok(draw)) => Some(draw.hash),
-            Prepared::Draw(Err(_)) | Prepared::RefusedDraw(_) => None,
+            Prepared::Draw(Err(_)) => None,
         })
 }

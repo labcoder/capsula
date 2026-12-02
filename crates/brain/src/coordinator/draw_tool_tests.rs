@@ -1495,6 +1495,62 @@ fn a_screen_call_s_native_item_is_stored_without_its_box_only_while_marks_are_on
 const MARKED: &str = r#"{"records":[{"begin":{"scene":"marks","surface":"screen","alt":"marks"}},{"step":{"id":"s1","put":[{"highlight":{"id":"d","target":{"box":[186,598,450,78]},"style":"box"}}]}},{"end":{}}]}"#;
 const CUT: &str = r#"{"records":[{"begin":{"scene":"marks","surface":"screen","alt":"marks"}},{"step":{"id":"s1","put":[{"highlight":{"id":"d","target":{"box":[186,598,"#;
 
+/// A screen call over MCP marks the run's own picture as a model call does, and without a
+/// picture it is refused the same way and draws nothing.
+#[test]
+fn an_mcp_screen_call_marks_the_run_s_picture_and_is_refused_without_one() {
+    let launch = crate::bridge::LaunchId(1);
+    for pictured in [true, false] {
+        let scratch = Scratch::new(&format!("mcp-screen-{pictured}"));
+        let mut store = store(&scratch);
+        let mut core = offered(vec![T]);
+        core.current.as_mut().expect("run").mcp = Some(launch);
+        if pictured {
+            sent_picture(&mut core);
+        }
+        let caller = Caller::Mcp {
+            run: R,
+            launch,
+            key: crate::bridge::CallKey("marks".into()),
+        };
+        let mut effects = Vec::new();
+        let dispatch = core.tool_call(
+            caller,
+            crate::engines::ToolName::Draw,
+            MARKED.as_bytes(),
+            &mut effects,
+        );
+        assert_eq!(dispatch, Dispatch::Committing, "pictured: {pictured}");
+        while pending(&effects).is_some() {
+            effects = write(&mut core, &mut store, &effects);
+        }
+        let output = effects.iter().find_map(|effect| match effect {
+            Effect::Store(StoreOp::CommitCall(call)) => match &call.output {
+                ToolOutput::Text(text) => Some(text.clone()),
+                _ => None,
+            },
+            _ => None,
+        });
+        let scenes = store.drawing_scenes().expect("scenes").scenes.len();
+        let expected = if pictured {
+            (
+                "drawn: [s1]; the marks' positions are not kept after this turn",
+                1,
+            )
+        } else {
+            (
+                "drawn: []; stopped: surface: drawing.NoScreenPicture; no picture of the user's screen was sent in this turn, so the screen can't be marked; explain in words or draw a card",
+                0,
+            )
+        };
+        assert_eq!(
+            (output.as_deref(), scenes),
+            (Some(expected.0), expected.1),
+            "pictured: {pictured}"
+        );
+    }
+}
+
 /// Permission to draw can go after the boxes exist; the duty to store them without boxes can't.
 #[test]
 fn a_run_that_took_up_a_screen_picture_stores_its_items_without_boxes_whatever_withdraws_it() {

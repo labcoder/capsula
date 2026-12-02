@@ -574,10 +574,10 @@ fn assert_draw_list(listed: &Value) {
     assert_eq!(draw["name"], "draw");
     assert_eq!(
         draw["inputSchema"]["$defs"]["Surface"],
-        json!({"type":"string","const":"overlay"})
+        json!({"type":"string","enum":["overlay","screen"]})
     );
     assert!(
-        !draw["description"]
+        draw["description"]
             .as_str()
             .expect("prose")
             .contains("control-mark")
@@ -686,63 +686,6 @@ fn a_structurally_invalid_third_record_writes_nothing_over_mcp_and_stays_refused
         mcp(&mut core, (build, L1, 1), ToolName::Draw, &args(None)).0,
         Dispatch::Answered(ToolOutput::Text(text))
     );
-}
-
-#[test]
-fn mcp_screen_and_box_target_refusals_have_no_effect_and_stay_refused() {
-    let screen = br#"{"records":[{"begin":{"scene":"forbidden","surface":"screen","alt":"screen"}},{"end":{}}]}"#;
-    let late_box = args(Some(json!({
-        "id":"s3",
-        "put":[{"highlight":{"id":"c","target":{"box":[0,0,10,10]},"style":"box"}}]
-    })));
-    let (mut core, build) = offering(drawing());
-    assert!(bound(&mut core, build, L1));
-    for (n, input, expected) in [
-        (1, screen.as_slice(), "surface: scene.Unsupported"),
-        (
-            2,
-            late_box.as_slice(),
-            "step s3: put[0].target: scene.Unsupported",
-        ),
-    ] {
-        for _ in 0..2 {
-            let (dispatch, effects) = mcp(&mut core, (build, L1, n), ToolName::Draw, input);
-            let Dispatch::Answered(output) = dispatch else {
-                panic!("a refusal before the drawing handoff: {dispatch:?}");
-            };
-            assert!(
-                effects.is_empty(),
-                "no scene, ledger or presentation effects"
-            );
-            let reply = core.mcp_reply(
-                &McpOrigin {
-                    build,
-                    launch: L1,
-                    key: key(n),
-                },
-                &output,
-            );
-            assert!(reply.error);
-            assert_eq!(
-                reply.text,
-                format!(
-                    "drawn: []; stopped: {expected}; here only the overlay can be drawn on, without box targets"
-                )
-            );
-        }
-    }
-    for n in 3..=16 {
-        assert!(
-            matches!(
-                mcp(&mut core, (build, L1, n), ToolName::Draw, screen).0,
-                Dispatch::Answered(ToolOutput::Text(_))
-            ),
-            "refusal {n} fits"
-        );
-    }
-    let (dispatch, effects) = mcp(&mut core, (build, L1, 17), ToolName::Draw, screen);
-    assert_eq!(dispatch, ended());
-    assert_eq!(effects, super::ends_failed(Failure::Budget));
 }
 
 #[test]
