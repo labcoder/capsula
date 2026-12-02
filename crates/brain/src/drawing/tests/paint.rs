@@ -231,8 +231,20 @@ fn a_layout_only_the_brain_cannot_place_is_written_uncounted() {
         "m".repeat(40)
     );
     for (call_id, record, index, id, result) in [
-        ("c1", far, 0, "one", "drawn: [one]"),
-        ("c2", circles("two", 0, 43), 1, "two", "drawn: [two]"),
+        (
+            "c1",
+            far,
+            0,
+            "one",
+            "drawn: [one]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing",
+        ),
+        (
+            "c2",
+            circles("two", 0, 43),
+            1,
+            "two",
+            "drawn: [two]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing",
+        ),
     ] {
         let out = store.run(&mut drawing, call(1, call_id, args("s1", &[record])));
         let [ended] = out.calls.as_slice() else {

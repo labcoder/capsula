@@ -375,7 +375,7 @@ fn assert_draw_owner_boundary(mut core: Coordinator, allowed: u32) {
     let drawn = settle(&mut core, &mut store, drawing);
     assert_eq!(
         answer(&mut core, &mut store, &drawn),
-        ToolOutput::Text("drawn: [s1, s2]".into())
+        ToolOutput::Text("drawn: [s1, s2]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing".into())
     );
 
     let (dispatch, drawing) = call(&mut core, "over-cap", &valid);
@@ -516,7 +516,7 @@ fn an_offered_draw_uses_real_scene_commits_then_waits_for_its_result_write() {
             _ => None,
         })
         .expect("actual result waits for ledger write");
-    assert_eq!(result.output, ToolOutput::Text("drawn: [s1, s2]".into()));
+    assert_eq!(result.output, ToolOutput::Text("drawn: [s1, s2]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing".into()));
     assert!(
         !last
             .iter()
@@ -541,7 +541,7 @@ fn an_offered_draw_uses_real_scene_commits_then_waits_for_its_result_write() {
         .expect("one answered round");
     assert_eq!(
         round.calls,
-        [(id("model"), ToolOutput::Text("drawn: [s1, s2]".into()))]
+        [(id("model"), ToolOutput::Text("drawn: [s1, s2]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing".into()))]
     );
     assert_eq!(core.handle(ack), Ok(Vec::new()));
     assert_eq!(core.current.as_ref().expect("run").steps, 0);
@@ -708,7 +708,7 @@ fn retries_join_then_replay_and_changed_arguments_never_redraw() {
     assert_eq!(
         call(&mut core, "same", &args),
         (
-            Dispatch::Answered(ToolOutput::Text("drawn: [s1, s2]".into())),
+            Dispatch::Answered(ToolOutput::Text("drawn: [s1, s2]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing".into())),
             Vec::new()
         )
     );
@@ -1195,7 +1195,7 @@ fn a_complete_draw_ignores_a_trailer_without_changing_its_retry_identity() {
     let (_, lookup) = call(&mut core, "trailing", &trailing);
     let drawn = settle(&mut core, &mut store, lookup);
     let expected =
-        ToolOutput::Text("drawn: [s1, s2]; text after the records array was ignored".into());
+        ToolOutput::Text("drawn: [s1, s2]; text after the records array was ignored; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing".into());
     assert_eq!(answer(&mut core, &mut store, &drawn), expected);
     assert_eq!(
         call(&mut core, "trailing", &closed),
@@ -1292,7 +1292,7 @@ fn sixty_six_records_complete_and_the_sixty_seventh_keeps_the_durable_prefix() {
             if extra {
                 "; stopped: drawing.BudgetSpent"
             } else {
-                ""
+                "; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing"
             }
         ));
         assert_eq!(result.output, expected);
@@ -1324,7 +1324,7 @@ fn an_inline_begin_is_refused_before_scene_writes_on_model_and_mcp_routes() {
     let expected = ToolOutput::Text(format!(
         "drawn: []; stopped: surface: scene.Unsupported{RETRY}"
     ));
-    let repaired = ToolOutput::Text("drawn: [s1, s2]".into());
+    let repaired = ToolOutput::Text("drawn: [s1, s2]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing".into());
     let caller = |is_mcp, name: &str| {
         if is_mcp {
             Caller::Mcp {
@@ -1534,7 +1534,7 @@ fn an_mcp_screen_call_marks_the_run_s_picture_and_is_refused_without_one() {
         let scenes = store.drawing_scenes().expect("scenes").scenes.len();
         let expected = if pictured {
             (
-                "drawn: [s1]; the marks' positions are not kept after this turn",
+                "drawn: [s1]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; the marks' positions are not kept after this turn",
                 1,
             )
         } else {
@@ -1965,7 +1965,7 @@ fn a_held_refusal_of_its_last_step_is_redrawn_in_the_same_run() {
     let drawn = settle(&mut core, &mut store, lookup);
     assert_eq!(
         answer(&mut core, &mut store, &drawn),
-        ToolOutput::Text("drawn: [t1]".into())
+        ToolOutput::Text("drawn: [t1]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing".into())
     );
     assert_eq!(core.current.as_ref().expect("the same run").id, R);
     assert_eq!(core.handle(Input::ReadyWait), Ok(Vec::new()));
@@ -2078,7 +2078,7 @@ fn a_skipped_screen_scene_s_run_refuses_its_next_screen_call_through_the_coordin
             let drawn = settle(&mut core, &mut store, lookup);
             assert_eq!(
                 answer(&mut core, &mut store, &drawn),
-                ToolOutput::Text("drawn: [s1, s2]".into())
+                ToolOutput::Text("drawn: [s1, s2]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing".into())
             );
         }
         let refused = screen(&mut core, "b", AGAIN);
