@@ -682,6 +682,14 @@ impl Presence {
                 if self.state.lead().retry {
                     self.cancel_voice(cx);
                     self.link.retry();
+                    // The offer is taken: a second press before the link says Connecting asks
+                    // for nothing more.
+                    self.state = LinkState::Connecting;
+                    self.native.disable_retry();
+                    self.panel.update(cx, |panel, cx| {
+                        panel.state = LinkState::Connecting;
+                        cx.notify();
+                    });
                 }
             }
             PresenceEvent::DismissPanel if self.threads_open() => {
