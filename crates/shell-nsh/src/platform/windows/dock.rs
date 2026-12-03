@@ -450,6 +450,12 @@ pub(super) fn busy() -> bool {
     TURN.get() != Turn::Idle
 }
 
+pub(super) fn peek_retry(offer: std::sync::Weak<u64>) {
+    if offer.strong_count() != 0 {
+        pointer::RETRY.with_borrow_mut(|slot| *slot = offer);
+    }
+}
+
 /// Enables Retry in the dock's tray for the engine's offer `id`, or greys it out for `None`, and
 /// says whether its menu can offer it: the dock has its proxy and an icon that isn't lost. `None`
 /// while a turn holds the dock, to ask again.
@@ -510,7 +516,7 @@ pub(super) mod tests {
     use super::super::keys::tests as keys;
     use super::super::tray::tests::NOTIFY;
     use super::*;
-    use crate::platform::shell::KeyEffect;
+    use crate::platform::shell::{KeyEffect, Pick};
 
     pub(super) const DOCK_SURFACE: SurfaceId = SurfaceId {
         slot: Slot::Dock,
@@ -652,9 +658,32 @@ pub(super) mod tests {
         send(WM_LBUTTONUP, card);
         send(WM_MOUSELEAVE, LPARAM(0));
         pointer(HoverEntered);
-        assert!(matches!(told.try_recv(), Ok(NativeEvent::OpenTyping)));
+        assert!(matches!(told.try_recv(), Ok(NativeEvent::PeekClicked)));
         pointer(HoverLeft);
         empty();
+
+        let link = point(202, 124);
+        let first = std::sync::Arc::new(7);
+        let stale = std::sync::Arc::downgrade(&first);
+        peek_retry(std::sync::Weak::clone(&stale));
+        send(WM_MOUSEMOVE, link);
+        pointer(HoverEntered);
+        send(WM_LBUTTONDOWN, link);
+        drop(first);
+        let next = std::sync::Arc::new(8);
+        peek_retry(std::sync::Arc::downgrade(&next));
+        peek_retry(stale);
+        send(WM_LBUTTONUP, link);
+        empty();
+        send(WM_LBUTTONDOWN, link);
+        send(WM_LBUTTONUP, link);
+        assert!(matches!(
+            told.try_recv(),
+            Ok(NativeEvent::Picked(Pick::Retry(8)))
+        ));
+        drop(next);
+        send(WM_MOUSELEAVE, LPARAM(0));
+        pointer(HoverLeft);
 
         // Give the handler the metadata Windows attaches to a promoted touch message.
         for message in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_LBUTTONUP] {
@@ -689,7 +718,7 @@ pub(super) mod tests {
         ui.pointer.set(Some(moved));
         send(WM_LBUTTONDOWN, card);
         send(WM_LBUTTONUP, card);
-        assert!(matches!(told.try_recv(), Ok(NativeEvent::OpenTyping)));
+        assert!(matches!(told.try_recv(), Ok(NativeEvent::PeekClicked)));
         empty();
         assert!(!shown(proxy));
     }
@@ -822,7 +851,7 @@ pub(super) mod tests {
             send(WM_LBUTTONDOWN, 1, 202, 40);
             assert_eq!(TIMER.get(), None, "ineligible press never starts a drag");
             send(WM_LBUTTONUP, 0, 202, 40);
-            assert!(matches!(told.try_recv(), Ok(NativeEvent::OpenTyping)));
+            assert!(matches!(told.try_recv(), Ok(NativeEvent::PeekClicked)));
             assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
         }
         let press = |y| {
@@ -835,7 +864,7 @@ pub(super) mod tests {
         tick();
         dispatch_up();
         assert!(
-            matches!(told.try_recv(), Ok(NativeEvent::OpenTyping)),
+            matches!(told.try_recv(), Ok(NativeEvent::PeekClicked)),
             "the queued corridor up remains its original click"
         );
         assert_eq!(TIMER.get(), None);

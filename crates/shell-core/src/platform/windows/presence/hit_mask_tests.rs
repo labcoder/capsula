@@ -80,6 +80,52 @@ fn an_empty_or_negative_mask_is_refused() {
 }
 
 #[test]
+fn a_side_peek_owns_only_its_settled_pixels_until_the_last_holder_expires() {
+    use std::time::{Duration, Instant};
+
+    use crate::presence::geometry::Position;
+    use crate::presence::geometry::peek::Visibility;
+    use crate::presence::wanted::{Event, PeekEvent, Surfaces};
+
+    let desk = [0, 0, 1440, 900];
+    let shapes = Position::MiddleLeft.peek_shapes(desk, 1.0).expect("fits");
+    let bounds @ [left, top, width, height] = shapes.envelope(desk, 1.0);
+    let mut mask = HitMask::new([width, height]).expect("dock bitmap");
+    let window = Layered::new();
+    let mut surfaces = Surfaces::default();
+    let now = Instant::now();
+    for (event, ms, open) in [
+        (Event::Tick, 0, false),
+        (Event::Peek(PeekEvent::HoverEntered), 0, true),
+        (Event::Peek(PeekEvent::HoverLeft), 10, true),
+        (Event::Tick, 269, true),
+        (Event::Tick, 270, false),
+    ] {
+        surfaces.step(now + Duration::from_millis(ms), event);
+        let visibility = surfaces.wanted().peek.expect("the dock owns a band");
+        assert_eq!(visibility == Visibility::Open, open);
+        mask.update(window.0, bounds, |y| shapes.row_spans(y, visibility))
+            .expect("the hidden proxy accepts the dock");
+        for y in 0..height {
+            let pixels = row(&mask, usize::try_from(y).expect("nonnegative"));
+            for (x, pixel) in (left..left + width).zip(pixels) {
+                let y = top + y;
+                // Pixel centres against the four 22px corners of the card [30,404,340,92].
+                let dx = (103 - 2 * x).max(2 * x - 695).max(0);
+                let dy = (851 - 2 * y).max(2 * y - 947).max(0);
+                let card = dx * dx + dy * dy <= 44 * 44;
+                let strip = (0..if open { 30 } else { 24 }).contains(&x) && (402..498).contains(&y);
+                assert_eq!(
+                    pixel,
+                    if strip || (open && card) { O } else { 0 },
+                    "({x}, {y}) at {ms} ms"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_window_larger_than_the_mask_is_refused_and_its_own_size_is_not() {
     let window = Layered::new();
     let mut mask = HitMask::new([8, 4]).expect("an 8x4 mask");

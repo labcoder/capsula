@@ -83,6 +83,7 @@ fn next_name(next: &Next) -> &'static str {
         Next::Peek(_) => "peek",
         Next::SettleBar(_) => "settled bar",
         Next::Kumo(_) => "kumo",
+        Next::PeekCopy(_) => "peek copy",
     }
 }
 
@@ -147,7 +148,7 @@ fn a_native_flood_cannot_starve_the_link_or_its_quit() {
     );
     assert_eq!(
         posts,
-        ["bind", "kumo", "kumo", "retire"],
+        ["bind", "kumo", "peek copy", "kumo", "peek copy", "retire"],
         "the bind at start, still out, Kumo's facts as the link opens and fails, and the retire \
          as the pump ends"
     );
@@ -200,7 +201,7 @@ fn a_backlog_past_the_bound_lets_the_engine_in_and_resumes_in_order() {
     assert_eq!(
         heard.take(),
         once("bind")
-            .chain(["reconnecting", "kumo"])
+            .chain(["reconnecting", "kumo", "peek copy"])
             .chain(reconnecting(255))
             .chain(["done"])
             .collect::<Vec<_>>()
@@ -242,7 +243,7 @@ fn a_backlog_under_the_bound_waits_without_a_wake() {
     assert_eq!(
         heard.take(),
         once("bind")
-            .chain(["reconnecting", "kumo"])
+            .chain(["reconnecting", "kumo", "peek copy"])
             .chain(reconnecting(2))
             .collect::<Vec<_>>()
     );
@@ -752,7 +753,7 @@ fn the_pump_logs_a_bound_windows_destruction_once() {
         assert_eq!(poll(running.as_mut()), Poll::Pending);
         assert_eq!(poll(running), Poll::Pending, "the link is still there");
     }
-    assert_eq!(posts, ["bind", "done", "destroyed"]);
+    assert_eq!(posts, ["bind", "done", "peek copy", "destroyed"]);
     assert!(
         natives_in.is_empty(),
         "the duplicate was heard and changed nothing"

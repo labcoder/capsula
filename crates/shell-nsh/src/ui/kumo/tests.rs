@@ -312,7 +312,7 @@ fn a_bottom_or_side_dock_s_window_leaves_kumo_six_points_into_the_card() {
         Position::MiddleRight,
     ] {
         for scale in [1.0, 1.25, 1.5] {
-            let at = place(open(position, scale), Some(64.0)).expect("an open peek");
+            let at = place(open(position, scale), Some(64.0), 1.0).expect("an open peek");
             let [.., unit, perch] = at.k;
             assert!((perch * unit - 6.0).abs() < 0.05, "{position:?} at {scale}");
         }
@@ -424,7 +424,7 @@ fn a_preset_names_a_state_and_its_options_and_nothing_else() {
 
 #[test]
 fn kumo_perches_on_the_middle_of_the_card_s_top_edge_six_points_in() {
-    let at = place(open(Position::TopCenter, 1.0), Some(64.0)).expect("an open peek");
+    let at = place(open(Position::TopCenter, 1.0), Some(64.0), 1.0).expect("an open peek");
     let unit = 64.0 / 1.82;
     // The card is 340 by 92, 64 points under the top edge and 32 into the window.
     assert_eq!(at.card, [32.0, 64.0, 340.0]);
@@ -469,7 +469,7 @@ fn kumo_and_its_trail_stay_inside_the_window_at_every_edge_and_scale() {
                     rect: geometry.envelope,
                     radius: 0.0,
                 });
-                let at = place(geometry, Some(width)).expect("an open peek");
+                let at = place(geometry, Some(width), 1.0).expect("an open peek");
                 let [left, top, across, down] = at.frame;
                 let [x, y, unit, perch] = at.k;
                 let context = format!("{position:?} at {scale} and {width}");
@@ -503,17 +503,20 @@ fn kumo_and_its_trail_stay_inside_the_window_at_every_edge_and_scale() {
 fn a_closed_peek_and_a_width_of_nothing_place_no_kumo() {
     for visibility in [None, Some(Visibility::Rest)] {
         let geometry = DockGeometry::new(Position::TopCenter, AREA, 1.0, visibility).expect("fits");
-        assert_eq!(place(geometry, None), None);
+        assert_eq!(place(geometry, None, 0.0), None);
     }
     for width in [0.0, -1.0, f32::NAN, f32::INFINITY] {
-        assert_eq!(place(open(Position::TopCenter, 1.0), Some(width)), None);
+        assert_eq!(
+            place(open(Position::TopCenter, 1.0), Some(width), 1.0),
+            None
+        );
     }
 }
 
 #[test]
 fn without_a_preset_kumo_is_as_wide_as_the_dock_s_square_and_stands_on_its_middle() {
     // At 125% the square is 80 pixels, 64 points, 138 points into the 340-point card.
-    let at = place(open(Position::TopCenter, 1.25), None).expect("an open peek");
+    let at = place(open(Position::TopCenter, 1.25), None, 1.0).expect("an open peek");
     assert!((at.frame[0] + at.k[0] - 201.6).abs() < 1e-3, "{at:?}");
     assert_eq!(at.k[2], 64.0 / 1.82);
 }
@@ -523,7 +526,7 @@ fn a_window_too_small_for_the_whole_body_shows_the_word_alone() {
     let small = |position, area, scale| {
         let geometry = DockGeometry::new(position, area, scale, Some(Visibility::Open))
             .expect("a small work area still fits a smaller card");
-        place(geometry, Some(64.0)).expect("an open peek")
+        place(geometry, Some(64.0), 1.0).expect("an open peek")
     };
     // 66 points across hold the body at its widest, 65.4 points, on a square that stands a
     // point right of the middle; 65 don't.
@@ -547,7 +550,7 @@ fn a_window_too_small_for_the_whole_body_shows_the_word_alone() {
             DockGeometry::new(Position::MiddleLeft, area, 1.0, Some(Visibility::Open))
                 .expect("60 points fit a side dock");
         geometry.envelope[3] = down;
-        place(geometry, Some(64.0)).is_some_and(Place::drawn)
+        place(geometry, Some(64.0), 1.0).is_some_and(Place::drawn)
     };
     assert!(short(46) && !short(45));
     // At 150% a 100-pixel window is 66 and two thirds points: the box ends there, not a point on.
