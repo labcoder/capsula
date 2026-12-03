@@ -16,12 +16,14 @@ replay. An unanswered Clear at disconnect makes the old main history untrusted: 
 
 `Runs::main_chat_cleared` accepts only the expected connection, request and main thread.
 Its `CleanupPending` effect drops main run recovery and stale output; the host returns the
-effect’s credit, calls `invalidate_main_history` on both history views and
+effect’s credit, calls `invalidate_main_history` with `CommittedClear` on both history views and
 `discard_thread_recovery` on voice, and discards its main composer draft and cached preview.
 Task views and task drafts stay. A subsequent `Complete` settles only disk cleanup, never
 the newer chat. `history_cleanup_pending` is the separate store-wide readout. It is unknown
 on disconnect until the new connection reports, and can also reflect a task deletion.
-Neither shell exposes the Privacy control yet.
+Neither shell exposes the Privacy control yet. An unanswered Clear uses
+`UnconfirmedClear`, which discards the old rows but doesn't confirm an empty
+[chat history](chat-rows.md).
 
 ## The shell's input target
 

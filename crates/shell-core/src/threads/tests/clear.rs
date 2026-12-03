@@ -1,5 +1,5 @@
 use super::{event, full_issue, issue_page, reply, request_id};
-use crate::threads::{HistoryAnchor, Threads};
+use crate::threads::{HistoryAnchor, MainHistoryInvalidation::UnconfirmedClear, Threads};
 use kumochi_protocol::message::{
     ActionState, DataToBrain, DataToShell, DraftId, EventId, IssueCardsStatus, PageEvent,
     PageEventKind, PageOf, RunId, ThreadId,
@@ -53,8 +53,8 @@ fn clear_keeps_main_identity_and_discards_the_old_window_cards_and_pending_page(
     tasks.connected();
     tasks.show_for(Some(task));
     let task_requests = tasks.requests();
-    chat.invalidate_main_history(main);
-    tasks.invalidate_main_history(main);
+    chat.invalidate_main_history(main, UnconfirmedClear);
+    tasks.invalidate_main_history(main, UnconfirmedClear);
     assert!(chat.owns_request(stale));
     assert!(chat.owns_request(cards));
     tasks.apply(DataToShell::Page {
@@ -133,8 +133,8 @@ fn clearing_card_content_holds_read_capacity_until_the_cards_terminal() {
         [7]
     );
 
-    chat.invalidate_main_history(main);
-    tasks.invalidate_main_history(main);
+    chat.invalidate_main_history(main, UnconfirmedClear);
+    tasks.invalidate_main_history(main, UnconfirmedClear);
     assert!(chat.issue(main_draft).is_none());
     assert_eq!(
         tasks.issue(task_draft).unwrap().state(),
@@ -178,7 +178,7 @@ fn clearing_the_abandoned_main_read_drops_its_intent_but_not_its_slot() {
     threads.select(Some(task));
     let revision = threads.history_revision();
 
-    threads.invalidate_main_history(main);
+    threads.invalidate_main_history(main, UnconfirmedClear);
 
     assert_eq!(threads.open, Some(task));
     assert_eq!(threads.history_revision(), revision);
@@ -216,7 +216,7 @@ fn a_retired_main_page_holds_read_capacity_until_a_matching_terminal() {
             [3, 4]
         );
 
-        chat.invalidate_main_history(main);
+        chat.invalidate_main_history(main, UnconfirmedClear);
         let revision = chat.history_revision();
         chat.apply(reply(stale, &[3], None));
         assert!(chat.owns_request(stale));
