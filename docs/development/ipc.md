@@ -1434,11 +1434,10 @@ core and grace arms, and control drain. It has no fatal checks, waiter or wake r
 
 ## Debugging
 
-Two Windows diagnostics changed in shared code. The shell's `brain from another build`
-warning keeps only its own `shell_build`; it no longer logs the peer's `brain_build`.
-The brain's `brain stopped` error records a fixed `kind` and a numeric `os_code` when
-available, without formatting the error or its source. The handshake, wire bytes and errors
-reported to the shell are unchanged.
+The shell's `brain from another build` warning keeps only its own `shell_build`, never the
+peer's `brain_build`. Connection retries and final failures record a fixed `kind` and a numeric
+`os_code` when available, without formatting the underlying error. Retries are debug-only. The
+handshake, wire bytes and errors reported to the shell are unchanged.
 
 A debug brain records the control frames it sends and receives, and both handshakes, when
 `KUMOCHI_PIPE_TAP` names a file that doesn't exist yet; an existing file is left alone and

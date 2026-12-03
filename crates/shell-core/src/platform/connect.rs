@@ -97,6 +97,46 @@ pub(crate) enum LinkError {
 }
 
 impl LinkError {
+    pub(crate) fn log_unreachable(&self) {
+        let (kind, os_code) = self.diagnostic();
+        tracing::error!(target: LINK_LOG_TARGET, kind, os_code, "can't reach the brain");
+    }
+
+    fn diagnostic(&self) -> (&'static str, Option<i32>) {
+        match self {
+            #[cfg(not(target_os = "macos"))]
+            Self::NoBrain => ("no_brain", None),
+            Self::Busy => ("busy", None),
+            Self::Launch(error) => ("launch", error.raw_os_error()),
+            #[cfg(not(target_os = "macos"))]
+            Self::NotOurBrain => ("not_our_brain", None),
+            #[cfg(not(target_os = "macos"))]
+            Self::StoreFull => ("store_full", None),
+            Self::Capability(_) => ("capability", None),
+            Self::Rejected => ("rejected", None),
+            Self::Tuning => ("tuning", None),
+            Self::ConnectExpired => ("connect_expired", None),
+            Self::BuildMismatch => ("build_mismatch", None),
+            #[cfg(target_os = "macos")]
+            Self::Item(kumochi_storage::ItemError::Failed(code)) => ("item", Some(*code)),
+            #[cfg(target_os = "macos")]
+            Self::Item(_) => ("item", None),
+            #[cfg(target_os = "macos")]
+            Self::Harden => ("harden", None),
+            #[cfg(target_os = "macos")]
+            Self::Custody => ("custody", None),
+            #[cfg(target_os = "macos")]
+            Self::FirstTouch(_) => ("first_touch", None),
+            Self::Quitting => ("quitting", None),
+            Self::Frame(FrameError::TooLarge { .. }) => ("frame_too_large", None),
+            Self::Frame(FrameError::Truncated) => ("frame_truncated", None),
+            Self::Frame(FrameError::Malformed(_)) => ("frame_malformed", None),
+            Self::Frame(FrameError::Io(error)) => ("frame_io", error.raw_os_error()),
+            Self::Frame(FrameError::Chunks) => ("frame_chunks", None),
+            Self::Io(error) => ("io", error.raw_os_error()),
+        }
+    }
+
     /// The refusal a link that doesn't relaunch ends on, by kind.
     pub(crate) fn refusal(&self) -> Refusal {
         match self {
@@ -224,7 +264,8 @@ pub(crate) fn connect_with<Exit: FnMut() -> Option<i32>>(
         if Instant::now() >= deadline {
             return Err(error);
         }
-        tracing::debug!(target: LINK_LOG_TARGET, %error, "retrying");
+        let (kind, os_code) = error.diagnostic();
+        tracing::debug!(target: LINK_LOG_TARGET, kind, os_code, "retrying");
         thread::sleep(attempt.map_or(RETRY_DELAY, |end| {
             RETRY_DELAY.min(end.saturating_duration_since(Instant::now()))
         }));

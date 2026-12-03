@@ -29,6 +29,10 @@ the normal brain. The bridge consumes one launch argument and ignores the rest; 
 invalid launch fails rather than starting the brain. The other workers and diagnostics ignore the
 entire tail. Recognized debug diagnostics still exit 10 on a supported release build.
 
+The detached brain logs failures to start scene destruction or the async runtime, and
+`brain stopped`, with a fixed `kind` and a numeric `os_code` when available. It does not format
+the underlying errors.
+
 A ParentBound start checks, in order, the support table, the Dev identity (Gate and Release are
 refused with 69, since their names reach other editions' data; the feature is a build switch, not
 admission) and then descriptors 3 and 4. The executable's own platform module (`main/platform.rs`) takes them as
@@ -185,9 +189,12 @@ flowchart LR
   a wait. The supervisor waits 2 s, and a worker still running then is reported as `worker exit
   unconfirmed` and never replaced. So is a replacement whose reader or writer thread didn't start:
   its process is terminated and waited for the same way before anything respawns. At quit the
-  brain may exit before that wait ends, so the
-  report can instead be only the job's: `couldn't end the helpers; closing the job ends them`
-  when the job isn't empty after 5 s. Closing the job ends the worker when the brain exits. Quit
+  brain may exit before that wait ends, so the report can be only the job's:
+  `couldn't end the helpers; closing the job ends them`, with kind `timeout` if the job isn't
+  empty after 5 s, or `io` for other I/O failures. The event includes an OS code if available,
+  never the error text. A failed join logs `cancelled` or `panic` without the panic payload.
+  The join can report a panic only in builds that unwind; release logs the panic location and
+  aborts first. Closing the job ends the worker when the brain exits. Quit
   shuts the job down: it marks the job refusing under `platform::spawn_lock()`, which every start
   into a job holds until its process exists, and only then terminates it. So a respawn that loses
   the race to quit fails at once instead of landing in the job, and its supervisor stops without

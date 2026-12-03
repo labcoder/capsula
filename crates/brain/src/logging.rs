@@ -85,6 +85,7 @@ pub(crate) fn init_contained(prefix: &str) -> Result<(), LoggingError> {
 ///
 /// # Errors
 /// Fails if the log folder or file can't be created.
+#[doc(hidden)]
 pub fn file_subscriber(dir: &Path, prefix: &str) -> Result<impl Subscriber, InitError> {
     let appender = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)

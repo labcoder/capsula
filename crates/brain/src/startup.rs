@@ -1,5 +1,6 @@
 //! Detached startup and the lifetime of its process-wide resources.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::AtomicBool};
 
@@ -22,6 +23,8 @@ use crate::{
 pub(crate) mod custody;
 pub(crate) mod instance;
 pub(crate) mod parent_bound;
+#[cfg(test)]
+mod shutdown_tests;
 #[cfg(all(test, windows))]
 mod tests;
 
@@ -195,17 +198,7 @@ impl Lifecycle {
         };
         // Ending the job waits on the processes, so it runs off the async thread.
         let jobs = self.stages.jobs.take().expect("serving helpers");
-        let helpers = match tokio::task::spawn_blocking(move || shut_down(&jobs)).await {
-            Ok(Ok(())) => Stage::Confirmed,
-            Ok(Err(error)) => {
-                tracing::warn!(target: STARTUP_LOG_TARGET, %error, "couldn't end the helpers; closing the job ends them");
-                Stage::Failed
-            }
-            Err(error) => {
-                tracing::warn!(target: STARTUP_LOG_TARGET, %error, "ending the helpers panicked");
-                Stage::Failed
-            }
-        };
+        let helpers = helper_shutdown(tokio::task::spawn_blocking(move || shut_down(&jobs)).await);
         let item = match std::mem::take(&mut self.published).then(|| delete(self.session)) {
             None | Some(Ok(())) => Stage::Confirmed,
             Some(Err(error)) => {
@@ -217,6 +210,34 @@ impl Lifecycle {
             runtime,
             helpers,
             item,
+        }
+    }
+}
+
+fn helper_shutdown(result: Result<io::Result<()>, tokio::task::JoinError>) -> Stage {
+    match result {
+        Ok(Ok(())) => Stage::Confirmed,
+        Ok(Err(error)) => {
+            let kind = if error.kind() == io::ErrorKind::TimedOut {
+                "timeout"
+            } else {
+                "io"
+            };
+            tracing::warn!(
+                target: STARTUP_LOG_TARGET,
+                kind,
+                os_code = error.raw_os_error(),
+                "couldn't end the helpers; closing the job ends them"
+            );
+            Stage::Failed
+        }
+        Err(error) => {
+            if error.is_panic() {
+                tracing::warn!(target: STARTUP_LOG_TARGET, kind = "panic", "ending the helpers panicked");
+            } else {
+                tracing::warn!(target: STARTUP_LOG_TARGET, kind = "cancelled", "ending the helpers was cancelled");
+            }
+            Stage::Failed
         }
     }
 }
