@@ -16,6 +16,7 @@ use crate::strings::Text;
 
 mod cards;
 pub use cards::{Entry as IssueEntry, Feedback as IssueFeedback};
+pub mod chat;
 mod rename;
 pub use rename::Rename;
 #[cfg(test)]
@@ -52,12 +53,19 @@ pub struct HistoryAnchor {
     pub offset: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MainHistoryInvalidation {
+    CommittedClear,
+    UnconfirmedClear,
+}
+
 #[derive(Default)]
 struct HistoryWindow {
     after: Option<EventId>,
     scrolled: bool,
     refresh: Option<EventId>,
     note: Option<PendingNote>,
+    failed: Option<Read>,
 }
 
 struct PendingNote {
@@ -190,6 +198,7 @@ pub struct Threads {
     pub events: Vec<PageEvent>,
     pub before: Option<EventId>,
     window: Option<HistoryWindow>,
+    cleared_main: Option<ThreadId>,
     pub listed: bool,
     pub loaded: bool,
     pub proven: Option<RunId>,
@@ -568,12 +577,16 @@ impl Threads {
             self.fixture_engine = false;
         }
         self.connected = true;
+        self.cleared_main = None;
         self.proven = None;
         self.settled = None;
         self.refresh();
         self.event_revision = self.event_revision.wrapping_add(1);
         self.event_needed = self.open.map(|_| Read::First);
         self.loaded = false;
+        if let Some(window) = &mut self.window {
+            window.failed = None;
+        }
         self.sync_cards();
     }
 
@@ -644,6 +657,7 @@ impl Threads {
             self.fixture_engine = false;
         }
         self.connected = false;
+        self.cleared_main = None;
         self.proven = None;
         self.settled = None;
         self.list_pending = None;
@@ -715,26 +729,34 @@ impl Threads {
         if let Some(window) = &mut self.window {
             *window = HistoryWindow::default();
         }
-        self.loaded = false;
+        self.loaded = thread.is_some() && self.cleared_main == thread;
         self.event_revision = self.event_revision.wrapping_add(1);
         self.event_needed = thread.map(|_| Read::First);
         self.sync_cards();
     }
 
-    /// Discards a main history cache and schedules a fresh tail read when capacity allows.
-    /// Outstanding requests still owe their terminal replies. Use on both history views after
-    /// a Clear commits, or if the connection is lost before the outcome arrives.
-    pub fn invalidate_main_history(&mut self, main: ThreadId) {
+    fn discard_event_page(&mut self) {
         let mut reads = self.reads.borrow_mut();
-        reads.cards.discard_thread(main);
-        if let Some(pending) = self
-            .event_pending
-            .take_if(|pending| pending.thread == Some(main))
+        if let Some(pending) = self.event_pending.take()
             && let Some(at) = reads.slot(pending.request, self.view)
         {
             reads.pending[at].discard_page = true;
         }
-        drop(reads);
+    }
+
+    /// Invalidates both history views for a committed or unanswered Clear. A fresh tail read
+    /// still accounts for later writes; a retired request keeps its slot until its reply.
+    pub fn invalidate_main_history(&mut self, main: ThreadId, why: MainHistoryInvalidation) {
+        self.reads.borrow_mut().cards.discard_thread(main);
+        self.cleared_main = (self.window.is_some()
+            && why == MainHistoryInvalidation::CommittedClear)
+            .then_some(main);
+        if self
+            .event_pending
+            .is_some_and(|pending| pending.thread == Some(main))
+        {
+            self.discard_event_page();
+        }
         if self
             .screen_note
             .as_ref()
@@ -798,6 +820,10 @@ impl Threads {
             return false;
         };
         window.scrolled = edge != HistoryEdge::Newer || window.after.is_some();
+        self.page_at(edge)
+    }
+
+    fn page_at(&mut self, edge: HistoryEdge) -> bool {
         if self.reading() {
             return false;
         }
@@ -828,12 +854,14 @@ impl Threads {
     /// `thread`'s stored events changed with no run frame: its open page is read again, and the
     /// reply replaces every cached row, so none stays as it was before the change.
     pub fn events_changed(&mut self, thread: ThreadId) {
+        self.main_history_may_have_changed(thread);
         if self.open == Some(thread) && self.event_needed != Some(Read::First) {
             self.event_needed = Some(Read::Refresh);
         }
     }
 
     pub fn run_state(&mut self, thread: ThreadId) {
+        self.main_history_may_have_changed(thread);
         // shortcut: Stop and failure are told before their outcome is written, so this read can
         // miss it until the next RunState; refresh on the store's ack if that shows.
         if self.open == Some(thread)
@@ -851,6 +879,15 @@ impl Threads {
         }
         if self.list_needed.is_none() && self.rows.first().is_none_or(|row| row.id != thread) {
             self.list_needed = Some(Read::Repair);
+        }
+    }
+
+    fn main_history_may_have_changed(&mut self, thread: ThreadId) {
+        if self.cleared_main == Some(thread) {
+            self.cleared_main = None;
+            if self.open == Some(thread) && self.events.is_empty() {
+                self.loaded = false;
+            }
         }
     }
 
@@ -1091,9 +1128,15 @@ impl Threads {
                     }
                     return;
                 }
+                if !events.is_empty() && self.cleared_main == Some(thread) {
+                    self.cleared_main = None;
+                }
                 self.apply_events(pending.read, events, next);
                 self.loaded = true;
                 self.failed = false;
+                if let Some(window) = &mut self.window {
+                    window.failed = None;
+                }
                 if pending.proves.is_some() && !self.has_newer_events() {
                     self.proven = pending.proves;
                 }
@@ -1336,6 +1379,9 @@ impl Threads {
             }
             if current {
                 self.event_revision = self.event_revision.wrapping_add(1);
+                if let Some(window) = &mut self.window {
+                    window.failed = Some(pending.read);
+                }
             }
             current
         } else {
