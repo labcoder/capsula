@@ -1,7 +1,7 @@
 //! Detached startup and the lifetime of its process-wide resources.
 
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::AtomicBool};
 
 use kumochi_protocol::BUILD_ID;
@@ -443,21 +443,11 @@ fn erase_profile(lock: &Arc<SessionLock>) -> Remaining {
 pub(crate) fn erase_roots(local: &Path) -> Result<erase::Profile, Category> {
     let roaming = platform::config_dir().ok_or(Category::Settings)?;
     let claude = native_workers::claude_base().ok_or(Category::ClaudeSignIn)?;
-    let within = |inner: &Path, outer: &Path| {
-        let name = |part: Component<'_>| part.as_os_str().to_string_lossy().to_lowercase();
-        let mut inner = inner.components().map(name);
-        outer
-            .components()
-            .map(name)
-            .all(|part| inner.next() == Some(part))
-    };
-    if !(within(&claude, local) && within(local, &claude))
-        || within(&roaming, local)
-        || within(local, &roaming)
-    {
+    let profile = erase::Profile { roaming, claude };
+    if !profile.fits(local) {
         return Err(Category::Other);
     }
-    Ok(erase::Profile { roaming, claude })
+    Ok(profile)
 }
 
 fn open_state(
