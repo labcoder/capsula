@@ -176,9 +176,7 @@ impl Component for EmptyApp {
                 }
                 Next::Kumo(facts) => kumo.set(facts),
                 Next::Peek(want) => drop(run_on_main_thread(move || dock::peek(want))),
-                Next::SettleBar(stamp) => {
-                    drop(run_on_main_thread(move || dock::preview(Some(stamp))))
-                }
+                Next::SettleBar(id) => drop(run_on_main_thread(move || dock::preview(Some(id)))),
                 Next::Post(next) => post(&next, &poster, root, marker),
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
