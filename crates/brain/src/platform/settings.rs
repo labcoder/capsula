@@ -33,7 +33,15 @@ fn write_replacing(path: &Path, text: &[u8]) -> io::Result<()> {
     // A settings folder made here is owner-only; one already there must be trusted.
     super::product_folder(dir)?;
     let temp = path.with_file_name(format!("{CONFIG_FILE}.tmp"));
-    let mut file = std::fs::File::create(&temp)?;
+    // A leftover is removed as itself, never followed, and a fresh file made in its place.
+    match std::fs::remove_file(&temp) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut file = std::fs::File::options()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
     file.write_all(text)?;
     file.sync_all()?;
     drop(file);

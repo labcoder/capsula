@@ -81,6 +81,7 @@ fn erase(fixture: &Fixture) -> Remaining {
         &fixture.profile,
         fixture.store.clone(),
         SERVICE,
+        || Ok(()),
     )
 }
 
@@ -254,6 +255,61 @@ fn credentials_that_wont_go_keep_their_authority() {
     fixture.store.0.lock().expect("fake lock").refuse_deletes = false;
     assert_eq!(erase(&fixture), Remaining::default());
     assert_eq!(credentials(&fixture.store), 0);
+}
+
+#[test]
+fn an_unprovable_credential_keeps_the_erase_owed_even_with_no_authority_file() {
+    let fixture = profile_in_use("erase-unprovable");
+    mark(&fixture.local, Models::Remove).expect("owed");
+    platform::remove_tree(&fixture.local.join(AUTHORITY_FILE)).expect("authority gone");
+    fixture
+        .store
+        .set(
+            &kumochi_protocol::constants::generation_target(SERVICE, "host", &"ab".repeat(16), 0),
+            &kumochi_protocol::Secret::new(zeroize::Zeroizing::new(vec![1])),
+        )
+        .expect("an unstamped name nobody can place");
+
+    assert_eq!(erase(&fixture), only(&[Category::Connections]));
+    assert_eq!(
+        owed(&fixture.local),
+        Ok(Some(Owed {
+            models: Models::Remove,
+            proved: false
+        }))
+    );
+}
+
+#[test]
+fn a_container_that_stays_keeps_the_erase_owed() {
+    let fixture = profile_in_use("erase-container");
+    mark(&fixture.local, Models::Remove).expect("owed");
+
+    let remaining = run(
+        &fixture.lock,
+        &fixture.profile,
+        fixture.store.clone(),
+        SERVICE,
+        || Err(std::io::Error::other("refused")),
+    );
+
+    assert_eq!(remaining, only(&[Category::Logs]));
+    assert!(owed(&fixture.local).is_ok_and(|owed| owed.is_some()));
+}
+
+#[test]
+fn keeping_models_with_no_settings_file_lists_nothing_and_finishes() {
+    let fixture = profile_in_use("erase-keep-none");
+    whole_part(&fixture.local.join(MODELS_DIR), VoicePart::SpokenReplies);
+    fs::remove_file(fixture.profile.roaming.join(CONFIG_FILE)).expect("no settings");
+    mark(&fixture.local, Models::Keep).expect("owed");
+
+    assert_eq!(erase(&fixture), Remaining::default());
+    assert_eq!(
+        names(&fixture.local),
+        [SESSION_LOCK],
+        "nothing listed, nothing kept"
+    );
 }
 
 #[test]
