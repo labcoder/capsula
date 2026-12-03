@@ -85,15 +85,17 @@ send. Any other build refuses it as an unknown flag.
 
 ## The app
 
-The app is a Rust root whose view holds the invisible marker and the dock's line (both below). Its
-main window is the dock: created hidden, with no taskbar entry,
+The Rust app root owns the link and quit tasks. NativeShell's host stays hidden; the root declares
+a separate `window()` with id `main` for the dock's invisible marker and line (both below).
+The root grants NativeShell only app lifecycle and its two windows, including the overlay
+capability required for the dock's click-through. The typing panel is the second window.
+The dock starts hidden, with no taskbar entry,
 under the app id `SHELL_APP_ID` (`ai.kumochi.dev.shell`, `ai.kumochi.gate.shell`; release's
 `ai.kumochi.shell` stays unused while it's refused) and the title `DISPLAY_NAME`. NativeShell's
 image cache is off. The root runs on NativeShell's engine thread and does everything below in its
-own tasks there, and hands anything that waits to the blocking pool. A failed engine or window
-start never mounts the root, so none of it runs then: the backstop ends the process, unless a
-person dismisses NativeShell's error dialog first, which ends it with 1. Mounting alone doesn't
-disarm the backstop: only an open connection does.
+own tasks there, and hands anything that waits to the blocking pool. If the dock fails to open,
+its bind refuses rather than treating the hidden host as the dock. Mounting alone doesn't disarm
+the backstop: only an open connection does.
 
 This crate writes no log on the engine thread, since a log write can block and the engine thread
 still has work that frees the lock. Its logs there are written on the blocking pool: a link that
@@ -247,10 +249,11 @@ with the binding below and [the dock's keys](#the-docks-keys) as their backends,
 `Dock` and `Tray` report `Unavailable(NoBackend)`. It registers one native component on
 `AppOptions::components`, the
 marker, and the root mounts it at 0x0: a disabled, untitled window of its own class that
-NativeShell makes a child of the root's window, the hidden main window, as it mounts the root.
-The pin shows a component's window only when its view has a non-empty visible rectangle, so the
-marker is never shown, takes no input and covers no pixel. The binding changes nothing about the
-main window; only the dock's placements (below) move, show and hide it.
+NativeShell initially adopts under its hidden host if the dock window doesn't exist yet.
+The bind resolves the marker element's window after the mount batch and reparents the marker
+from that host to the dock if needed, without waiting for paint. It refuses the host as a dock.
+The marker's view has no visible rectangle, so the marker is never shown, takes no input and
+covers no pixel. Only the dock's placements (below) move, show and hide the dock window.
 
 When the pump starts, the reducer asks the bind (`presence::surface::Binding` for the dock's
 slot) with `ANSWER` (1 s) to answer, and the root runs it on the UI thread with
@@ -309,11 +312,10 @@ nothing.
 
 ## The dock
 
-The main window is the dock. It opens with the Overlay kind's attributes, which a main window can't
-take as a kind: no frame, never focusable or activated, `AboveDock` (topmost), click-through,
-transparent, without a shadow or a taskbar entry, and neither resizable, movable, minimizable nor
-maximizable. `closable` keeps its default: the quit's close route doesn't read it. The root's view
-holds the dock's line, the smallest stand-in for the dock's view: `LineFrame::in_slot` at the
+The dock keeps its overlay attributes: no frame, never focusable or activated, `AboveDock`
+(topmost), click-through, transparent, without a shadow or a taskbar entry, and neither resizable,
+movable, minimizable nor maximizable. `closable` keeps its default: the quit's close route doesn't
+read it. The window's view holds the dock's line: `LineFrame::in_slot` at the
 window's own origin, drawn at the window's scale as it mounted, so it covers exactly the device
 pixels the band is cut from at any whole origin.
 
@@ -424,7 +426,7 @@ window and show it; one that finds it still visible, because its hide was overta
 at once, since the pin reports no new show for a visible window.
 
 Its content mounts the field and a second marker (`shell/panel-marker`). The pin makes a
-component before its view is in any tree, so it adopts the marker under the main window, the dock's,
+component before its view is in any tree, so it adopts the marker under the hidden host,
 and moves it under the panel on the panel's first frame, which it paints before it reports the
 window's first state. So the marker's `adopted` prop is `window.state().is_some()`, and the
 marker keeps the parent it has at the first `true`. The binding keeps one record per marker kind
@@ -541,7 +543,7 @@ sequenceDiagram
 
 ## Quit
 
-There is one quit, owned by the root. Every way out asks it: the main window's close press (the
+There is one quit, owned by the root. Every way out asks it: the dock window's close press (the
 window keeps `close_on_press` off and listens with `on_close_press`), the app's quit request
 (`on_quit_request`), the tray's Quit, the deadline, the link's `OutputUnavailable`, its
 `Failed` unless the tray shows Retry for it ([the tray](#the-tray)), the event channel's end, and
@@ -569,16 +571,12 @@ mounts the root, which can come late (up to 10 s after a replaced process): none
 mounted late. The root's task waits those milliseconds on NativeShell's `timer`, starting one
 commit after the mount, so the quit can trail the deadline by that commit, and then asks the quit.
 
-Once `quit()` runs, the engine stops and `run_app` usually ends the process itself with
-`std::process::exit`: 0 when its message loop's result, the quit message's `wParam`, is 0, and 1
-when it's nonzero. A quit ends it with 0, but so does the last window closing, so 0 doesn't say
-which quit it was. Then nothing in `main` is dropped: the OS closes the lock's file handle at exit,
-and the log loses nothing because it writes synchronously. When the main window can't be created,
-`run_app` exits 1 once its message box is dismissed; when the UI thread can't even start,
-`run_app` returns 1 instead, and `main` drops the lock normally. A UI thread that starts and then
-ends without reporting a result, as a panic does in a build that unwinds, also gives 1, since
-`run_app` exits 0 only on a reported success. Release builds abort on a panic. The shell's own
-code uses no Tokio API; NativeShell runs its own runtime inside.
+The root sets `QuitMode::Explicit`: closing an individual window, including the last window,
+doesn't end the app. Once `quit()` runs, NativeShell stops the engine and `run_app` ends the
+process: 0 when the Windows message loop ends with 0, or 1 when it ends with a nonzero code.
+The OS closes the lock's file handle; nothing in `main` is dropped on that path. If the framework's
+host window can't be created, the error dialog precedes exit 1 unless the backstop ends the
+process first. The shell's own code uses no Tokio API; NativeShell runs its own runtime inside.
 
 ## The backstop
 
@@ -696,17 +694,17 @@ JS apps, `nsh_engine::updates::launch` is called only by NativeShell's packaged 
 the `updater` feature's code can leave work to run at exit.
 
 That isn't the same as no network code in the binary. `nsh-core` still compiles its native
-networking module (`runtime/net.rs`, on Tokio's `net`), and `nsh-updater` is in the graph as a
-dependency `nsh-engine` always has. Neither is called on this path.
+networking module (`runtime/net.rs`, on Tokio's `net`), but this root doesn't call it.
+`nsh-updater` is now optional and isn't in this graph.
 
 ## The NativeShell pin
 
 The framework is consumed from upstream, `github.com/longbridge/nsh`, at one pinned revision:
-NativeShell v0.6.1, `2f51d8611677c8a6bbad937b39756e8d0cc45350`. No local copy or patch of it is
+NativeShell v0.8.0, `9a8afffa70042b74600217e0862ae7e364635e61`. No local copy or patch of it is
 kept. The pin is written in three `[workspace.dependencies]` entries in the root `Cargo.toml`,
 `nsh-core`, the Windows backend `nsh-platform-windows` and `nsh-base`, for the theme, with the
 same revision; the backend's and `nsh-base`'s default features are off, and the update and
 network features are banned (above). `deny.toml` allows that one git source.
 
-Moving the pin is its own change, made for a measured failure that a newer revision fixes or
-for a fix of ours that lands upstream, never to follow upstream by habit.
+Move all three together in a dedicated change. This app embeds NativeShell directly; it
+doesn't launch through the `nsh` CLI, which checks a Rust app's pin against its own revision.

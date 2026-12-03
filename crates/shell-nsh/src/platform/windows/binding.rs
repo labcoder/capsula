@@ -1,7 +1,7 @@
-//! The hidden main window's binding, on the UI thread. The root mounts an invisible marker: a
-//! window of its own class that `NativeShell` makes a child of the root's window. The marker keeps
-//! the parent it has when the framework first hands it its props, which the pin does in the same
-//! batch straight after adopting it; the bind takes that parent as the dock's window only while it
+//! The dock window's binding, on the UI thread. The dock mounts an invisible marker: a window of
+//! its own class that `NativeShell` can first adopt under the hidden host. For the bind, the
+//! marker moves to the explicit window its element belongs to, without waiting for a first paint.
+//! The bind takes that parent as the dock's window only while it
 //! is still the marker's immediate parent and a top-level window of this thread and process, and
 //! records the surface it bound until that surface's retire or the marker's destruction, which it
 //! tells the pump while a surface is bound. Nothing else finds it. Only the dock's placements,
@@ -16,14 +16,14 @@ use std::thread::LocalKey;
 
 use async_channel::Sender;
 use kumochi_shell_core::presence::surface::{Failure, Op, Outcome, Receipt, Request, SurfaceId};
-use nsh_core::JsonValue;
-use nsh_platform_windows::{Components, NativeComponent};
+use nsh_core::{JsonValue, NodeId, ROOT_ID};
+use nsh_platform_windows::{Components, NativeComponent, element_bounds};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GA_PARENT, GA_ROOT, GetAncestor,
-    GetWindowThreadProcessId, RegisterClassExW, WINDOW_EX_STYLE, WM_CLOSE, WM_NCDESTROY,
+    GetWindowThreadProcessId, RegisterClassExW, SetParent, WINDOW_EX_STYLE, WM_CLOSE, WM_NCDESTROY,
     WNDCLASSEXW, WS_DISABLED, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
@@ -36,7 +36,7 @@ pub(super) const MARKER: &str = "shell/marker";
 /// The typing panel's marker, which its content mounts.
 pub(super) const PANEL_MARKER: &str = "shell/panel-marker";
 
-/// The marker's one prop: `true` once its parent is its window, at once for the dock's.
+/// The panel marker's one prop: `true` once its parent is the panel.
 pub(super) const ADOPTED: &str = "adopted";
 
 /// The marker's window class, registered in this process only.
@@ -51,7 +51,7 @@ static REGISTERED: OnceLock<Option<u16>> = OnceLock::new();
 struct Life {
     /// Its window, until Windows destroys it.
     window: Option<HWND>,
-    /// Its parent when it took its first props, right after the framework adopted it.
+    /// Its confirmed parent, pinned before the bind.
     adopted: Option<HWND>,
     /// A bind was asked of it: a marker binds once at most.
     used: bool,
@@ -77,8 +77,8 @@ thread_local! {
     static PANEL_GONE: RefCell<Rc<Cell<bool>>> = RefCell::default();
 }
 
-/// The destruction witness of the marker of `kind`, and so of the window it was adopted under,
-/// which Windows destroys its children with.
+/// The destruction witness of the marker of `kind`. `NativeShell` can move a marker off its
+/// window when closing it; window lookups still require the pinned parent.
 // shortcut: the marker's owner's drop sets it too, while that window may live on, which leaves
 // a window covered then kept from capture; only the quit drops the dock's marker.
 fn witness(kind: Kind) -> &'static LocalKey<RefCell<Rc<Cell<bool>>>> {
@@ -115,7 +115,7 @@ pub(super) fn register(components: &Components) {
 
 /// The dock's window, while its marker lives under it.
 pub(super) fn dock() -> Option<HWND> {
-    LIFE.get().and_then(|life| life.window.and(life.adopted))
+    LIFE.get().and_then(dock_parent)
 }
 
 /// The typing panel's window: its marker's immediate parent while that is still the parent it was
@@ -133,9 +133,15 @@ pub(super) fn watch(notices: Sender<NativeEvent>) {
 
 /// Applies `request` on the UI thread and answers it, once; `None` for a place or hide while a
 /// dock turn is open, which the caller asks again behind the turn.
-pub(super) fn run(request: Request) -> Option<Receipt> {
+pub(super) fn run(request: Request, node: Option<NodeId>) -> Option<Receipt> {
     if matches!(request.op, Op::Place(_) | Op::Hide) && super::dock::busy() {
         return None;
+    }
+    if matches!(request.op, Op::Bind)
+        && let Some(dock) = node.and_then(element_bounds)
+        && let Some(host) = element_bounds(ROOT_ID)
+    {
+        adopt_dock(host.window, dock.window);
     }
     Some(apply(request))
 }
@@ -157,7 +163,12 @@ fn apply(request: Request) -> Receipt {
 /// The window `surface` is bound to, while the marker lives under it.
 pub(super) fn window(surface: SurfaceId) -> Option<HWND> {
     let life = LIFE.get().filter(|life| life.bound == Some(surface))?;
-    life.window.and(life.adopted)
+    dock_parent(life)
+}
+
+fn dock_parent(life: Life) -> Option<HWND> {
+    let (marker, parent) = (life.window?, life.adopted?);
+    owned(marker, parent).then_some(parent)
 }
 
 /// Tells the pump `event`, once the root handed over where. A local already torn down, as the
@@ -183,7 +194,7 @@ fn retire(surface: SurfaceId) {
             bound: None,
             ..life
         }));
-        super::dock::retire(life.window.and(life.adopted));
+        super::dock::retire(dock_parent(life));
     }
 }
 
@@ -195,15 +206,50 @@ fn owned(marker: HWND, adopted: HWND) -> bool {
     // SAFETY: as above.
     let root = unsafe { GetAncestor(marker, GA_ROOT) };
     // Where it was adopted, and a child whose root is its parent: the parent is top-level.
-    if parent.is_invalid() || parent != adopted || parent != root {
-        return false;
-    }
+    !parent.is_invalid() && parent == adopted && parent == root && same_thread(parent)
+}
+
+/// Whether `window` belongs to the running UI thread and process.
+fn same_thread(window: HWND) -> bool {
     let mut process = 0;
-    // SAFETY: a read of a window handle Windows just returned; `process` outlives the call.
-    let thread = unsafe { GetWindowThreadProcessId(parent, Some(&raw mut process)) };
+    // SAFETY: a plain query; `process` outlives the call.
+    let thread = unsafe { GetWindowThreadProcessId(window, Some(&raw mut process)) };
     // SAFETY: a read of the calling thread's id.
     let current = unsafe { GetCurrentThreadId() };
     thread == current && process == std::process::id()
+}
+
+fn adopt_dock(host: HWND, dock: HWND) {
+    let Some(life) = LIFE
+        .get()
+        .filter(|life| !life.used && life.adopted.is_none())
+    else {
+        return;
+    };
+    let Some(marker) = life.window else { return };
+    if dock == host || !same_thread(dock) {
+        return;
+    }
+    // SAFETY: a query on a window of this thread. Only a top-level dock can own the marker.
+    if unsafe { GetAncestor(dock, GA_ROOT) } != dock {
+        return;
+    }
+    if !owned(marker, dock) {
+        if !owned(marker, host) {
+            return;
+        }
+        // SAFETY: the marker is our live child window, and the checked parent is on this thread.
+        if unsafe { SetParent(marker, Some(dock)) }.is_err() {
+            return;
+        }
+    }
+    let Some(life) = LIFE.get().filter(|life| life.window == Some(marker)) else {
+        return;
+    };
+    LIFE.set(Some(Life {
+        adopted: Some(dock),
+        ..life
+    }));
 }
 
 /// Binds `surface` to the marker's immediate parent, once, if it is still the parent the marker
@@ -306,8 +352,7 @@ impl NativeComponent for Marker {
         self.0
     }
 
-    /// The first `true` pins its parent then: the dock's comes in the batch that adopted it,
-    /// straight after; the panel's once its window has a state. Later props change nothing.
+    /// The first `true` pins its parent then. The panel sets this once its window has a state.
     fn set_prop(&mut self, _name: &str, value: Option<&JsonValue>) {
         if self.0.is_none() || value != Some(&JsonValue::Bool(true)) {
             return;
@@ -516,6 +561,38 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn the_dock_adopts_the_marker_from_the_host_before_binding() {
+        let (host, dock) = (Window::top_level(), Window::top_level());
+        let marker = Marker::new(Kind::Dock);
+        move_under(marker.window().expect("the marker window"), host.0);
+        adopt_dock(host.0, dock.0);
+        let bind = requests().0;
+        assert_eq!(outcome(bind), Outcome::Done);
+        assert_eq!(window(bind.surface), Some(dock.0));
+    }
+
+    #[test]
+    fn the_dock_refuses_to_bind_the_hidden_framework_host() {
+        let host = Window::top_level();
+        let marker = Marker::new(Kind::Dock);
+        move_under(marker.window().expect("the marker window"), host.0);
+        adopt_dock(host.0, host.0);
+        assert_eq!(outcome(requests().0), Outcome::Failed(Failure::Refused));
+    }
+
+    #[test]
+    fn a_bound_dock_is_no_longer_returned_if_the_marker_moves_back_to_the_host() {
+        let (original, host) = (Window::top_level(), Window::top_level());
+        let marker = adopted(original.0);
+        let (bind, retire) = requests();
+        assert_eq!(outcome(bind), Outcome::Done);
+        move_under(marker.window().expect("the marker window"), host.0);
+        assert_eq!(dock(), None);
+        assert_eq!(window(bind.surface), None);
+        assert_eq!(outcome(retire), Outcome::Done);
+    }
+
+    #[test]
     fn a_retire_for_another_life_leaves_the_binding() {
         let parent = Window::top_level();
         let _marker = adopted(parent.0);
@@ -711,13 +788,13 @@ pub(super) mod tests {
             ..bind
         };
         let ended = inside(bind.surface, parent.0, Outcome::Done, || {
-            assert_eq!(run(place), None, "handed back, unanswered");
-            assert_eq!(run(hide), None, "handed back, unanswered");
+            assert_eq!(run(place, None), None, "handed back, unanswered");
+            assert_eq!(run(hide, None), None, "handed back, unanswered");
         });
         assert_eq!(ended, Outcome::Done);
         assert!(alive(proxy), "the dock went back");
         assert_eq!(
-            run(hide),
+            run(hide, None),
             Some(hide.answer(Outcome::Done)),
             "asked again, the next turn answers it"
         );
