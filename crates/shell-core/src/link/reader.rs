@@ -29,9 +29,9 @@ impl<R: Read> Read for Counted<R> {
     }
 }
 
-/// What a data frame names for a shell that draws nothing. It must name exactly the kinds
-/// `read_data` tags as [`LinkEvent::SceneData`], and `None` for every other frame; a test
-/// runs the real reader to hold the two together.
+/// What a data frame names for a shell that draws nothing, and the one decision of which frames
+/// are scene data: `read_data` tags exactly the frames this names as [`LinkEvent::SceneData`].
+/// Every frame kind is listed by name, so a new one doesn't compile until it's decided here.
 #[must_use]
 pub fn scene_naming(message: &DataToShell) -> Option<Naming<'_>> {
     Some(match message {
@@ -46,7 +46,24 @@ pub fn scene_naming(message: &DataToShell) -> Option<Naming<'_>> {
             Naming::Retires(scenes)
         }
         DataToShell::SceneCutApplied { .. } | DataToShell::SceneEnd { .. } => Naming::Other,
-        _ => return None,
+        DataToShell::AssistantText { .. }
+        | DataToShell::StepCommit { .. }
+        | DataToShell::RunEnd { .. }
+        | DataToShell::ThreadList { .. }
+        | DataToShell::Page { .. }
+        | DataToShell::PageFailed { .. }
+        | DataToShell::SceneSnapshot { .. }
+        | DataToShell::Models { .. }
+        | DataToShell::Transcript(_)
+        | DataToShell::SegmentQueued { .. }
+        | DataToShell::SpeechPcm(_)
+        | DataToShell::IssueCard(_)
+        | DataToShell::IssueCardRead { .. }
+        | DataToShell::IssueCardsDone { .. }
+        | DataToShell::IssueReview { .. }
+        | DataToShell::HoldWords { .. }
+        | DataToShell::HoldStored { .. }
+        | DataToShell::EventsChanged { .. } => return None,
     })
 }
 
@@ -91,16 +108,7 @@ pub(super) fn read_data(
                     }
                     message => message,
                 };
-                let event = if matches!(
-                    &message,
-                    DataToShell::SceneSnapshotV1 { .. }
-                        | DataToShell::SceneBegin { .. }
-                        | DataToShell::SceneStepCommit { .. }
-                        | DataToShell::SceneCutApplied { .. }
-                        | DataToShell::SceneEnd { .. }
-                        | DataToShell::ScenesRemoved { .. }
-                        | DataToShell::ScenesReplaced { .. }
-                ) {
+                let event = if scene_naming(&message).is_some() {
                     LinkEvent::SceneData {
                         generation,
                         frame: Deferred::new(message, reader.bytes),

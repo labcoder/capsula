@@ -278,7 +278,7 @@ fn the_reader_tags_scene_data_exactly_when_the_classifier_names_it() {
     }
     let events = counted_legacy_fixture(wire.as_slice());
     assert_eq!(events.len(), table.len());
-    for ((frame, _), event) in table.iter().zip(&events) {
+    for ((frame, naming), event) in table.iter().zip(&events) {
         let scene_data = match event {
             LinkEvent::SceneData { .. } => true,
             LinkEvent::Data { .. } => false,
@@ -286,7 +286,7 @@ fn the_reader_tags_scene_data_exactly_when_the_classifier_names_it() {
         };
         assert_eq!(
             scene_data,
-            scene_naming(frame).is_some(),
+            naming.is_some(),
             "{:?}",
             std::mem::discriminant(frame)
         );
