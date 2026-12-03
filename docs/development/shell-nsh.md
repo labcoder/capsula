@@ -244,9 +244,9 @@ and whether a cut is owed. `Driver` borrows the reducer's link, session and sett
 ## The hidden window's binding
 
 Before `run_app`, `platform::run` fixes the roles' `Report`
-([presence.md](presence.md#roles-and-surface-bindings)): `Surfaces` and `Keys` are available,
-with the binding below and [the dock's keys](#the-docks-keys) as their backends, and `Pointer`,
-`Dock` and `Tray` report `Unavailable(NoBackend)`. It registers one native component on
+([presence.md](presence.md#roles-and-surface-bindings)): `Surfaces`, `Keys` and `Pointer` have
+the binding below, [the dock's keys](#the-docks-keys) and [the screen watch](#capture-exclusion)
+as their backends. `Dock` and `Tray` report `Unavailable(NoBackend)`. It registers one native component on
 `AppOptions::components`, the
 marker, and the root mounts it at 0x0: a disabled, untitled window of its own class that
 NativeShell initially adopts under its hidden host if the dock window doesn't exist yet.
@@ -492,6 +492,23 @@ receipt. Every other slot answers that it has no window.
 Nothing here admits a screen hold yet. A hold's end asks for its capture, and the request is
 refused (`NoAdmission`) before any lease begins, so no window's affinity changes and no
 `ScreenRelease` is written. The tests drive the lease with an admitted request.
+
+For an admitted request, the first dock snapshot prepares core's mouse worker without
+registering for input. Only after exclusion is granted does the UI thread synchronously start
+`ScreenSources`: the mouse Raw Input registration and foreground hook supplement the proxy's
+keyboard and lifecycle notifications. A denied start disables screen release, not the dock.
+No mouse move or hover invalidates the watch.
+
+The acknowledgement names the lease it started. Release readiness also requires an open
+matching session and input, unexpired cover, and unchanged watch and display generations.
+The proxy invalidates its old display bit on a display or DPI change or destruction, before
+notifying the pump. Reading these bits never clears them: a queued wake or late acknowledgement
+can't hide a change. Revocation stops the sources and restores the covered windows. A ready
+watch alone neither authorizes a hold nor sends a release.
+
+The worker creates its message window asynchronously. Until the hold owner exists, no
+production path even prepares it. When wiring screen admission, prepare it at recognition:
+if the window isn't ready by release, the synchronous start refuses instead of waiting.
 
 ## The dock's keys
 

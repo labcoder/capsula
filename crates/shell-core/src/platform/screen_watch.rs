@@ -26,10 +26,15 @@ impl Changed {
         !self.0.swap(true, Ordering::AcqRel)
     }
 
+    /// Whether this generation changed, without consuming the evidence.
+    pub fn is_set(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
     /// Reads the bit and clears it. A clear bit is only read, so the frame that finds nothing
     /// changed writes nothing.
     pub(crate) fn take(&self) -> bool {
-        self.0.load(Ordering::Acquire) && self.0.swap(false, Ordering::AcqRel)
+        self.is_set() && self.0.swap(false, Ordering::AcqRel)
     }
 
     /// Clears the bit as the presenter's read does, so a source's tests can stand where the

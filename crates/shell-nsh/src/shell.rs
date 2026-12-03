@@ -10,12 +10,14 @@ use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, RecvError, Sender};
 use kumochi_protocol::message::{
-    AudioSession, CaptureFor, ControlToBrain, DockPosition, GestureId, Narration,
+    AudioSession, CaptureFor, ControlToBrain, DockPosition, GestureId, LeaseGeneration, Narration,
 };
 use kumochi_shell_core::chat_notice::Source;
+use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::link::{
     self, DrawingText, LinkEvent, LinkHandle, LinkState, Session, batch, scene_naming,
 };
+use kumochi_shell_core::platform::screen_watch::Changed;
 use kumochi_shell_core::presence::dock::{Dock, Shown};
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::geometry::Position;
@@ -29,7 +31,7 @@ use kumochi_shell_core::presenter::{Naming, Refuser};
 use kumochi_shell_core::settings::{Save, Settings, Update};
 
 use super::backstop::{Backstop, Order};
-use super::capture::{Answer, Ask, Capture, Held, Refusal, Reply};
+use super::capture::{Answer, Ask, Capture, Held, Refusal, Reply, Stand};
 
 /// How long a request that asks the UI thread for something new, a bind or a place, waits for its
 /// answer, and how long a quit waits for the binding's retire; an undo, a hide or a retire, has no
@@ -129,7 +131,10 @@ pub(crate) enum NativeEvent {
     /// The user picked from the tray.
     Picked(Pick),
     /// The tray answered the offer `id`: whether its menu can show Retry.
-    Offered { id: u64, shown: bool },
+    Offered {
+        id: u64,
+        shown: bool,
+    },
     /// The tray's icon was refused or couldn't come back: its fixed line to log.
     TrayLost(&'static str),
     /// The tray's menu failed: its fixed line to log.
@@ -139,11 +144,20 @@ pub(crate) enum NativeEvent {
     /// The typing panel reported on one of its openings.
     Typing(TypingEvent),
     /// The dock's keys, from the `stamp`th keys made on the UI thread.
-    Keys { stamp: u64, effect: KeyEffect },
+    Keys {
+        stamp: u64,
+        effect: KeyEffect,
+    },
     /// The dock's keys couldn't be armed.
     KeysLost,
     /// The UI thread's answer to one of the capture exclusion's asks.
     Exclusion(Answer),
+    Display(Changed),
+    WatchStarted {
+        lease: LeaseGeneration,
+        started: bool,
+    },
+    ScreenWoke,
     /// The capture exclusion's bound or deadline came.
     Tick,
 }
@@ -195,7 +209,37 @@ enum Admission {
     /// Nothing here admits one yet: there is no voice owner.
     NoVoiceOwner,
     /// Only the tests admit one until this shell has a voice owner.
-    Screen,
+    #[cfg_attr(
+        all(windows, not(test)),
+        expect(dead_code, reason = "no voice owner admits a screen hold yet")
+    )]
+    Screen(TalkHeld),
+}
+
+#[derive(Debug)]
+enum WatchPhase {
+    Covering(TalkHeld),
+    Starting,
+    Listening,
+}
+
+#[derive(Debug)]
+struct ReleaseWatch {
+    lease: LeaseGeneration,
+    input: CaptureFor,
+    display: Changed,
+    changed: Changed,
+    phase: WatchPhase,
+}
+
+#[derive(Debug)]
+pub(crate) enum WatchAsk {
+    Start {
+        lease: LeaseGeneration,
+        held: TalkHeld,
+        changed: Changed,
+    },
+    Stop,
 }
 
 /// What the shell asks of the typing panel, each for one opening.
@@ -244,6 +288,7 @@ pub(crate) enum Next {
     Note(&'static str),
     /// One of the capture exclusion's asks, with the receipt it carries.
     Exclusion(Ask, Option<Held>),
+    Watch(WatchAsk),
     /// Tell the pump `Tick` at this instant.
     Wake(Instant),
 }
@@ -306,6 +351,9 @@ pub(crate) struct Shell {
     keys: KeysRole,
     /// The capture exclusion's lease; this shell's one request for it is refused.
     capture: Capture,
+    watch: Option<ReleaseWatch>,
+    display: Option<Changed>,
+    watch_failed: bool,
     owed: Vec<Owed>,
 }
 
@@ -329,6 +377,9 @@ impl Shell {
             panel: Panel::Closed,
             keys: KeysRole::default(),
             capture: Capture::default(),
+            watch: None,
+            display: None,
+            watch_failed: false,
             owed: Vec::new(),
         }
     }
@@ -338,6 +389,7 @@ impl Shell {
     /// are failed.
     pub(crate) fn start(&mut self, report: Report, now: Instant) -> Option<Post> {
         self.keys.failed |= report.get(Role::Keys) != Capability::Available;
+        self.watch_failed |= report.get(Role::Pointer) != Capability::Available;
         let request = self.dock.bind(report, now.checked_add(ANSWER)?).ok()?;
         self.asked = Some(now);
         Some(self.post(request))
@@ -386,6 +438,7 @@ impl Shell {
                 .overdue(now)
                 .or_else(|| self.placing.overdue(&mut self.dock, now)),
             NativeEvent::Destroyed(surface) => {
+                self.capture.revoke();
                 answered = Some(Outcome::Failed(Failure::Gone));
                 let settled = self.dock.destroyed(surface);
                 if settled {
@@ -440,8 +493,28 @@ impl Shell {
             }
             NativeEvent::KeysLost => {
                 self.keys.failed = true;
+                self.capture.revoke();
                 None
             }
+            NativeEvent::Display(display) => {
+                self.capture.revoke();
+                self.display = Some(display);
+                None
+            }
+            NativeEvent::WatchStarted { lease, started } => {
+                if let Some(watch) = &mut self.watch
+                    && watch.lease == lease
+                    && matches!(watch.phase, WatchPhase::Starting)
+                {
+                    watch.phase = WatchPhase::Listening;
+                    self.watch_failed |= !started;
+                    if !self.ready_to_release(lease, now) {
+                        self.capture.revoke();
+                    }
+                }
+                None
+            }
+            NativeEvent::ScreenWoke => None,
             NativeEvent::Exclusion(mut answer) => {
                 // A shown panel the UI thread can't find would stay uncovered: the lease fails.
                 if matches!(self.panel, Panel::Shown(_))
@@ -476,7 +549,7 @@ impl Shell {
             self.quitting = None;
         }
         let post = next.map(|request| self.post(request));
-        self.excluding();
+        self.excluding(now);
         post
     }
 
@@ -632,24 +705,94 @@ impl Shell {
         admitted: Admission,
         now: Instant,
     ) -> Result<(), Refusal> {
-        if admitted != Admission::Screen {
+        let Admission::Screen(held) = admitted else {
             return Err(Refusal::NoAdmission);
-        }
+        };
         if self.quit || self.panel == Panel::Ended {
             return Err(Refusal::Quitting);
         }
         if matches!(self.panel, Panel::Asked(_)) {
             return Err(Refusal::TypingAsked);
         }
-        let session = self.session.as_ref().map(Session::generation);
-        let begun = self.capture.request(session, input, now);
-        self.excluding();
-        begun
+        let Some(display) = self.display.as_ref().filter(|d| !d.is_set()) else {
+            return Err(Refusal::NoWatch);
+        };
+        if self.watch_failed || self.keys.failed {
+            return Err(Refusal::NoWatch);
+        }
+        let session = self
+            .session
+            .as_ref()
+            .filter(|s| s.open())
+            .map(Session::generation);
+        let lease = self.capture.request(session, input, now)?;
+        self.watch = Some(ReleaseWatch {
+            lease,
+            input,
+            display: display.clone(),
+            changed: Changed::default(),
+            phase: WatchPhase::Covering(held),
+        });
+        self.excluding(now);
+        Ok(())
+    }
+
+    fn watch_current(&self, watch: &ReleaseWatch, now: Instant) -> bool {
+        !self.quit
+            && !self.watch_failed
+            && !self.keys.failed
+            && !watch.display.is_set()
+            && !watch.changed.is_set()
+            && self.session.as_ref().is_some_and(|s| {
+                s.open()
+                    && self
+                        .capture
+                        .live(s.generation(), watch.input, watch.lease, now)
+            })
+    }
+
+    fn ready_to_release(&self, lease: LeaseGeneration, now: Instant) -> bool {
+        self.watch.as_ref().is_some_and(|watch| {
+            watch.lease == lease
+                && matches!(watch.phase, WatchPhase::Listening)
+                && self.watch_current(watch, now)
+        })
+    }
+
+    fn advance_watch(&mut self, now: Instant) {
+        let Some(mut watch) = self.watch.take() else {
+            return;
+        };
+        if matches!(watch.phase, WatchPhase::Covering(_))
+            && self.capture.stand() == Stand::Acquiring
+        {
+            self.watch = Some(watch);
+        } else if self.watch_current(&watch, now) {
+            if let WatchPhase::Covering(held) = watch.phase {
+                let start = WatchAsk::Start {
+                    lease: watch.lease,
+                    held,
+                    changed: watch.changed.clone(),
+                };
+                self.owed.push(Owed::Next(Next::Watch(start)));
+                watch.phase = WatchPhase::Starting;
+            }
+            self.watch = Some(watch);
+        } else {
+            if !matches!(watch.phase, WatchPhase::Covering(_)) {
+                watch.changed.set();
+                self.owed.push(Owed::Next(Next::Watch(WatchAsk::Stop)));
+            }
+            if self.capture.stand() == Stand::Granted {
+                self.capture.revoke();
+            }
+        }
     }
 
     /// Hands the root the capture exclusion's asks and its next wake, and tells the brain, once,
     /// of a published lease that stopped protecting capture before its capture ended.
-    fn excluding(&mut self) {
+    fn excluding(&mut self, now: Instant) {
+        self.advance_watch(now);
         while let Some((ask, held)) = self.capture.next() {
             self.owed.push(Owed::Next(Next::Exclusion(ask, held)));
         }
@@ -711,7 +854,7 @@ impl Shell {
             _ => {}
         }
         if self.quit {
-            self.excluding();
+            self.excluding(Instant::now());
             return None;
         }
         let act = match event {
@@ -818,7 +961,7 @@ impl Shell {
             #[cfg(debug_assertions)]
             LinkEvent::FixtureEngineActive { .. } => None,
         };
-        self.excluding();
+        self.excluding(Instant::now());
         act
     }
 
@@ -934,6 +1077,10 @@ pub(crate) async fn serve(
     }
     if let Some(hide) = shell.close_panel() {
         post(hide);
+    }
+    if let Some(watch) = shell.watch.take() {
+        watch.changed.set();
+        post(Next::Watch(WatchAsk::Stop));
     }
     if let Some(next) = shell.retire() {
         post(Next::Post(next));
