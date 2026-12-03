@@ -115,8 +115,11 @@ impl<S: CredentialStore> Vault<S> {
             }
         }
         let staging = anthropic_staging_target(&self.service);
-        let mut there = self.store.owned(&format!("{}/", self.service))?;
-        there.extend(self.store.owned(&staging)?);
+        let prefix = format!("{}/", self.service);
+        let mut there = self.store.owned(&prefix)?;
+        for name in account_targets(&self.service).filter(|name| !name.starts_with(&prefix)) {
+            there.extend(self.store.owned(&name)?);
+        }
         let legacy = self.authority.legacy_owed()?;
         // Earlier builds' names are this profile's only while its authority still owes their
         // cleanup; every open deletes the old staging name.

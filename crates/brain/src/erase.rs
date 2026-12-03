@@ -118,12 +118,13 @@ pub(crate) fn mark(local: &Path, models: Models) -> Result<(), Untrusted> {
 
 /// Erases the profile `lock` holds, which must owe an erase, and removes its markers once
 /// nothing is left. It blocks; it runs at start, before logging, the store or the vault open.
-/// The voice worker's container is its caller's to delete, as it's outside these folders.
+/// `forget_container` deletes the voice worker's container, which is outside these folders.
 pub(crate) fn run<S: CredentialStore>(
     lock: &Arc<SessionLock>,
     profile: &Profile,
     credentials: S,
     service: &str,
+    forget_container: impl FnOnce() -> std::io::Result<()>,
 ) -> Remaining {
     let mut refused = Remaining::default();
     refused.add(Category::Other);
@@ -162,6 +163,12 @@ pub(crate) fn run<S: CredentialStore>(
             Vault::erase(credentials, service, Arc::clone(lock)),
             Erased::Clean { .. }
         ) && platform::mark(&local.join(owed.models.proved())).is_ok());
+    if !proved {
+        remaining.add(Category::Connections);
+    }
+    if forget_container().is_err() {
+        remaining.add(Category::Logs);
+    }
     // Holding Claude Code's own lock keeps any lane out while its folder goes.
     let claude = SessionLock::try_acquire(&local.join(CLAUDE_CODE_LOCK)).ok();
     let rules = Rules {
@@ -177,7 +184,7 @@ pub(crate) fn run<S: CredentialStore>(
         if !pass.attempted || Instant::now() >= deadline {
             break pass;
         }
-        std::thread::sleep(POLL);
+        std::thread::sleep(POLL.min(deadline.saturating_duration_since(Instant::now())));
     };
     for category in Category::ALL {
         if pass.remaining.contains(category) {
@@ -219,7 +226,11 @@ fn kept_parts(local: &Path, roaming: &Path) -> Option<Vec<VoicePart>> {
         held => held.ok()?,
     };
     // The settings must be a plain file of their own before what they list is believed.
-    platform::marker(&roaming.join(CONFIG_FILE)).ok()??;
+    match platform::marker(&roaming.join(CONFIG_FILE)) {
+        Ok(Some(_)) => {}
+        Ok(None) => return Some(Vec::new()),
+        Err(_) => return None,
+    }
     let config = Config::load(Some(roaming.to_owned()), ThreadId(0));
     if !config.readable() {
         return None;
@@ -338,8 +349,11 @@ fn keep_only(models: &Path, kept: &[VoicePart], pass: &mut Pass) {
             .map(|file| file.name)
             .chain(kept.natives().iter().map(|file| file.name))
             .collect();
-        let (Ok(_part), Ok(files)) = (platform::hold_model_chain(&path), std::fs::read_dir(&path))
-        else {
+        let Ok(_part) = platform::hold_model_chain(&path) else {
+            pass.remaining.add(Category::Models);
+            continue;
+        };
+        let Ok(files) = std::fs::read_dir(&path) else {
             pass.remaining.add(Category::Models);
             continue;
         };
@@ -351,7 +365,7 @@ fn keep_only(models: &Path, kept: &[VoicePart], pass: &mut Pass) {
             if !file
                 .file_name()
                 .to_str()
-                .is_some_and(|name| manifest.contains(&name))
+                .is_some_and(|name| manifest.iter().any(|kept| is(name, kept)))
             {
                 pass.remove(&file.path(), Category::Models, platform::remove_model_tree);
             }
@@ -439,8 +453,10 @@ fn held_shell_lock(path: &Path, name: &str) -> bool {
                 .strip_prefix('-')
                 .is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
     });
+    // Only metadata is read first: the shell's own handle shares no exclusive access.
     named
-        && matches!(platform::marker(path), Ok(Some(_)))
+        && std::fs::symlink_metadata(path)
+            .is_ok_and(|metadata| metadata.file_type().is_file() && metadata.len() == 0)
         && File::open(path)
             .is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
 }
