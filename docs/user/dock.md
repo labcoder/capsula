@@ -1,5 +1,13 @@
 # The dock
 
+In the NativeShell preview, hover over the line to see Kumo and the current status.
+The peek doesn't take the keyboard. Click the card or the strip between it and the
+line to open the Chat field. Clicking the line itself does nothing; a touch or pen tap
+on the line shows the peek. If the background connection fails, **Retry** on the
+card and the first item in the tray menu retry the same connection.
+
+The rest of this page describes the default shell.
+
 The dock is a short line at the top center of your screen's work area. Move the pointer onto
 it to open the peek: Kumo beside a small status panel, which shows Starting, Ready,
 Reconnecting or Offline. The space between the line and the open peek keeps it open as you

@@ -22,6 +22,8 @@ pub enum PeekEvent {
     HoverLeft,
     /// A touch or pen tap on the bar shows the peek as a hover would, with a deadline.
     BarTapped,
+    /// A newly observed failure, including a failed link with no voice turn.
+    Failed(Instant),
     /// A voice turn began with its hold.
     TurnBegan,
     /// The voice turn ended: after Kumo's speech, on a failure, or with nothing to read.
@@ -40,7 +42,7 @@ pub enum Ending {
 /// What holds the peek open. This is intent, not a native visibility receipt. Every holder only
 /// extends the one deadline, so no deadline ever shortens another.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PeekHolders {
+struct PeekHolders {
     hovered: bool,
     turn: bool,
     keep_open_until: Option<Instant>,
@@ -49,23 +51,24 @@ pub struct PeekHolders {
 impl PeekHolders {
     /// Applies one holder event at `now`. Repeating a level (a turn begun or dropped) changes
     /// nothing.
-    pub fn update(&mut self, event: PeekEvent, now: Instant) {
-        let mut linger = |duration| {
-            self.keep_open_until = self.keep_open_until.max(now.checked_add(duration));
+    fn update(&mut self, event: PeekEvent, now: Instant) {
+        let mut linger = |at: Instant, duration| {
+            self.keep_open_until = self.keep_open_until.max(at.checked_add(duration));
         };
         match event {
             PeekEvent::HoverEntered => self.hovered = true,
             PeekEvent::HoverLeft if self.hovered => {
                 self.hovered = false;
-                linger(LEAVE_GRACE);
+                linger(now, LEAVE_GRACE);
             }
-            PeekEvent::BarTapped => linger(BAR_TAP_LINGER),
+            PeekEvent::BarTapped => linger(now, BAR_TAP_LINGER),
+            PeekEvent::Failed(at) => linger(at, FAILED_LINGER),
             PeekEvent::TurnBegan => self.turn = true,
             PeekEvent::TurnEnded(ending) if self.turn => {
                 self.turn = false;
                 match ending {
-                    Ending::Spoken => linger(SPOKEN_LINGER),
-                    Ending::Failed => linger(FAILED_LINGER),
+                    Ending::Spoken => linger(now, SPOKEN_LINGER),
+                    Ending::Failed => linger(now, FAILED_LINGER),
                     Ending::Dropped => {}
                 }
             }
@@ -74,7 +77,7 @@ impl PeekHolders {
     }
 
     /// The next instant when the peek can close without an input event.
-    pub fn deadline(&self, now: Instant) -> Option<Instant> {
+    fn deadline(&self, now: Instant) -> Option<Instant> {
         if self.hovered || self.turn {
             None
         } else {
@@ -82,7 +85,7 @@ impl PeekHolders {
         }
     }
 
-    pub fn visibility(&self, now: Instant) -> Visibility {
+    fn visibility(&self, now: Instant) -> Visibility {
         if self.hovered || self.turn || self.deadline(now).is_some() {
             Visibility::Open
         } else {
@@ -102,6 +105,13 @@ impl PeekHolders {
 /// One opening of the panel's native window; only `Surfaces` issues them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Opening(u64);
+
+impl Opening {
+    /// The ticket carried back unchanged by the native field.
+    pub fn id(self) -> u64 {
+        self.0
+    }
+}
 
 /// One generation of the window; only `Surfaces` issues them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,7 +136,7 @@ pub enum Asker {
 }
 
 impl Asker {
-    /// Esc gives the keyboard back only to the app a peek click or double tap came from.
+    /// Only an explicit field opener can give the keyboard back on Esc.
     fn restores(self) -> bool {
         matches!(self, Self::Peek | Self::DoubleTap)
     }
@@ -204,8 +214,18 @@ pub enum Primary {
     Unknown,
 }
 
+/// Whether the native dock can currently draw the wanted peek.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DockState {
+    Gone,
+    Dragging,
+    #[default]
+    Placed,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
+    Dock(DockState),
     Peek(PeekEvent),
     /// A click inside the open peek: a request to type.
     PeekClicked,
@@ -258,6 +278,15 @@ struct Panel {
     stage: Stage,
 }
 
+/// A request is not evidence that a window exists for capture exclusion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PanelStatus {
+    /// The one ticket whose reports can change this panel.
+    pub opening: Opening,
+    /// A native show has been confirmed, whether or not activation finished.
+    pub shown: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Window {
     generation: Generation,
@@ -287,6 +316,7 @@ enum Open {
 /// `Minimized` for one asked from the dock.
 #[derive(Debug, Default)]
 pub struct Surfaces {
+    dock: DockState,
     peek: PeekHolders,
     /// The holders' visibility at the last step.
     open_peek: bool,
@@ -311,22 +341,59 @@ fn hide(opening: Opening) -> Effect {
 }
 
 impl Surfaces {
+    /// A host awaiting its first native dock placement.
+    pub fn unplaced() -> Self {
+        Self {
+            dock: DockState::Gone,
+            ..Self::default()
+        }
+    }
+
+    /// The native field whose opening still belongs to this host.
+    pub fn panel(&self) -> Option<PanelStatus> {
+        let panel = match self.open {
+            Open::Panel(panel) | Open::PopOut(panel, _) | Open::BackToDock(_, panel) => panel,
+            Open::Dock | Open::Window(_) => return None,
+        };
+        Some(PanelStatus {
+            opening: panel.opening,
+            shown: panel.stage != Stage::Asked,
+        })
+    }
+
     /// Applies one event at `now`: at most one request to a native window's owner, the window
     /// that waited for a panel's activation, and one wake, in a fixed array of `Copy` values, so
     /// a step allocates nothing.
     pub fn step(&mut self, now: Instant, event: Event) -> [Option<Effect>; 3] {
         let native = match event {
-            Event::Peek(PeekEvent::HoverEntered | PeekEvent::BarTapped) if self.covered() => None,
+            Event::Dock(dock) => {
+                match dock {
+                    DockState::Dragging => self.peek.hovered = false,
+                    DockState::Gone if self.dock != DockState::Gone => self.peek.release_pointer(),
+                    DockState::Gone | DockState::Placed => {}
+                }
+                self.dock = dock;
+                None
+            }
+            Event::Peek(PeekEvent::HoverEntered | PeekEvent::BarTapped)
+                if self.covered() || self.dock != DockState::Placed =>
+            {
+                None
+            }
             Event::Peek(event) => {
                 self.peek.update(event, now);
                 None
             }
             Event::PeekClicked
-                if !self.covered() && self.peek.visibility(now) == Visibility::Open =>
+                if !self.covered()
+                    && self.dock == DockState::Placed
+                    && self.peek.visibility(now) == Visibility::Open =>
             {
                 self.ask(Tab::Chat, Asker::Peek)
             }
-            Event::DoubleTap if !self.fullscreen => self.ask(Tab::Chat, Asker::DoubleTap),
+            Event::DoubleTap if !self.fullscreen && self.dock != DockState::Dragging => {
+                self.ask(Tab::Chat, Asker::DoubleTap)
+            }
             Event::PeekClicked | Event::DoubleTap | Event::Tick => None,
             Event::TrayClicked => self.tray(now),
             Event::OpenWindow(tab) => self.open_window(tab),
@@ -366,7 +433,10 @@ impl Surfaces {
             }
         };
         self.open_peek = self.peek.visibility(now) == Visibility::Open;
-        let due = self.peek.deadline(now);
+        let due = self
+            .peek
+            .deadline(now)
+            .filter(|_| self.dock != DockState::Gone);
         let wake = due.filter(|_| due != self.wake).map(Effect::Wake);
         self.wake = due;
         [native, waited, wake]
@@ -394,11 +464,12 @@ impl Surfaces {
                 },
             ),
         };
-        let peek = (!self.covered()).then_some(if self.open_peek {
+        let visibility = if self.open_peek && self.dock == DockState::Placed {
             Visibility::Open
         } else {
             Visibility::Rest
-        });
+        };
+        let peek = (!self.covered() && self.dock != DockState::Gone).then_some(visibility);
         Wanted {
             surface,
             peek,

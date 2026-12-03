@@ -511,7 +511,9 @@ Only `Surfaces` asks for a hide, and the hide names its opening.
   only the clock, so a late timer closes nothing whose deadline still runs. The dock owns no pixel
   under a fullscreen app, once the panel reports `Shown`, or while the window is shown and not
   minimized. Showing the panel or the window, and entering or leaving fullscreen, releases the
-  pointer and the deadlines; a voice turn stays. Until the NativeShell pump holds a `Surfaces`, its bare peek drives `PeekHolders` directly.
+  pointer and the deadlines; a voice turn stays. The NativeShell pump starts unplaced and
+  forwards the native dock's receipts to `Surfaces`. A drag temporarily shows just the band:
+  it releases hover but preserves a running turn and the maximum deadline.
 - **Requests to type.** Only a click inside the open peek, the shortcut's double tap, the tray's
   icon and the window's "Back to the dock" make one; a hover, a tap or click on the bar, voice and
   every report never do. While a window exists, minimized or not, every request but "Back to the

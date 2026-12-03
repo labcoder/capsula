@@ -737,6 +737,19 @@ fn a_tap_renews_six_seconds_independently_of_hover_and_a_turn() {
 }
 
 #[test]
+fn a_failure_outside_a_turn_holds_until_its_own_deadline_or_a_later_tap() {
+    let mut run = Run::new();
+    let failure = peek(super::PeekEvent::Failed(run.at(10)));
+    run.play(&[
+        (10, failure, None, Some(6010), OPEN),
+        (20, peek(BarTapped), None, Some(6020), OPEN),
+        (6010, Event::Tick, None, None, OPEN),
+        (6020, Event::Tick, None, None, REST),
+        (6030, failure, None, None, REST),
+    ]);
+}
+
+#[test]
 fn closing_the_live_window_mid_handover_ends_the_arriving_panel() {
     let mut run = Run::window_shown();
     run.play(&[
