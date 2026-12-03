@@ -135,6 +135,7 @@ fn a_maintenance_start_stays_connected_without_settings_and_takes_try_again() {
 /// A link whose every attempt hands the test a new brain's control and data pipes.
 fn scripted(
     label: &'static str,
+    audio: AudioSession,
     relaunch: Relaunch,
 ) -> (
     LinkHandle,
@@ -144,7 +145,7 @@ fn scripted(
     let (events, states) = async_channel::unbounded();
     let (brains, ends) = mpsc::channel();
     let mut attempt = 0_u64;
-    let link = start_scripted_with(events, AudioSession::Legacy, relaunch, move |_, _, _| {
+    let link = start_scripted_with(events, audio, relaunch, move |_, _, _| {
         attempt += 1;
         let (control, shell_control) = pair(&format!("{label}-{attempt}-control"));
         let (data, shell_data) = pair(&format!("{label}-{attempt}-data"));
@@ -182,7 +183,8 @@ fn ended(states: &mpsc::Receiver<LinkEvent>) -> bool {
 
 #[test]
 fn restarting_ends_the_link_for_a_fresh_shell_but_try_again_in_maintenance_does_not() {
-    let (link, states, brains) = scripted("erase-restarting", Relaunch::Ordinary);
+    let (link, states, brains) =
+        scripted("erase-restarting", AudioSession::Legacy, Relaunch::Ordinary);
     let (control, data) = brains.recv_timeout(PATIENCE).expect("an attempt");
     let maintenance = connected(next(&states));
     report(&control, None, EraseState::Erasing);
@@ -217,7 +219,8 @@ fn restarting_ends_the_link_for_a_fresh_shell_but_try_again_in_maintenance_does_
 
 #[test]
 fn an_erase_s_connection_ending_unanswered_restarts_the_shell_but_not_after_busy() {
-    let (link, states, brains) = scripted("erase-unanswered", Relaunch::Ordinary);
+    let (link, states, brains) =
+        scripted("erase-unanswered", AudioSession::Legacy, Relaunch::Ordinary);
     for state in [Some(EraseState::Busy), None] {
         let (control, data) = brains.recv_timeout(PATIENCE).expect("an attempt");
         let session = connected(next(&states));
@@ -247,7 +250,7 @@ fn an_erase_s_connection_ending_unanswered_restarts_the_shell_but_not_after_busy
 
 #[test]
 fn a_link_that_never_relaunches_ends_lost_instead_of_restarting() {
-    let (link, states, brains) = scripted("erase-never", Relaunch::Never);
+    let (link, states, brains) = scripted("erase-never", AudioSession::Legacy, Relaunch::Never);
     let (control, data) = brains.recv_timeout(PATIENCE).expect("an attempt");
     let session = connected(next(&states));
     assert!(link.send_control(&session, erase(1)));
@@ -256,4 +259,55 @@ fn a_link_that_never_relaunches_ends_lost_instead_of_restarting() {
     assert!(matches!(next(&states), LinkEvent::State(LinkState::Failed)));
     assert_eq!(link.refusal(), Some(Refusal::Lost));
     assert!(!link.restarting());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_talk_back_answer_after_an_erase_restarts_instead_of_reconnecting() {
+    use kumochi_protocol::message::{Narration, SettingsOp, SettingsView};
+
+    use super::fixture::{acknowledge_queued, queued_registration_as, settings_view, text_ready};
+
+    let (link, states, brains) = scripted(
+        "erase-talk-back",
+        AudioSession::QueuedRequired,
+        Relaunch::Ordinary,
+    );
+    let (control, _data) = brains.recv_timeout(PATIENCE).expect("an attempt");
+    let session = connected(next(&states));
+    let output = queued_registration_as(&control, Narration::Plain);
+    acknowledge_queued(&control, output);
+    assert!(
+        matches!(next(&states), LinkEvent::Settings { .. }),
+        "the registering settings reach the UI"
+    );
+    text_ready(&states);
+    assert_eq!(link.send_talk_back(&session, false), Ok(()));
+    assert_eq!(
+        read(&control),
+        ControlToBrain::Settings(SettingsOp::SetTalkBack(false))
+    );
+    assert!(link.send_control(&session, erase(1)));
+    assert_eq!(read(&control), erase(1));
+    frame::write(
+        &mut &control,
+        &ControlToShell::Settings {
+            view: SettingsView {
+                talk_back: false,
+                ..settings_view()
+            },
+            answer: true,
+        },
+        Pipe::Control,
+    )
+    .expect("the brain answers the Talk Back change");
+    assert!(
+        matches!(next(&states), LinkEvent::State(LinkState::Restarting)),
+        "the unanswered erase outranks the Talk Back reconnect"
+    );
+    assert!(link.restarting());
+    assert!(
+        ended(&states),
+        "the old shell never reconnects with its state"
+    );
 }

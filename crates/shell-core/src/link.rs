@@ -2227,11 +2227,6 @@ impl Link {
             let attended =
                 self.attend_until(connection, child.as_ref(), events, reconnect_by, &attempt);
             let settled = child.map(platform::ChildOwner::settle);
-            let restart = attended == Attendance::Lost
-                && attempt.generation.get().is_some_and(|&generation| {
-                    self.shared.erase_owed.load(Ordering::SeqCst) == generation
-                        && self.shared.erase_fence.load(Ordering::SeqCst) != generation
-                });
             if self.quitting() {
                 if let Some(settled) = settled {
                     let _first = self.shared.quit_end.set(QuitEnd {
@@ -2241,12 +2236,18 @@ impl Link {
                 }
                 return;
             }
-            if attended == Attendance::Ended {
-                return;
-            }
-            if restart && self.relaunch == Relaunch::Ordinary {
+            // An erase unanswered on an ordinary connection outranks every reason it ended.
+            if self.relaunch == Relaunch::Ordinary
+                && attempt.generation.get().is_some_and(|&generation| {
+                    self.shared.erase_owed.load(Ordering::SeqCst) == generation
+                        && self.shared.erase_fence.load(Ordering::SeqCst) != generation
+                })
+            {
                 self.shared.restart.store(true, Ordering::SeqCst);
                 let _notified = events.send_blocking(LinkEvent::State(LinkState::Restarting));
+                return;
+            }
+            if attended == Attendance::Ended {
                 return;
             }
             if !matches!(attended, Attendance::TalkBackChanged | Attendance::Handover) {
