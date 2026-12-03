@@ -155,12 +155,34 @@ impl Proxy {
         window: [i32; 4],
         spans: impl Fn(i32) -> RowSpans,
     ) -> Result<MaskUpdate, WindowError> {
+        let (hwnd, bitmap) = self.surface()?;
+        bitmap.update(hwnd, window, spans)
+    }
+
+    /// Replaces the bitmap and uploads its band without replacing the proxy window.
+    /// The old bitmap stays current if allocation or upload fails.
+    ///
+    /// # Errors
+    /// Fails when the dimensions are invalid or Windows refuses the update.
+    pub fn replace_mask(
+        &mut self,
+        window: [i32; 4],
+        spans: impl Fn(i32) -> RowSpans,
+    ) -> Result<MaskUpdate, WindowError> {
+        let (hwnd, bitmap) = self.surface()?;
+        let mut replacement = HitMask::new([window[2], window[3]])?;
+        let updated = replacement.update(hwnd, window, spans)?;
+        *bitmap = replacement;
+        Ok(updated)
+    }
+
+    fn surface(&mut self) -> Result<(HWND, &mut HitMask), WindowError> {
         let hwnd = self.window()?;
         #[cfg(not(any(test, feature = "test-support")))]
         let mask = &mut self.mask;
         #[cfg(any(test, feature = "test-support"))]
         let mask = self.mask.as_mut().ok_or(WindowError::NotWin32)?;
-        mask.update(hwnd, window, spans)
+        Ok((hwnd, mask))
     }
 
     /// Shows the proxy topmost without activating it. Call after `reshape`.
