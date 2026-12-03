@@ -443,7 +443,7 @@ the 340 × 92 card stays upright and is pushed inside the work area. A saved cen
 position displays at top centre without changing the setting. GPUI still uses its 56 × 3
 `LineFrame`.
 
-`PeekVisibility` tracks hover and hold independently: ending either one leaves the peek open
+`PeekHolders` tracks hover and hold independently: ending either one leaves the peek open
 while the other is active. At rest only the bar's band owns input. When open, the mask also owns
 the corridor from the band to the card and the card's rounded shape. Rows sample the card at pixel
 centres and keep any gap between a side corridor and a rounded corner click-through. Kumo and the

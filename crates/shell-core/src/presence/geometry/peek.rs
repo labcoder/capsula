@@ -19,6 +19,13 @@ pub enum Hit {
     Peek,
 }
 
+/// Which of the bare peek's shapes own input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visibility {
+    Rest,
+    Open,
+}
+
 /// The same placement supplies the paint shapes and the hit rows. Kumo and the trail are not
 /// input shapes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -126,9 +133,9 @@ impl Shapes {
 
     /// Sorted, disjoint, half-open spans in physical screen coordinates. Only the band is owned
     /// at rest. When open, the corridor already contains the band.
-    pub fn row_spans(&self, y: i32, open: bool) -> RowSpans {
+    pub fn row_spans(&self, y: i32, visibility: Visibility) -> RowSpans {
         let mut rows = RowSpans::default();
-        if !open {
+        if visibility == Visibility::Rest {
             rows[0] = span(self.band, y);
             return rows;
         }
@@ -149,11 +156,16 @@ impl Shapes {
 
     /// Classify a point using the same rows the proxy owns. The band takes precedence over the
     /// corridor, so clicking the bar still does nothing while the peek is open.
-    pub fn hit(&self, [x, y]: [i32; 2], open: bool) -> Option<Hit> {
+    pub fn hit(&self, [x, y]: [i32; 2], visibility: Visibility) -> Option<Hit> {
         let contains = |[left, right]: [i32; 2]| (left..right).contains(&x);
         if span(self.band, y).is_some_and(contains) {
             Some(Hit::Bar)
-        } else if self.row_spans(y, open).into_iter().flatten().any(contains) {
+        } else if self
+            .row_spans(y, visibility)
+            .into_iter()
+            .flatten()
+            .any(contains)
+        {
             Some(Hit::Peek)
         } else {
             None
@@ -198,7 +210,7 @@ fn rounded(value: f64) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Hit, Position, RoundedRect};
+    use super::{Hit, Position, RoundedRect, Visibility};
 
     #[test]
     fn saved_places_put_the_pill_on_an_edge_and_keep_the_card_inside() {
@@ -273,14 +285,18 @@ mod tests {
                 },
                 "{position:?}"
             );
-            assert_eq!(shapes.row_spans(-619, true), corner, "{position:?}");
             assert_eq!(
-                shapes.row_spans(-562, true),
+                shapes.row_spans(-619, Visibility::Open),
+                corner,
+                "{position:?}"
+            );
+            assert_eq!(
+                shapes.row_spans(-562, Visibility::Open),
                 [Some(middle), None, None, None],
                 "{position:?}"
             );
             assert_eq!(
-                shapes.row_spans(-562, false),
+                shapes.row_spans(-562, Visibility::Rest),
                 [Some(band), None, None, None],
                 "{position:?}"
             );
@@ -303,15 +319,23 @@ mod tests {
             ([182, 155], None, Some(Hit::Peek)),
             ([182, 156], None, None),
         ] {
-            assert_eq!(shapes.hit(point, false), rest, "{point:?} at rest");
-            assert_eq!(shapes.hit(point, true), open, "{point:?} when open");
+            assert_eq!(
+                shapes.hit(point, Visibility::Rest),
+                rest,
+                "{point:?} at rest"
+            );
+            assert_eq!(
+                shapes.hit(point, Visibility::Open),
+                open,
+                "{point:?} when open"
+            );
         }
         assert_eq!(
-            shapes.row_spans(63, true),
+            shapes.row_spans(63, Visibility::Open),
             [Some([28, 124]), None, None, None]
         );
         assert_eq!(
-            shapes.row_spans(64, true),
+            shapes.row_spans(64, Visibility::Open),
             [Some([29, 335]), None, None, None]
         );
     }

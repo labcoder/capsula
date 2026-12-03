@@ -5,28 +5,41 @@
 
 use std::time::{Duration, Instant};
 
-use super::geometry::Position;
+use super::geometry::{Position, peek::Visibility};
 use super::surface::{Binding, Failure, Op, Outcome, Receipt, Request};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeekEvent {
+    /// The pointer entered the current hit region (the corridor counts while open).
+    HoverEntered,
+    HoverLeft,
+    HoldBegan,
+    HoldEnded,
+}
 
 /// What holds the bare peek open. This is intent, not a native visibility receipt.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PeekVisibility {
+pub struct PeekHolders {
     hovered: bool,
     held: bool,
 }
 
-impl PeekVisibility {
-    /// The pointer is inside the current hit region, including the corridor while open.
-    pub fn set_hovered(&mut self, hovered: bool) {
-        self.hovered = hovered;
+impl PeekHolders {
+    pub fn update(&mut self, event: PeekEvent) {
+        match event {
+            PeekEvent::HoverEntered => self.hovered = true,
+            PeekEvent::HoverLeft => self.hovered = false,
+            PeekEvent::HoldBegan => self.held = true,
+            PeekEvent::HoldEnded => self.held = false,
+        }
     }
 
-    pub fn set_held(&mut self, held: bool) {
-        self.held = held;
-    }
-
-    pub fn is_open(self) -> bool {
-        self.hovered || self.held
+    pub fn visibility(self) -> Visibility {
+        if self.hovered || self.held {
+            Visibility::Open
+        } else {
+            Visibility::Rest
+        }
     }
 }
 
@@ -170,23 +183,27 @@ mod tests;
 
 #[cfg(test)]
 mod peek_tests {
-    use super::PeekVisibility;
+    use super::{PeekEvent::*, PeekHolders, Visibility};
 
     #[test]
     fn hover_and_hold_each_keep_the_peek_open() {
-        let set_hover: fn(&mut PeekVisibility, bool) = PeekVisibility::set_hovered;
-        let set_hold: fn(&mut PeekVisibility, bool) = PeekVisibility::set_held;
-        for (start, end) in [(set_hover, set_hold), (set_hold, set_hover)] {
-            let mut peek = PeekVisibility::default();
-            assert!(!peek.is_open());
-            start(&mut peek, true);
-            assert!(peek.is_open());
-            end(&mut peek, true);
-            assert!(peek.is_open());
-            start(&mut peek, false);
-            assert!(peek.is_open());
-            end(&mut peek, false);
-            assert!(!peek.is_open());
+        for sequence in [
+            [HoverEntered, HoldBegan, HoverLeft, HoldEnded],
+            [HoldBegan, HoverEntered, HoldEnded, HoverLeft],
+            [HoverEntered, HoldBegan, HoldEnded, HoverLeft],
+            [HoldBegan, HoverEntered, HoverLeft, HoldEnded],
+        ] {
+            let mut peek = PeekHolders::default();
+            assert_eq!(peek.visibility(), Visibility::Rest);
+            for (event, expected) in sequence.into_iter().zip([
+                Visibility::Open,
+                Visibility::Open,
+                Visibility::Open,
+                Visibility::Rest,
+            ]) {
+                peek.update(event);
+                assert_eq!(peek.visibility(), expected, "{sequence:?} after {event:?}");
+            }
         }
     }
 }
