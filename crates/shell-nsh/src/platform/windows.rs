@@ -170,11 +170,7 @@ impl Component for EmptyApp {
                     hold_peek(placed, &poster);
                 }
                 Next::Kumo(facts) => kumo.set(facts),
-                Next::PeekCopy(lines) => {
-                    let retry = lines.retry.filter(|_| KUMO.get().is_none());
-                    copy.set(lines);
-                    drop(run_on_main_thread(move || dock::peek_retry(retry)));
-                }
+                Next::PeekCopy(lines) => copy.set(lines),
                 Next::Peek(want) => drop(run_on_main_thread(move || dock::peek(want))),
                 Next::SettleBar(id) => drop(run_on_main_thread(move || dock::preview(Some(id)))),
                 Next::Post(next) => post(&next, &poster, root, marker),

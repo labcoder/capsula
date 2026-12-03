@@ -136,7 +136,14 @@ pub(super) fn content(
     view()
         .child(marker.absolute().w(px(0.)).h(px(0.)))
         .children([card::solid(reveal), pill, card::contact(geometry, reveal)])
-        .children(kumo::view::on_peek(facts, geometry, preset, reveal, copy))
+        .children(kumo::view::on_peek(
+            facts,
+            geometry,
+            preset,
+            reveal,
+            copy,
+            super::dock::peek_retry,
+        ))
 }
 
 #[cfg(test)]

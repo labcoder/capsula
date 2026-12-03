@@ -450,8 +450,10 @@ pub(super) fn busy() -> bool {
     TURN.get() != Turn::Idle
 }
 
-pub(super) fn peek_retry(id: Option<u64>) {
-    pointer::RETRY.set(id);
+pub(super) fn peek_retry(offer: std::sync::Weak<u64>) {
+    if offer.strong_count() != 0 {
+        pointer::RETRY.with_borrow_mut(|slot| *slot = offer);
+    }
 }
 
 /// Enables Retry in the dock's tray for the engine's offer `id`, or greys it out for `None`, and
@@ -661,11 +663,16 @@ pub(super) mod tests {
         empty();
 
         let link = point(202, 124);
-        peek_retry(Some(7));
+        let first = std::sync::Arc::new(7);
+        let stale = std::sync::Arc::downgrade(&first);
+        peek_retry(stale.clone());
         send(WM_MOUSEMOVE, link);
         pointer(HoverEntered);
         send(WM_LBUTTONDOWN, link);
-        peek_retry(Some(8));
+        drop(first);
+        let next = std::sync::Arc::new(8);
+        peek_retry(std::sync::Arc::downgrade(&next));
+        peek_retry(stale);
         send(WM_LBUTTONUP, link);
         empty();
         send(WM_LBUTTONDOWN, link);
@@ -674,7 +681,7 @@ pub(super) mod tests {
             told.try_recv(),
             Ok(NativeEvent::Picked(Pick::Retry(8)))
         ));
-        peek_retry(None);
+        drop(next);
         send(WM_MOUSELEAVE, LPARAM(0));
         pointer(HoverLeft);
 

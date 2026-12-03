@@ -1,11 +1,14 @@
 //! The Solid peek, its edge light and its full-size, passive text.
 
+use std::sync::{Arc, Weak};
+
 use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
 use kumochi_shell_core::presence::geometry::peek::{RETRY_HEIGHT, RETRY_TOP, RETRY_WIDTH};
 use nsh_base::theme;
 use nsh_core::element::{
-    Accessible, BoxShadow, FontWeight, Memo, ParentElement, Signal, Styled, View, color, px, text,
-    view, when,
+    Accessible, BoxShadow, FontWeight, Memo, ParentElement, Signal, Styled, View,
+    announce_for_accessibility, cleanup, color, computed, effect, px, run_on_main_thread, text,
+    untracked, view, when,
 };
 use nsh_core::{AccessibilityRole, LiveRegion};
 
@@ -78,11 +81,11 @@ pub(crate) fn contact(geometry: Signal<Option<DockGeometry>>, reveal: Reveal) ->
         })
 }
 
-pub(crate) fn lines(card: Memo<Option<[f32; 3]>>, copy: Memo<PeekCopy>, reveal: Reveal) -> View {
+fn state_line(copy: Memo<PeekCopy>) -> nsh_core::element::Text {
     let detail = text(move || copy.with(|c| c.first_parts().1.to_owned()))
         .font_weight(FontWeight::NORMAL)
         .text_color(|| theme().muted_foreground);
-    let first = text(move || copy.with(|c| c.first_parts().0.to_owned()))
+    text(move || copy.with(|c| c.first_parts().0.to_owned()))
         .absolute()
         .top(px(27.0))
         .left(px(12.0))
@@ -101,10 +104,54 @@ pub(crate) fn lines(card: Memo<Option<[f32; 3]>>, copy: Memo<PeekCopy>, reveal: 
                 theme().foreground
             }
         })
-        .child(detail);
-    let row = when(
-        move || copy.with(|c| !c.second.is_empty() && (c.retry.is_none() || reveal.open())),
+        .child(detail)
+}
+
+pub(crate) fn lines(
+    card: Memo<Option<[f32; 3]>>,
+    copy: Memo<PeekCopy>,
+    reveal: Reveal,
+    publish: fn(Weak<u64>),
+) -> View {
+    let first = when(
         move || {
+            let Some([x, y, width]) = card.get() else {
+                return false;
+            };
+            let Some([left, top, across, down, _]) = reveal.bounds.get() else {
+                return false;
+            };
+            reveal.words() > 0.0
+                && (left..left + across).contains(&(x + width * 0.5))
+                && (top..top + down).contains(&(y + 37.0))
+        },
+        move || {
+            if untracked(|| reveal.open()) {
+                announce_for_accessibility(copy.with_untracked(|c| c.first.clone()));
+            }
+            state_line(copy)
+        },
+    );
+    let retry = computed(move || {
+        let id = copy.with(|c| (!c.second.is_empty()).then_some(c.retry).flatten())?;
+        let [_, _, width, height, _] = reveal.bounds.get()?;
+        (reveal.open()
+            && reveal.fraction.get() >= 1.0
+            && width >= RETRY_WIDTH
+            && height >= RETRY_TOP + RETRY_HEIGHT)
+            .then_some(id)
+    });
+    let row = when(
+        move || copy.with(|c| !c.second.is_empty() && (c.retry.is_none() || retry.get().is_some())),
+        move || {
+            effect(move || {
+                if let Some(id) = retry.get() {
+                    let visible = Arc::new(id);
+                    let offer = Arc::downgrade(&visible);
+                    cleanup(move || drop(visible));
+                    drop(run_on_main_thread(move || publish(offer)));
+                }
+            });
             let second = text(move || copy.with(|c| c.second.clone()))
                 .text_center()
                 .truncate()

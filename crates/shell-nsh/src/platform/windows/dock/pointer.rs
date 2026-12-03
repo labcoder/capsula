@@ -12,7 +12,7 @@ use kumochi_shell_core::presence::drag::{
 };
 use kumochi_shell_core::presence::geometry::{
     Position,
-    peek::{Click, Press},
+    peek::{Click, Press, Visibility},
 };
 use kumochi_shell_core::presence::surface::SurfaceId;
 use kumochi_shell_core::presence::wanted::PeekEvent;
@@ -28,7 +28,7 @@ use super::{KeysUi, binding};
 use crate::platform::shell::{DockGeometry, NativeEvent, Pick};
 
 thread_local! {
-    pub(super) static RETRY: Cell<Option<u64>> = const { Cell::new(None) };
+    pub(super) static RETRY: RefCell<std::sync::Weak<u64>> = const { RefCell::new(std::sync::Weak::new()) };
 }
 
 /// Left button held in a mouse move's `wParam`.
@@ -90,6 +90,9 @@ impl Pointer {
     pub(super) fn set(&self, geometry: Option<DockGeometry>) {
         let geometry = geometry.filter(|g| g.visibility.is_some());
         let previous = self.geometry.replace(geometry);
+        if !geometry.is_some_and(|g| g.visibility == Some(Visibility::Open)) {
+            RETRY.with_borrow_mut(|offer| *offer = std::sync::Weak::new());
+        }
         if geometry.is_none() {
             self.cancel();
         }
@@ -424,7 +427,12 @@ impl Pointer {
         };
         let target = g
             .shapes
-            .hit_with_retry(point, g.visibility?, g.scale, RETRY.get())
+            .hit_with_retry(
+                point,
+                g.visibility?,
+                g.scale,
+                RETRY.with_borrow(|offer| offer.upgrade().as_deref().copied()),
+            )
             .map(|hit| Press {
                 hit,
                 touch_or_pen: promoted,

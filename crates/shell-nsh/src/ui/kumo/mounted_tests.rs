@@ -1,6 +1,8 @@
 //! Kumo's view mounted on `NativeShell`'s core with no window and no GPU: what it asks of the frame
 //! clock, what it sends the renderer, and what a step of the core allocates.
 
+use std::cell::RefCell;
+use std::sync::Weak;
 use std::time::{Duration, SystemTime};
 
 use kumochi_shell_core::presence::geometry::Position;
@@ -10,7 +12,9 @@ use nsh_core::element::{
     Component, IntoElement, NoEvent, ParentElement, Props, Root, Scope, signal, spawn, timer, view,
 };
 use nsh_core::time::{Clock, ClockGuard, FRAME, Instant};
-use nsh_core::{AccessibilityRole, ApproxTextEngine, Core, LiveRegion, MountItem, Points, Size};
+use nsh_core::{
+    AccessibilityRole, ApproxTextEngine, Command, Core, LiveRegion, MountItem, Points, Size,
+};
 
 use super::Preset;
 use super::view::on_peek;
@@ -18,6 +22,10 @@ use crate::platform::counting;
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
 use crate::ui::motion::Reveal;
 use crate::ui::{card, theme};
+
+thread_local! {
+    static OFFER: RefCell<Weak<u64>> = const { RefCell::new(Weak::new()) };
+}
 
 /// A preset's name and the visibility changes after mounting, in milliseconds.
 #[derive(Clone, PartialEq, Props)]
@@ -59,9 +67,20 @@ impl Component for Peek {
             retry: Some(7),
             destructive: true,
         });
-        view()
-            .child(card::solid(reveal))
-            .children(on_peek(facts, geometry, preset, reveal, copy))
+        if preset.is_none() {
+            spawn(async move {
+                timer(Duration::from_millis(1500)).await;
+                copy.set(PeekCopy::default());
+            });
+        }
+        view().child(card::solid(reveal)).children(on_peek(
+            facts,
+            geometry,
+            preset,
+            reveal,
+            copy,
+            |offer| drop(OFFER.replace(offer)),
+        ))
     }
 }
 
@@ -141,6 +160,19 @@ fn texts(items: &[MountItem]) -> Vec<&str> {
         .iter()
         .filter_map(|item| match item {
             MountItem::Text { text, .. } => Some(&*text.text),
+            _ => None,
+        })
+        .collect()
+}
+
+fn announcements(items: &[MountItem]) -> Vec<&str> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            MountItem::Command {
+                command: Command::Announce(text),
+                ..
+            } => Some(text.as_str()),
             _ => None,
         })
         .collect()
@@ -236,6 +268,7 @@ fn a_closed_peek_leaves_no_frame_and_no_timer_behind() {
 #[test]
 fn a_still_done_turns_ready_at_its_deadline_and_a_peek_closed_before_it_drops_the_timer() {
     let (mut peek, first) = mount("done:still", &[]);
+    assert_eq!(announcements(&first), ["Done · Example task"]);
     assert_eq!(
         texts(&first),
         [
@@ -269,7 +302,12 @@ fn a_still_done_turns_ready_at_its_deadline_and_a_peek_closed_before_it_drops_th
         assert!(texts(&peek.step()).is_empty(), "step {step}");
     }
     assert_eq!(peek.core.next_task_timer(), Some(ends));
-    assert_eq!(texts(&peek.step()), ["Ready"]);
+    let ready = peek.step();
+    assert_eq!(texts(&ready), ["Ready"]);
+    assert!(
+        announcements(&ready).is_empty(),
+        "the mounted polite region owns updates"
+    );
     // The return fade ends before Done's deadline and takes its timer with it: the next one due
     // is the warm-up's, later than Done's end, and nothing turns Ready.
     let (mut peek, _) = mount("done:still", &[1000]);
@@ -378,6 +416,40 @@ fn live_lines_are_passive_and_retry_is_centered_in_the_proxy_target() {
         if frame.origin.x == Points(130.0) && frame.origin.y == Points(50.0)
             && frame.size == Size::new(Points(80.0), Points(24.0))))
     );
+}
+
+#[test]
+fn the_offer_lives_only_for_the_committed_retry_row() {
+    let (mut peek, items) = mount("", &[100, 700]);
+    assert_eq!(announcements(&items), ["Test failure"]);
+    for publish in peek.core.take_main_thread_tasks() {
+        publish.run();
+    }
+    let first = OFFER.with_borrow(Clone::clone);
+    assert_eq!(first.upgrade().as_deref(), Some(&7));
+    let mut announced = Vec::new();
+    let mut reopened = false;
+    for frame in 1..=75 {
+        let items = peek.step();
+        for publish in peek.core.take_main_thread_tasks() {
+            publish.run();
+        }
+        announced.extend(announcements(&items).into_iter().map(str::to_owned));
+        if frame >= 8 {
+            assert!(first.upgrade().is_none(), "the closing row cannot rearm");
+            reopened |= texts(&items).contains(&"Retry");
+            assert_eq!(
+                OFFER.with_borrow(|offer| offer.upgrade().as_deref().copied()),
+                reopened.then_some(7)
+            );
+        }
+    }
+    assert!(reopened);
+    assert_eq!(announced, ["Test failure"]);
+    for _ in 0..25 {
+        peek.step();
+    }
+    assert!(OFFER.with_borrow(|offer| offer.upgrade().is_none()));
 }
 
 /// The most a moving step of the core may allocate, frame, tasks and commit together: what it

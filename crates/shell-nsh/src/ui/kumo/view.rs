@@ -3,6 +3,7 @@
 
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
+use std::sync::Weak;
 use std::time::Duration;
 
 use kumochi_shell_core::presence::geometry::peek::Visibility;
@@ -57,6 +58,7 @@ pub(crate) fn on_peek(
     preset: Option<Preset>,
     reveal: Reveal,
     copy: Signal<PeekCopy>,
+    publish: fn(Weak<u64>),
 ) -> [AnyElement; 2] {
     let place = computed(move || {
         let geometry = geometry.get()?;
@@ -121,7 +123,7 @@ pub(crate) fn on_peek(
         .into_element(),
         when(
             move || place.with(Option::is_some),
-            move || mounted(facts, place, preset, program(), reveal, copy),
+            move || mounted(facts, place, preset, program(), reveal, copy, publish),
         )
         .into_element(),
     ]
@@ -135,6 +137,7 @@ fn mounted(
     program: Option<Shader>,
     reveal: Reveal,
     copy: Signal<PeekCopy>,
+    publish: fn(Weak<u64>),
 ) -> [AnyElement; 2] {
     let start = now();
     let compiles = program.is_some();
@@ -233,7 +236,7 @@ fn mounted(
         .child(cloud);
     [
         cloud.into_element(),
-        card::lines(card, lines, reveal).into_element(),
+        card::lines(card, lines, reveal, publish).into_element(),
     ]
 }
 

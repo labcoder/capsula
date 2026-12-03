@@ -111,6 +111,7 @@ impl TrayState {
                 None
             }
             TrayMessage::Answered(answer) => {
+                super::typing::tray_closed();
                 match answer {
                     Ok(pick) => {
                         if let Some(pick) = pick.and_then(|pick| picked(pick, offer)) {
