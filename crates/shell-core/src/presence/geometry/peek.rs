@@ -160,13 +160,16 @@ impl Shapes {
         ]
     }
 
-    /// Pad the bounds by 32 logical pixels, clipped to the work area used for placement.
+    /// Pad the bounds by 32 logical pixels, and the card by 78 above it, where Kumo sits with its
+    /// light, clipped to the work area used for placement.
     pub fn envelope(&self, area: [i32; 4], scale: f32) -> [i32; 4] {
         let [ax, ay, aw, ah] = area;
         let [x, y, w, h] = self.bounds();
-        let pad = rounded(32.0 * f64::from(scale));
+        let px = |dp: f64| rounded(dp * f64::from(scale));
+        let pad = px(32.0);
+        let perch = self.card.rect[1].saturating_sub(px(78.0));
         let left = x.saturating_sub(pad).max(ax);
-        let top = y.saturating_sub(pad).max(ay);
+        let top = y.saturating_sub(pad).min(perch).max(ay);
         let right = (x + w).saturating_add(pad).min(ax + aw);
         let bottom = (y + h).saturating_add(pad).min(ay + ah);
         [left, top, right - left, bottom - top]
@@ -313,7 +316,7 @@ mod tests {
                 [-1800, -1337],
                 [-1800, -1770],
                 [-1800, -622, 463, 120],
-                [-1800, -662, 503, 200],
+                [-1800, -717, 503, 255],
             ),
             (
                 Position::MiddleRight,
@@ -323,7 +326,7 @@ mod tests {
                 [-463, 0],
                 [-30, 0],
                 [-463, -622, 463, 120],
-                [-503, -662, 503, 200],
+                [-503, -717, 503, 255],
             ),
         ] {
             let shapes = position.peek_shapes(area, 1.25).expect("desktop fits");
@@ -453,6 +456,18 @@ mod tests {
                 radius: 17.0
             }
         );
+    }
+
+    #[test]
+    fn the_envelope_keeps_kumo_s_room_above_the_card_inside_the_work_area() {
+        let area = [0, 0, 1600, 900];
+        let envelope = |position: Position| {
+            let shapes = position.peek_shapes(area, 1.0).expect("desktop fits");
+            shapes.envelope(area, 1.0)
+        };
+        // 78 above a bottom card, whose top is 122 from the edge; a top card has only its 64.
+        assert_eq!(envelope(Position::BottomCenter), [598, 700, 404, 200]);
+        assert_eq!(envelope(Position::TopCenter), [598, 0, 404, 188]);
     }
 
     #[test]
