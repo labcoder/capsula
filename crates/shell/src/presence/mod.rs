@@ -104,7 +104,7 @@ pub(crate) use accounts_fixture::run as run_accounts_fixture;
 pub(crate) use diagnostics::Diagnostics;
 use frame_rate::FrameLoop;
 use geometry::{Layout, PanelVisibility, Position};
-use kumo::Mood;
+use kumo::Facts;
 use kumo_view::KumoView;
 pub(crate) use launch::Launch;
 use line::{Dock, Line, LineFrame, Placement};
@@ -379,11 +379,11 @@ impl Presence {
                 format_args!("listening {}", if listening { "on" } else { "off" }),
             );
             let motion = kumo_view::motion(cx);
-            let mood = if listening {
-                Mood::Listening
-            } else {
-                Mood::Idle
-            };
+            let mood = Facts {
+                listening,
+                ..Facts::READY
+            }
+            .mood(Instant::now());
             self.kumo
                 .update(cx, |kumo, cx| kumo.set_mood(mood, motion, cx));
         }
