@@ -28,7 +28,7 @@ const KINDS: [Kind; 5] = [
 /// What an erase left in Credential Manager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Erased {
-    /// Nothing of this profile's is left. \`unattributed\` counts unstamped names no authority
+    /// Nothing of this profile's is left. `unattributed` counts unstamped names no authority
     /// has, which may be anyone's of this service and are never touched.
     Clean { unattributed: usize },
     /// A name of this profile's, or its authority's record of one, is still there.
@@ -37,7 +37,7 @@ pub(crate) enum Erased {
 
 impl<S: CredentialStore> Vault<S> {
     /// Erases every name this profile's authority knows or its stamp claims, in two authority
-    /// lifetimes. \`Clean\` is the proof the caller needs before it deletes the authority.
+    /// lifetimes. `Clean` is the proof the caller needs before it deletes the authority.
     pub(crate) fn erase(store: S, service: &str, session: Arc<SessionLock>) -> Erased {
         if !session.authority_path().exists() {
             return erase_stamped(&store, service, session.authority_path());

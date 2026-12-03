@@ -97,7 +97,7 @@ pub(crate) struct Profile {
     pub(crate) roaming: Option<PathBuf>,
 }
 
-/// The erase owed in \`local\`, if any. A marker that can't be read or trusted, or both choices at
+/// The erase owed in `local`, if any. A marker that can't be read or trusted, or both choices at
 /// once, is an error: never "nothing owed".
 ///
 /// # Errors
@@ -133,7 +133,7 @@ fn marker_name(models: Models) -> &'static str {
     }
 }
 
-/// Erases the profile under \`lock\`, which the caller holds, and removes the marker once nothing
+/// Erases the profile under `lock`, which the caller holds, and removes the marker once nothing
 /// is left. It blocks; it runs at start, before logging, the store or the vault open.
 pub(crate) fn run<S: CredentialStore>(
     profile: &Profile,
@@ -208,7 +208,7 @@ fn kept_parts(profile: &Profile) -> Vec<VoicePart> {
         .collect()
 }
 
-/// Deletes everything in the local folder but the held locks, the markers, what \`skip\` names and
+/// Deletes everything in the local folder but the held locks, the markers, what `skip` names and
 /// the kept models, then notes what's still there.
 fn sweep_local(
     local: &Path,
@@ -258,7 +258,7 @@ fn sweep_local(
     }
 }
 
-/// Deletes every entry under \`models\` that isn't a kept part's manifest file. True when that's
+/// Deletes every entry under `models` that isn't a kept part's manifest file. True when that's
 /// all that's left.
 fn keep_only(models: &Path, kept: &[VoicePart]) -> bool {
     let Ok(_held) = platform::hold_model_chain(models) else {
@@ -307,7 +307,7 @@ fn keep_only(models: &Path, kept: &[VoicePart]) -> bool {
 }
 
 /// Empties the roaming folder; when models are kept, leaves only their listing in a fresh
-/// \`config.toml\`, so the next start loads them. Removes the folder when nothing is kept.
+/// `config.toml`, so the next start loads them. Removes the folder when nothing is kept.
 fn sweep_roaming(roaming: Option<&Path>, kept: &[VoicePart], remaining: &mut Remaining) {
     let Some(roaming) = roaming else {
         return;
@@ -345,7 +345,7 @@ fn sweep_roaming(roaming: Option<&Path>, kept: &[VoicePart], remaining: &mut Rem
     }
 }
 
-/// The settings that list \`kept\` as installed, and nothing else.
+/// The settings that list `kept` as installed, and nothing else.
 fn listing(kept: &[VoicePart]) -> String {
     let names: Vec<String> = kept
         .iter()
@@ -358,7 +358,7 @@ fn only_listing(path: &Path, kept: &[VoicePart]) -> bool {
     std::fs::read_to_string(path).is_ok_and(|text| text == listing(kept))
 }
 
-/// Whether \`name\` is a shell's instance lock that a running shell holds: an empty file it
+/// Whether `name` is a shell's instance lock that a running shell holds: an empty file it
 /// needs for its whole life. One nobody holds is deleted like anything else.
 fn held_shell_lock(local: &Path, name: &str) -> bool {
     name.starts_with(SHELL_LOCK)
