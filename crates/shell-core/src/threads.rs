@@ -1012,6 +1012,10 @@ impl Threads {
         bytes
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the data frame router lists every message kind"
+    )]
     pub(crate) fn apply(&mut self, message: DataToShell) {
         if let DataToShell::IssueCardRead { request, card } = message {
             self.reads.borrow_mut().cards.full(request, card);

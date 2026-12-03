@@ -57,6 +57,10 @@ impl Runs {
     }
 
     /// Updates the global purge readout, not any particular Clear receipt. True if it changed.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the wire reports a single pending bit"
+    )]
     pub fn receive_history_cleanup_pending(&mut self, generation: u64, pending: bool) -> bool {
         if self.clear.generation != Some(generation)
             || self.clear.history_cleanup_pending == Some(pending)
