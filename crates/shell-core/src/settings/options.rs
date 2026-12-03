@@ -1,6 +1,7 @@
 use kumochi_protocol::message::{ConnectionKind, DockPosition, MaxFrameRate, ModelInfo, ModelSlug};
 
 use super::Settings;
+use crate::presence::geometry::Position;
 use crate::strings::{Strings, Text};
 
 impl Settings {
@@ -68,10 +69,10 @@ impl Settings {
         DockPosition::ALL.into_iter().zip(Text::POSITIONS)
     }
 
-    /// The checked dock position cell, if there is a choice.
+    /// The checked dock position cell, using the nearest named position for an along-edge choice.
     pub fn dock_position_index(&self) -> Option<usize> {
-        let choice = self.dock_position_choice()?;
-        Self::dock_position_options().position(|(position, _)| position == choice)
+        self.dock_position_choice()
+            .map(|choice| Position::from(choice).standard_index())
     }
 }
 

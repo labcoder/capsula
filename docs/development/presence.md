@@ -439,9 +439,11 @@ band and pass-through beyond it are desk checks.
 
 Shell core supplies the bare peek's settled shapes. `Position::peek_shapes` takes the saved place,
 physical work area and current scale. The pill is 64 × 6 logical pixels (upright on the side edges);
-the 340 × 92 card stays upright and is pushed inside the work area. A saved centre-of-screen
-position displays at top centre without changing the setting. GPUI still uses its 56 × 3
-`LineFrame`.
+the 340 × 92 card stays upright and is pushed inside the work area. Along-edge positions run
+left to right or top to bottom between the 76 logical pixel centre insets; short edges use
+their midpoint. The bare peek shows the saved centre-of-screen position at top centre without
+changing the setting. GPUI still uses its 56 × 3 `LineFrame` and places along-edge choices at
+the nearest named anchor. Settings and the tray check that same named anchor without resaving it.
 
 `PeekHolders` tracks hover and hold independently: ending either one leaves the peek open
 while the other is active. At rest only the bar's band owns input. When open, the mask also owns

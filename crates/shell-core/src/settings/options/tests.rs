@@ -189,6 +189,31 @@ fn the_checked_dock_cell_follows_saved_pending_and_refused_choices() {
 }
 
 #[test]
+fn along_positions_check_the_nearest_named_cell_without_changing_the_choice() {
+    use kumochi_protocol::message::DockEdge;
+
+    let mut model = Settings::default();
+    for (edge, permille, index) in [
+        (DockEdge::Top, 250, 0),
+        (DockEdge::Top, 251, 1),
+        (DockEdge::Top, 750, 1),
+        (DockEdge::Top, 751, 2),
+        (DockEdge::Bottom, 250, 6),
+        (DockEdge::Bottom, 750, 7),
+        (DockEdge::Bottom, 1000, 8),
+        (DockEdge::Left, 0, 3),
+        (DockEdge::Right, 1000, 5),
+    ] {
+        let position = DockPosition::Along { edge, permille };
+        let mut view = saved();
+        view.dock_position = position;
+        model.set_view(view, Update::Unsolicited);
+        assert_eq!(model.dock_position_choice(), Some(position));
+        assert_eq!(model.dock_position_index(), Some(index), "{position:?}");
+    }
+}
+
+#[test]
 fn a_quick_reversal_lands_on_an_unchecked_radio() {
     assert_eq!(
         Settings::frame_rate_options()

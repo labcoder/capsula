@@ -379,12 +379,17 @@ than growing the window with the text. The existing Settings content region owns
 | `onboarding_from` | `welcome`, `your_name`, `accounts` or `shortcut` | absent or invalid: `welcome` |
 | `max_frame_rate` | 30, 60, 72, 120 or 144, or absent | absent (Automatic) |
 | `default_model` | a table: `connection` (`ChatGpt`, `ClaudeCode` or `AnthropicKey`; absent means `ChatGpt`), `model` (a model slug) and `effort` (`Low` to `Max`, any case), or absent | absent until a catalog is read, or until Claude Code is the only connection |
-| `dock_position` | `top_left`, `top_center`, `top_right`, `middle_left`, `center`, `middle_right`, `bottom_left`, `bottom_center` or `bottom_right` | `top_center` |
+| `dock_position` | `top_left`, `top_center`, `top_right`, `middle_left`, `center`, `middle_right`, `bottom_left`, `bottom_center`, `bottom_right`, or an along-edge table | `top_center` |
 | `show_in_taskbar` | boolean | `false` |
 | `[voice] talk_back` | boolean | `false` |
 | `[voice] stt_unload` | `kept`, `15m` or `1h` | `kept` |
 | `[voice] hold_to_talk` | boolean | `true` |
 | `[voice] show_screen` | boolean | `true`, or `false` when `screen_holds` was refused |
+
+**An along-edge dock position** is stored as `[dock_position.along]` with an `edge` string
+(`top`, `bottom`, `left` or `right`) and an integer `permille` from 0 through 1000.
+Invalid values read as `top_center` and stay on disk until explicitly replaced. An older build
+also reads an along-edge entry as `top_center`. The nine named values don't need migration.
 
 **Onboarding** is owed while `onboarded` reads `false`. With no `onboarded` key, a profile
 already in use counts as onboarded: at start the account's first load is a signed-in ChatGPT
