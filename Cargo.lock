@@ -4267,6 +4267,7 @@ name = "kumochi-scene"
 version = "0.1.2"
 dependencies = [
  "jsonschema",
+ "lyon",
  "postcard",
  "schemars",
  "serde",

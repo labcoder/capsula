@@ -7,7 +7,7 @@ use kumochi_scene::{
     Text,
     display::{
         BUILD_VERTEX_LIMIT, Contour, FILL_VERTEX_LIMIT, Paint, PaintWork, Prim, TextStyle,
-        corner_segments, crossings, fallback_corner_segments,
+        corner_segments, fallback_corner_segments,
     },
     geom::{Affine, Rect, Vec2},
     limits::MAX_COMPOSED_SCALE,
@@ -307,20 +307,13 @@ fn star(radius: f32) -> Vec<Vec2> {
 }
 
 #[test]
-fn lyon_fills_stay_within_points_and_crossings_at_the_u16_ceiling() {
+fn lyon_fills_build_at_the_u16_ceiling() {
     let doubled = circle(32_768, 10_000.0).into_iter().flat_map(|v| [v, v]);
     assert_eq!(lyon_fill(doubled), Ok(()), "65_536 points, each twice");
     let collinear = (0..65_534_u16)
         .map(|i| Vec2::new(f32::from(i) * 0.25, 0.0))
         .chain([Vec2::new(16_383.25, 100.0), Vec2::new(0.0, 100.0)]);
     assert_eq!(lyon_fill(collinear), Ok(()), "65_536 points on one edge");
-    for radius in [1_000.0, 1_280_000.0] {
-        assert_eq!(
-            crossings(&star(radius), usize::MAX),
-            64_619,
-            "the guard counts every non-adjacent pair of the star"
-        );
-    }
     let star_fill = Prim::Fill {
         points: star(1_000.0).into(),
         color: ink(),

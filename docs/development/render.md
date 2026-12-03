@@ -66,7 +66,8 @@ so it never allocates, waits or locks.
 ## Tessellation
 
 The mesh is built with lyon, the tessellator main's painter uses, at the shell's pin
-(`=1.0.19`), so fills and strokes match main's: polygons and rect bodies fill nonzero, and
+(`=1.0.19`), so fills and strokes match main's: polygons and rect bodies fill nonzero through
+the scene's `tessellate_fill`, the fill its charge counts (see below), and
 lines stroke with lyon's default joins, ends, miter limit and tolerance (`src/limits.rs`). A
 border is the band between a rect's outline and its inset, one quad of its own per outline
 edge. Main fills that band even-odd, which covers the same area.
@@ -970,10 +971,16 @@ does the longest label, 400 characters of at most 4 bytes. Label text has no fix
 since a continued scene keeps labels from many calls, so the batch's text size is a tunable
 (`limits::BATCH_TEXT_BYTES`, a proposal) and a view past it copies in several batches.
 
-lyon's fill sweep has no vertex bound that follows from its source: it adds a vertex per event,
-and splitting edges at the crossings it finds can add events past the points and crossings the
-scene charges. The fill cap is a reservation, and a fill past what is left of the mesh fails
-its picture. lyon's tessellators grow their own working memory, which the mesh can't cap; the
+No useful vertex bound on lyon's fill follows from its source: it adds a vertex per event, and
+the f32 points it splits crossing edges at can make further crossings, so a polygon of 7 points
+and one crossing emits 9 vertices. So the scene charges a fill what it emits. Polygons and rect
+bodies fill through the scene's `tessellate_fill`, which `limits` re-exports for the stage
+side, on the points the batch copies bit for bit and the outline `rounded_point` samples, and
+`fill_units` charges each at least its points, the vertices it emits and half its triangles.
+So the fill cap's units hold every fill's vertices and two triangles each, and the mesh's
+reservation is a bound. The `generated_self_crossing_fills_at_the_cap_build_beside_every_stroke_and_border`
+test fills the cap with generated self-crossing polygons beside the stroke and border caps.
+lyon's tessellators grow their own working memory, which the mesh can't cap; the
 `record_allocations` test measures what they keep after builds at the fill cap against the
 allowance.
 

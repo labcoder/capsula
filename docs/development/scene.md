@@ -979,7 +979,7 @@ Prepared residency remains the preparation layer's separate limit.
 | Chart | 8 series × 500 points, 40 categories | 20,000 marks |
 | Path | 512 points, 4,096 flattened segments | 20,000 segments |
 | Dash pieces | Explicit geometry preflighted; generated geometry counted at preparation | 512 |
-| Fill vertices | Points plus crossing pairs, at most 21,845 per build | 2,048 |
+| Fill vertices | Points, or the vertices and half the triangles lyon's fill emits when more; at most 21,845 per build | 2,048 |
 | Bordered-rect outline points | Rounded fallback at the object's charged scale | 768 |
 | Motion | 256 tracks, 32 keys/track, 60 s/track and after last activation | — |
 | Object graph | Depth 16 | — |
@@ -1020,14 +1020,17 @@ shell's guard. None of the counts depends on display, pose or reveal, and sums s
 
 - Dashed lines count `dash_pieces`: an edge of length l meets at most floor(l / 10) + 2 dashes
   at any flow phase or reveal.
-- Fills count points plus `crossings`. Crossings count intersecting prim-space edge pairs,
-  touching and collinear fold-backs included, with a relative 1e-6 slack. Preparation sweeps
-  padded edge boxes before testing orientations; exact meetings and near-edge touches remain
-  counted, while distant segments whose extended lines alone meet don't. Non-finite points
-  force an over-budget count. The painter tessellates
-  in prim coordinates before transforming the completed triangles, so f32 world-coordinate
-  rounding cannot introduce uncounted tessellation work. Numeric ceiling fixtures check lyon's
-  vertex-count assumptions; any build error fails loudly rather than dropping a primitive.
+- Fills count `fill_units`: what lyon's nonzero fill emits for the fill's prim-space points,
+  counted by running it, at least the points. A unit holds a point, an emitted vertex and two
+  triangles, so the count is the most of the points, the vertices and half the triangles
+  rounded up. Counting crossings can't bound it: lyon splits crossing edges at f32 points, and
+  the pieces can cross again, so a polygon of 7 points and one crossing emits 9 vertices.
+  `tessellate_fill` is the one fill: the renderer's mesh fills through it too, on the same
+  points, so a fill never builds more than it was charged. The sweep stops one vertex past
+  the room left, and non-finite points or a polygon lyon refuses force an over-budget count.
+  The painter tessellates in prim coordinates before transforming the completed triangles, so
+  f32 world-coordinate rounding cannot introduce uncounted tessellation work; any build error
+  fails loudly rather than dropping a primitive.
 - Every `Prim::Rect` is charged as the painter's path fallback, which rotation and partial
   reveals trigger: `corner_segments(radius · c)` pieces per corner and 4(n + 1) + 1 points.
   The radius is the declared one, not the half-side clamp the painter draws with, so a rect
@@ -1038,7 +1041,9 @@ shell's guard. None of the counts depends on display, pose or reveal, and sums s
   frame's composed matrix along an admitted chain, not a proof. Preparation recomputes c for
   every retained object after the step's motion updates and keeps a count only when both its
   primitives and c are unchanged, so a later track on an ancestor recounts its descendants.
-  Filled rects add the points to the fill counts, bordered rects to the outline counts. Frame
+  Filled rects add the points to the fill counts, or what lyon emits for the outline the
+  renderer fills (`rect_corners` and `rounded_outline`) when that is more; bordered rects
+  add the points to the outline counts. Frame
   items carry c, and the painter's fallback refuses with `OverCharge` a pose that needs more
   pieces than c buys.
 
@@ -1086,18 +1091,17 @@ at 756 outline points and 37 are refused at 777. The draw prompt and the refusal
 circles or about 30 boxes, leaving room for the rest of the screen. Labels remain subject to
 the existing text and object limits. A
 drawing beyond the limits fails explicitly through the scene's `PaintWork` failure or recovery
-clear, without simplifying its geometry. Before counting crossings, preparation refuses any one
+clear, without simplifying its geometry. Before counting a fill, preparation refuses any one
 generated fill with more than 2,048 points, which cannot fit even without a crossing. Given a paint cap
 (`PrepareInput::with_paint_cap`, and the `paint_cap` of `recover` and `recover_all`; the
 shell's worker and recovery pass `PaintWork::LIMITS`), it also keeps a running total of the
 scene's own paint work and refuses with `OverPaintWork` once that passes the cap, which no
-admission could accept. Each fill then counts crossings only up to the fill budget left, so a
-refused scene costs at most about 2,048²/2 crossing tests, about 2.1 million against 131
-thousand at 512. One all-overlapping 512-point comb measured 0.88 ms on Rez, about 6.7 ns a pair,
-so the bound is about 14 ms by extrapolation, not measured. It runs on a preparation worker
-under the 250 ms step deadline, never on the UI thread, and an ordinary call doesn't reach it:
-explicit polygons stop at 512 points, so 2,048 needs a long generated path whose edges nearly
-all overlap without crossing. Without a cap the charge stays exact.
+admission could accept. Each fill's sweep, a polygon's or a filled rect's, then emits at most
+the fill budget left (or the single-build limit, if lower) before it stops, and a rect whose
+fallback points alone pass that room isn't swept. That bounds the sweep's output, not the work
+lyon does ordering a fill's points before its first vertex, which the 2,048-point preflight
+bounds. It runs on a preparation worker under the 250 ms step deadline, never on the UI thread.
+Without a cap the charge stays exact. `measure_fill_charge` times the count (see Measuring).
 
 #### The brain's count
 
@@ -1143,8 +1147,12 @@ one, but it may name a label the shell keeps whole.
 
 Under those promises, greedy breaking ends each of the brain's lines no later than the shell's,
 so every label's lines, width (the narrower of the widest line and the max width, as GPUI
-reports it) and height are at least the shell's, and so is every node, chip and callout. Fill and
-outline are then at least what the shell charges. The scene crate's `wide_measure` tests check
+reports it) and height are at least the shell's, and so is every node, chip and callout. Outline points
+are then at least what the shell charges, and so are fills that lie where text doesn't move
+them. A fill lyon counts can differ, though: an anchored path's points take its anchor in f32,
+and a different anchor rounds them differently, which can change the vertices lyon emits either
+way. So, as for dashes, a fill near the cap can pass the brain's estimate and be refused by the
+shell, which charges its own prepared points, the ones the renderer fills. The scene crate's `wide_measure` tests check
 that against seeded shell measures on generated labels and scenes, and the shell's
 `the_brain_measure_bounds_the_shipped_font` checks it against the real font on a corpus of
 Latin, Cyrillic, Arabic, CJK and emoji labels and on a run of each printable ASCII character.
@@ -1471,7 +1479,7 @@ Use the same workload before and after and keep the sample logs with the report.
 
 | Target | Workload arguments |
 | --- | --- |
-| `scene-workloads` | `measure_mermaid_admission_and_prepare`, `measure_whole_scene_removal_admit` |
+| `scene-workloads` | `measure_fill_charge`, `measure_mermaid_admission_and_prepare`, `measure_whole_scene_removal_admit` |
 | `scene-counted-workloads` | `frame_four_views_max`, `activation_at_caps`, `measure_raster_and_tessellation`, `measure_admit`, `measure_pick`, `measure_frame_pose_cull_clip_project_shade`, `measure_tokenizer` |
 
 The targets keep the original allocator configurations separate. These workloads
