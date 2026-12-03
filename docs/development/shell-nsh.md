@@ -341,12 +341,12 @@ current position, growing the proxy bitmap before moving the overlay; the proxy 
 key registrations stay live. NativeShell receives the resulting rectangle instead of first
 showing Windows' suggested DPI rectangle. A display change nested inside a move is reconciled
 before that turn returns. A hidden or retired dock isn't reopened.
+If Windows refuses the refresh, the line closes but keeps its tray, keys and wanted position
+for the next placement or display change. Only a proxy that cannot be hidden or emptied is retired.
 
 The window is shown by core's `SetWindowPos`, not by the framework's own first show, so the
-framework draws the line on the `WM_SIZE` and `WM_PAINT` that follow. The line can appear up to one
-frame after the show, and the proxy can take the band up to one frame before the line shows. That
-is accepted: the window is transparent and click-through, so the frame before shows nothing and
-blocks nothing, and the GPUI shell behaves the same (it moves, then paints on the next frame).
+framework draws the line after it receives the confirmed geometry. The proxy can own the band
+before the engine has painted the line; window bounds do not confirm a rendered frame.
 
 A placement that misses its deadline has failed, and a `Hide` goes out behind it unless a newer
 position is wanted. A `Hide` is an undo, so it has no deadline: it stays out until it is answered

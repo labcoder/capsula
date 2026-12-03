@@ -225,6 +225,7 @@ fn window_rect(window: HWND) -> Option<RECT> {
 /// `NativeShell` normally adopts the suggested DPI rectangle immediately. The bound dock owns
 /// its placement instead: upload the mask and position the line first, then let `NativeShell`
 /// refresh its scale at the actual rectangle, without ever showing the suggested one.
+// shortcut: replace the subclass when the framework exposes app-owned DPI placement.
 unsafe extern "system" fn dock_display(
     hwnd: HWND,
     message: u32,
@@ -822,6 +823,25 @@ pub(super) mod tests {
         assert!(!presence::shown(parent.0), "nothing was shown");
         assert_eq!(outcome(hide), Outcome::Done, "the next turn has it");
         drop(marker);
+    }
+
+    #[test]
+    fn a_display_change_inside_a_hidden_turn_does_not_reopen_the_dock() {
+        let _turn = super::super::dock::tests::turn();
+        let parent = Window::top_level();
+        let _marker = adopted(parent.0);
+        let (bind, _) = requests();
+        assert_eq!(outcome(bind), Outcome::Done);
+        let proxy = made(bind.surface);
+        let changed = || super::super::dock::display_changed(bind.surface, parent.0);
+        assert_eq!(
+            inside(bind.surface, parent.0, Outcome::Done, changed),
+            Outcome::Done
+        );
+        changed();
+        assert_eq!(window(bind.surface), Some(parent.0));
+        assert!(alive(proxy));
+        assert!(!presence::shown(proxy) && !presence::shown(parent.0));
     }
 
     #[test]

@@ -31,6 +31,7 @@ struct DockUi {
     proxy: Proxy,
     line: Line,
     confirmed: Option<DockGeometry>,
+    wanted: Option<Position>,
     /// Set once the proxy's window is destroyed.
     destroyed: Rc<Cell<bool>>,
     tray: Rc<TrayState>,
@@ -93,6 +94,7 @@ impl DockUi {
             proxy,
             line: Line::default(),
             confirmed: None,
+            wanted: None,
             destroyed,
             tray,
         })
@@ -124,9 +126,14 @@ impl Surfaces for Desktop<'_> {
     type Error = WindowError;
 
     fn upload(&mut self, frame: &LineFrame) -> Result<(), WindowError> {
-        self.proxy
-            .reshape_to_fit(frame.hit, |y| frame.row_spans(y))
-            .map(drop)
+        let spans = |y| frame.row_spans(y);
+        match self.proxy.reshape(frame.hit, spans) {
+            Ok(_) if binding::bounds(self.proxy.hwnd()) == Some(frame.hit) => Ok(()),
+            Ok(_) | Err(WindowError::MaskSize) => {
+                self.proxy.replace_mask(frame.hit, spans).map(drop)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn move_overlay(&mut self, overlay: [i32; 4]) -> Result<(), WindowError> {
@@ -179,6 +186,7 @@ fn place_in(window: HWND, surface: SurfaceId, position: Position) -> Outcome {
         if ui.destroyed.get() {
             return Outcome::Failed(Failure::Gone);
         }
+        ui.wanted = Some(position);
         place_line(ui, window, position, scale)
     })
 }
@@ -190,7 +198,12 @@ fn place_line(ui: &mut DockUi, window: HWND, position: Position, scale: f32) -> 
     let geometry = DockGeometry::new(position, area, scale);
     ui.line.request(geometry.placement);
     let result = attempt(ui, window);
-    ui.confirmed = (result == Outcome::Done).then_some(geometry);
+    ui.confirmed = if result == Outcome::Done {
+        Some(geometry)
+    } else {
+        ui.confirmed
+            .filter(|old| ui.line.accepted_frame() == Some(old.placement.frame))
+    };
     result
 }
 
@@ -202,7 +215,7 @@ pub(super) fn display_changed(surface: SurfaceId, window: HWND) {
         return;
     }
     let result = with_dock(surface, window, |held| refresh(held, window));
-    if result != Outcome::Done && binding::window(surface) == Some(window) {
+    if result == Outcome::Failed(Failure::Refused) && binding::window(surface) == Some(window) {
         binding::lose(surface);
     }
 }
@@ -211,13 +224,36 @@ fn refresh(held: &mut Option<DockUi>, window: HWND) -> Outcome {
     let Some(ui) = held.as_mut() else {
         return Outcome::Done;
     };
-    let Some(geometry) = ui.confirmed else {
+    let Some(position) = ui.wanted else {
         return Outcome::Done;
     };
-    let Ok(scale) = presence::scale(window) else {
-        return Outcome::Failed(Failure::Os);
-    };
-    place_line(ui, window, Position::ALL[geometry.placement.index], scale)
+    if ui.destroyed.get() {
+        return Outcome::Failed(Failure::Gone);
+    }
+    if let Some(old) = ui.confirmed
+        && binding::bounds(ui.proxy.hwnd()) != Some(old.placement.frame.hit)
+    {
+        ui.line.pull_mask(old.placement.frame.hit);
+    }
+    ui.line.pull_overlay();
+    ui.line.reclaim();
+    let result = presence::scale(window).map_or(Outcome::Failed(Failure::Os), |scale| {
+        place_line(ui, window, position, scale)
+    });
+    if result != Outcome::Done {
+        ui.confirmed = None;
+        if ui
+            .line
+            .close(&mut Desktop {
+                proxy: &mut ui.proxy,
+                window,
+            })
+            .is_err()
+        {
+            return Outcome::Failed(Failure::Refused);
+        }
+    }
+    result
 }
 
 /// The line's attempts at its request, then a readback of both windows: a placement Windows
@@ -268,6 +304,7 @@ pub(super) fn hide(surface: SurfaceId) -> Outcome {
             window,
         };
         ui.confirmed = None;
+        ui.wanted = None;
         match ui.line.close(&mut desktop) {
             Ok(()) if !presence::shown(window) => Outcome::Done,
             Ok(()) => Outcome::Failed(Failure::Os),

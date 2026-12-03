@@ -159,26 +159,21 @@ impl Proxy {
         bitmap.update(hwnd, window, spans)
     }
 
-    /// Uploads a band, replacing an undersized bitmap without replacing the proxy window.
+    /// Replaces the bitmap and uploads its band without replacing the proxy window.
     /// The old bitmap stays current if allocation or upload fails.
     ///
     /// # Errors
     /// Fails when the dimensions are invalid or Windows refuses the update.
-    pub fn reshape_to_fit(
+    pub fn replace_mask(
         &mut self,
         window: [i32; 4],
         spans: impl Fn(i32) -> RowSpans,
     ) -> Result<MaskUpdate, WindowError> {
         let (hwnd, bitmap) = self.surface()?;
-        match bitmap.update(hwnd, window, &spans) {
-            Err(WindowError::MaskSize) => {
-                let mut replacement = HitMask::new([window[2], window[3]])?;
-                let updated = replacement.update(hwnd, window, spans)?;
-                *bitmap = replacement;
-                Ok(updated)
-            }
-            result => result,
-        }
+        let mut replacement = HitMask::new([window[2], window[3]])?;
+        let updated = replacement.update(hwnd, window, spans)?;
+        *bitmap = replacement;
+        Ok(updated)
     }
 
     fn surface(&mut self) -> Result<(HWND, &mut HitMask), WindowError> {

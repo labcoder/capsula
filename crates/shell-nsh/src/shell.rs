@@ -75,6 +75,7 @@ pub(crate) enum Pick {
 /// A dock placement in physical desktop pixels. Only a confirmed placement crosses to the engine.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DockGeometry {
+    pub position: Position,
     pub area: [i32; 4],
     pub scale: f32,
     pub placement: Placement,
@@ -84,6 +85,7 @@ impl DockGeometry {
     pub(crate) fn new(position: Position, area: [i32; 4], scale: f32) -> Self {
         let layout = position.layout(area, slot(scale), [0, 0], 0);
         Self {
+            position,
             area,
             scale,
             placement: Placement {
@@ -113,6 +115,7 @@ impl DockGeometry {
 /// window's end, and the quit.
 #[derive(Debug)]
 pub(crate) enum NativeEvent {
+    /// Physical placement read back by the UI thread, or no confirmed line.
     DockPlaced(Option<DockGeometry>),
     /// The UI thread answered a request.
     Receipt(Receipt),
@@ -126,10 +129,7 @@ pub(crate) enum NativeEvent {
     /// The user picked from the tray.
     Picked(Pick),
     /// The tray answered the offer `id`: whether its menu can show Retry.
-    Offered {
-        id: u64,
-        shown: bool,
-    },
+    Offered { id: u64, shown: bool },
     /// The tray's icon was refused or couldn't come back: its fixed line to log.
     TrayLost(&'static str),
     /// The tray's menu failed: its fixed line to log.
@@ -139,10 +139,7 @@ pub(crate) enum NativeEvent {
     /// The typing panel reported on one of its openings.
     Typing(TypingEvent),
     /// The dock's keys, from the `stamp`th keys made on the UI thread.
-    Keys {
-        stamp: u64,
-        effect: KeyEffect,
-    },
+    Keys { stamp: u64, effect: KeyEffect },
     /// The dock's keys couldn't be armed.
     KeysLost,
     /// The UI thread's answer to one of the capture exclusion's asks.
@@ -366,6 +363,8 @@ impl Shell {
         let mut answered = None;
         let next = match event {
             NativeEvent::DockPlaced(geometry) => {
+                self.placing
+                    .refreshed(geometry.map_or(Shown::Uncertain, |g| Shown::At(g.position)));
                 if geometry.is_none() || (!self.quit && !self.dock.settled()) {
                     self.owed.push(Owed::Next(Next::DockPlaced(geometry)));
                 }
