@@ -154,7 +154,7 @@ fn each_state_shows_its_word_and_sets_no_channel_the_shader_lacks() {
         "Quiet",
     ]) {
         let preset = Preset::parse(name).expect(name);
-        let facts = preset.facts(now);
+        let facts = preset.told.at(now);
         assert_eq!(facts.mood(now), state, "{name}");
         let mut stage = Stage::new(facts, now);
         let shown = stage.step(live(facts), now);
@@ -330,12 +330,7 @@ fn kumo_steps_at_the_cap_for_its_focus_and_on_every_frame_uncapped() {
         ("working:uncapped", 288),
     ] {
         let preset = Preset::parse(preset).expect(preset);
-        let input = Input::new(
-            Some((preset, working)),
-            Told::only(Facts::READY),
-            false,
-            true,
-        );
+        let input = Input::new(Some(preset), Told::only(Facts::READY), false, true);
         let mut stage = Stage::new(working, now);
         assert_eq!(stage.step(input, now).wake, Wake::Frame);
         // Two seconds of a 144 Hz display's frames: 48 a second in focus, 28.8 ambient.
@@ -356,9 +351,13 @@ fn kumo_steps_at_the_cap_for_its_focus_and_on_every_frame_uncapped() {
 #[test]
 fn a_preset_names_a_state_and_its_options_and_nothing_else() {
     let preset =
-        Preset::parse("thinking:48:day:ambient:uncapped:still:plain").expect("every option");
+        Preset::parse("thinking:48:day:ambient:uncapped:still:plain:bar").expect("every option");
     assert_eq!(
-        (preset.state, preset.width, preset.look),
+        (
+            preset.told.facts.mood(Instant::now()),
+            preset.width,
+            preset.look
+        ),
         (Mood::Thinking, Size::KumoCarried, Some(Look::Day))
     );
     assert_eq!(
@@ -366,6 +365,7 @@ fn a_preset_names_a_state_and_its_options_and_nothing_else() {
         (KumoRate::Uncapped, Focus::Ambient, true, true)
     );
     let plain = Preset::parse("ready").expect("a state alone");
+    assert!(preset.bar && !plain.bar);
     assert_eq!(
         (plain.width, plain.look, plain.rate, plain.focus),
         (Size::KumoPeek, None, KumoRate::Balanced, Focus::Main)
@@ -391,9 +391,8 @@ fn a_preset_names_a_state_and_its_options_and_nothing_else() {
         assert_eq!(Preset::parse(refused), None, "{refused:?}");
     }
     // A preset's facts, stillness and plainness win over the live ones.
-    let now = Instant::now();
-    let facts = preset.facts(now);
-    let input = Input::new(Some((preset, facts)), Told::only(Facts::READY), false, true);
+    let facts = preset.told.facts;
+    let input = Input::new(Some(preset), Told::only(Facts::READY), false, true);
     assert_eq!(
         (
             input.told,
@@ -567,7 +566,7 @@ fn every_state_s_widest_pose_stays_inside_the_room_kept_for_it() {
     let now = Instant::now();
     let mut widest = 0.0_f32;
     for (name, _) in STATES {
-        let facts = Preset::parse(name).expect(name).facts(now);
+        let facts = Preset::parse(name).expect(name).told.at(now);
         let mut stage = Stage::new(facts, now);
         for frame in 0..900 {
             let shown = stage.step(live(facts), now + Duration::from_millis(16) * frame);

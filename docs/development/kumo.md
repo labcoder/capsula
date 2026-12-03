@@ -359,8 +359,8 @@ flowchart LR
   ([frame-rate.md](frame-rate.md#kumos-rate)).
 - **A hop's end.** A completion's hop ends with no event. The pump tells the hop's facts together
   with the facts that follow it and when (`Told`), and the stage reads the facts for the instant
-  it presents. So the presenter's deadline is the only one, the pump arms no wake for Kumo, and
-  the word never passes through Ready on its way to a standing notice.
+  it presents. The pump arms no wake for Kumo. The bar and tray keep the same deadline while
+  the peek is closed; the word never passes through Ready on its way to a standing notice.
 - **Without the shader.** Reduced motion shows each state's still pose, and only Done's end
   wakes it. When `shaders_available()` is false, or the program doesn't compile (the shell logs
   `Kumo's shader didn't compile; drawing the plain Kumo`), Kumo is plain views: the silhouette in
@@ -376,7 +376,8 @@ flowchart LR
   `speaking`, `thinking`, `working`, `done`, `needs-you`, `failed`, `offline` and `quiet`;
   the options are `32` and `48` (the width, 64 without), `day` and `dusk`, `ambient`,
   `uncapped`, `still` (as reduced motion) and `plain` (as a machine whose shaders don't draw);
-  the last of a repeated kind wins. A pointer that leaves a preset's peek doesn't close it.
+  the last of a repeated kind wins. A preset normally holds its peek open. Add `bar` to show the
+  same state without holding the peek; its hover behavior then stays live.
   Any other build refuses the flag as unknown. It exists for captures and measurements of states,
   sizes and rates that nothing in this shell reaches yet.
 

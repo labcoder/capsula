@@ -22,8 +22,8 @@ use kumochi_shell_core::presence::dock::{Dock, Shown};
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
-use kumochi_shell_core::presence::kumo::Facts;
 use kumochi_shell_core::presence::kumo::task::Attention;
+use kumochi_shell_core::presence::kumo::{Facts, Run};
 use kumochi_shell_core::presence::role::{Capability, Report, Role};
 use kumochi_shell_core::presence::surface::{
     Binding, Failure, Op, Outcome, Receipt, Request, SurfaceId,
@@ -121,6 +121,10 @@ pub(crate) use peek::DockGeometry;
 pub(crate) enum NativeEvent {
     /// Physical placement read back by the UI thread, or no confirmed line.
     DockPlaced(Option<DockGeometry>),
+    BarReleased {
+        from: Position,
+        position: DockPosition,
+    },
     Pointer(PeekEvent),
     /// The UI thread answered a request.
     Receipt(Receipt),
@@ -277,6 +281,8 @@ pub(crate) struct Post {
 pub(crate) enum Next {
     DockPlaced(Option<DockGeometry>),
     Peek(Option<Visibility>),
+    /// Replay did not need a placement; return any released preview to its saved place.
+    SettleBar,
     /// A request for the UI thread.
     Post(Post),
     /// The bind's first final outcome, for its log line.
@@ -432,8 +438,10 @@ impl Shell {
         let next = match event {
             NativeEvent::DockPlaced(geometry) => {
                 self.peek.placed(geometry);
-                self.placing
-                    .refreshed(geometry.map_or(Shown::Uncertain, |g| Shown::At(g.position)));
+                if geometry.is_none_or(|g| g.preview.is_none()) {
+                    self.placing
+                        .refreshed(geometry.map_or(Shown::Uncertain, |g| Shown::At(g.position)));
+                }
                 if geometry.is_none() || (!self.quit && !self.dock.settled()) {
                     self.owed.push(Owed::Next(Next::DockPlaced(geometry)));
                 }
@@ -476,6 +484,18 @@ impl Shell {
                 self.dock.retire()
             }
             NativeEvent::Picked(pick) => self.picked(pick, now),
+            NativeEvent::BarReleased { from, position } => {
+                let current = self.panel == Panel::Closed
+                    && !self.dock.settled()
+                    && self.placing.accepts_release(from);
+                let place = current
+                    .then(|| self.picked(Pick::Position(position), now))
+                    .flatten();
+                if place.is_none() {
+                    self.owed.push(Owed::Next(Next::SettleBar));
+                }
+                place
+            }
             NativeEvent::Offered { id, shown } => {
                 if self.offer == Offer::Asked(id) {
                     if shown {
@@ -584,9 +604,18 @@ impl Shell {
     fn tell_kumo(&mut self, now: Instant) {
         // shortcut: a hold, Kumo's voice and voice-off have no source in this shell yet; they join
         // these facts with the routes that carry them.
-        let live = Facts {
-            link: self.linked,
-            ..Facts::READY
+        let live = match self.linked {
+            LinkState::Failed | LinkState::StoreFull => Facts {
+                run: match self.kumo.at(now).run {
+                    failed @ Run::Failed(_) => failed,
+                    _ => Run::Failed(now),
+                },
+                ..Facts::READY
+            },
+            link => Facts {
+                link,
+                ..Facts::READY
+            },
         };
         let wall = SystemTime::now();
         let view = self.attention.project(live, now, wall);

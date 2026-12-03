@@ -5,6 +5,8 @@
 
 use crate::platform::input::Button;
 
+pub mod bar;
+
 /// Which drag an outcome belongs to. Each press that starts a drag gets the next one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Generation(u64);
@@ -18,9 +20,9 @@ impl Generation {
 
 /// How a drag ended.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum End {
+pub enum End<P = [f32; 2]> {
     /// The initiating button came up here. The only ending that may have effects.
-    Released([f32; 2]),
+    Released(P),
     /// Esc.
     Cancelled,
     /// Another pointer mode took over; this ending has no user effects.
@@ -32,14 +34,11 @@ pub enum End {
 
 /// What reaches the owner while a drag may be live.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Event {
+pub enum Event<P = [f32; 2]> {
     /// GPUI's `MouseMoveEvent` in logical pixels, with the button it reports held.
-    Move {
-        at: [f32; 2],
-        pressed: Option<Button>,
-    },
+    Move { at: P, pressed: Option<Button> },
     /// GPUI's `MouseUpEvent` in logical pixels. GPUI has released capture for any button by then.
-    Up { button: Button, at: [f32; 2] },
+    Up { button: Button, at: P },
     /// `Escape::CancelPull`.
     Escape,
     /// The overlay input authority takes the pointer for selection.
@@ -53,11 +52,11 @@ pub enum Event {
 
 /// What an event did.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Outcome {
+pub enum Outcome<P = [f32; 2]> {
     /// It belongs to no live drag, or to an ended one.
     Ignored,
-    Moved(Generation, [f32; 2]),
-    Ended(Generation, End),
+    Moved(Generation, P),
+    Ended(Generation, End<P>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -100,6 +99,10 @@ impl DragOwner {
     }
 
     pub fn handle(&mut self, event: Event) -> Outcome {
+        self.handle_at(event)
+    }
+
+    fn handle_at<P>(&mut self, event: Event<P>) -> Outcome<P> {
         let Some(live) = self.live else {
             return Outcome::Ignored;
         };

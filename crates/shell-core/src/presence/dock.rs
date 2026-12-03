@@ -115,6 +115,11 @@ impl Dock {
         self.shown
     }
 
+    /// A release from the saved place is current only while no newer placement owns it.
+    pub fn accepts_release(&self, from: Position) -> bool {
+        !self.stopped && self.out.is_none() && self.shown == Shown::At(from)
+    }
+
     /// A display refresh outside a requested move. A pending request still owns its answer.
     pub fn refreshed(&mut self, shown: Shown) {
         if !self.stopped && self.out.is_none() {

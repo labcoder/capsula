@@ -62,6 +62,7 @@ token_names! {
         LightListen = "light-listen",
         LightSpeak = "light-speak",
         LightAttention = "light-attention",
+        BarAttentionRing = "bar-attention-ring",
         LightError = "light-error",
         PointerLine = "pointer-line",
         PointerLineEdge = "pointer-line-edge",
@@ -187,6 +188,7 @@ mod tests {
         let tokens = tokens().expect("the theme file is JSON");
         let color = |name: &str| rgba(tokens.color(name).expect(name));
         assert_eq!(color("attention"), (0x9B42_1DFF, 0xFFC2_A6FF), "a hex");
+        assert_eq!(color("bar-attention-ring"), (0xE887_5AFF, 0), "Day only");
         // 86% of 255 is 219.3, which the pin's byte rounds to 219 (0xDB); 80% is 204 (0xCC).
         assert_eq!(
             color("glass"),

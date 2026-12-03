@@ -142,7 +142,7 @@ impl Hold {
 /// The dock's keys: core's dispatcher, made before the dock's proxy, whose messages it reads
 /// first, and armed on that proxy once it is made.
 pub(super) struct KeysUi {
-    keys: Rc<Keys>,
+    pub(super) keys: Rc<Keys>,
     hold: Rc<Hold>,
     /// Counts the `KeysUi` made on this thread; told with every effect, so the pump drops an
     /// earlier one's.

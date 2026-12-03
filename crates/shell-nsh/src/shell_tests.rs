@@ -11,7 +11,7 @@ use kumochi_protocol::message::{
 use kumochi_scene::deferred::Deferred;
 use kumochi_scene::text::Bounded;
 use kumochi_shell_core::presence::dock::Shown;
-use kumochi_shell_core::presence::kumo::Run;
+use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::role::Role;
 use kumochi_shell_core::presenter::fixture::{commit_frame, header, rect};
 
@@ -653,6 +653,7 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Wake(_)) => "wake".to_owned(),
             Owed::Next(Next::DockPlaced(_)) => "placed".to_owned(),
             Owed::Next(Next::Peek(want)) => format!("peek {want:?}"),
+            Owed::Next(Next::SettleBar) => "settled bar".to_owned(),
             Owed::Next(Next::Watch(_)) => "watch".to_owned(),
             Owed::Next(Next::Kumo(_)) => "kumo".to_owned(),
         })
@@ -880,6 +881,74 @@ fn a_position_pick_saves_and_moves_and_a_refusal_puts_it_back() {
     );
     assert!(shell.apply(settings_at(2, DockPosition::Center)).is_none());
     assert!(controls(&heard).is_empty(), "once");
+}
+
+#[test]
+fn a_preview_cannot_confirm_a_saved_place_and_a_stale_release_cannot_write() {
+    let now = Instant::now();
+    let (link, heard) = recording();
+    let (mut shell, _) = placed(link, now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(settings_at(1, DockPosition::Center));
+    let origin = DockGeometry::new(
+        Position::Center,
+        [0, 0, 1440, 900],
+        1.0,
+        Some(Visibility::Rest),
+    )
+    .expect("desktop fits");
+    shell.native(NativeEvent::DockPlaced(Some(origin)), now);
+    shell.native(NativeEvent::Pointer(PeekEvent::HoverEntered), now);
+    assert_eq!(owed(&mut shell), ["placed", "peek Some(Open)"]);
+    let visual = DockGeometry::new(
+        Position::BottomCenter,
+        origin.area,
+        origin.scale,
+        Some(Visibility::Rest),
+    )
+    .expect("bottom fits");
+    let preview = DockGeometry {
+        position: origin.position,
+        preview: Some(visual.position),
+        ..visual
+    };
+    shell.placing.refreshed(Shown::Uncertain);
+    shell.native(NativeEvent::DockPlaced(Some(preview)), now);
+    assert_eq!(shell.placing.shown(), Shown::Uncertain);
+    assert_eq!(owed(&mut shell), ["placed", "peek Some(Rest)"]);
+    let drop_at = |position| NativeEvent::BarReleased {
+        from: Position::Center,
+        position,
+    };
+    assert!(
+        shell
+            .native(drop_at(DockPosition::BottomCenter), now)
+            .is_none()
+    );
+    assert_eq!(owed(&mut shell), ["settled bar"]);
+    assert!(
+        controls(&heard).is_empty(),
+        "neither a move nor a stale release saves"
+    );
+    shell.native(NativeEvent::DockPlaced(Some(origin)), now);
+    assert!(
+        shell.native(drop_at(DockPosition::Center), now).is_none(),
+        "same anchor needs no replay move"
+    );
+    assert_eq!(owed(&mut shell), ["placed", "settled bar"]);
+    let place = shell
+        .native(drop_at(DockPosition::BottomCenter), now)
+        .expect("changed drop moves");
+    assert_eq!(place.request.op, Op::Place(Position::BottomCenter));
+    assert!(
+        shell.native(drop_at(DockPosition::TopRight), now).is_none(),
+        "an older surface's release cannot replace the pending move"
+    );
+    assert_eq!(
+        controls(&heard),
+        [DockPosition::Center, DockPosition::BottomCenter]
+            .map(|position| ControlToBrain::Settings(SettingsOp::SetDockPosition(position)))
+    );
 }
 
 /// The typing panel's `events` in order, then what they owed the root.
@@ -1278,6 +1347,67 @@ fn a_standing_notice_is_told_once_with_nothing_after_it_and_no_wake() {
     // Read again, it is the notice the root already shows.
     shell.apply(notice());
     assert_eq!(told(&mut shell), (vec![], vec![]));
+}
+
+#[test]
+fn a_stopped_link_shows_one_failure_until_retry_begins() {
+    let start = Instant::now();
+    for stopped in [LinkState::Failed, LinkState::StoreFull] {
+        let (mut shell, _) = placed(LinkHandle::detached(), start);
+        shell.apply(LinkEvent::State(stopped));
+        let (reports, _) = told(&mut shell);
+        let [report] = reports.as_slice() else {
+            panic!("a stopped link publishes one presentation");
+        };
+        assert_eq!(report.at(start).mood(start), Mood::Failed);
+        assert!(report.then.is_none());
+        shell.apply(LinkEvent::State(stopped));
+        assert!(
+            told(&mut shell).0.is_empty(),
+            "a repeated failure does not restart the rain"
+        );
+        shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        assert_eq!(
+            told(&mut shell).0,
+            [Told::only(Facts {
+                link: LinkState::Reconnecting,
+                ..Facts::READY
+            })]
+        );
+    }
+}
+
+#[test]
+fn a_chat_failure_changes_kumos_state_without_opening_a_surface() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(settings_at(1, DockPosition::TopCenter));
+    told(&mut shell);
+    let failed = |generation| LinkEvent::RunState {
+        generation,
+        thread: ThreadId(1),
+        run: RunId(2),
+        phase: Phase::Failed,
+        error: None,
+        origin: None,
+    };
+    shell.apply(failed(2));
+    assert!(shell.owed.is_empty());
+    shell.apply(failed(1));
+    assert!(matches!(
+        shell.owed.as_slice(),
+        [Owed::Next(Next::Kumo(Told {
+            facts: Facts {
+                run: Run::Failed(_),
+                ..
+            },
+            then: None
+        }))]
+    ));
+    shell.owed.clear();
+    shell.apply(failed(1));
+    assert!(shell.owed.is_empty());
 }
 
 #[test]

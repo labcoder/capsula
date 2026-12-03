@@ -138,7 +138,6 @@ fn mounted(
     program: Option<Shader>,
 ) -> [AnyElement; 2] {
     let start = Instant::now();
-    let preset = preset.map(|preset| (preset, preset.facts(start)));
     let compiles = program.is_some();
     // A memo, so a place that moves and still holds the cloud doesn't step the presenter.
     let fits = computed(move || place.with(|place| place.is_some_and(Place::drawn)));

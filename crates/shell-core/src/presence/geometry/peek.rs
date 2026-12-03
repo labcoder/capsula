@@ -243,16 +243,18 @@ impl Shapes {
         let contains = |[left, right]: [i32; 2]| (left..right).contains(&x);
         if span(self.band, y).is_some_and(contains) {
             Some(Hit::Bar)
-        } else if self
-            .row_spans(y, visibility)
-            .into_iter()
-            .flatten()
-            .any(contains)
+        } else if visibility == Visibility::Open
+            && (self.bar_or_corridor([x, y]) || self.card.span(y).is_some_and(contains))
         {
             Some(Hit::Peek)
         } else {
             None
         }
+    }
+
+    /// Of the confirmed hits, only the band and corridor can start a drag, never the card.
+    pub fn bar_or_corridor(&self, [x, y]: [i32; 2]) -> bool {
+        span(self.corridor, y).is_some_and(|[left, right]| (left..right).contains(&x))
     }
 
     /// The overlay while the panel is wanted: the dock's envelope out to the panel, padded the

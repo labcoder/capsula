@@ -323,12 +323,23 @@ every hit row stay where they were.
 It stays the same size through hover and hold. The view receives only confirmed geometry;
 it subtracts the envelope origin before converting rectangles and radii to local points.
 
+The resting pill takes the theme's background. Its soft state light follows Kumo's mood;
+Ready has none. Needs you adds a ring in Day. A failure or task notice changes the light
+and the tray's status word without requesting the peek. The pill disappears while the card is open.
+
 At rest, only the 96 × 24 band against the edge takes input. Hover opens the peek; its
 corridor and rounded card then take input too. An ordinary click on the band does nothing.
 A touch or pen tap there holds the peek for six seconds. A click in the rest of the corridor
 or the card requests typing. Rounded-corner gaps pass through even during the 260 ms leave
 grace: crossing the gap needn't close the card. A recognized hold keeps it open
 independently. Only the explicit typing route can take the foreground.
+
+On the band or corridor, a press can also move the dock. The proxy takes mouse capture
+without activating; the shared drag owner latches after six logical pixels. During a drag the
+peek closes and the pill follows the closest edge. These placements are previews, not settings.
+Only the initiating release saves: clamp to the usable edge span, snap to a named place within
+24 logical pixels, or keep the fraction in `Along`. Cancellation restores the saved placement;
+loss of capture is never a release. A press on the card cannot move the dock.
 
 The connection's settings carry the saved `DockPosition`. The pump keeps the core's `Settings`,
 as the GPUI shell does: a settings event goes through `receive_and_replay_dock`, which also sends a
@@ -395,13 +406,15 @@ input: the proxy's rows are the card's and the corridor's, as before. The pump t
 Kumo's facts as `Next::Kumo`, once per change: the link's state, a task at work, a completion's
 hop with what follows it, and the standing notice. Before the first `Connected` the root holds
 `Told::UNLINKED`, which shows Offline. The view mounts with the open peek and goes with it, so a
-closed peek keeps no presenter, clock or shader view, but for the one-second warm-up after the
-dock's placement.
+closed peek keeps no pose animator or shader view, apart from the one-second warm-up after
+placement. The root tracks the mood independently: a completion schedules one wake to restore
+the standing notice in both the light and tooltip. A settled mood needs no timer.
 
 ### The tray
 
-The dock's first placement adds the core's tray icon to its proxy (`IDI_APPLICATION`, the tooltip
-`DISPLAY_NAME`); a refused icon leaves the dock without a tray and is told to the pump. The menu's
+The dock's first placement adds the core's tray icon to its proxy (`IDI_APPLICATION`). Its
+tooltip joins the display name to the localized state word, never a task title or error detail.
+Explorer re-adds the latest wording on restart. A refused icon leaves the dock without a tray and is told to the pump. The menu's
 labels come from the English catalog once per proxy, its check follows the last placement Windows
 read back, and its Retry is greyed out unless the pump offered it. A pick goes to the pump: a
 position is saved through `Settings` and wanted, so it moves the dock and the brain keeps it; Quit

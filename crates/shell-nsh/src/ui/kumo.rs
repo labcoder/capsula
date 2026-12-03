@@ -10,7 +10,7 @@ use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::presence::frame_rate::{Focus, FrameLoop, KumoRate};
 use kumochi_shell_core::presence::geometry::peek::{RoundedRect, Visibility};
 use kumochi_shell_core::presence::kumo::{
-    Animator, Facts, FrameState, Mood, Motion, Run, Voice, Wake,
+    Animator, DONE, Facts, FrameState, Mood, Motion, Run, Voice, Wake,
 };
 
 use crate::platform::shell::{DockGeometry, Told};
@@ -238,10 +238,10 @@ pub(crate) fn place(geometry: DockGeometry, width: Option<f32>) -> Option<Place>
 }
 
 /// A Gate launch's Kumo: a state the shell has no live source for yet, a size no surface shows
-/// yet, or a pace and drawing no setting picks yet, with the peek held open.
+/// yet, or a pace and drawing no setting picks yet. The peek stays open unless it names the bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Preset {
-    pub(crate) state: Mood,
+    pub(crate) told: Told,
     pub(crate) width: Size,
     pub(crate) look: Option<Look>,
     pub(crate) rate: KumoRate,
@@ -250,34 +250,55 @@ pub(crate) struct Preset {
     pub(crate) still: bool,
     /// As a machine whose shaders don't draw.
     pub(crate) plain: bool,
+    /// Show the bar without holding the peek open.
+    pub(crate) bar: bool,
 }
 
 impl Preset {
-    /// A state's name, then any of `32`, `48`, `day`, `dusk`, `ambient`, `uncapped`, `still` and
-    /// `plain`, joined by colons, the last of a repeated kind winning; `None` for anything else.
+    /// A state's name, then any of `32`, `48`, `day`, `dusk`, `ambient`, `uncapped`, `still`,
+    /// `plain` and `bar`, joined by colons, the last of a repeated kind winning.
     pub(crate) fn parse(value: &str) -> Option<Self> {
         let mut parts = value.split(':');
-        let state = match parts.next()? {
-            "ready" => Mood::Ready,
-            "listening" => Mood::Listening,
-            "speaking" => Mood::Speaking,
-            "thinking" => Mood::Thinking,
-            "working" => Mood::Working,
-            "done" => Mood::Done,
-            "needs-you" => Mood::NeedsYou,
-            "failed" => Mood::Failed,
-            "offline" => Mood::Offline,
-            "quiet" => Mood::Quiet,
+        let now = nsh_core::time::now();
+        let ready = Facts::READY;
+        let run = |run| Facts { run, ..ready };
+        let facts = match parts.next()? {
+            "ready" => ready,
+            "listening" => Facts {
+                listening: true,
+                ..ready
+            },
+            "speaking" => Facts {
+                voice: Voice::Speaking,
+                ..ready
+            },
+            "thinking" => run(Run::Thinking),
+            "working" => run(Run::Working),
+            "done" => run(Run::Done(now)),
+            "needs-you" => run(Run::NeedsYou(now)),
+            "failed" => run(Run::Failed(now)),
+            "offline" => Facts {
+                link: LinkState::Reconnecting,
+                ..ready
+            },
+            "quiet" => Facts {
+                voice: Voice::Off,
+                ..ready
+            },
             _ => return None,
         };
         let mut preset = Self {
-            state,
+            told: Told {
+                facts,
+                then: matches!(facts.run, Run::Done(_)).then(|| (now + DONE, ready)),
+            },
             width: Size::KumoPeek,
             look: None,
             rate: KumoRate::Balanced,
             focus: Focus::Main,
             still: false,
             plain: false,
+            bar: false,
         };
         for part in parts {
             match part {
@@ -289,40 +310,11 @@ impl Preset {
                 "uncapped" => preset.rate = KumoRate::Uncapped,
                 "still" => preset.still = true,
                 "plain" => preset.plain = true,
+                "bar" => preset.bar = true,
                 _ => return None,
             }
         }
         Some(preset)
-    }
-
-    /// The facts that show its state, a notice starting at `now`.
-    pub(crate) fn facts(self, now: Instant) -> Facts {
-        let ready = Facts::READY;
-        let run = |run| Facts { run, ..ready };
-        match self.state {
-            Mood::Ready => ready,
-            Mood::Listening => Facts {
-                listening: true,
-                ..ready
-            },
-            Mood::Speaking => Facts {
-                voice: Voice::Speaking,
-                ..ready
-            },
-            Mood::Thinking => run(Run::Thinking),
-            Mood::Working => run(Run::Working),
-            Mood::Done => run(Run::Done(now)),
-            Mood::NeedsYou => run(Run::NeedsYou(now)),
-            Mood::Failed => run(Run::Failed(now)),
-            Mood::Offline => Facts {
-                link: LinkState::Reconnecting,
-                ..ready
-            },
-            Mood::Quiet => Facts {
-                voice: Voice::Off,
-                ..ready
-            },
-        }
     }
 }
 
@@ -344,18 +336,10 @@ impl Input {
         clippy::fn_params_excessive_bools,
         reason = "reduced motion and whether shaders draw, as the platform reports them"
     )]
-    pub(crate) fn new(
-        preset: Option<(Preset, Facts)>,
-        told: Told,
-        reduced: bool,
-        shader: bool,
-    ) -> Self {
-        let (preset, told) = preset.map_or((None, told), |(preset, facts)| {
-            (Some(preset), Told::only(facts))
-        });
+    pub(crate) fn new(preset: Option<Preset>, told: Told, reduced: bool, shader: bool) -> Self {
         let still = reduced || preset.is_some_and(|preset| preset.still);
         Self {
-            told,
+            told: preset.map_or(told, |preset| preset.told),
             motion: if still { Motion::Reduced } else { Motion::Full },
             shader: shader && !preset.is_some_and(|preset| preset.plain),
             rate: preset.map_or_else(KumoRate::default, |preset| preset.rate),
