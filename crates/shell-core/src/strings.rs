@@ -2,7 +2,8 @@
 
 use fluent_bundle::{FluentArgs, FluentBundle, FluentResource};
 use kumochi_protocol::message::{
-    ConnectionKind, DockPosition, ErrorArg, ErrorKey, HeldScreen, ScreenClass, ScreenHolds, UserError,
+    ConnectionKind, DockPosition, ErrorArg, ErrorKey, HeldScreen, ScreenClass, ScreenHolds,
+    UserError,
 };
 use unic_langid::LanguageIdentifier;
 
