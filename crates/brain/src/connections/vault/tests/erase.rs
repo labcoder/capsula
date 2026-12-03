@@ -120,7 +120,49 @@ fn with_no_authority_only_its_own_stamps_go() {
     assert!(present(&store, &theirs) && present(&store, &stranger));
     assert!(!own.exists(), "an erase never makes an authority");
     assert_eq!(
+        Vault::erase(store.clone(), &service, lock(&path)),
+        Erased::Remains,
+        "with no authority, an unstamped name can't be told from another profile's"
+    );
+    assert!(present(&store, &stranger), "and it's never touched");
+    store.delete(&stranger).expect("its owner deletes it");
+    assert_eq!(
         Vault::erase(store, &service, lock(&path)),
-        Erased::Clean { unattributed: 1 }
+        Erased::Clean { unattributed: 0 }
+    );
+}
+
+#[test]
+fn a_name_deleted_again_in_the_verifying_lifetime_is_not_yet_proved_gone() {
+    let (_scratch, path, service, store) = setup("erase-verify");
+    open(&store, &service, &path).host_id().expect("host");
+    // The first pass's two deletes report success and leave the name, so the second lifetime
+    // finds it, and its own delete is the one that removes it.
+    store.0.lock().expect("fake lock").sticky_deletes = 2;
+
+    assert_eq!(
+        Vault::erase(store.clone(), &service, lock(&path)),
+        Erased::Remains
+    );
+    assert_eq!(ours(&store, &service).len(), 0);
+    assert_eq!(
+        Vault::erase(store, &service, lock(&path)),
+        Erased::Clean { unattributed: 0 }
+    );
+}
+
+#[test]
+fn an_authority_with_a_second_name_is_never_opened() {
+    let (scratch, path, service, store) = setup("erase-linked-authority");
+    signed_in(&store, &service, &path);
+    let held = lock(&path);
+    let own = held.authority_path().to_path_buf();
+    std::fs::hard_link(&own, scratch.dir().join("elsewhere.db")).expect("a second name");
+
+    assert_eq!(Vault::erase(store.clone(), &service, held), Erased::Remains);
+    assert_eq!(
+        ours(&store, &service).len(),
+        5,
+        "nothing was retired or deleted"
     );
 }

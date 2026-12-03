@@ -260,6 +260,17 @@ pub(super) fn read_pending_within(
     Ok(Secret::new(bytes))
 }
 
+/// Whether any of a retired generation's names reads present, or can't be read, before a
+/// sweep deletes them.
+pub(crate) fn any_present(store: &dyn CredentialStore, service: &str, retired: &Retired) -> bool {
+    (0..retired.layout.chunks()).any(|index| {
+        !matches!(
+            store.get(&target(service, retired.kind, retired.generation, index)),
+            Ok(None)
+        )
+    })
+}
+
 /// Deletes a retired generation's names, then reads each once.
 pub(crate) fn sweep(store: &dyn CredentialStore, service: &str, retired: &Retired) -> Observed {
     let names: Vec<String> = (0..retired.layout.chunks())

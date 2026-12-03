@@ -15,7 +15,8 @@ use crate::test_support::Scratch;
 const SERVICE: &str = "kumochi-erase-test";
 
 struct Fixture {
-    _scratch: Scratch,
+    scratch: Scratch,
+    local: PathBuf,
     profile: Profile,
     lock: Arc<SessionLock>,
     store: FakeStore,
@@ -52,15 +53,9 @@ fn profile_in_use(name: &str) -> Fixture {
     ] {
         fs::write(local.join(file), b"sentinel").expect("planted file");
     }
-    fs::create_dir_all(local.join(CLAUDE_CODE_DIR).join("config")).expect("claude folder");
-    fs::write(
-        local
-            .join(CLAUDE_CODE_DIR)
-            .join("config")
-            .join(".credentials.json"),
-        b"x",
-    )
-    .expect("sign-in file");
+    let config = local.join(CLAUDE_CODE_DIR).join("config");
+    fs::create_dir_all(&config).expect("claude folder");
+    fs::write(config.join(".credentials.json"), b"x").expect("sign-in file");
     fs::create_dir_all(local.join(LOGS_DIR)).expect("logs");
     fs::write(
         local.join(LOGS_DIR).join("kumochi-brain.2026-12-03.log"),
@@ -69,21 +64,21 @@ fn profile_in_use(name: &str) -> Fixture {
     .expect("log");
     fs::write(roaming.join(CONFIG_FILE), "assistant_name = \"Sentinel\"\n").expect("settings");
     Fixture {
-        _scratch: scratch,
+        scratch,
         profile: Profile {
-            local,
-            roaming: Some(roaming),
+            roaming,
+            claude: local.clone(),
         },
+        local,
         lock,
         store,
     }
 }
 
-fn erase(fixture: &Fixture, models: Models) -> Remaining {
+fn erase(fixture: &Fixture) -> Remaining {
     run(
-        &fixture.profile,
-        models,
         &fixture.lock,
+        &fixture.profile,
         fixture.store.clone(),
         SERVICE,
     )
@@ -115,131 +110,199 @@ fn credentials(store: &FakeStore) -> usize {
         .count()
 }
 
+fn only(categories: &[Category]) -> Remaining {
+    let mut remaining = Remaining::default();
+    for &category in categories {
+        remaining.add(category);
+    }
+    remaining
+}
+
+/// A part with every manifest file at its size, as an install leaves it.
+fn whole_part(models: &Path, part: VoicePart) -> PathBuf {
+    let dir = models.join(part.dir());
+    fs::create_dir_all(&dir).expect("part folder");
+    let pins = part
+        .files()
+        .map(|file| (file.name, file.bytes))
+        .chain(part.natives().iter().map(|file| (file.name, file.bytes)));
+    for (name, bytes) in pins {
+        File::create(dir.join(name))
+            .and_then(|created| created.set_len(bytes))
+            .expect("model file");
+    }
+    dir
+}
+
 #[test]
 fn a_complete_erase_leaves_only_the_held_locks() {
     let fixture = profile_in_use("erase-complete");
     let shell_lock = format!("{SHELL_LOCK}-7.lock");
-    let shell = File::create(fixture.profile.local.join(&shell_lock)).expect("shell lock");
+    let shell = File::create(fixture.local.join(&shell_lock)).expect("shell lock");
     shell.lock().expect("the shell holds its lock");
+    // An unheld lock of the same shape is just a file.
+    fs::write(fixture.local.join(format!("{SHELL_LOCK}-8.lock")), b"").expect("stale lock");
     // The shell still writes its log, as it does after a cold launch.
     let log = OpenOptions::new()
         .append(true)
         .open(
             fixture
-                .profile
                 .local
                 .join(LOGS_DIR)
                 .join("kumochi-brain.2026-12-03.log"),
         )
         .expect("held log");
-    mark(&fixture.profile.local, Models::Remove).expect("owed");
+    mark(&fixture.local, Models::Remove).expect("owed");
 
-    assert_eq!(erase(&fixture, Models::Remove), Remaining::default());
+    assert_eq!(erase(&fixture), Remaining::default());
 
-    assert_eq!(
-        names(&fixture.profile.local),
-        [shell_lock, SESSION_LOCK.to_owned()]
+    assert_eq!(names(&fixture.local), [shell_lock, SESSION_LOCK.to_owned()]);
+    assert!(
+        !fixture.profile.roaming.exists(),
+        "the settings folder goes too"
     );
-    let roaming = fixture.profile.roaming.as_deref().expect("roaming");
-    assert!(!roaming.exists(), "the settings folder goes too");
     assert_eq!(credentials(&fixture.store), 0);
-    assert_eq!(
-        owed(&fixture.profile.local),
-        Ok(None),
-        "the marker went last"
-    );
+    assert_eq!(owed(&fixture.local), Ok(None), "the markers went last");
     drop((log, shell));
 }
 
 #[test]
 fn a_file_held_without_delete_sharing_remains_and_the_erase_stays_owed() {
     let fixture = profile_in_use("erase-locked");
-    mark(&fixture.profile.local, Models::Remove).expect("owed");
+    mark(&fixture.local, Models::Remove).expect("owed");
     let held = OpenOptions::new()
         .read(true)
         .share_mode(0)
-        .open(fixture.profile.local.join(STORE_FILE))
+        .open(fixture.local.join(STORE_FILE))
         .expect("a reader that shares nothing");
 
-    let remaining = erase(&fixture, Models::Remove);
+    assert_eq!(erase(&fixture), only(&[Category::History]));
 
-    assert!(remaining.contains(Category::History));
-    assert!(!remaining.contains(Category::Settings) && !remaining.contains(Category::Logs));
     assert_eq!(
-        names(&fixture.profile.local),
-        [CONNECTIONS_PROVED, REMOVE_MODELS, STORE_FILE, SESSION_LOCK]
+        names(&fixture.local),
+        [REMOVE_PENDING, REMOVE_PROVED, STORE_FILE, SESSION_LOCK]
     );
-    assert_eq!(owed(&fixture.profile.local), Ok(Some(Models::Remove)));
+    assert_eq!(
+        owed(&fixture.local),
+        Ok(Some(Owed {
+            models: Models::Remove,
+            proved: true
+        }))
+    );
     drop(held);
-    assert_eq!(erase(&fixture, Models::Remove), Remaining::default());
-    assert_eq!(names(&fixture.profile.local), [SESSION_LOCK]);
+    assert_eq!(erase(&fixture), Remaining::default());
+    assert_eq!(names(&fixture.local), [SESSION_LOCK]);
 }
 
 #[test]
 fn a_crash_mid_erase_resumes_at_the_next_start() {
     let fixture = profile_in_use("erase-crash");
-    mark(&fixture.profile.local, Models::Remove).expect("owed");
+    mark(&fixture.local, Models::Remove).expect("owed");
     fixture.store.arm(0, Fault::CrashAfter);
 
-    let crashed = panic::catch_unwind(AssertUnwindSafe(|| erase(&fixture, Models::Remove)));
+    let crashed = panic::catch_unwind(AssertUnwindSafe(|| erase(&fixture)));
 
     assert!(
         crashed.is_err(),
         "the fake store ended the process mid-sweep"
     );
-    assert_eq!(owed(&fixture.profile.local), Ok(Some(Models::Remove)));
+    assert_eq!(
+        owed(&fixture.local),
+        Ok(Some(Owed {
+            models: Models::Remove,
+            proved: false
+        }))
+    );
     assert!(
-        fixture.profile.local.join(AUTHORITY_FILE).exists(),
+        fixture.local.join(AUTHORITY_FILE).exists(),
         "its record outlives the crash"
     );
-    assert_eq!(erase(&fixture, Models::Remove), Remaining::default());
-    assert_eq!(names(&fixture.profile.local), [SESSION_LOCK]);
+    assert_eq!(erase(&fixture), Remaining::default());
+    assert_eq!(names(&fixture.local), [SESSION_LOCK]);
     assert_eq!(credentials(&fixture.store), 0);
+}
+
+#[test]
+fn a_crash_after_the_proof_finishes_without_judging_other_names() {
+    let fixture = profile_in_use("erase-proved");
+    mark(&fixture.local, Models::Remove).expect("owed");
+    // The proof was made and the authority deleted; then the process ended.
+    platform::mark(&fixture.local.join(REMOVE_PROVED)).expect("proof");
+    platform::remove_tree(&fixture.local.join(AUTHORITY_FILE)).expect("authority gone");
+    let before = fixture.store.names();
+
+    assert_eq!(erase(&fixture), Remaining::default());
+
+    assert_eq!(
+        fixture.store.names(),
+        before,
+        "a proved erase never asks the store again"
+    );
+    assert_eq!(names(&fixture.local), [SESSION_LOCK]);
 }
 
 #[test]
 fn credentials_that_wont_go_keep_their_authority() {
     let fixture = profile_in_use("erase-sticky");
-    mark(&fixture.profile.local, Models::Remove).expect("owed");
+    mark(&fixture.local, Models::Remove).expect("owed");
     fixture.store.0.lock().expect("fake lock").refuse_deletes = true;
 
-    let remaining = erase(&fixture, Models::Remove);
+    assert_eq!(erase(&fixture), only(&[Category::Connections]));
 
-    assert!(remaining.contains(Category::Connections));
-    assert!(names(&fixture.profile.local).contains(&AUTHORITY_FILE.to_owned()));
+    assert!(names(&fixture.local).contains(&AUTHORITY_FILE.to_owned()));
     assert_eq!(credentials(&fixture.store), 1);
     fixture.store.0.lock().expect("fake lock").refuse_deletes = false;
-    assert_eq!(erase(&fixture, Models::Remove), Remaining::default());
+    assert_eq!(erase(&fixture), Remaining::default());
     assert_eq!(credentials(&fixture.store), 0);
+}
+
+#[test]
+fn a_mixed_case_marker_survives_an_incomplete_erase() {
+    let fixture = profile_in_use("erase-case");
+    let marker = REMOVE_PENDING.to_ascii_uppercase();
+    platform::mark(&fixture.local.join(&marker)).expect("owed");
+    let held = OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(fixture.local.join(STORE_FILE))
+        .expect("a reader that shares nothing");
+
+    assert!(erase(&fixture).contains(Category::History));
+
+    assert!(
+        names(&fixture.local).contains(&marker),
+        "the owed erase stays owed"
+    );
+    drop(held);
 }
 
 #[test]
 fn kept_models_keep_their_files_and_their_listing_alone() {
     let fixture = profile_in_use("erase-keep");
-    let models = fixture.profile.local.join(MODELS_DIR);
+    let models = fixture.local.join(MODELS_DIR);
     let part = VoicePart::SpokenReplies;
-    let dir = models.join(part.dir());
-    fs::create_dir_all(&dir).expect("part folder");
-    for file in part.files() {
-        File::create(dir.join(file.name))
-            .and_then(|created| created.set_len(file.bytes))
-            .expect("model file");
-    }
+    let dir = whole_part(&models, part);
     fs::write(dir.join("left.part"), b"partial").expect("partial download");
-    fs::create_dir_all(models.join(VoicePart::SpeechInput.dir())).expect("unlisted part");
-    let roaming = fixture.profile.roaming.as_deref().expect("roaming");
+    // Listed but incomplete, and whole but never listed: neither is kept.
+    fs::create_dir_all(models.join(VoicePart::SpeechInput.dir())).expect("incomplete part");
+    whole_part(&models, VoicePart::SpokenRepliesGpu);
+    let roaming = &fixture.profile.roaming;
     fs::write(
         roaming.join(CONFIG_FILE),
         "user_name = \"Sentinel\"\n[voice]\ninstalled = [\"spoken-replies\", \"speech-input\"]\ntalk_back = true\n",
     )
     .expect("settings");
-    mark(&fixture.profile.local, Models::Keep).expect("owed");
+    mark(&fixture.local, Models::Keep).expect("owed");
 
-    assert_eq!(erase(&fixture, Models::Keep), Remaining::default());
+    assert_eq!(erase(&fixture), Remaining::default());
 
-    assert_eq!(names(&fixture.profile.local), [MODELS_DIR, SESSION_LOCK]);
+    assert_eq!(names(&fixture.local), [MODELS_DIR, SESSION_LOCK]);
     assert_eq!(names(&models), [part.dir()]);
-    let mut manifest: Vec<String> = part.files().map(|file| file.name.to_owned()).collect();
+    let mut manifest: Vec<String> = part
+        .files()
+        .map(|file| file.name.to_owned())
+        .chain(part.natives().iter().map(|file| file.name.to_owned()))
+        .collect();
     manifest.sort();
     assert_eq!(names(&dir), manifest);
     assert_eq!(names(roaming), [CONFIG_FILE]);
@@ -251,15 +314,82 @@ fn kept_models_keep_their_files_and_their_listing_alone() {
 }
 
 #[test]
+fn a_kept_listing_outlives_a_settings_folder_that_wont_empty() {
+    let fixture = profile_in_use("erase-keep-retry");
+    let models = fixture.local.join(MODELS_DIR);
+    let part = VoicePart::SpokenReplies;
+    whole_part(&models, part);
+    let roaming = &fixture.profile.roaming;
+    fs::write(
+        roaming.join(CONFIG_FILE),
+        "user_name = \"Sentinel\"\n[voice]\ninstalled = [\"spoken-replies\"]\n",
+    )
+    .expect("settings");
+    fs::write(roaming.join("held.tmp"), b"x").expect("sibling");
+    let held = OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(roaming.join("held.tmp"))
+        .expect("a reader that shares nothing");
+    mark(&fixture.local, Models::Keep).expect("owed");
+
+    assert_eq!(erase(&fixture), only(&[Category::Settings]));
+    drop(held);
+    assert_eq!(
+        erase(&fixture),
+        Remaining::default(),
+        "the retry still knows the listing"
+    );
+
+    assert_eq!(names(&models), [part.dir()]);
+    assert_eq!(names(roaming), [CONFIG_FILE]);
+}
+
+#[test]
+fn settings_with_a_second_name_are_never_believed_or_followed() {
+    let fixture = profile_in_use("erase-linked-settings");
+    let models = fixture.local.join(MODELS_DIR);
+    whole_part(&models, VoicePart::SpokenReplies);
+    let outside = fixture.scratch.dir().join("outside.toml");
+    let text = "[voice]\ninstalled = [\"spoken-replies\"]\n";
+    fs::write(&outside, text).expect("a file outside the profile");
+    let config = fixture.profile.roaming.join(CONFIG_FILE);
+    fs::remove_file(&config).expect("old settings");
+    fs::hard_link(&outside, &config).expect("a second name");
+    mark(&fixture.local, Models::Keep).expect("owed");
+
+    let remaining = erase(&fixture);
+
+    assert_eq!(remaining, only(&[Category::Models, Category::Settings]));
+    assert_eq!(
+        names(&models),
+        [VoicePart::SpokenReplies.dir()],
+        "unsure, so kept"
+    );
+    assert_eq!(fs::read_to_string(&outside).expect("outside"), text);
+    assert!(owed(&fixture.local).is_ok_and(|owed| owed.is_some()));
+}
+
+#[test]
+fn a_roaming_folder_inside_the_local_one_is_refused_before_anything_goes() {
+    let mut fixture = profile_in_use("erase-overlap");
+    fixture.profile.roaming = fixture.local.join("ROAMING");
+    fs::create_dir_all(&fixture.profile.roaming).expect("nested roaming");
+    mark(&fixture.local, Models::Remove).expect("owed");
+    let before = names(&fixture.local);
+
+    assert_eq!(erase(&fixture), only(&[Category::Other]));
+    assert_eq!(names(&fixture.local), before);
+    assert_eq!(credentials(&fixture.store), 1);
+}
+
+#[test]
 fn a_marker_for_both_choices_is_refused_not_ignored() {
     let fixture = profile_in_use("erase-both");
-    mark(&fixture.profile.local, Models::Keep).expect("keep");
-    mark(&fixture.profile.local, Models::Remove).expect("remove");
-    assert_eq!(owed(&fixture.profile.local), Err(Untrusted::Unsafe));
-    fs::remove_file(fixture.profile.local.join(KEEP_MODELS)).expect("one choice left");
-    fs::create_dir(fixture.profile.local.join(KEEP_MODELS)).expect("a folder at its name");
-    assert!(
-        owed(&fixture.profile.local).is_err(),
-        "a folder isn't a marker"
-    );
+    mark(&fixture.local, Models::Keep).expect("keep");
+    mark(&fixture.local, Models::Remove).expect("remove");
+    assert_eq!(owed(&fixture.local), Err(Untrusted::Unsafe));
+    fs::remove_file(fixture.local.join(KEEP_PENDING)).expect("one choice left");
+    fs::create_dir(fixture.local.join(KEEP_PENDING)).expect("a folder at its name");
+    assert!(owed(&fixture.local).is_err(), "a folder isn't a marker");
 }
