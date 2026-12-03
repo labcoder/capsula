@@ -132,6 +132,7 @@ enum Read {
 #[derive(Clone, Copy, Debug)]
 struct Pending {
     request: u32,
+    thread: Option<ThreadId>,
     revision: u64,
     read: Read,
     /// A `RunState` arrived while this list read was in flight, so its reply may predate it.
@@ -258,7 +259,7 @@ impl Threads {
         }
         let mut reads = self.reads.borrow_mut();
         let request = reads.admit(self.view)?;
-        reads.cards.start(request, &drafts);
+        reads.cards.start(request, self.open, &drafts);
         for (draft, live) in reads.issue_confirmations.iter().flatten() {
             if drafts.contains(draft)
                 && let Some(live) = live.upgrade()
@@ -703,6 +704,32 @@ impl Threads {
         self.sync_cards();
     }
 
+    /// Discards a main history cache and schedules a fresh tail read. Use on both history views
+    /// after a Clear commits, or if the connection is lost before the outcome arrives.
+    pub fn invalidate_main_history(&mut self, main: ThreadId) {
+        let pending = self
+            .event_pending
+            .take_if(|pending| pending.thread == Some(main))
+            .map(|pending| pending.request);
+        let mut reads = self.reads.borrow_mut();
+        let cards = reads.cards.discard_thread(main);
+        reads
+            .pending
+            .retain(|(request, _)| Some(*request) != pending && !cards.contains(request));
+        drop(reads);
+        if self
+            .screen_note
+            .as_ref()
+            .is_some_and(|note| note.thread == main)
+        {
+            self.screen_note = None;
+        }
+        if self.open == Some(main) {
+            self.select(Some(main));
+            self.failed = false;
+        }
+    }
+
     /// `thread` was hidden or removed: its row, its open messages and every read in flight
     /// about it go, so no reply sent before the brain hid it lands.
     pub fn deleted(&mut self, thread: ThreadId) {
@@ -870,6 +897,7 @@ impl Threads {
             };
             self.list_pending = Some(Pending {
                 request,
+                thread: None,
                 revision: self.list_revision,
                 read,
                 stale: false,
@@ -922,6 +950,7 @@ impl Threads {
         }
         self.event_pending = Some(Pending {
             request,
+            thread: Some(thread),
             revision: self.event_revision,
             read,
             stale: false,

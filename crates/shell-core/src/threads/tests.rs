@@ -1,6 +1,7 @@
 use super::*;
 use kumochi_protocol::message::{PageEventKind, RunId, ThreadKind};
 
+mod clear;
 #[cfg(windows)]
 mod history_window;
 

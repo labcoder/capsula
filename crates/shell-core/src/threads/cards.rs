@@ -85,6 +85,7 @@ impl Entry {
 
 struct Batch {
     request: u32,
+    thread: Option<ThreadId>,
     ids: Vec<DraftId>,
 }
 
@@ -123,6 +124,25 @@ impl Cards {
 
     pub(super) fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    pub(super) fn discard_thread(&mut self, thread: ThreadId) -> Vec<u32> {
+        for (owner, ids) in &mut self.displayed {
+            if *owner == Some(thread) {
+                ids.clear();
+            }
+        }
+        self.entries.retain(|_, entry| entry.thread != thread);
+        let mut removed = Vec::new();
+        self.pending.retain(|batch| {
+            if batch.thread == Some(thread) {
+                removed.push(batch.request);
+                false
+            } else {
+                true
+            }
+        });
+        removed
     }
 
     pub(super) fn shown(&mut self, view: View, thread: Option<ThreadId>, ids: Vec<DraftId>) {
@@ -171,7 +191,7 @@ impl Cards {
             .collect()
     }
 
-    pub(super) fn start(&mut self, request: u32, ids: &[DraftId]) {
+    pub(super) fn start(&mut self, request: u32, thread: Option<ThreadId>, ids: &[DraftId]) {
         let mut unique = Vec::new();
         for &id in ids {
             if unique.contains(&id) {
@@ -187,6 +207,7 @@ impl Cards {
         }
         self.pending.push(Batch {
             request,
+            thread,
             ids: unique,
         });
     }
