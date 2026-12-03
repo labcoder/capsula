@@ -44,6 +44,7 @@ use kumochi_scene::{
     GlobalBudget, Handle, Text,
     display::{DASH, Paint, PaintWork, Prim, TextStyle},
     geom::{Rect, Vec2},
+    limits::{MAX_GLOBAL_FILL_VERTICES, MAX_GLOBAL_OUTLINE_POINTS},
     record::{Align, Rgb},
 };
 use kumochi_shell_core::presenter::{SceneCache, Stage};
@@ -1269,20 +1270,181 @@ fn a_border_cuts_straight_across_its_band_as_main_does() {
     assert!((0.0..=1.0).contains(&corner), "{corner}");
 }
 
-#[test]
-fn the_fill_reservation_is_not_a_bound_lyon_can_emit_past_the_charge() {
-    let step = r#"{"id":"s","put":[{"shape":{"id":"f","kind":"polygon","fill":"blue","width":0,"points":[[0.07,0.93],[0.38,0.59999996],[0.22999999,0.37],[0.22999999,0.66999996],[0.32999998,0.089999996],[0.48999998,0.45],[0.84,0.14]]}}]}"#;
-    let view = fixture::view("g", &[step.to_owned()], &mut GlobalBudget::default());
-    let (_, scale, prims) = view.shared_sources().next().expect("the fill");
-    let charged = PaintWork::of(prims, scale).fill_vertices;
-    let boxed = Stager::new().stage(&view);
+/// Polygons lyon fills past their points and crossings: the seven points cross once and emit 9
+/// vertices and 4 triangles; the eleven cross once and emit 14 and 5 (measured on the pin).
+const SEVEN: [[f32; 2]; 7] = [
+    [0.07, 0.93],
+    [0.38, 0.599_999_96],
+    [0.229_999_99, 0.37],
+    [0.229_999_99, 0.669_999_96],
+    [0.329_999_98, 0.089_999_996],
+    [0.489_999_98, 0.45],
+    [0.84, 0.14],
+];
+const ELEVEN: [[f32; 2]; 11] = [
+    [0.003, 0.1],
+    [0.079, 0.068],
+    [0.072_000_004, 0.054],
+    [0.021_000_002, 0.089],
+    [0.024, 0.055_000_003],
+    [0.052, 0.027],
+    [0.048, 0.041],
+    [0.059_000_004, 0.036_000_002],
+    [0.022_000_002, 0.087_000_005],
+    [0.079, 0.016],
+    [0.049_000_002, 0.077_000_01],
+];
+
+fn fill(points: &[[f32; 2]]) -> Prim {
+    Prim::Fill {
+        points: points.iter().map(|&[x, y]| Vec2::new(x, y)).collect(),
+        color: paint(),
+    }
+}
+
+/// One object of `prims` built at scale 1: the mesh's vertices and triangles.
+fn emitted(prims: &[Prim]) -> (usize, usize) {
     let (mut input, mut mesh) = (BuildInput::new(), Mesh::new());
-    build(&mut input, &mut mesh, render(&*boxed)).expect("it builds");
+    build(&mut input, &mut mesh, &cache(0, 1, prims)).expect("it builds");
+    (mesh.vertices().len(), mesh.indices().len() / 3)
+}
+
+/// `prims`' fill charge at scale 1, checked to hold what the mesh receives: a unit per vertex
+/// and two triangles per unit.
+fn charged(prims: &[Prim]) -> usize {
+    let units = PaintWork::of(prims, 1.0).fill_vertices;
+    let (vertices, triangles) = emitted(prims);
     assert!(
-        mesh.vertices().len() > charged,
-        "{} vertices against a charge of {charged}",
-        mesh.vertices().len()
+        vertices <= units && triangles <= 2 * units,
+        "{vertices} vertices and {triangles} triangles against {units} units"
     );
+    units
+}
+
+#[test]
+fn a_fill_lyon_splits_past_its_crossings_is_charged_what_it_emits() {
+    for (points, vertices, triangles) in [(&SEVEN[..], 9, 4), (&ELEVEN[..], 14, 5)] {
+        let prims = [fill(points)];
+        assert_eq!(emitted(&prims), (vertices, triangles));
+        assert_eq!(charged(&prims), vertices);
+    }
+}
+
+#[test]
+fn a_rect_body_is_charged_at_least_what_its_fill_emits() {
+    // A radius just over 1 at x = 17,408, where the ulp is 1/512, rounds the top edge's ends
+    // past each other, so the outline isn't convex.
+    let radius = 1.0 + 11.0 / 8192.0;
+    for (origin, size, radius) in [
+        ([0.0, 0.0], [40.0, 24.0], 4.0),
+        ([0.0, 0.0], [40.0, 24.0], 30.0),
+        ([0.0, 0.0], [40.0, 24.0], 0.0),
+        ([5.0, 5.0], [0.0, 24.0], 4.0),
+        ([5.0, 5.0], [0.0, 0.0], 0.0),
+        ([17_408.0, 0.0], [2.0 * radius, 16.0], radius),
+    ] {
+        let rect = Prim::Rect {
+            rect: Rect {
+                origin: Vec2::new(origin[0], origin[1]),
+                size: Vec2::new(size[0], size[1]),
+            },
+            radius,
+            fill: Some(paint()),
+            border: None,
+        };
+        charged(&[rect]);
+    }
+}
+
+/// A deterministic xorshift stream: generated fills need no randomness from outside the test.
+fn stream(mut seed: u64) -> impl FnMut(u64) -> u64 {
+    move |below| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    }
+}
+
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "small generated fixture values"
+)]
+#[test]
+fn generated_self_crossing_fills_at_the_cap_build_beside_every_stroke_and_border() {
+    let mut next = stream(0x9e37_79b9_7f4a_7c15);
+    let mut fills = Vec::new();
+    let mut units = 0;
+    for round in 0..3_000_u64 {
+        let count = 5 + next(8);
+        let points: Vec<[f32; 2]> = (0..count)
+            .map(|at| match round % 3 {
+                // Clusters on a coarse grid, as the eleven-point witness.
+                0 => [next(100) as f32 * 0.001, next(100) as f32 * 0.001],
+                // Near-collinear points a few ulps off one line.
+                1 => {
+                    let x = next(1_000) as f32 * 0.1;
+                    [x, x * 0.5 + next(3) as f32 * 1e-4]
+                }
+                // Noisy stars {n/3}.
+                _ => {
+                    let angle = std::f64::consts::TAU * ((at * 3) % count) as f64 / count as f64;
+                    let reach = 100.0 + next(7) as f64 * 1e-3;
+                    [(reach * angle.cos()) as f32, (reach * angle.sin()) as f32]
+                }
+            })
+            .collect();
+        let prims = [fill(&points)];
+        let each = charged(&prims);
+        if units + each <= MAX_GLOBAL_FILL_VERTICES {
+            units += each;
+            fills.extend(prims);
+        }
+    }
+    let rest: Vec<[f32; 2]> = (0..MAX_GLOBAL_FILL_VERTICES - units)
+        .map(|at| [at as f32, (at * at) as f32])
+        .collect();
+    fills.push(fill(&rest));
+    let lines: Vec<Prim> = (0..40_u16)
+        .map(|n| Prim::Line {
+            points: (0..=500_u16)
+                .map(|at| {
+                    Vec2::new(
+                        f32::from(at) * 2.0,
+                        f32::from(n) * 12.0 + f32::from(at % 2) * 6.0,
+                    )
+                })
+                .collect(),
+            closed: false,
+            color: paint(),
+            width: 3.0,
+            dashed: false,
+        })
+        .collect();
+    let boxes: Vec<Prim> = (0..MAX_GLOBAL_OUTLINE_POINTS / 5)
+        .map(|n| Prim::Rect {
+            rect: Rect {
+                origin: Vec2::new((n % 12 * 50) as f32, (n / 12 * 30) as f32),
+                size: Vec2::new(40.0, 24.0),
+            },
+            radius: 0.0,
+            fill: None,
+            border: Some((paint(), 2.0)),
+        })
+        .collect();
+    let work = PaintWork::of(&fills, 1.0) + PaintWork::of(&boxes, 1.0);
+    assert_eq!(work.fill_vertices, MAX_GLOBAL_FILL_VERTICES);
+    assert!(work.within_limits());
+    let sources = [fills, lines, boxes]
+        .into_iter()
+        .enumerate()
+        .map(|(slot, prims)| (handle(slot), 1.0, Arc::<[Prim]>::from(prims)))
+        .collect();
+    let cache = RenderCache::of(0, sources);
+    let (mut input, mut mesh) = (BuildInput::new(), Mesh::new());
+    build(&mut input, &mut mesh, &cache).expect("the view at every cap builds");
 }
 
 fn of_piece(mesh: &Mesh, piece: u32) -> impl Iterator<Item = &crate::Vertex> {

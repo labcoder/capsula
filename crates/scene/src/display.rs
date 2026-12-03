@@ -5,7 +5,19 @@ use crate::{
     limits::{MAX_GLOBAL_DASH_PIECES, MAX_GLOBAL_FILL_VERTICES, MAX_GLOBAL_OUTLINE_POINTS},
     record::{Align, Rgb},
 };
-use std::{fmt, sync::Arc};
+use lyon::{
+    math::point,
+    path::PathEvent,
+    tessellation::{
+        FillGeometryBuilder, FillOptions, FillRule, FillTessellator, FillVertex, GeometryBuilder,
+        GeometryBuilderError, TessellationResult, VertexId,
+    },
+};
+use std::{
+    f64::consts::{FRAC_PI_2, PI},
+    fmt,
+    sync::Arc,
+};
 
 mod metrics;
 mod wide;
@@ -137,7 +149,7 @@ pub struct DisplayList {
 pub const DASH: [f32; 2] = [6.0, 4.0];
 /// Vertices one tessellation build may emit: a third of lyon's u16 vertex index space.
 pub const BUILD_VERTEX_LIMIT: usize = 21_845;
-/// Points plus crossings of one fill, which bound the vertices lyon's fill emits.
+/// Fill units of one fill: what [`tessellate_fill`] emits for it, as [`fill_units`] counts.
 pub const FILL_VERTEX_LIMIT: usize = BUILD_VERTEX_LIMIT;
 /// Conservative fallback outline cap; a border ring fills at most twice this many points.
 pub const OUTLINE_POINT_LIMIT: usize = (BUILD_VERTEX_LIMIT - 4) / 4;
@@ -152,7 +164,7 @@ const _: () = assert!(
 pub struct PaintWork {
     /// Dash pieces its dashed lines paint at most.
     pub dash_pieces: usize,
-    /// Fill vertices: points plus crossings per fill, and each filled rect's fallback outline.
+    /// Fill units: [`fill_units`] per fill, and each filled rect's fallback outline points.
     pub fill_vertices: usize,
     /// Its largest single fill, against [`FILL_VERTEX_LIMIT`].
     pub largest_fill: usize,
@@ -162,7 +174,7 @@ pub struct PaintWork {
     pub largest_outline: usize,
 }
 impl PaintWork {
-    /// Charges every primitive once; a fill's crossing test costs O(points²).
+    /// Charges every primitive once; a fill costs one lyon sweep.
     ///
     /// Every `Prim::Rect` is charged as if the painter's path fallback draws it at `scale`, the
     /// composed scale its object was charged at, because rotation and partial reveals that
@@ -188,25 +200,33 @@ impl PaintWork {
                     ),
                     ..Self::default()
                 },
-                Prim::Fill { points, .. } => {
-                    let cap = FILL_VERTEX_LIMIT.saturating_sub(points.len());
-                    Self::fills(points.len().saturating_add(crossings(points, cap)))
-                }
+                Prim::Fill { points, .. } => Self::fills(fill_units(points, FILL_VERTEX_LIMIT)),
                 Prim::Rect {
+                    rect,
                     radius,
                     fill,
                     border,
-                    ..
                 } => {
                     let points = fallback_corner_segments(*radius, scale)
                         .saturating_add(1)
                         .saturating_mul(4)
                         .saturating_add(1);
                     let outline = usize::from(border.is_some()) * points;
+                    let body = match fill {
+                        Some(_) if points <= FILL_VERTEX_LIMIT => {
+                            let (radius, segments) = rect_corners(*rect, *radius, scale);
+                            u32::try_from(segments).map_or(usize::MAX, |segments| {
+                                let outline = rounded_outline(*rect, radius, segments);
+                                points.max(emitted(outline, FILL_VERTEX_LIMIT))
+                            })
+                        }
+                        Some(_) => points,
+                        None => 0,
+                    };
                     Self {
                         outline_points: outline,
                         largest_outline: outline,
-                        ..Self::fills(usize::from(fill.is_some()) * points)
+                        ..Self::fills(body)
                     }
                 }
                 Prim::Line { .. } | Prim::Text { .. } => Self::default(),
@@ -256,8 +276,8 @@ impl PaintWork {
             && self.largest_outline <= cap.largest_outline
     }
     /// The work of `primitives` on top of `spent`, or `None` once the sum doesn't fit `cap`.
-    /// Each fill counts crossings only up to the room left in `cap`, so work that can never
-    /// fit stops after at most `cap.fill_vertices` counted fill points. Rects are charged at
+    /// Each fill's sweep stops one vertex past the room left in `cap`, so work that can never
+    /// fit stops after at most `cap.fill_vertices` counted fill vertices. Rects are charged at
     /// `scale`, as in [`Self::of`].
     pub(crate) fn within(primitives: &[Prim], spent: Self, cap: Self, scale: f32) -> Option<Self> {
         primitives
@@ -265,13 +285,11 @@ impl PaintWork {
             .try_fold(Self::default(), |sum, primitive| {
                 let work = match primitive {
                     Prim::Fill { points, .. } => {
-                        let room = cap.fill_vertices.checked_sub(
-                            spent
-                                .fill_vertices
-                                .saturating_add(sum.fill_vertices)
-                                .saturating_add(points.len()),
-                        )?;
-                        Self::fills(points.len() + crossings(points, room))
+                        let room = cap
+                            .fill_vertices
+                            .checked_sub(spent.fill_vertices.saturating_add(sum.fill_vertices))?
+                            .min(cap.largest_fill);
+                        Self::fills(fill_units(points, room))
                     }
                     other => Self::of(std::slice::from_ref(other), scale),
                 };
@@ -376,112 +394,142 @@ pub fn corner_segments(world_radius: f64) -> usize {
 pub fn fallback_corner_segments(radius: f32, scale: f32) -> usize {
     corner_segments(f64::from(radius) * f64::from(scale))
 }
+/// The radius a filled or bordered rect is drawn with, its declared radius clamped to half its
+/// shorter side, and that radius's pieces per corner at the scale it was charged at.
+pub fn rect_corners(rect: Rect, radius: f32, scale: f32) -> (f32, usize) {
+    let radius = radius.clamp(0.0, (rect.size.x.min(rect.size.y) * 0.5).max(0.0));
+    (
+        radius,
+        corner_segments(f64::from(radius) * f64::from(scale)),
+    )
+}
+/// A rect's rounded outline as the renderer fills it, clockwise from the right end of the top
+/// edge: four corners of `segments + 1` points each, at the radius [`rect_corners`] gives.
+pub fn rounded_outline(
+    rect: Rect,
+    radius: f32,
+    segments: u32,
+) -> impl Iterator<Item = [f32; 2]> + Clone {
+    let rect = [rect.origin.x, rect.origin.y, rect.size.x, rect.size.y];
+    let per = usize::try_from(segments).map_or(usize::MAX, |segments| segments.saturating_add(1));
+    (0..per.saturating_mul(4)).map(move |at| rounded_point(rect, radius, segments, at))
+}
+/// Point `at` of a rounded outline: `rect` is `[x, y, width, height]`, and `radius` and
+/// `segments` are [`rect_corners`]'s.
+pub fn rounded_point(rect: [f32; 4], radius: f32, segments: u32, at: usize) -> [f32; 2] {
+    let [x, y, width, height] = rect;
+    let near = [x + radius, y + radius];
+    let far = [x + width - radius, y + height - radius];
+    let per = usize::try_from(segments).map_or(usize::MAX, |segments| segments.saturating_add(1));
+    let (center, start) = [
+        ([far[0], near[1]], -FRAC_PI_2),
+        (far, 0.0),
+        ([near[0], far[1]], FRAC_PI_2),
+        (near, PI),
+    ][at / per];
+    let step = FRAC_PI_2 / f64::from(segments.max(1));
+    let angle = start + step * f64::from(u32::try_from(at % per).unwrap_or(u32::MAX));
+    [
+        center[0] + narrow(angle.cos()) * radius,
+        center[1] + narrow(angle.sin()) * radius,
+    ]
+}
 
-/// Intersecting edge pairs of a closed polygon, stopping at `cap + 1`: non-adjacent edges that
-/// cross, touch or overlap, and adjacent edges that fold back along each other. Orientations
-/// within a relative 1e-6 of zero count as touching, so lyon's f32 sweep meets no more. Edges
-/// whose boxes lie more than 3e-6 of the largest coordinate apart never count, and a
-/// non-finite point charges `cap + 1`.
+/// How every painter fills a polygon: lyon's nonzero fill of `points` in order, closed. The
+/// renderer's mesh and [`fill_units`] both run it, so a fill's charge counts what it builds.
 ///
-/// A sweep over edge boxes, sorted on the axis they span least, tests only overlapping pairs:
-/// near-linear for convex fills, quadratic only in cheap box checks for combs of long edges.
-pub fn crossings(points: &[Vec2], cap: usize) -> usize {
-    let n = points.len();
-    if n < 3 {
-        return 0;
-    }
-    let at: Vec<[f64; 2]> = points
-        .iter()
-        .map(|point| [f64::from(point.x), f64::from(point.y)])
-        .collect();
-    if at.iter().flatten().any(|value| !value.is_finite()) {
+/// # Errors
+/// What lyon's fill or `output` refuses.
+pub fn tessellate_fill(
+    tessellator: &mut FillTessellator,
+    points: impl Iterator<Item = [f32; 2]> + Clone,
+    output: &mut dyn FillGeometryBuilder,
+) -> TessellationResult {
+    const OPTIONS: FillOptions = FillOptions::DEFAULT.with_fill_rule(FillRule::NonZero);
+    let points = points.map(|[x, y]| point(x, y));
+    let first = points.clone().next();
+    let last = points.clone().last();
+    let lines = points.skip(1).scan(first, |from, to| {
+        Some(PathEvent::Line {
+            from: from.replace(to)?,
+            to,
+        })
+    });
+    let events = first
+        .map(|at| PathEvent::Begin { at })
+        .into_iter()
+        .chain(lines)
+        .chain(first.zip(last).map(|(first, last)| PathEvent::End {
+            first,
+            last,
+            close: true,
+        }));
+    tessellator.tessellate(events, &OPTIONS, output)
+}
+
+/// A polygon's fill units: its points, or what [`tessellate_fill`] emits for it when that is
+/// more, as vertices or half its triangles rounded up, so one unit holds a point, a vertex and
+/// two triangles. It stops at `cap + 1`: more points than `cap` charge that without a sweep,
+/// the sweep stops one vertex past it, and a non-finite point or a polygon lyon refuses
+/// charges it too.
+pub fn fill_units(points: &[Vec2], cap: usize) -> usize {
+    if points.len() > cap
+        || points
+            .iter()
+            .any(|at| !at.x.is_finite() || !at.y.is_finite())
+    {
         return cap.saturating_add(1);
     }
-    let reach = at
-        .iter()
-        .flatten()
-        .fold(0.0_f64, |reach, value| reach.max(value.abs()));
-    // Exact meetings share a box point, and a point within the side slack of an edge itself lies
-    // within 1e-6 · |ac| ≤ 2√2e-6 · reach of it, so boxes padded by 1.5e-6 · reach keep both;
-    // only pairs where each meets the other's line alone, far from its edge, are dropped.
-    let pad = 1.5e-6 * reach;
-    let ends = |i: usize| [at[i], at[(i + 1) % n]];
-    let boxes: Vec<[[f64; 2]; 2]> = (0..n)
-        .map(|i| {
-            let [a, b] = ends(i);
-            [
-                [a[0].min(b[0]) - pad, a[1].min(b[1]) - pad],
-                [a[0].max(b[0]) + pad, a[1].max(b[1]) + pad],
-            ]
-        })
-        .collect();
-    let span = |axis: usize| boxes.iter().map(|b| b[1][axis] - b[0][axis]).sum::<f64>();
-    let (sweep, across) = if span(0) <= span(1) { (0, 1) } else { (1, 0) };
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_unstable_by(|&i, &j| boxes[i][0][sweep].total_cmp(&boxes[j][0][sweep]));
-    let mut count = 0;
-    for (rank, &first) in order.iter().enumerate() {
-        let [low, high] = boxes[first];
-        for &second in &order[rank + 1..] {
-            let [other_low, other_high] = boxes[second];
-            if other_low[sweep] > high[sweep] {
-                break;
-            }
-            if other_low[across] > high[across] || low[across] > other_high[across] {
-                continue;
-            }
-            let (i, j) = (first.min(second), first.max(second));
-            let meets = if j == i + 1 {
-                folds(at[j], at[i], at[(j + 1) % n])
-            } else if i == 0 && j == n - 1 {
-                folds(at[0], at[1], at[j])
-            } else {
-                intersects(ends(i), ends(j))
-            };
-            count += usize::from(meets);
-            if count > cap {
-                return count;
-            }
+    points
+        .len()
+        .max(emitted(points.iter().map(|at| [at.x, at.y]), cap))
+}
+
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "outline coordinates are f32"
+)]
+fn narrow(value: f64) -> f32 {
+    value as f32
+}
+
+/// What [`tessellate_fill`] emits for finite `points`, in units, stopping at `cap + 1`.
+fn emitted(points: impl Iterator<Item = [f32; 2]> + Clone, cap: usize) -> usize {
+    let over = cap.saturating_add(1);
+    let mut count = Count {
+        vertices: 0,
+        triangles: 0,
+        cap,
+    };
+    if tessellate_fill(&mut FillTessellator::new(), points, &mut count).is_err() {
+        return over;
+    }
+    count.vertices.max(count.triangles.div_ceil(2)).min(over)
+}
+
+/// Counts what a fill emits, refusing the vertex after `cap + 1`.
+struct Count {
+    vertices: usize,
+    triangles: usize,
+    cap: usize,
+}
+
+impl GeometryBuilder for Count {
+    fn add_triangle(&mut self, _: VertexId, _: VertexId, _: VertexId) {
+        self.triangles = self.triangles.saturating_add(1);
+    }
+}
+
+impl FillGeometryBuilder for Count {
+    fn add_fill_vertex(&mut self, _: FillVertex<'_>) -> Result<VertexId, GeometryBuilderError> {
+        if self.vertices > self.cap {
+            return Err(GeometryBuilderError::TooManyVertices);
         }
+        let id = u32::try_from(self.vertices).map_err(|_| GeometryBuilderError::TooManyVertices)?;
+        self.vertices += 1;
+        Ok(VertexId(id))
     }
-    count
-}
-/// The side of `a → b` that `c` lies on, or 0 when |cross| ≤ 1e-6 · |ab| · |ac|.
-/// The f64 cross product errs by under 1e-15 · |ab| · |ac|, far below the slack, so a nonzero
-/// answer is the exact sign for these points: exact meetings always count.
-fn side(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> i8 {
-    let to_b = [b[0] - a[0], b[1] - a[1]];
-    let to_c = [c[0] - a[0], c[1] - a[1]];
-    let cross = to_b[0] * to_c[1] - to_b[1] * to_c[0];
-    let squared = |v: [f64; 2]| v[0] * v[0] + v[1] * v[1];
-    // Squared, without hypot: finite f32 differences keep every term in f64's normal range,
-    // and rounding moves the slack's edge by under 1e-15 of itself.
-    if cross * cross > 1e-12 * squared(to_b) * squared(to_c) {
-        if cross > 0.0 { 1 } else { -1 }
-    } else {
-        0
-    }
-}
-/// Whether the edges from `shared` to `a` and to `b` run back along each other.
-fn folds(shared: [f64; 2], a: [f64; 2], b: [f64; 2]) -> bool {
-    side(shared, a, b) == 0
-        && (a[0] - shared[0]) * (b[0] - shared[0]) + (a[1] - shared[1]) * (b[1] - shared[1]) > 0.0
-}
-/// Whether two closed segments meet, counting near-touches.
-fn intersects([a, b]: [[f64; 2]; 2], [c, d]: [[f64; 2]; 2]) -> bool {
-    let across_ab = [side(a, b, c), side(a, b, d)];
-    if across_ab[0] * across_ab[1] > 0 {
-        return false;
-    }
-    let across_cd = [side(c, d, a), side(c, d, b)];
-    if across_cd[0] * across_cd[1] > 0 {
-        return false;
-    }
-    across_ab.iter().chain(&across_cd).any(|&value| value != 0)
-        || (0..2).all(|axis| {
-            a[axis].min(b[axis]) <= c[axis].max(d[axis])
-                && c[axis].min(d[axis]) <= a[axis].max(b[axis])
-        })
 }
 
 impl fmt::Debug for Prim {
@@ -572,6 +620,25 @@ mod tests {
             .collect()
     }
 
+    /// A convex polygon of `n` points on a circle: no crossings, so lyon emits its points.
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "small fixture indices and bounded coordinates"
+    )]
+    fn circle(n: usize) -> Arc<[Vec2]> {
+        (0..n)
+            .map(|i| {
+                let angle = std::f64::consts::TAU * i as f64 / n as f64;
+                Vec2::new(
+                    (20_000.0 * angle.cos()) as f32,
+                    (20_000.0 * angle.sin()) as f32,
+                )
+            })
+            .collect()
+    }
+
     #[test]
     fn dash_pieces_bound_each_edge_and_saturate_without_walking() {
         assert_eq!(dash_pieces(&[], Contour::Closed, 1_024), 0);
@@ -638,58 +705,34 @@ mod tests {
     }
 
     #[test]
-    fn crossings_count_every_meeting_pair_up_to_the_cap() {
+    fn fill_units_count_what_the_fill_emits_up_to_the_cap() {
         let square = points(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
-        assert_eq!(crossings(&square, 100), 0);
-        let bowtie = points(&[[0.0, 0.0], [1.0, 1.0], [1.0, 0.0], [0.0, 1.0]]);
-        assert_eq!(crossings(&bowtie, 100), 1);
-        assert_eq!(crossings(&star(5, 2), 100), 5);
-        assert_eq!(crossings(&star(7, 3), 100), 14);
-        assert_eq!(crossings(&star(7, 3), 2), 3, "stops one past the cap");
-        let folded = points(&[[0.0, 0.0], [2.0, 0.0], [1.0, 0.0]]);
-        assert_eq!(crossings(&folded, 100), 2, "both fold-backs count");
-        let touching = points(&[[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [2.0, 0.0]]);
-        assert_eq!(crossings(&touching, 100), 2, "a touch and a fold-back");
-        assert_eq!(crossings(&points(&[[0.0, 0.0], [1.0, 1.0]]), 100), 0);
-    }
-
-    #[test]
-    fn side_keeps_its_relative_slack_and_sign_at_both_f32_extremes() {
-        let (o, x) = ([0.0, 0.0], [1.0, 0.0]);
-        assert_eq!(side(o, x, [1.0, 1.1e-6]), 1);
-        assert_eq!(side(o, x, [1.0, 0.9e-6]), 0, "within 1e-6 of the line");
-        assert_eq!(side(o, x, [1.0, -1.1e-6]), -1);
-        assert_eq!(side(o, o, [1.0, 1.0]), 0, "a point edge has no side");
-        let max = f64::from(f32::MAX);
-        let (left, right) = ([-max, 0.0], [max, 0.0]);
-        assert_eq!(side(left, right, [0.0, max * 3e-6]), 1);
-        assert_eq!(side(left, right, [0.0, max * 1e-7]), 0);
-        assert_eq!(side([-max, -max], [max, max], [max, -max]), -1);
-        let tiny = f64::from(f32::from_bits(1));
-        assert_eq!(side(o, [tiny, 0.0], [tiny, tiny]), 1);
-        assert_eq!(side(o, [tiny, 0.0], [-tiny, 0.0]), 0);
-    }
-
-    #[test]
-    fn crossings_sweep_either_axis_and_skip_edges_only_their_lines_meet() {
-        let wide = points(&[[0.0, 0.0], [100.0, 1.0], [100.0, 0.0], [0.0, 1.0]]);
-        assert_eq!(crossings(&wide, 100), 1, "a crossing found sweeping y");
-        // (20, 1.9e-5) is within the slack of the line through (0, 0) and (10, 0), and the line
-        // on to (22, 2.245e-5) passes within the slack of both: the edges themselves are 10 apart.
-        let apart = points(&[
-            [0.0, 0.0],
-            [10.0, 0.0],
-            [15.0, -10.0],
-            [20.0, 1.9e-5],
-            [22.0, 2.245e-5],
-            [30.0, 10.0],
-            [-5.0, 10.0],
-        ]);
-        assert_eq!(crossings(&apart, 100), 0);
+        assert_eq!(fill_units(&square, 100), 4);
+        let repeated = points(&[[0.0, 0.0], [1.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
         assert_eq!(
-            crossings(&points(&[[0.0, 0.0], [f32::NAN, 1.0], [1.0, 0.0]]), 7),
-            8
+            fill_units(&repeated, 100),
+            5,
+            "its points, though lyon merges the repeat"
         );
+        let bowtie = points(&[[0.0, 0.0], [1.0, 1.0], [1.0, 0.0], [0.0, 1.0]]);
+        assert_eq!(fill_units(&bowtie, 100), 5, "4 points and the crossing");
+        assert_eq!(fill_units(&star(5, 2), 100), 10, "5 points and 5 crossings");
+        assert_eq!(fill_units(&star(5, 2), 7), 8, "stops one past the cap");
+        let comb: Arc<[Vec2]> = (0..256_u16)
+            .flat_map(|k| [[k, 0], [256 + k, 256]])
+            .map(|[x, y]| Vec2::new(f32::from(x), f32::from(y)))
+            .collect();
+        assert_eq!(
+            fill_units(&comb, 2_000),
+            512 + 509,
+            "the closing edge crosses 509"
+        );
+        assert_eq!(fill_units(&points(&[[0.0, 0.0], [1.0, 1.0]]), 100), 2);
+        assert_eq!(fill_units(&[], 100), 0);
+        for bad in [f32::NAN, f32::INFINITY] {
+            let polygon = points(&[[0.0, 0.0], [bad, 1.0], [1.0, 0.0]]);
+            assert_eq!(fill_units(&polygon, 7), 8);
+        }
     }
 
     #[test]
@@ -719,26 +762,20 @@ mod tests {
             }
         );
         let at_limit = at_64(&[Prim::Fill {
-            points: star(257, 85),
+            points: circle(21_845),
             color: paint(),
         }]);
         assert_eq!(
             (at_limit.fill_vertices, at_limit.largest_fill),
             (21_845, 21_845)
         );
-        assert!(
-            at_limit.fits_builds(),
-            "257 points + 21,588 crossings fit one build"
-        );
+        assert!(at_limit.fits_builds(), "21,845 convex points fit one build");
         let over = at_64(&[Prim::Fill {
-            points: star(331, 66),
+            points: circle(21_846),
             color: paint(),
         }]);
         assert_eq!(over.largest_fill, 21_846);
-        assert!(
-            !over.fits_builds(),
-            "331 points + 21,515 crossings exceed one build"
-        );
+        assert!(!over.fits_builds(), "one more point exceeds one build");
 
         let square = at_64(&[rect(100.0, 0.0, Some(paint()), Some((paint(), 2.0)))]);
         assert_eq!(

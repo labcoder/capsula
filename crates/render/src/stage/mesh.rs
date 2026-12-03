@@ -3,26 +3,22 @@
 //! main's lyon settings. A vertex carries its distance along its stroke's source points, so
 //! reveal and dashes change per frame without a rebuild.
 
-use std::{
-    f64::consts::{FRAC_PI_2, PI},
-    fmt,
-    ops::Range,
-};
+use std::{fmt, ops::Range};
 
 use lyon::{
     math::{Point, point},
-    path::{ControlPointId, EndpointId, IdEvent, PathEvent, PositionStore},
+    path::{ControlPointId, EndpointId, IdEvent, PositionStore},
     tessellation::{
-        FillGeometryBuilder, FillOptions, FillRule, FillTessellator, FillVertex, GeometryBuilder,
-        GeometryBuilderError, StrokeGeometryBuilder, StrokeOptions, StrokeTessellator,
-        StrokeVertex, TessellationResult, VertexId, VertexSource,
+        FillGeometryBuilder, FillTessellator, FillVertex, GeometryBuilder, GeometryBuilderError,
+        StrokeGeometryBuilder, StrokeOptions, StrokeTessellator, StrokeVertex, TessellationResult,
+        VertexId, VertexSource,
     },
 };
 
 use super::{BuildInput, Color, Cursor, Failure, GeometryId, Part, Record, Shape, index, push};
 use crate::limits::{
     INPUT_OBJECTS, INPUT_PRIMS, MESH_INDICES, MESH_PIECES, MESH_VERTICES, MITER_LIMIT, STROKE_CAP,
-    STROKE_JOIN, TOLERANCE,
+    STROKE_JOIN, TOLERANCE, rounded_point, tessellate_fill,
 };
 
 /// One mesh vertex in primitive space. A consumer interpolates `along`, `reveal` and `weight`
@@ -332,7 +328,7 @@ impl Mesh {
         Ok(id)
     }
 
-    /// A polygon filled nonzero, as main fills polygons and rect bodies.
+    /// A polygon filled nonzero through the one fill the scene's charge counts.
     fn fill(
         &mut self,
         points: impl Iterator<Item = [f32; 2]> + Clone,
@@ -345,11 +341,8 @@ impl Mesh {
             length: 0.0,
             retrace: false,
         })?;
-        let options = FillOptions::default()
-            .with_fill_rule(FillRule::NonZero)
-            .with_tolerance(TOLERANCE);
         let mut sink = Sink::new(&mut self.vertices, &mut self.indices, piece, None);
-        let result = self.fill.tessellate(events(points), &options, &mut sink);
+        let result = tessellate_fill(&mut self.fill, points, &mut sink);
         finished(&result, &sink)
     }
 
@@ -662,7 +655,7 @@ impl<'a> Walk<'a> {
 }
 
 /// A rounded rectangle's outline, clockwise from the right end of the top edge: four corners
-/// of `segments + 1` points each, as main's painter samples them.
+/// of `segments + 1` points each, sampled where the fill charge samples them.
 #[derive(Clone, Copy)]
 struct Rounded {
     rect: [f32; 4],
@@ -680,23 +673,7 @@ impl Rounded {
     }
 
     fn at(self, at: usize) -> [f32; 2] {
-        let [x, y, width, height] = self.rect;
-        let radius = self.radius;
-        let near = [x + radius, y + radius];
-        let far = [x + width - radius, y + height - radius];
-        let per = self.per_corner();
-        let (center, start) = [
-            ([far[0], near[1]], -FRAC_PI_2),
-            (far, 0.0),
-            ([near[0], far[1]], FRAC_PI_2),
-            (near, PI),
-        ][at / per];
-        let step = FRAC_PI_2 / f64::from(self.segments.max(1));
-        let angle = start + step * f64::from(u32::try_from(at % per).unwrap_or(u32::MAX));
-        [
-            center[0] + narrow(angle.cos()) * radius,
-            center[1] + narrow(angle.sin()) * radius,
-        ]
+        rounded_point(self.rect, self.radius, self.segments, at)
     }
 
     fn points(self) -> impl Iterator<Item = [f32; 2]> + Clone {
@@ -868,28 +845,6 @@ impl StrokeGeometryBuilder for Sink<'_, '_> {
         self.seam[side].get_or_insert(made.0);
         Ok(made)
     }
-}
-
-/// A closed polygon as lyon path events without allocating.
-fn events(points: impl Iterator<Item = [f32; 2]> + Clone) -> impl Iterator<Item = PathEvent> {
-    let points = points.map(|[x, y]| point(x, y));
-    let first = points.clone().next();
-    let last = points.clone().last();
-    let lines = points.skip(1).scan(first, |from, to| {
-        Some(PathEvent::Line {
-            from: from.replace(to)?,
-            to,
-        })
-    });
-    first
-        .map(|at| PathEvent::Begin { at })
-        .into_iter()
-        .chain(lines)
-        .chain(first.zip(last).map(|(first, last)| PathEvent::End {
-            first,
-            last,
-            close: true,
-        }))
 }
 
 fn length(a: [f32; 2], b: [f32; 2]) -> f64 {

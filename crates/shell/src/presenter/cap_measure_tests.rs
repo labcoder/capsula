@@ -479,8 +479,8 @@ fn measure_clear_cut_and_eviction_at_the_global_object_cap() {
 }
 
 /// A closed comb of 512 points, p(2k) = (k, 0) and p(2k + 1) = (256 + k, 256): every edge's box
-/// overlaps every other's, so the crossing sweep tests all 130,816 pairs, and only the closing
-/// edge crosses, 254 + 255 = 509 times, far below the count's cap.
+/// overlaps every other's, and only the closing edge crosses, 254 + 255 = 509 times, so its
+/// fill emits 1,021 vertices, far below the count's cap.
 fn comb() -> Vec<[u16; 2]> {
     (0..256).flat_map(|k| [[k, 0], [256 + k, 256]]).collect()
 }

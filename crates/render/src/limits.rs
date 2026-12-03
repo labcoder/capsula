@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+pub use kumochi_scene::display::{rounded_point, tessellate_fill};
 use kumochi_scene::{
     display,
     limits::{
@@ -94,17 +95,19 @@ const _: () = assert!(
 /// seam vertex for its opening edge, since lyon folds only one side of a join: 4n + 3. A closed
 /// line of two points goes out and back as two open lines of two, 8. Every line of n points
 /// charges at least n − 1 segments, so 8 per segment is the most: 4n + 3 ≤ 8(n − 1) from n = 3.
-/// lyon's fill sweep
-/// emits one vertex per event, and the crossings it splits edges at can add events past the
-/// points and crossings the scene charges, so no bound follows from its source: the fill cap
-/// here is a reservation, and the mesh refuses a fill past what is left. A border band takes
-/// four per outline edge.
+/// No useful bound
+/// on lyon's fill follows from its source: its sweep emits a vertex per event, and the f32 points
+/// it splits crossing edges at can make further crossings. So the scene charges a fill what that
+/// fill emits: a polygon and a rect body both go through `tessellate_fill`, on the points and
+/// outline `rounded_point` samples, and each is charged at least its points, its vertices and
+/// half its triangles (`display::fill_units`). The fill cap's units therefore hold every fill's
+/// vertices. A border band takes four per outline edge.
 pub const MESH_VERTICES: usize =
     8 * MAX_GLOBAL_PATH_SEGMENTS + MAX_GLOBAL_FILL_VERTICES + 4 * MAX_GLOBAL_OUTLINE_POINTS;
 /// Mesh indices. A stroke emits at most two triangles per edge and two per join: an open line
 /// 2(n − 1) + 2(n − 2) = 4n − 6, a closed one 4n, the out-and-back line 4, so at most 6 per
-/// segment, 4n ≤ 6(n − 1) from n = 3. A fill of v vertices has no bound from lyon's source
-/// either; it reserves 2v triangles. A band takes two per outline edge.
+/// segment, 4n ≤ 6(n − 1) from n = 3. A fill unit holds two triangles, as its charge counts.
+/// A band takes two per outline edge.
 pub const MESH_INDICES: usize = 3
     * (6 * MAX_GLOBAL_PATH_SEGMENTS + 2 * MAX_GLOBAL_FILL_VERTICES + 2 * MAX_GLOBAL_OUTLINE_POINTS);
 /// Mesh pieces: one per drawn primitive, a second for a rect with both a fill and a border,

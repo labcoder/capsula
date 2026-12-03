@@ -9,6 +9,8 @@ use std::process::ExitCode;
 
 #[path = "workloads/dispatch.rs"]
 mod dispatch;
+#[path = "workloads/fill_charge.rs"]
+mod fill_charge;
 #[path = "workloads/mermaid.rs"]
 mod mermaid;
 #[path = "../tests/support/mermaid.rs"]
@@ -30,6 +32,7 @@ fn main() -> ExitCode {
             "measure_mermaid_admission_and_prepare",
             mermaid::measure_mermaid_admission_and_prepare,
         ),
+        ("measure_fill_charge", fill_charge::measure_fill_charge),
         (
             "measure_whole_scene_removal_admit",
             state_followups::measure_whole_scene_removal_admit,
