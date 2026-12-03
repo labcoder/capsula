@@ -17,6 +17,12 @@ pub(crate) mod backstop;
 )]
 #[path = "../capture.rs"]
 pub(crate) mod capture;
+#[cfg(all(test, windows))]
+#[expect(
+    unsafe_code,
+    reason = "the test build's allocator forwards to the system's"
+)]
+pub(crate) mod counting;
 #[cfg_attr(
     not(windows),
     expect(dead_code, reason = "only the Windows app follows the link yet")
