@@ -633,8 +633,9 @@ in between: the settings are read through the handle that checked them, and the 
 are checked again once SQLite holds them, which covers a side file it made or found since. Names compare without case, as the file system does, and a roaming folder
 inside the local one, or the reverse, is refused before anything goes.
 
-A complete erase leaves only the profile lock and a running shell's instance lock, both empty and
-held, Claude Code's empty lock file, and, when the models are kept, the kept
-parts' manifest files with that one-key `config.toml`. Passes repeat until one finds nothing to
+A complete erase keeps the admitted roaming root in place. It must be readable and empty except
+for the one-key `config.toml` when there are models to keep. The local folder retains only the
+profile lock and a running shell's instance lock, both empty and held, Claude Code's empty lock
+file, and any kept parts' manifest files. Passes repeat until one finds nothing to
 delete, for a bounded settle (2 s) after which no pass starts; what
 won't go is reported by category (`Remaining`), and the markers stay for the next start.

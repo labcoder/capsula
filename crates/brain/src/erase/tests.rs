@@ -139,6 +139,9 @@ fn whole_part(models: &Path, part: VoicePart) -> PathBuf {
 #[test]
 fn a_complete_erase_leaves_only_the_held_locks() {
     let fixture = profile_in_use("erase-complete");
+    let roaming = &fixture.profile.roaming;
+    let _parent = platform::hold_chain(fixture.scratch.dir()).expect("checked ancestor chain");
+    let roaming_custody = platform::owner_only_dir(roaming).expect("the product root is held");
     let shell_lock = format!("{SHELL_LOCK}-7.lock");
     let shell = File::create(fixture.local.join(&shell_lock)).expect("shell lock");
     shell.lock().expect("the shell holds its lock");
@@ -166,9 +169,16 @@ fn a_complete_erase_leaves_only_the_held_locks() {
             SESSION_LOCK.to_owned()
         ]
     );
-    assert!(
-        !fixture.profile.roaming.exists(),
-        "the settings folder goes too"
+    assert_eq!(
+        kumochi_storage::checked::same_final_path(&roaming_custody, roaming),
+        Ok(true),
+        "the same held root is still named"
+    );
+    assert_eq!(
+        fs::read_dir(roaming)
+            .expect("the held root remains readable")
+            .count(),
+        0
     );
     assert_eq!(credentials(&fixture.store), 0);
     assert_eq!(owed(&fixture.local), Ok(None), "the markers went last");
@@ -357,6 +367,8 @@ fn kept_models_keep_their_files_and_their_listing_alone() {
     fs::create_dir_all(models.join(VoicePart::SpeechInput.dir())).expect("incomplete part");
     whole_part(&models, VoicePart::SpokenRepliesGpu);
     let roaming = &fixture.profile.roaming;
+    let _parent = platform::hold_chain(fixture.scratch.dir()).expect("checked ancestor chain");
+    let roaming_custody = platform::owner_only_dir(roaming).expect("the product root is held");
     fs::write(
         roaming.join(CONFIG_FILE),
         "user_name = \"Sentinel\"\n[voice]\ninstalled = [\"spoken-replies\", \"speech-input\"]\ntalk_back = true\n",
@@ -378,6 +390,11 @@ fn kept_models_keep_their_files_and_their_listing_alone() {
         .collect();
     manifest.sort();
     assert_eq!(names(&dir), manifest);
+    assert_eq!(
+        kumochi_storage::checked::same_final_path(&roaming_custody, roaming),
+        Ok(true),
+        "the same held root still contains the listing"
+    );
     assert_eq!(names(roaming), [CONFIG_FILE]);
     assert_eq!(
         fs::read_to_string(roaming.join(CONFIG_FILE)).expect("listing"),
