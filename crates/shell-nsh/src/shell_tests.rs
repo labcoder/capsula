@@ -648,6 +648,7 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Exclusion(ask, _)) => format!("{:?} {:?}", ask.op, ask.slot),
             Owed::Next(Next::Wake(_)) => "wake".to_owned(),
             Owed::Next(Next::DockPlaced(_)) => "placed".to_owned(),
+            Owed::Next(Next::Peek(want)) => format!("peek {want:?}"),
             Owed::Next(Next::Watch(_)) => "watch".to_owned(),
         })
         .collect()
@@ -1056,6 +1057,55 @@ fn the_quit_closes_the_panel_once_without_giving_the_foreground_back() {
 fn keyed(shell: &mut Shell, stamp: u64, effect: KeyEffect) {
     let keys = NativeEvent::Keys { stamp, effect };
     assert!(shell.native(keys, Instant::now()).is_none());
+}
+
+#[test]
+fn passive_input_keeps_the_peek_but_only_an_explicit_request_opens_typing() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    let placed = DockGeometry::new(
+        Position::TopCenter,
+        [0, 0, 800, 600],
+        1.0,
+        Some(Visibility::Rest),
+    );
+    shell.native(NativeEvent::DockPlaced(placed), now);
+    assert_eq!(owed(&mut shell), ["placed"]);
+    shell.native(NativeEvent::Pointer(PeekEvent::HoverEntered), now);
+    assert_eq!(owed(&mut shell), ["peek Some(Open)"]);
+    keyed(&mut shell, 1, KeyEffect::Recognized(GestureId(7)));
+    shell.native(NativeEvent::Pointer(PeekEvent::HoverLeft), now);
+    shell.native(NativeEvent::Tick, now + Duration::from_secs(1));
+    assert!(
+        owed(&mut shell).is_empty(),
+        "a hold keeps the peek after hover expires"
+    );
+    shell.native(
+        NativeEvent::Keys {
+            stamp: 1,
+            effect: KeyEffect::Ended(GestureId(7)),
+        },
+        now + Duration::from_secs(1),
+    );
+    assert_eq!(owed(&mut shell), ["peek Some(Rest)"]);
+    let later = now + Duration::from_secs(2);
+    shell.native(NativeEvent::Pointer(PeekEvent::HoverEntered), later);
+    shell.native(NativeEvent::Pointer(PeekEvent::HoverLeft), later);
+    assert_eq!(owed(&mut shell), ["peek Some(Open)", "wake"]);
+    shell.native(NativeEvent::Tick, later + Duration::from_millis(259));
+    assert!(owed(&mut shell).is_empty());
+    shell.native(NativeEvent::Tick, later + Duration::from_millis(260));
+    assert_eq!(owed(&mut shell), ["peek Some(Rest)"]);
+    shell.native(NativeEvent::OpenTyping, later + Duration::from_secs(1));
+    assert_eq!(
+        owed(&mut shell),
+        ["Open { opening: 1, position: TopCenter }"]
+    );
+    assert_eq!(typed(&mut shell, [TypingEvent::Shown(1)]), ["peek None"]);
+    assert_eq!(
+        typed(&mut shell, [TypingEvent::Dismissed(1)]),
+        ["Hide { opening: 1, restore: true }", "peek Some(Rest)"]
+    );
 }
 
 #[test]

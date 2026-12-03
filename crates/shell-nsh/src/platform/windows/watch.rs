@@ -14,6 +14,12 @@ use crate::platform::shell::{NativeEvent, WatchAsk};
 pub(super) struct Display(RefCell<Option<Changed>>);
 
 impl Display {
+    pub(super) fn ensure_placed(&self) {
+        if self.0.borrow().is_none() {
+            self.placed();
+        }
+    }
+
     pub(super) fn placed(&self) {
         let next = Changed::default();
         if let Some(old) = self.0.replace(Some(next.clone())) {
