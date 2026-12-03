@@ -176,14 +176,17 @@ fn dock_parent(life: Life) -> Option<HWND> {
 /// Tells the pump `event`, once the root handed over where. A local already torn down, as the
 /// thread ends, means nobody is left to tell.
 pub(super) fn tell(event: NativeEvent) {
+    try_tell(event);
+}
+
+pub(super) fn try_tell(event: NativeEvent) -> bool {
     NOTICES
         .try_with(|notices| {
-            if let Some(notices) = notices.get() {
-                // Unbounded, so it never waits; a pump that has ended needs nothing.
-                notices.try_send(event).ok();
-            }
+            notices
+                .get()
+                .is_some_and(|route| route.try_send(event).is_ok())
         })
-        .ok();
+        .unwrap_or(false)
 }
 
 /// Forgets the binding, and the dock's proxy with it, if `surface` holds it; any other retire

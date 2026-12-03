@@ -50,6 +50,7 @@ texts! {
 
     // Dock
     DockPosition => "dock-position",
+    DockTooltip => "dock-tooltip",
     TopLeft => "position-top-left",
     TopCenter => "position-top-center",
     TopRight => "position-top-right",
@@ -495,6 +496,13 @@ impl std::fmt::Debug for Strings {
 }
 
 impl Strings {
+    pub fn dock_tooltip(&self, state: Text) -> String {
+        let mut args = FluentArgs::new();
+        args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
+        args.set("state", self.get(state));
+        self.format(Text::DockTooltip.id(), Some(&args))
+    }
+
     pub fn taskbar(&self) -> String {
         let mut args = FluentArgs::new();
         args.set("app", kumochi_protocol::constants::DISPLAY_NAME);

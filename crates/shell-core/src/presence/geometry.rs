@@ -169,15 +169,23 @@ impl Position {
         {
             return Some(named);
         }
-        let end_margin = end_margin(span, scale);
-        let permille =
-            rounded((along - end_margin) / (f64::from(span) - 2.0 * end_margin) * f64::from(END));
         Some(DockPosition::Along {
             edge,
-            permille: u16::try_from(permille.clamp(0, i32::from(END)))
-                .expect("a clamped permille fits u16"),
+            permille: permille(along, span, scale),
         })
     }
+}
+
+pub(super) fn permille(along: f64, span: i32, scale: f64) -> u16 {
+    let margin = end_margin(span, scale);
+    let usable = f64::from(span) - 2.0 * margin;
+    let fraction = if usable > 0.0 {
+        ((along - margin) / usable).clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    u16::try_from(rounded(fraction * f64::from(DockPosition::MAX_PERMILLE)))
+        .expect("a clamped permille fits u16")
 }
 
 impl From<DockPosition> for Position {
