@@ -73,7 +73,7 @@ enum WindowReading {
     #[default]
     Following,
     EdgeOnly,
-    Anchored,
+    Anchored(EventId),
 }
 
 fn history_fit<'a>(rows: impl Iterator<Item = &'a PageEvent>) -> usize {
@@ -170,6 +170,12 @@ enum Read {
     /// The newest page, replacing every cached row, so older ones reload through pagination.
     Refresh,
     Renamed(Option<ThreadCursor>),
+}
+
+impl Read {
+    fn reads_tail(self) -> bool {
+        matches!(self, Self::First | Self::Repair | Self::Refresh)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1154,7 +1160,9 @@ impl Threads {
                 self.loaded = true;
                 self.failed = false;
                 if let Some(window) = &mut self.window
-                    && (pending.read == Read::First || window.failed == Some(pending.read))
+                    && window.failed.is_some_and(|failed| {
+                        pending.read == failed || pending.read.reads_tail() && failed.reads_tail()
+                    })
                 {
                     window.failed = None;
                 }
@@ -1201,9 +1209,16 @@ impl Threads {
                     || match window.reading {
                         WindowReading::Following => false,
                         WindowReading::EdgeOnly => true,
-                        WindowReading::Anchored => {
-                            gap || history_fit(events[..fresh].iter().chain(&self.events))
-                                < fresh + self.events.len()
+                        WindowReading::Anchored(anchor) => {
+                            gap || {
+                                let fit = history_fit(events[..fresh].iter().chain(&self.events));
+                                fit < fresh + self.events.len()
+                                    && !self
+                                        .events
+                                        .iter()
+                                        .take(fit.saturating_sub(fresh))
+                                        .any(|event| event.id == anchor)
+                            }
                         }
                     }
             });
@@ -1282,6 +1297,7 @@ impl Threads {
         self.before = next;
         if let Some(window) = &mut self.window {
             window.after = None;
+            window.failed = None;
         }
         self.trim_events(HistoryEdge::Newer);
     }

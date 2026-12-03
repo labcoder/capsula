@@ -157,7 +157,7 @@ fn row_limit_evicts_either_edge_and_latest_rereads_the_real_tail() {
     assert_eq!(threads.history_anchor(anchor(51)), None);
     assert!(!threads.chat_tail().follows(reading));
 
-    assert!(!threads.chat_scrolled(reading, HistoryEdge::Newer));
+    assert!(!threads.chat_scrolled(Reading::At(anchor(52)), HistoryEdge::Newer));
     threads.run_state(MAIN);
     let (id, _) = request(&mut threads);
     page(&mut threads, id, events(252..=252), None);
@@ -444,6 +444,22 @@ fn failed_older_page_replaces_its_loading_row_without_hiding_history() {
 }
 
 #[test]
+fn a_successful_repair_replaces_a_failed_first_read() {
+    let mut threads = open();
+    let (id, _) = request(&mut threads);
+    threads.apply(DataToShell::PageFailed { request: id });
+    threads.run_state(MAIN);
+    let (id, _) = request(&mut threads);
+    page(&mut threads, id, events(1..=1), None);
+    let mut chat = ChatRows::default();
+    update(&mut chat, &threads);
+    assert_eq!(
+        keys(&chat),
+        [RowKey::Day(Day(1)), RowKey::Event(EventId(1))]
+    );
+}
+
+#[test]
 fn clear_commit_confirms_empty_and_retires_the_old_page_and_measurement() {
     for (reason, expected) in [
         (CommittedClear, (RowKey::Greeting, Row::Greeting)),
@@ -635,6 +651,67 @@ fn the_first_answer_after_clear_looks_like_the_first_answer_on_a_new_profile() {
             ]
         );
     }
+}
+
+#[test]
+fn a_full_window_replaces_the_preview_when_the_reader_survives_the_trim() {
+    let mut threads = open();
+    for start in [151, 101, 51, 1] {
+        let (id, _) = request(&mut threads);
+        page(
+            &mut threads,
+            id,
+            events(start..=start + 49),
+            (start != 1).then_some(start),
+        );
+        threads.older_events();
+    }
+    let mut chat = ChatRows::default();
+    let run = RunId(9);
+    let answer = LiveAnswer {
+        thread: MAIN,
+        run,
+        answer: Answer::Writing,
+        created_ms: DAY_MS,
+    };
+    let preview = RunPreview {
+        answer: Some(answer),
+        clearing: None,
+    };
+    let facts = |_| MineFacts::default();
+    assert_eq!(chat.update(&threads, preview, day, facts), None);
+    assert_eq!(keys(&chat).last(), Some(&RowKey::Answer(run)));
+
+    let reading = Reading::At(anchor(199));
+    assert!(!threads.chat_scrolled(reading, HistoryEdge::Inside));
+    threads.settled(MAIN, run);
+    threads.run_state(MAIN);
+    let (id, _) = request(&mut threads);
+    page(
+        &mut threads,
+        id,
+        vec![PageEvent {
+            run: Some(run),
+            kind: PageEventKind::AssistantText,
+            ..event(201, 1)
+        }],
+        None,
+    );
+    assert_eq!(
+        chat.update(&threads, preview, day, facts),
+        Some(AnswerHandoff {
+            run,
+            event: EventId(201)
+        })
+    );
+    assert_eq!(
+        message_keys(&chat),
+        (2..=201).map(EventId).collect::<Vec<_>>()
+    );
+    assert_eq!(threads.history_anchor(anchor(199)), Some(anchor(199)));
+    assert_eq!(threads.history_anchor(anchor(1)), None);
+    assert_eq!(threads.chat_tail(), Tail::Newest);
+    assert!(!threads.chat_tail().follows(reading));
 }
 
 #[test]

@@ -246,7 +246,7 @@ impl Threads {
         };
         window.reading = match reading {
             Reading::Following => WindowReading::Following,
-            Reading::At(_) => WindowReading::Anchored,
+            Reading::At(anchor) => WindowReading::Anchored(anchor.event),
         };
         self.page_at(edge)
     }
@@ -386,7 +386,10 @@ fn project(
         rows.push(if !threads.known_chat_thread() {
             (RowKey::Notice(Notice::Unavailable, None), Row::Notice)
         } else if run.clearing == threads.open
-            || matches!(current_read(threads), Some(Read::Repair | Read::Refresh))
+            || matches!(
+                (current_read(threads), threads.event_needed),
+                (Some(Read::Repair | Read::Refresh), _) | (_, Some(Read::Repair | Read::Refresh))
+            )
         {
             (RowKey::Loading(HistoryEdge::Inside), Row::Loading)
         } else {

@@ -39,8 +39,8 @@ to `Threads::chat_scrolled`; a reader near the last loaded row is still reading.
 sets the caller's intent back to following and calls `Threads::latest_chat`, which reads the
 newest page directly and retires any older in-flight page without freeing its slot early.
 On send, use Latest if the tail is evicted or report `Following` with the `Inside` edge
-otherwise. A reader who supplies an anchor keeps the current window; a contiguous tail
-update can still land without disturbing their place if it needs no eviction.
+otherwise. A contiguous tail update can land while someone is reading, even in a full
+window, if trimming the oldest rows leaves their anchor in place.
 
 Capture `Mapping` when asking the host to measure a list index; a changed row-key sequence
 or history revision invalidates it. The host also checks that the surface and layout width
@@ -52,6 +52,7 @@ The greeting appears only for a confirmed empty history. An empty first page for
 thread and a committed Clear are confirmation; a failed read is not. Pass the pending
 Clear's thread in `RunPreview` to suppress the greeting until the outcome. On commit, the
 run owner drops cleared output before the projection is updated. A hidden chat remembers
-the confirmation until there is new activity on the main thread or the connection resets.
+the confirmation until its next history page, new activity on the main thread or a
+connection reset.
 Clear invalidates the history revision, so late pages and measurements cannot bring its
 old rows back.
