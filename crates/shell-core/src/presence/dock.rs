@@ -5,8 +5,43 @@
 
 use std::time::{Duration, Instant};
 
-use super::geometry::Position;
+use super::geometry::{Position, peek::Visibility};
 use super::surface::{Binding, Failure, Op, Outcome, Receipt, Request};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeekEvent {
+    /// The pointer entered the current hit region (the corridor counts while open).
+    HoverEntered,
+    HoverLeft,
+    HoldBegan,
+    HoldEnded,
+}
+
+/// What holds the bare peek open. This is intent, not a native visibility receipt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PeekHolders {
+    hovered: bool,
+    held: bool,
+}
+
+impl PeekHolders {
+    pub fn update(&mut self, event: PeekEvent) {
+        match event {
+            PeekEvent::HoverEntered => self.hovered = true,
+            PeekEvent::HoverLeft => self.hovered = false,
+            PeekEvent::HoldBegan => self.held = true,
+            PeekEvent::HoldEnded => self.held = false,
+        }
+    }
+
+    pub fn visibility(self) -> Visibility {
+        if self.hovered || self.held {
+            Visibility::Open
+        } else {
+            Visibility::Rest
+        }
+    }
+}
 
 /// Where the dock is, as the answers so far confirm it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -145,3 +180,30 @@ impl Dock {
 #[cfg(test)]
 #[path = "dock_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod peek_tests {
+    use super::{PeekEvent::*, PeekHolders, Visibility};
+
+    #[test]
+    fn hover_and_hold_each_keep_the_peek_open() {
+        for sequence in [
+            [HoverEntered, HoldBegan, HoverLeft, HoldEnded],
+            [HoldBegan, HoverEntered, HoldEnded, HoverLeft],
+            [HoverEntered, HoldBegan, HoldEnded, HoverLeft],
+            [HoldBegan, HoverEntered, HoverLeft, HoldEnded],
+        ] {
+            let mut peek = PeekHolders::default();
+            assert_eq!(peek.visibility(), Visibility::Rest);
+            for (event, expected) in sequence.into_iter().zip([
+                Visibility::Open,
+                Visibility::Open,
+                Visibility::Open,
+                Visibility::Rest,
+            ]) {
+                peek.update(event);
+                assert_eq!(peek.visibility(), expected, "{sequence:?} after {event:?}");
+            }
+        }
+    }
+}

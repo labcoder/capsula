@@ -1,5 +1,7 @@
 //! Physical work-area geometry shared by the dock, its overlay and its panel.
 
+pub mod peek;
+
 /// One of the nine work-area anchors, in row-major order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Position {
