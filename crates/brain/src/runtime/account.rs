@@ -842,7 +842,7 @@ impl Accounts {
         };
         // One the settling started.
         self.catalog.cancel();
-        while self.github.pending() {
+        while self.github.pending() || self.github.preparing_refresh() {
             let input = self.next().await;
             self.handle(input);
         }

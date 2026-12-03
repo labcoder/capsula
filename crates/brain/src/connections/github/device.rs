@@ -138,6 +138,13 @@ pub enum Input {
         /// API-validated token or refusal.
         result: Result<TokenReply, ApiError>,
     },
+    /// The rotation's HTTP client is ready, or construction failed without dispatch.
+    RefreshPrepared {
+        /// Rotation identity.
+        stamp: Stamp,
+        /// Success allows the lane to mark the old token spent.
+        result: Result<(), ApiError>,
+    },
     /// One single-use refresh finished.
     Refreshed {
         /// Rotation identity.
@@ -209,6 +216,11 @@ pub enum Effect {
         stamp: Stamp,
         /// Secret device credential.
         code: Secret<DeviceCodeValue>,
+    },
+    /// Build the rotation client before marking the old token spent.
+    PrepareRefresh {
+        /// Rotation identity.
+        stamp: Stamp,
     },
     /// Rotate a refresh token whose single use was durably recorded first.
     RefreshToken {
@@ -293,6 +305,7 @@ enum State {
         account: Account,
         next: AfterSave,
     },
+    PreparingRefresh(Account),
     Refreshing(Account),
     Connected(Account),
     NeedsSignIn(GitHubLogin),
@@ -468,10 +481,25 @@ impl Machine {
         )
     }
 
+    pub(crate) fn preparing_refresh(&self) -> bool {
+        matches!(self.state, State::PreparingRefresh(_))
+    }
+
+    pub(crate) fn verifying_issued(&self) -> bool {
+        matches!(
+            self.state,
+            State::Verifying {
+                loaded_user: None,
+                ..
+            } | State::Verifying { rotated: true, .. }
+        )
+    }
+
     pub(crate) fn rotating(&self) -> bool {
         matches!(
             self.state,
-            State::Refreshing(_)
+            State::PreparingRefresh(_)
+                | State::Refreshing(_)
                 | State::Verifying { rotated: true, .. }
                 | State::Saving {
                     next: AfterSave::Refresh | AfterSave::Rotated,
@@ -488,6 +516,7 @@ impl Machine {
             State::Requesting
             | State::Verifying { .. }
             | State::Saving { .. }
+            | State::PreparingRefresh(_)
             | State::Refreshing(_) => GitHubView::Requesting,
             State::Awaiting(a) => GitHubView::AwaitingUser {
                 user_code: a.challenge.user_code.clone(),
@@ -550,6 +579,15 @@ impl Machine {
     }
 
     fn cancel(&mut self, effects: &mut Vec<Effect>) {
+        if self.preparing_refresh() {
+            let State::PreparingRefresh(account) =
+                std::mem::replace(&mut self.state, State::SignedOut(None))
+            else {
+                unreachable!("a preparing rotation owns its original account");
+            };
+            self.not_verified(account, effects);
+            return;
+        }
         if matches!(
             self.state,
             State::Verifying {
@@ -641,8 +679,7 @@ impl Machine {
     }
 
     fn start_refresh(&mut self, effects: &mut Vec<Effect>) {
-        let State::Connected(mut account) =
-            std::mem::replace(&mut self.state, State::SignedOut(None))
+        let State::Connected(account) = std::mem::replace(&mut self.state, State::SignedOut(None))
         else {
             return;
         };
@@ -658,16 +695,11 @@ impl Machine {
             return;
         }
         self.advance();
-        account.refresh_sent = true;
-        effects.push(Effect::CancelAll);
-        effects.push(Effect::Save {
-            stamp: self.stamp,
-            account: account.clone(),
-        });
-        self.state = State::Saving {
-            account,
-            next: AfterSave::Refresh,
-        };
+        self.state = State::PreparingRefresh(account);
+        effects.extend([
+            Effect::CancelAll,
+            Effect::PrepareRefresh { stamp: self.stamp },
+        ]);
     }
 
     /// Apply one event at the caller's clock. Ended attempts cannot be revived by completions.
@@ -837,6 +869,37 @@ impl Machine {
                     }
                     Ok(TokenReply::Error { code, .. }) => self.fail(token_key(code), &mut effects),
                     Err(error) => self.fail(api_key(error), &mut effects),
+                }
+            }
+            Input::RefreshPrepared { stamp, result }
+                if stamp == self.stamp && self.preparing_refresh() =>
+            {
+                let State::PreparingRefresh(mut account) =
+                    std::mem::replace(&mut self.state, State::SignedOut(None))
+                else {
+                    unreachable!("the rotation has not spent its credentials yet");
+                };
+                if let Err(error) = result {
+                    self.not_verified(account, &mut effects);
+                    effects.push(Effect::Error(api_key(error).into()));
+                } else if self
+                    .remaining(
+                        account.credentials.refresh_expires_at_s,
+                        MAX_REFRESH_LIFETIME_S,
+                    )
+                    .is_none()
+                {
+                    self.needs_sign_in(account.user.login, &mut effects);
+                } else {
+                    account.refresh_sent = true;
+                    effects.push(Effect::Save {
+                        stamp,
+                        account: account.clone(),
+                    });
+                    self.state = State::Saving {
+                        account,
+                        next: AfterSave::Refresh,
+                    };
                 }
             }
             Input::Refreshed { stamp, result }
