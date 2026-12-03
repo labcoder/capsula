@@ -1530,7 +1530,11 @@ async fn an_idle_connection_with_nothing_owed_pings_and_writes_nothing() {
     let mut tap = Tap::from_env();
     let client = async {
         assert_eq!(shell.scenes().await, []);
-        let opening = timeout(PATIENCE, shell.next_control_with_attention())
+        assert_eq!(
+            shell.next_wire_control().await.unwrap(),
+            Some(ControlToShell::HistoryCleanupPending(false))
+        );
+        let opening = timeout(PATIENCE, shell.next_wire_control())
             .await
             .expect("in time")
             .expect("readable");

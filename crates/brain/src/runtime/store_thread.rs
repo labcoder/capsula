@@ -16,12 +16,14 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::{ConnectionKind, Deleted, ErrorKey, RunId, SceneId, ThreadId};
+use kumochi_protocol::message::{
+    ClearChatOutcome, ConnectionKind, Deleted, ErrorKey, RunId, SceneId, ThreadId,
+};
 use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use crate::config::DefaultIntent;
-use crate::coordinator::{Input, ScreenGrantRefusal, StoreOp};
+use crate::coordinator::{ClearMainKey, Input, ScreenGrantRefusal, StoreOp};
 use crate::dispatch::Committed;
 use crate::platform::SessionLock;
 use crate::store::{
@@ -178,6 +180,8 @@ struct Purger {
     /// A clean copy waiting for the side connections, and since when.
     swap: Option<(Copied, Instant)>,
     side: Arc<Side>,
+    main_clear: Option<(ClearMainKey, ThreadId, UnboundedSender<Input>)>,
+    history_cleanup: watch::Sender<bool>,
 }
 
 impl Purger {
@@ -191,7 +195,18 @@ impl Purger {
             job: None,
             swap: None,
             side: store.side(),
+            main_clear: None,
+            history_cleanup: watch::channel(due).0,
         }
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "publishes the durable purge marker as a single bit"
+    )]
+    fn publish_cleanup(&self, owed: bool) {
+        self.history_cleanup
+            .send_if_modified(|pending| std::mem::replace(pending, owed) != owed);
     }
 
     /// How long the thread may wait for an op before the purge needs it.
@@ -349,9 +364,11 @@ impl Purger {
 
     fn settle(&mut self, attempt: Attempt, store: &Store) {
         let now = Instant::now();
+        let clean =
+            attempt == Attempt::Done && !store.purge_pending() && !store.leftovers().exist();
         self.next = match attempt {
             // A deletion while the files were removed owes another purge.
-            Attempt::Done => store.purge_pending().then(|| now + self.schedule.quiet),
+            Attempt::Done => (!clean).then(|| now + self.schedule.quiet),
             Attempt::Busy => None,
             Attempt::Stale | Attempt::Blocked | Attempt::NoRoom | Attempt::Failed => {
                 let at = now + self.retry;
@@ -361,6 +378,12 @@ impl Purger {
         };
         if attempt == Attempt::Done {
             self.retry = self.schedule.first_retry;
+            if clean {
+                if let Some((key, thread, acks)) = self.main_clear.take() {
+                    answer(&acks, Input::MainChatPurged { key, thread });
+                }
+                self.publish_cleanup(false);
+            }
         }
         #[cfg(test)]
         if let Some(attempts) = &self.schedule.attempts {
@@ -387,6 +410,7 @@ pub(crate) struct StoreThread {
     reads: mpsc::Sender<Read>,
     /// Ops other than reads queued so far; a read waits until that many have finished.
     accepted: AtomicU64,
+    history_cleanup: watch::Receiver<bool>,
     /// Fires after queued ops and reads finish, the store closes and its reply sender drops.
     done: oneshot::Receiver<()>,
 }
@@ -433,6 +457,10 @@ impl StoreThread {
                 gates: schedule.read_gates.take(),
             },
         )?;
+        #[cfg(test)]
+        let after_close = schedule.after_close.take();
+        let mut purger = Purger::new(schedule, &store);
+        let history_cleanup = purger.history_cleanup.subscribe();
         thread::Builder::new()
             .name("store".to_owned())
             .spawn(move || {
@@ -440,9 +468,6 @@ impl StoreThread {
                 // shortcut: in a debug build a panic here leaves queued ops unanswered, so their runs
                 // never leave the coordinator and new turns stop once 16 pile up; release builds
                 // abort on panic instead. Restart the brain on a store panic once it has a supervisor.
-                #[cfg(test)]
-                let after_close = schedule.after_close.take();
-                let mut purger = Purger::new(schedule, &store);
                 // shortcut: Quit before the correction commits leaves crash uncertainty; persist
                 // no retry state unless this must survive a restart.
                 let mut screen_repairs = BTreeMap::new();
@@ -501,8 +526,13 @@ impl StoreThread {
             ops: ops_tx,
             reads: reads_tx,
             accepted: AtomicU64::new(0),
+            history_cleanup,
             done,
         })
+    }
+
+    pub(crate) fn history_cleanup(&self) -> watch::Receiver<bool> {
+        self.history_cleanup.clone()
     }
 
     /// Queues an operation, a page read or a context build with the page reader. False when the thread has gone,
@@ -668,9 +698,32 @@ fn serve_op(
                     ..
                 }
             );
+            if store.purge_pending() {
+                purger.publish_cleanup(true);
+            }
             answer(acks, reply);
             purger.op_arrived(store);
             refresh
+        }
+        StoreOp::ClearMain { key, thread } => {
+            purger.op_arriving();
+            let outcome = match store.reconnect().and_then(|()| store.clear_main(thread)) {
+                Ok((_, last_run)) => {
+                    purger.main_clear = Some((key, thread, acks.clone()));
+                    ClearChatOutcome::CleanupPending { last_run }
+                }
+                Err(StoreError::ClearBusy) => ClearChatOutcome::Busy,
+                Err(error) => {
+                    tracing::warn!(%error, "the main chat wasn't cleared");
+                    ClearChatOutcome::Failed
+                }
+            };
+            if store.purge_pending() {
+                purger.publish_cleanup(true);
+            }
+            answer(acks, Input::MainChatStored { key, outcome });
+            purger.op_arrived(store);
+            false
         }
         StoreOp::WatchTaskAttention { .. } => {
             unreachable!("the ordered writer owns the pair's attention watch")

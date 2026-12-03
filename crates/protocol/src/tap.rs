@@ -88,6 +88,7 @@ impl Tapped for ControlToBrain {
             Self::StepReady { .. } => "StepReady",
             Self::ReadModel { .. } => "ReadModel",
             Self::TaskHoldRecognized { .. } => "TaskHoldRecognized",
+            Self::ClearMainChat { .. } => "ClearMainChat",
         }
     }
 
@@ -169,6 +170,8 @@ impl Tapped for ControlToShell {
             Self::ThreadModelSet { .. } => "ThreadModelSet",
             Self::ThreadModelRead { .. } => "ThreadModelRead",
             Self::TaskAttention { .. } => "TaskAttention",
+            Self::MainChatCleared { .. } => "MainChatCleared",
+            Self::HistoryCleanupPending(_) => "HistoryCleanupPending",
             Self::Voice(_) => "Voice",
             Self::GitHubError(_) => "GitHubError",
             Self::DrawingReplacementFailed { .. } => "DrawingReplacementFailed",

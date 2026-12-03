@@ -6,7 +6,7 @@ where your next message goes. Esc stops work, clears the drawing, then closes th
 closing and reopening keeps your draft.
 
 If a different task is still working, typing or holding to talk in Kumo won't stop it
-automatically. The current typing panel shows a busy notice and keeps your draft.
+automatically. The typing panel tells you another task is working and keeps your draft.
 Wait for the task to finish, or stop it explicitly and send again.
 
 The panel shows the focused conversation below the input, including live answers. **Tasks…**

@@ -638,6 +638,17 @@ impl State {
         }
     }
 
+    /// Discards the cleared thread's held words so a late receipt or link loss can't restore them.
+    pub fn discard_thread_recovery(&mut self, thread: ThreadId) {
+        if self
+            .recovery
+            .as_ref()
+            .is_some_and(|slot| slot.target.0 == Some(thread))
+        {
+            self.recovery = None;
+        }
+    }
+
     pub fn forget_recovery(&mut self) {
         self.recovery = None;
     }

@@ -2,7 +2,8 @@
 //!
 //! One file in WAL mode. Every commit is durable (`synchronous=FULL`), so "saved" means the
 //! transaction committed. Deleting a thread is two transactions: the first hides it and bumps its
-//! deletion generation, the second removes every row and records a purge as owed. The purge
+//! deletion generation, the second removes every row and records a purge as owed. Clearing
+//! main chat keeps its thread row and does the rest in one transaction. The purge
 //! replaces the file with a clean copy, so no copy of the deleted text survives in page gaps or
 //! FTS index keys (architecture v1 §6.4).
 
@@ -39,6 +40,7 @@ pub(crate) use purge::files as purge_files;
 #[cfg(test)]
 mod model_choice_tests;
 pub(crate) mod recall;
+mod removal;
 mod rounds;
 mod scenes;
 mod schema;
@@ -94,6 +96,9 @@ pub enum StoreError {
     /// The thread doesn't exist or is being deleted, so it takes no new work.
     #[error("no such live thread")]
     NoThread,
+    /// Main chat has an active run or a filing send.
+    #[error("the main chat is busy")]
+    ClearBusy,
     /// The run isn't an active run of that thread, so its late work is refused.
     #[error("no such active run in the thread")]
     NoRun,
@@ -159,6 +164,7 @@ impl std::fmt::Debug for StoreError {
             }
             Self::NoWal(_) => "NoWal",
             Self::NoThread => "NoThread",
+            Self::ClearBusy => "ClearBusy",
             Self::NoRun => "NoRun",
             Self::StaleId => "StaleId",
             Self::Retired => "Retired",
@@ -764,7 +770,7 @@ impl Store {
                 params![now_ms()],
             )?;
         }
-        self.side.delete_cards(&tx, thread)?;
+        self.side.prepare_card_removal(&tx, thread)?();
         tx.commit()?;
         Ok(Generation(generation))
     }
@@ -789,23 +795,6 @@ impl Store {
             return Err(StoreError::NoThread);
         }
         self.remove(thread)
-    }
-
-    /// Deletes a thread's rows and records the purge as owed, in one transaction. The foreign
-    /// keys have no cascade, so a table this misses makes the last delete fail rather than leave
-    /// rows behind.
-    fn remove(&mut self, thread: i64) -> Result<(), StoreError> {
-        let tx = self.conn.transaction()?;
-        tx.execute("DELETE FROM events WHERE thread = ?1", params![thread])?;
-        tx.execute("DELETE FROM tool_calls WHERE thread = ?1", params![thread])?;
-        tx.execute("DELETE FROM runs WHERE thread = ?1", params![thread])?;
-        tx.execute("DELETE FROM summaries WHERE thread = ?1", params![thread])?;
-        tx.execute("DELETE FROM actions WHERE thread = ?1", params![thread])?;
-        tx.execute("DELETE FROM threads WHERE id = ?1", params![thread])?;
-        tx.execute("INSERT OR IGNORE INTO purge_pending (id) VALUES (1)", [])?;
-        tx.commit()?;
-        self.purge_pending = true;
-        Ok(())
     }
 }
 

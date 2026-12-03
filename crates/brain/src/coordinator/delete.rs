@@ -6,8 +6,8 @@
 use std::collections::BTreeSet;
 
 use kumochi_protocol::message::{
-    Content, ControlToShell, DataToShell, Deleted, MAX_PENDING_DELETES, RunId, SceneId, ThreadId,
-    WorkingTask,
+    ClearChatOutcome, Content, ControlToShell, DataToShell, Deleted, MAX_PENDING_DELETES, RunId,
+    SceneId, ThreadId, WorkingTask,
 };
 
 use super::{Coordinator, Effect, Ending, Input, Notify, Stale, StoreOp};
@@ -28,9 +28,27 @@ pub(super) struct Deleting {
     held: bool,
 }
 
+/// The clear receipt's identity on its originating connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClearMainKey {
+    pub(crate) epoch: u64,
+    pub(crate) request: u32,
+}
+
+#[derive(Debug)]
+pub(super) struct ClearingMain {
+    key: ClearMainKey,
+    watermark: Option<u32>,
+}
+
 impl Coordinator {
     pub(super) fn deleting_thread(&self, thread: ThreadId) -> bool {
-        self.deleting.iter().any(|entry| entry.thread == thread)
+        (thread == self.main_thread && self.main_clearing())
+            || self.deleting.iter().any(|entry| entry.thread == thread)
+    }
+
+    pub(crate) fn main_clearing(&self) -> bool {
+        self.clearing_main.is_some()
     }
 
     /// Threads whose delete waits for a lease to settle.
@@ -60,12 +78,16 @@ impl Coordinator {
 
     /// Threads with a delete accepted and not answered yet.
     pub(super) fn pending_deletes(&self) -> BTreeSet<ThreadId> {
-        self.deleting.iter().map(|entry| entry.thread).collect()
+        self.deleting
+            .iter()
+            .map(|entry| entry.thread)
+            .chain(self.main_clearing().then_some(self.main_thread))
+            .collect()
     }
 
-    /// A delete is waiting on the store.
+    /// A task delete or a main chat clear is waiting on the store.
     pub fn deletes_pending(&self) -> bool {
-        !self.deleting.is_empty()
+        !self.deleting.is_empty() || self.main_clearing()
     }
 
     /// A delete on this connection was refused, for capacity or behind a send that failed
@@ -79,6 +101,9 @@ impl Coordinator {
     pub(super) fn begin_deletes(&mut self) {
         for entry in &mut self.deleting {
             entry.watermark = None;
+        }
+        if let Some(clear) = &mut self.clearing_main {
+            clear.watermark = None;
         }
         self.fenced.clear();
         self.crossed.clear();
@@ -126,7 +151,7 @@ impl Coordinator {
     pub(super) fn admits(&mut self, thread: Option<ThreadId>) -> bool {
         let read = self.turns_read;
         let refused = thread.is_some_and(|thread| {
-            self.deleting.iter().any(|entry| entry.thread == thread)
+            self.deleting_thread(thread)
                 || self
                     .fenced
                     .iter()
@@ -134,6 +159,67 @@ impl Coordinator {
         });
         self.fenced.retain(|&(_, before)| before > read);
         !refused
+    }
+
+    pub(crate) fn clear_main(&mut self, key: ClearMainKey, after_turns: u32) -> Vec<Effect> {
+        let thread = self.main_thread;
+        if self.main_clearing()
+            || self
+                .current
+                .iter()
+                .chain(&self.ending)
+                .any(|run| run.thread == thread || (run.key_granted && run.sent.contains(&thread)))
+            || self.leased().contains(&thread)
+        {
+            return vec![main_chat_answer(key, thread, ClearChatOutcome::Busy)];
+        }
+        self.clearing_main = Some(ClearingMain {
+            key,
+            watermark: Some(after_turns),
+        });
+        let mut effects = Vec::new();
+        if let Some(job) = self.job.as_ref().filter(|job| job.key.thread == thread) {
+            self.cancel_job_if(job.key, &mut effects);
+        }
+        self.expose(thread);
+        self.fence_mcp(&mut effects);
+        self.provider_sources_changed(&mut effects);
+        effects.push(Effect::Store(StoreOp::ClearMain { key, thread }));
+        effects
+    }
+
+    pub(super) fn main_chat_stored(
+        &mut self,
+        key: ClearMainKey,
+        outcome: ClearChatOutcome,
+        effects: &mut Vec<Effect>,
+    ) -> Result<(), Stale> {
+        if outcome == ClearChatOutcome::Complete {
+            return Err(Stale);
+        }
+        let clear = self
+            .clearing_main
+            .take_if(|clear| clear.key == key)
+            .ok_or(Stale)?;
+        let thread = self.main_thread;
+        if matches!(outcome, ClearChatOutcome::CleanupPending { .. }) {
+            self.drawing_deleted(thread, effects);
+            let removed = self.remove_thread_scenes(thread);
+            Self::revoke_thread_scenes(removed, effects);
+            if let Some(before) = clear.watermark {
+                self.fence_turns(thread, before, effects);
+                effects.push(Effect::RevokeMainReads { thread });
+            } else {
+                effects.push(Effect::Data(DataToShell::EventsChanged { thread }));
+            }
+        } else {
+            self.drawing_not_deleted(thread, effects);
+        }
+        if clear.watermark.is_some() {
+            effects.push(main_chat_answer(key, thread, outcome));
+        }
+        self.unblock(effects);
+        Ok(())
     }
 
     /// A delete or its answer.
@@ -265,35 +351,20 @@ impl Coordinator {
             .filter(|run| run.thread == thread)
             .map(|run| run.id)
             .max();
-        if let Some(before) = watermark.filter(|&before| self.turns_read < before) {
-            if self.fenced.len() >= MAX_PENDING_DELETES {
-                effects.push(Effect::Broken("more deletes fenced than the shell holds"));
-            } else {
-                self.fenced.push((thread, before));
-            }
+        if let Some(before) = watermark {
+            self.fence_turns(thread, before, effects);
         }
         debug_assert!(
             self.current.as_ref().is_none_or(|run| run.thread != thread),
             "a turn naming a thread being deleted is refused"
         );
-        let removed: Vec<SceneId> = self
-            .scenes
-            .iter()
-            .filter(|state| state.thread == thread)
-            .map(|state| state.scene)
-            .collect();
-        self.scenes.retain(|state| state.thread != thread);
+        let removed = self.remove_thread_scenes(thread);
         effects.push(Effect::Control(ControlToShell::ThreadDeleted {
             thread,
             outcome,
             last_run: stored.max(named),
         }));
-        if !removed.is_empty() {
-            effects.push(Effect::RevokeScenes {
-                scenes: removed.clone(),
-            });
-            effects.push(Effect::Data(DataToShell::ScenesRemoved { scenes: removed }));
-        }
+        Self::revoke_thread_scenes(removed, effects);
         self.ending.retain(|run| {
             if run.thread != thread {
                 return true;
@@ -305,4 +376,53 @@ impl Coordinator {
         });
         Ok(())
     }
+
+    fn fence_turns(&mut self, thread: ThreadId, before: u32, effects: &mut Vec<Effect>) {
+        if self.turns_read >= before {
+            return;
+        }
+        if let Some((_, previous)) = self.fenced.iter_mut().find(|(id, _)| *id == thread) {
+            *previous = (*previous).max(before);
+        } else if thread != self.main_thread
+            && self
+                .fenced
+                .iter()
+                .filter(|(id, _)| *id != self.main_thread)
+                .count()
+                >= MAX_PENDING_DELETES
+        {
+            effects.push(Effect::Broken("more deletes fenced than the shell holds"));
+        } else {
+            self.fenced.push((thread, before));
+        }
+    }
+
+    fn remove_thread_scenes(&mut self, thread: ThreadId) -> Vec<SceneId> {
+        let mut removed = Vec::new();
+        self.scenes.retain(|state| {
+            if state.thread == thread {
+                removed.push(state.scene);
+                return false;
+            }
+            true
+        });
+        removed
+    }
+
+    fn revoke_thread_scenes(removed: Vec<SceneId>, effects: &mut Vec<Effect>) {
+        if !removed.is_empty() {
+            effects.push(Effect::RevokeScenes {
+                scenes: removed.clone(),
+            });
+            effects.push(Effect::Data(DataToShell::ScenesRemoved { scenes: removed }));
+        }
+    }
+}
+
+fn main_chat_answer(key: ClearMainKey, thread: ThreadId, outcome: ClearChatOutcome) -> Effect {
+    Effect::Control(ControlToShell::MainChatCleared {
+        request: key.request,
+        thread,
+        outcome,
+    })
 }

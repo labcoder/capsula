@@ -53,6 +53,24 @@ fn visible() -> Applied {
 }
 
 #[test]
+fn clear_discards_only_that_threads_held_words() {
+    let (mut state, _gate) = holding(Source::Sent);
+    state.words(STAMP.session, GestureId(1), "kept".into());
+    state.discard_thread_recovery(ThreadId(8));
+    assert_eq!(
+        state
+            .recovery
+            .as_ref()
+            .and_then(|slot| slot.words.as_ref())
+            .map(Content::as_str),
+        Some("kept")
+    );
+    state.discard_thread_recovery(ThreadId(7));
+    state.words(STAMP.session, GestureId(1), "late".into());
+    assert!(!state.lose(|_| false, STAMP.target, |_| panic!("cleared words")));
+}
+
+#[test]
 fn a_recording_hold_keeps_its_first_end_until_its_receipt() {
     let (mut state, _gate) = holding(Source::Recording);
     let first = state.end(Text::HoldCancelled);

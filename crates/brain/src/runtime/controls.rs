@@ -157,6 +157,13 @@ pub(super) fn control_input(message: ControlToBrain) -> Result<Option<Input>, En
             after_turns,
             resend,
         }),
+        ControlToBrain::ClearMainChat {
+            request,
+            after_turns,
+        } => Some(Input::ClearMainChat {
+            request,
+            after_turns,
+        }),
         ControlToBrain::ThreadOp(op) => Some(Input::ThreadOp(op)),
         ControlToBrain::ReadModel { request, thread } => Some(Input::ReadModel { request, thread }),
         ControlToBrain::StopScenes { run, cuts } => Some(Input::StopScenes { run, cuts }),

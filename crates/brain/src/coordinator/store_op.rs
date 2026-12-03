@@ -1,8 +1,8 @@
 //! What the core loop asks of the store thread, and the answer a failed write gets.
 
 use kumochi_protocol::message::{
-    Content, DataToShell, Deleted, EventId, HeldScreen, ModelChoice, PageOf, RunId, SceneId, Step,
-    ThreadId, ThreadTitle,
+    ClearChatOutcome, Content, DataToShell, Deleted, EventId, HeldScreen, ModelChoice, PageOf,
+    RunId, SceneId, Step, ThreadId, ThreadTitle,
 };
 
 use std::{fmt, ops::Deref};
@@ -321,6 +321,13 @@ pub enum StoreOp {
         /// The Done run displayed for the task.
         run: RunId,
     },
+    /// Empty the pinned chat and record the owed purge in one transaction.
+    ClearMain {
+        /// The originating connection and request.
+        key: super::ClearMainKey,
+        /// The pinned thread, not a caller-selected target.
+        thread: ThreadId,
+    },
     /// Retitle a live task. A user title always applies; a model title only over first words,
     /// and only in the deletion generation it names. `TitleSet` answers it.
     SetTitle {
@@ -444,6 +451,7 @@ impl StoreOp {
             | Self::Delete { .. }
             | Self::WatchTaskAttention { .. }
             | Self::AcknowledgeTaskDone { .. }
+            | Self::ClearMain { .. }
             | Self::SetTitle { .. }
             | Self::StoreSummary { .. }
             | Self::SetModel { .. }
@@ -459,6 +467,10 @@ impl StoreOp {
     }
 
     /// Answers an operation that couldn't reach the store, when it has a reply.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one exhaustive table of failure replies"
+    )]
     pub fn failed(&self) -> Option<Input> {
         Some(match self {
             Self::ReadHold(read) => Input::HoldPrepared {
@@ -525,6 +537,10 @@ impl StoreOp {
                 thread: *thread,
                 outcome: Deleted::NotHidden,
                 last_run: None,
+            },
+            Self::ClearMain { key, .. } => Input::MainChatStored {
+                key: *key,
+                outcome: ClearChatOutcome::Failed,
             },
             Self::CommitCall(call) => Input::CallCommitted {
                 key: call.key.clone(),

@@ -18,11 +18,11 @@ use std::time::{Duration, Instant};
 use async_channel::{Receiver, Sender, WeakSender};
 use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
-    AccountView, AudioSession, ConnectionsView, ControlToBrain, ControlToShell, DataToBrain,
-    DataToShell, Deleted, ErrorKey, GestureId, GitHubView, HoldStatus, Incarnation, IssueSession,
-    MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, Narration, Phase, RunId, RunOrigin, SceneDescriptor,
-    SceneDescriptorV1, SettingsOp, SettingsView, ShellTuning, TextMetricsV1, ThreadId, ThreadOp,
-    ThreadRow, UserError,
+    AccountView, AudioSession, ClearChatOutcome, ConnectionsView, ControlToBrain, ControlToShell,
+    DataToBrain, DataToShell, Deleted, ErrorKey, GestureId, GitHubView, HoldStatus, Incarnation,
+    IssueSession, MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, Narration, Phase, RunId, RunOrigin,
+    SceneDescriptor, SceneDescriptorV1, SettingsOp, SettingsView, ShellTuning, TextMetricsV1,
+    ThreadId, ThreadOp, ThreadRow, UserError,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -115,6 +115,16 @@ pub enum LinkEvent {
     ModelChoice {
         generation: u64,
         reply: ControlToShell,
+    },
+    MainChatCleared {
+        generation: u64,
+        request: u32,
+        thread: ThreadId,
+        outcome: ClearChatOutcome,
+    },
+    HistoryCleanupPending {
+        generation: u64,
+        pending: bool,
     },
     KeyStage {
         generation: u64,
@@ -583,6 +593,23 @@ fn changes_hold_consent(op: &SettingsOp) -> bool {
             | SettingsOp::SetScreenHolds(_)
             | SettingsOp::InstallVoice(VoicePart::SpokenReplies)
     )
+}
+
+impl Session {
+    fn revokes_input(&self, message: &ControlToBrain) -> bool {
+        matches!(
+            message,
+            ControlToBrain::ThreadOp(ThreadOp::SetModel { .. })
+                | ControlToBrain::Settings(
+                    SettingsOp::SetDefaultModel(_)
+                        | SettingsOp::SetHoldToTalk(false)
+                        | SettingsOp::RemoveVoice(VoicePart::SpeechInput)
+                )
+                | ControlToBrain::Connection(_)
+        ) || matches!(message, ControlToBrain::AccountOp(op) if op.changes_hold_route())
+            || self.io.queued
+                && matches!(message, ControlToBrain::Settings(op) if changes_hold_consent(op))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1518,7 +1545,7 @@ impl LinkHandle {
     /// Queues a control message for `session`'s brain. False when the connection ended or the
     /// mailbox refused. Stop, drawing clears and scene refusals don't take the outbox lock.
     /// shortcut: control Debug prints physical points for assertions; use only redacted kinds if adding diagnostics here.
-    pub fn send_control(&self, session: &Session, message: ControlToBrain) -> bool {
+    pub fn send_control(&self, session: &Session, mut message: ControlToBrain) -> bool {
         if self.worker.is_none()
             || session.io.queued
                 && matches!(
@@ -1560,18 +1587,7 @@ impl LinkHandle {
                 .is_some_and(|out| session.open() && out.try_send(message).is_ok());
         }
         let shared = &self.shared;
-        let mutation = matches!(
-            &message,
-            ControlToBrain::ThreadOp(ThreadOp::SetModel { .. })
-                | ControlToBrain::Settings(
-                    SettingsOp::SetDefaultModel(_)
-                        | SettingsOp::SetHoldToTalk(false)
-                        | SettingsOp::RemoveVoice(VoicePart::SpeechInput)
-                )
-                | ControlToBrain::Connection(_)
-        ) || matches!(&message, ControlToBrain::AccountOp(op) if op.changes_hold_route())
-            || session.io.queued
-                && matches!(&message, ControlToBrain::Settings(op) if changes_hold_consent(op));
+        let mutation = session.revokes_input(&message);
         if session.io.queued
             && session.generation == self.link_generation()
             && let ControlToBrain::GestureCancel { gesture } = &message
@@ -1579,7 +1595,7 @@ impl LinkHandle {
             shared.clear_input(*gesture);
             shared.microphone.cancel(*gesture);
         }
-        let send = |out: &Sender<ControlToBrain>, input: &mut QueuedInput| {
+        let send = |out: &Sender<ControlToBrain>, input: &mut QueuedInput, message| {
             if mutation {
                 let cancelled = shared.revoke_input();
                 let choice = &shared.choice;
@@ -1603,7 +1619,7 @@ impl LinkHandle {
         };
         #[cfg(any(test, feature = "test-support"))]
         if let Some(recording) = &self.control_recording {
-            let queued = send(recording, &mut QueuedInput::default());
+            let queued = send(recording, &mut QueuedInput::default(), message);
             if !queued && mutation {
                 shared.lose(session.generation, &session.alive);
             }
@@ -1611,7 +1627,10 @@ impl LinkHandle {
         }
         shared
             .outbox(session, |outbox| {
-                let queued = send(&outbox.control, &mut outbox.queued_input);
+                if let ControlToBrain::ClearMainChat { after_turns, .. } = &mut message {
+                    *after_turns = outbox.submits.load(Ordering::SeqCst);
+                }
+                let queued = send(&outbox.control, &mut outbox.queued_input, message);
                 if !queued && mutation {
                     shared.lose(session.generation, &session.alive);
                     shared.abort_connection(session.generation, &outbox.pipe);
@@ -2824,6 +2843,34 @@ fn watch(
                     last_run,
                 };
                 if events.send_blocking(deleted).is_err() {
+                    return;
+                }
+            }
+            Ok(Some(ControlToShell::MainChatCleared {
+                request,
+                thread,
+                outcome,
+            })) => {
+                if events
+                    .send_blocking(LinkEvent::MainChatCleared {
+                        generation,
+                        request,
+                        thread,
+                        outcome,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Ok(Some(ControlToShell::HistoryCleanupPending(pending))) => {
+                if events
+                    .send_blocking(LinkEvent::HistoryCleanupPending {
+                        generation,
+                        pending,
+                    })
+                    .is_err()
+                {
                     return;
                 }
             }

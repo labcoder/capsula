@@ -238,6 +238,7 @@ impl Presence {
                     last_run,
                     ..
                 } => self.thread_deleted(thread, outcome, last_run, cx),
+                LinkEvent::MainChatCleared { .. } | LinkEvent::HistoryCleanupPending { .. } => {}
                 LinkEvent::TurnRefused { turn, thread, .. } => {
                     if let Some(restore) = self.runs.refused(turn, thread) {
                         self.restore_submitted_draft(restore, cx);

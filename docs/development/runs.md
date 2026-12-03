@@ -6,6 +6,23 @@ takes inputs and returns effects, and the systems around it (the store, the engi
 timers) do the work and report back. So the order of Esc, late completions and interruption is
 tested as plain unit tests.
 
+## Clearing Kumo’s chat
+
+The confirmation belongs to Settings → Privacy. After confirmation,
+`Runs::confirm_clear_main_chat` submits one command through the current session. A refused
+send or a `Busy` or `Failed` reply leaves the chat and Retry untouched. There is no reconnect
+replay. An unanswered Clear at disconnect makes the old main history untrusted: check
+`unconfirmed_main_chat_clear` before recovering the composer and reread the main history.
+
+`Runs::main_chat_cleared` accepts only the expected connection, request and main thread.
+Its `CleanupPending` effect drops main run recovery and stale output; the host returns the
+effect’s credit, calls `invalidate_main_history` on both history views and
+`discard_thread_recovery` on voice, and discards its main composer draft and cached preview.
+Task views and task drafts stay. A subsequent `Complete` settles only disk cleanup, never
+the newer chat. `history_cleanup_pending` is the separate store-wide readout. It is unknown
+on disconnect until the new connection reports, and can also reflect a task deletion.
+Neither shell exposes the Privacy control yet.
+
 ## The shell's input target
 
 `crates/shell-core/src/runs.rs` owns `Target::{Kumo, Task(ThreadId), New}` separately from

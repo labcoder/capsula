@@ -3,7 +3,8 @@
 
 use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::message::{
-    ControlToBrain, ControlToShell, Deleted, Phase, RunId, ThreadId, ThreadKind,
+    ControlToBrain, ControlToShell, DataToBrain, DataToShell, Deleted, PageOf, Phase, RunId,
+    ThreadId, ThreadKind,
 };
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -38,6 +39,10 @@ fn resend() -> ControlToBrain {
 
 fn is_delete(op: &StoreOp) -> bool {
     matches!(op, StoreOp::Delete { .. })
+}
+
+fn is_clear(op: &StoreOp) -> bool {
+    matches!(op, StoreOp::ClearMain { .. })
 }
 
 async fn seen(observed: &mut UnboundedReceiver<Seen>, wanted: impl Fn(&Seen) -> bool) {
@@ -95,6 +100,90 @@ macro_rules! connection {
         assert_eq!(ended, Ended::Lost);
         out
     }};
+}
+
+#[tokio::test]
+async fn a_clear_crossing_reconnect_refreshes_main_without_canceling_the_new_page() {
+    let scratch = Scratch::new("clear-crossed-reconnect");
+    let mut store = Store::open(&scratch.db()).unwrap();
+    store.recover().unwrap();
+    let main = store.main_thread().unwrap();
+    store.begin_turn(main, None, RunId(1), "old main").unwrap();
+    store
+        .end_run(main, RunId(1), &[], crate::store::RunEnd::Done)
+        .unwrap();
+    drop(store);
+    let mut brain = patient_brain(&scratch, "0 text a");
+    let mut observed = brain.observe();
+    let release = brain.hold_store(is_clear);
+
+    connection!(brain, |shell| async {
+        assert_eq!(shell.scenes().await, []);
+        assert_eq!(
+            shell.next_wire_control().await.unwrap(),
+            Some(ControlToShell::HistoryCleanupPending(false))
+        );
+        shell
+            .send(&ControlToBrain::ClearMainChat {
+                request: 19,
+                after_turns: 0,
+            })
+            .await;
+        seen(
+            &mut observed,
+            |seen| matches!(seen, Seen::StoreOpStarted(op) if is_clear(op)),
+        )
+        .await;
+    });
+
+    connection!(brain, |shell| async {
+        let page = DataToBrain::PageRequest {
+            request: 12,
+            page: PageOf::Events {
+                thread: main,
+                before: None,
+            },
+        };
+        let frame = frame::encode(&page, Pipe::Data).unwrap();
+        shell.data_out.write_all(&frame).await.unwrap();
+        seen(&mut observed, |seen| {
+            matches!(seen, Seen::StoreOpQueued(StoreOp::ReadPage { .. }))
+        })
+        .await;
+        release.send(()).unwrap();
+
+        let mut refreshed = false;
+        let mut read = false;
+        while !refreshed || !read {
+            match shell.data().await {
+                DataToShell::EventsChanged { thread } => {
+                    assert_eq!(thread, main);
+                    refreshed = true;
+                }
+                DataToShell::Page {
+                    request,
+                    thread,
+                    events,
+                    ..
+                } => {
+                    assert_eq!((request, thread, events.len()), (12, main, 0));
+                    read = true;
+                }
+                DataToShell::Models { .. } => {}
+                other => panic!("unexpected data: {other:?}"),
+            }
+        }
+        assert_eq!(
+            shell.scenes().await,
+            [],
+            "the lost request has no receipt on this link"
+        );
+        assert!(matches!(
+            shell.next_wire_control().await.unwrap(),
+            Some(ControlToShell::HistoryCleanupPending(_))
+        ));
+    });
+    brain.close().await;
 }
 
 #[tokio::test]
