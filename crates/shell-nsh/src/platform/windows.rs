@@ -46,9 +46,9 @@ use async_channel::Sender;
 use kumochi_protocol::constants;
 use kumochi_shell_core::instance::InstanceLock;
 use kumochi_shell_core::logging;
-use kumochi_shell_core::presence::dock::PeekEvent;
 use kumochi_shell_core::presence::role::{Report, Role};
 use kumochi_shell_core::presence::surface::{Failure, Outcome};
+use kumochi_shell_core::presence::wanted::PeekEvent;
 use kumochi_shell_core::startup::{self, Refused};
 use nsh_core::access::{Capabilities, WindowsGrant};
 use nsh_core::desktop::{
