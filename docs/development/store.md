@@ -307,9 +307,10 @@ panics, waiting reads fail and both side connections close for good.
 
 `Store::clear_main` keeps the live main thread row, its identity, model pin and choice
 revision. It refuses any other thread. It returns `ClearBusy` without committing if main
-has an active run, a main issue action is in Preflight or Posting, or the side connections
-can't safely be held. The caller fences in-memory work that SQLite can't see, including
-submits and filing jobs whose target isn't yet known, before calling the store.
+has an active run or a main issue action is in Preflight or Posting. The caller fences
+in-memory work that SQLite can't see, including submits and filing jobs whose target
+isn't yet known, before calling the store. Readers and passive checkpoints don't block
+this transaction. An unavailable card registry is a store failure, not `ClearBusy`.
 
 Clear advances main's deletion generation, removes its events (including drawings, native
 items and FTS entries), runs with their heard and protection marks, call ledger, summaries,
@@ -317,8 +318,11 @@ and local issue actions, and records purge debt in one transaction. Nothing dele
 on GitHub. Task deletion uses the same content removal but also deletes the thread row. Clear
 leaves tasks and their scene authors unchanged, including unknown and protected authors,
 and keeps all ID and approval high-water marks. On commit it returns the new generation and
-highest removed run, and invalidates registered cards for removed drafts only. If the
-transaction fails, the generation, contents, purge debt and cards stay as they were.
+highest removed run, and invalidates registered cards for removed drafts only. The store
+thread registers each card batch before queuing its read: batches that could see the
+old snapshot are already registered when Clear runs, and later reads wait for the
+accepted write to finish. If the transaction fails, the generation, contents, purge
+debt and cards stay as they were.
 
 The commit removes the history from new reads; it isn't a disk cleanup receipt. The same
 purge and restart recovery used by task deletion rebuild FTS, replace the store and remove

@@ -96,7 +96,7 @@ pub enum StoreError {
     /// The thread doesn't exist or is being deleted, so it takes no new work.
     #[error("no such live thread")]
     NoThread,
-    /// Main chat cannot be cleared while work can still use or write its old contents.
+    /// Main chat has an active run or a filing send.
     #[error("the main chat is busy")]
     ClearBusy,
     /// The run isn't an active run of that thread, so its late work is refused.
