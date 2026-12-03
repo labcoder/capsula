@@ -53,10 +53,10 @@ fn apply(owner: &Entity<Presence>, event: LinkEvent, cx: &mut TestAppContext) {
 
 /// A typed turn whose live reply is audible, with Presence holding its speech lease.
 fn speaking(cx: &mut TestAppContext) -> Speaking {
-    speaking_on(cx, false)
+    speaking_on(cx, crate::runs::Target::Kumo)
 }
 
-fn speaking_on(cx: &mut TestAppContext, new_task: bool) -> Speaking {
+fn speaking_on(cx: &mut TestAppContext, target: crate::runs::Target) -> Speaking {
     crate::presence::test_fixture::without_desktop(cx);
     // The pipe's output wakes the dispatcher from its own threads.
     cx.background_executor.allow_parking();
@@ -92,8 +92,10 @@ fn speaking_on(cx: &mut TestAppContext, new_task: bool) -> Speaking {
         }
     }
     until(cx, |_| pipe.handle.admits_text(Some(&session)));
-    if new_task {
-        owner.update(cx, |owner, _| assert!(owner.runs.select_thread(None)));
+    if target == crate::runs::Target::New {
+        owner.update(cx, |owner, _| {
+            assert!(owner.runs.select_thread(None), "new task is selectable")
+        });
     }
     submit_draft(&owner, "the spoken turn", cx);
     let deadline = Instant::now() + WAIT;
@@ -396,9 +398,9 @@ fn uncut(reply: &Speaking, started: &Receiver<()>, cx: &mut TestAppContext) {
 #[gpui::test]
 fn enter_and_hold_on_kumo_leave_another_task_speaking(cx: &mut TestAppContext) {
     let _device = fixture::serialize_playback();
-    let reply = speaking_on(cx, true);
+    let reply = speaking_on(cx, crate::runs::Target::New);
     let (_open, _finish, started, _samples) = source(&reply.owner, cx, None);
-    reply.owner.update(cx, |owner, cx| owner.back_to_kumo(cx));
+    reply.owner.update(cx, Presence::back_to_kumo);
     assert_eq!(reply.session.speaking(), Some(reply.run));
 
     ask(&reply, cx);
