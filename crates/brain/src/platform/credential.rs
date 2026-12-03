@@ -1,8 +1,7 @@
 //! Exact-name credential operations, without vault commit policy.
 
 use std::fmt;
-use std::io;
-use std::path::{Component, Path, PathBuf, Prefix};
+use std::path::{Path, PathBuf};
 
 use kumochi_protocol::Secret;
 #[cfg(not(windows))]
@@ -14,8 +13,6 @@ pub(crate) use super::macos::credential::MacCredentialStore as NativeCredentialS
 /// This platform's store; code outside `platform` names only this one.
 #[cfg(windows)]
 pub(crate) use super::windows::WindowsCredentialStore as NativeCredentialStore;
-#[cfg(windows)]
-pub(crate) use super::windows::authority_gone;
 #[cfg(windows)]
 pub use super::windows::{delete_instance, store_instance};
 
@@ -257,7 +254,7 @@ impl fmt::Debug for Stamped {
 }
 
 /// Synchronous storage by exact target name, with no implicit name mapping. The one listing,
-/// [`Self::owned`], returns names and stamps only, for the vault's orphan sweep.
+/// [`Self::owned`], returns names and stamps only.
 ///
 /// Callers run blocking vault work off the core loop and hold the vault's session lock until
 /// the entire operation finishes, including when its async waiter is cancelled.
@@ -298,75 +295,10 @@ pub trait CredentialStore: Send + Sync {
     /// are never copied or read.
     ///
     /// # Errors
-    /// `Unsupported` where the store can't list names, which turns the orphan sweep off; a
-    /// refused listing otherwise.
+    /// `Unsupported` where the store can't list names; a refused listing otherwise.
     fn owned(&self, _prefix: &str) -> Result<Vec<Stamped>, CredentialStoreError> {
         Err(CredentialStoreError::Unsupported)
     }
-}
-
-/// Whether a stamped authority is gone for good; anything uncertain keeps its names.
-#[cfg(not(windows))]
-pub(crate) fn authority_gone(_: &Path) -> bool {
-    false
-}
-
-/// What one path component is, read without following it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only Windows stamps an owner")
-)]
-pub(crate) enum Entry {
-    Directory,
-    /// A junction, a symbolic link or a mount point, which may lead anywhere.
-    Reparse,
-    Other,
-}
-
-/// [`authority_gone`] with the drive check and the entry read supplied. It walks the stamped
-/// path from its drive root one component at a time and answers gone only when the first missing
-/// component's parent is a plain directory. A reparse point on the way, an existing file, or any
-/// error but not-found keeps the names.
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only Windows stamps an owner")
-)]
-pub(crate) fn gone(
-    path: &Path,
-    fixed: impl FnOnce(&[u16; 4]) -> bool,
-    entry: impl Fn(&Path) -> io::Result<Entry>,
-) -> bool {
-    let mut components = path.components();
-    let Some(Component::Prefix(prefix)) = components.next() else {
-        return false;
-    };
-    let Prefix::Disk(drive) = prefix.kind() else {
-        return false;
-    };
-    if components.next() != Some(Component::RootDir)
-        || !components.all(|component| matches!(component, Component::Normal(_)))
-        || path
-            .to_str()
-            .and_then(|path| path.get(2..))
-            .is_none_or(|rest| rest.contains(['/', ':']))
-    {
-        return false;
-    }
-    let root = [u16::from(drive), u16::from(b':'), u16::from(b'\\'), 0];
-    let mut walked = PathBuf::from(format!("{}:\\", char::from(drive)));
-    if !fixed(&root) || !matches!(entry(&walked), Ok(Entry::Directory)) {
-        return false;
-    }
-    for component in path.components().skip(2) {
-        walked.push(component);
-        match entry(&walked) {
-            Ok(Entry::Directory) => {}
-            Ok(Entry::Reparse | Entry::Other) => return false,
-            Err(error) => return error.kind() == io::ErrorKind::NotFound,
-        }
-    }
-    false
 }
 
 #[cfg(all(test, not(windows)))]
@@ -422,8 +354,6 @@ mod tests {
 
 #[cfg(test)]
 mod stamp_tests {
-    #[cfg(windows)]
-    use std::io;
     use std::path::{Path, PathBuf};
 
     #[cfg(windows)]
@@ -467,7 +397,7 @@ mod stamp_tests {
         assert_eq!(
             Owner::parse("kumochi-owner/1:C:\\p:q\\credentials.db"),
             Some(PathBuf::from("C:\\p:q\\credentials.db")),
-            "a second colon parses, and the path probe refuses it"
+            "parsing a stamp does not establish ownership"
         );
     }
 
@@ -486,118 +416,5 @@ mod stamp_tests {
         assert!(Owner::new(Path::new("relative\\credentials.db")).is_none());
         let long = format!("C:\\{}", "a".repeat(MAX_STAMP));
         assert!(Owner::new(Path::new(&long)).is_none(), "too long to stamp");
-    }
-
-    /// A real local junction, which needs no admin rights, on the way to a missing file.
-    #[cfg(windows)]
-    #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "this test makes its junction with cmd under the shared spawn lock"
-    )]
-    fn a_junction_on_the_way_keeps_the_names() {
-        let scratch = crate::test_support::Scratch::new("authority-junction");
-        let target = scratch.dir().join("target");
-        std::fs::create_dir_all(&target).expect("the junction's target");
-        let link = scratch.dir().join("link");
-        let made = {
-            let _spawning = crate::platform::spawn_lock();
-            std::process::Command::new("cmd")
-                .args(["/C", "mklink", "/J"])
-                .arg(&link)
-                .arg(&target)
-                .output()
-                .expect("cmd runs")
-        };
-        assert!(made.status.success(), "mklink /J made the junction");
-        let behind = Path::new("profile").join("credentials.db");
-        assert!(
-            super::authority_gone(&target.join(&behind)),
-            "the same missing child under plain folders is gone"
-        );
-        assert!(
-            !super::authority_gone(&link.join(&behind)),
-            "a junction on the way keeps the names"
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn only_a_missing_component_under_plain_directories_is_gone() {
-        use super::Entry::{self, Directory, Other, Reparse};
-
-        let gone = |path: &str, fixed: bool, entries: &[(&str, Entry)]| {
-            super::gone(
-                Path::new(path),
-                |_| fixed,
-                |at: &Path| {
-                    entries
-                        .iter()
-                        .find(|(path, _)| Path::new(path) == at)
-                        .map(|(_, entry)| *entry)
-                        .ok_or_else(|| io::ErrorKind::NotFound.into())
-                },
-            )
-        };
-        let file = "C:\\profile\\inner\\credentials.db";
-        let root = ("C:\\", Directory);
-        let profile = ("C:\\profile", Directory);
-        let inner = ("C:\\profile\\inner", Directory);
-        assert!(gone(file, true, &[root, profile, inner]), "a missing leaf");
-        assert!(gone(file, true, &[root, profile]), "a missing intermediate");
-        assert!(
-            !gone(
-                file,
-                true,
-                &[root, profile, ("C:\\profile\\inner", Reparse)]
-            ),
-            "an ancestor junction, whose target may be absent for now"
-        );
-        assert!(
-            !gone(file, true, &[root, ("C:\\profile", Reparse)]),
-            "a mount point further up"
-        );
-        assert!(
-            !gone(file, true, &[root, ("C:\\profile", Other)]),
-            "a file where a folder should be"
-        );
-        let present = ("C:\\profile\\inner\\credentials.db", Other);
-        assert!(!gone(file, true, &[root, profile, inner, present]));
-        let folder = ("C:\\profile\\inner\\credentials.db", Directory);
-        assert!(
-            !gone(file, true, &[root, profile, inner, folder]),
-            "a folder at the file's path"
-        );
-        assert!(
-            !gone(file, false, &[root, profile, inner]),
-            "not a fixed drive"
-        );
-        assert!(!gone(file, true, &[]), "the volume root is missing too");
-        assert!(
-            !super::gone(
-                Path::new(file),
-                |_| true,
-                |at: &Path| {
-                    if at == Path::new("C:\\") {
-                        Ok(Directory)
-                    } else {
-                        Err(io::ErrorKind::PermissionDenied.into())
-                    }
-                }
-            ),
-            "any other error keeps it"
-        );
-        for other in [
-            "profile\\credentials.db",
-            "\\profile\\credentials.db",
-            "C:profile\\credentials.db",
-            "\\\\server\\share\\credentials.db",
-            "\\\\?\\C:\\profile\\credentials.db",
-            "C:\\profile\\..\\credentials.db",
-            "C:\\profile/credentials.db",
-            "C:\\profile\\credentials.db:stream",
-        ] {
-            assert!(!gone(other, true, &[root, profile, inner]), "{other}");
-        }
     }
 }
