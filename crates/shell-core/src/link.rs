@@ -22,7 +22,7 @@ use kumochi_protocol::message::{
     DataToBrain, DataToShell, Deleted, ErrorKey, GestureId, GitHubView, HoldStatus, Incarnation,
     IssueSession, MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, Narration, Phase, RunId, RunOrigin,
     SceneDescriptor, SceneDescriptorV1, SettingsOp, SettingsView, ShellTuning, TextMetricsV1,
-    ThreadId, ThreadOp, UserError,
+    ThreadId, ThreadOp, ThreadRow, UserError,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -225,6 +225,7 @@ pub enum LinkEvent {
     },
     /// A delete's answer, from the control pipe.
     ThreadDeleted {
+        generation: u64,
         thread: ThreadId,
         outcome: Deleted,
         last_run: Option<RunId>,
@@ -237,6 +238,12 @@ pub enum LinkEvent {
     },
     /// The brain changed a listed thread, from the control pipe.
     ThreadsChanged,
+    /// The current pair's committed notice, not a run phase or a list read.
+    TaskAttention {
+        generation: u64,
+        task: Option<Box<ThreadRow>>,
+        completed: Option<Box<ThreadRow>>,
+    },
     /// A run asked to move the typed input, from connection `generation`'s control pipe.
     Focus {
         generation: u64,
@@ -965,6 +972,7 @@ impl Shared {
                     && out.try_send(message).is_ok();
             }
             ControlToBrain::VoiceHoldRecognized { gesture, .. }
+            | ControlToBrain::TaskHoldRecognized { gesture, .. }
             | ControlToBrain::ScreenHoldRecognized { gesture, .. } => {
                 if hold.is_some()
                     || input.consent_answers != 0
@@ -1709,7 +1717,8 @@ impl LinkHandle {
                 turn,
                 screen: ScreenChoice::None,
                 ..
-            } => Some(*turn),
+            }
+            | DataToBrain::ReplaceTask { turn, .. } => Some(*turn),
             DataToBrain::TextSubmit { .. } | DataToBrain::AskAbout { .. } if session.io.queued => {
                 return false;
             }
@@ -1737,7 +1746,11 @@ impl LinkHandle {
                 }
                 let turn = matches!(
                     &out,
-                    DataOut::Submit(DataToBrain::TextSubmit { .. } | DataToBrain::AskAbout { .. })
+                    DataOut::Submit(
+                        DataToBrain::TextSubmit { .. }
+                            | DataToBrain::ReplaceTask { .. }
+                            | DataToBrain::AskAbout { .. }
+                    )
                 );
                 if turn && outbox.submits.load(Ordering::SeqCst) == u32::MAX {
                     self.shared.lose(session.generation, &session.alive);
@@ -2824,6 +2837,7 @@ fn watch(
                     shared.output.queued_terminal(generation, run);
                 }
                 let deleted = LinkEvent::ThreadDeleted {
+                    generation,
                     thread,
                     outcome,
                     last_run,
@@ -2877,6 +2891,18 @@ fn watch(
             }
             Ok(Some(ControlToShell::ThreadsChanged)) => {
                 if events.send_blocking(LinkEvent::ThreadsChanged).is_err() {
+                    return;
+                }
+            }
+            Ok(Some(ControlToShell::TaskAttention { task, completed })) => {
+                if events
+                    .send_blocking(LinkEvent::TaskAttention {
+                        generation,
+                        task,
+                        completed,
+                    })
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -3235,8 +3261,10 @@ fn write_data(
                 write_data_frame(&mut &*data, message, &mut encoded, || {
                     let DataToBrain::MicPcm(packet) = message else {
                         #[cfg(any(test, feature = "test-support"))]
-                        if matches!(message, DataToBrain::TextSubmit { .. })
-                            && shared.hold_text_writer.load(Ordering::Acquire) != 0
+                        if matches!(
+                            message,
+                            DataToBrain::TextSubmit { .. } | DataToBrain::ReplaceTask { .. }
+                        ) && shared.hold_text_writer.load(Ordering::Acquire) != 0
                         {
                             shared.hold_text_writer.store(2, Ordering::Release);
                             while shared.hold_text_writer.load(Ordering::Acquire) != 0
@@ -3312,6 +3340,9 @@ mod tests;
 
 #[cfg(test)]
 mod disconnected_tests;
+
+#[cfg(all(test, windows))]
+mod task_attention_tests;
 
 #[cfg(test)]
 #[path = "link_delete_tests.rs"]

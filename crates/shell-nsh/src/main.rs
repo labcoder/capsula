@@ -18,7 +18,7 @@ mod platform;
     not(test),
     expect(
         dead_code,
-        reason = "nothing reads a Tone, a Size, Dusk or Day until the first surface lands"
+        reason = "the dock reads only the tokens it paints; the other tokens are checked as one theme"
     )
 )]
 mod ui;

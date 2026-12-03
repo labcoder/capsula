@@ -1,7 +1,7 @@
 use kumochi_protocol::geometry::{PhysicalPoint, PointerPath, ReleasePointer};
 use kumochi_protocol::message::{
     ControlToBrain, GestureId, HeldScreen, LeaseGeneration, ModelName, NoticeRevision, RunId,
-    RunOrigin, ScreenClass, ScreenHolds, ScreenOff, ThreadId,
+    RunOrigin, ScreenClass, ScreenHolds, ScreenOff, ThreadId, WorkingTask,
 };
 
 use super::{Applied, Refused, Runs, Target};
@@ -61,6 +61,7 @@ pub(super) struct Hold {
     pub(super) gesture: GestureId,
     pub(super) revision: u64,
     pub(super) thread: Option<ThreadId>,
+    working: Option<WorkingTask>,
     pub(super) run: Option<RunId>,
     /// Set for a hold whose screen was refused or not included. Never the pointer: `Runs`
     /// prints this.
@@ -171,18 +172,23 @@ impl Runs {
 
     /// Admits a hold and makes it the current one: a voice-only hold until its caller says
     /// otherwise.
-    fn admit_hold(&mut self, gesture: GestureId) -> Result<&mut Hold, Refused> {
+    fn admit_hold(
+        &mut self,
+        gesture: GestureId,
+        working: Option<WorkingTask>,
+    ) -> Result<&mut Hold, Refused> {
         if gesture.0 <= self.hold_high {
             return Err(Refused::Busy);
         }
         self.hold_high = gesture.0;
-        if !self.connected || self.main.is_none() {
+        if self.connection.is_none() || self.main.is_none() {
             return Err(Refused::Offline);
         }
         if self.main_chat_write_blocked() {
             return Err(Refused::Busy);
         }
-        if self.hold.is_some()
+        if self.hold_warning() != working
+            || self.hold.is_some()
             || self.hold_cancel.is_some()
             || (self.target == Target::New
                 && self.submitted.iter().any(|s| s.revision == self.revision))
@@ -195,6 +201,7 @@ impl Runs {
             gesture,
             revision: self.revision,
             thread,
+            working,
             run: None,
             screen: None,
             at_release: false,
@@ -221,14 +228,53 @@ impl Runs {
         default: Option<&ModelName>,
         offer: Option<NoticeRevision>,
     ) -> Result<ControlToBrain, Refused> {
+        self.begin_hold(gesture, t_qpc, default.filter(|_| !own_model), offer, None)
+    }
+
+    /// Starts a hold after the host warned about the exact working task. A changed warning or
+    /// target that no longer replaces that task cannot authorize speech input. Supply the
+    /// inherited default only for a target that uses it; other targets are voice-only.
+    ///
+    /// # Errors
+    /// Returns the reason a hold couldn't be started, including `Busy` for a stale warning.
+    pub fn begin_warned_screen_hold(
+        &mut self,
+        gesture: GestureId,
+        t_qpc: u64,
+        inherited_default: Option<&ModelName>,
+        offer: Option<NoticeRevision>,
+        working: WorkingTask,
+    ) -> Result<ControlToBrain, Refused> {
+        self.begin_hold(gesture, t_qpc, inherited_default, offer, Some(working))
+    }
+
+    fn begin_hold(
+        &mut self,
+        gesture: GestureId,
+        t_qpc: u64,
+        inherited_default: Option<&ModelName>,
+        offer: Option<NoticeRevision>,
+        working: Option<WorkingTask>,
+    ) -> Result<ControlToBrain, Refused> {
         let on = offer.is_some()
-            && matches!(self.screen_notice(own_model, default), ScreenNotice::On(_));
-        let hold = self.admit_hold(gesture)?;
+            && matches!(
+                self.screen_notice(false, inherited_default),
+                ScreenNotice::On(_)
+            );
+        let hold = self.admit_hold(gesture, working)?;
         hold.at_release = on;
         hold.release_due = on;
         hold.offer = offer.filter(|_| on);
         let (thread, selection) = (hold.thread, hold.revision);
-        Ok(if on {
+        Ok(if let Some(working) = working {
+            ControlToBrain::TaskHoldRecognized {
+                gesture,
+                thread,
+                selection,
+                working,
+                screen: on.then(|| Box::new((t_qpc, offer))),
+            }
+        } else if on {
             ControlToBrain::ScreenHoldRecognized {
                 gesture,
                 thread,
@@ -243,6 +289,11 @@ impl Runs {
                 selection,
             }
         })
+    }
+
+    /// The warning kept in the peek until this hold has transferred to a run or ended.
+    pub fn hold_replacement(&self) -> Option<WorkingTask> {
+        self.hold.filter(|hold| hold.run.is_none())?.working
     }
 
     /// Whether `gesture`'s release shows the screen: it is the current hold, it began as one

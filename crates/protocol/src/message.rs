@@ -52,7 +52,7 @@ pub use issues::{
 };
 pub use pages::{
     DeliveryProof, EventId, HistoryFailure, HistoryFailureCause, PageEvent, PageEventKind, PageOf,
-    TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadCursor, ThreadRow,
+    TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadCursor, ThreadRow, WorkingTask,
 };
 pub use scenes::{
     MAX_SCENE_LOG_ENTRIES, MAX_SCENE_SNAPSHOT_BYTES, MAX_SCENE_STAGING_BYTES, SceneCut, SceneCuts,
@@ -599,6 +599,20 @@ pub enum ControlToBrain {
         /// Number of turns submitted on this connection before confirmation.
         after_turns: u32,
     },
+    /// A hold whose warning named the task it would interrupt. Ordinary holds never
+    /// authorize stopping another task. The brain rechecks the identity at admission.
+    TaskHoldRecognized {
+        /// The connection-local gesture.
+        gesture: GestureId,
+        /// The conversation the words are for.
+        thread: Option<ThreadId>,
+        /// The selection revision at recognition.
+        selection: u64,
+        /// The task named by the warning.
+        working: WorkingTask,
+        /// Screen recognition time and offer revision; absent for a voice-only hold.
+        screen: Option<Box<(u64, Option<NoticeRevision>)>>,
+    },
 }
 
 /// A main chat clear distinguishes the logical commit from removal of old disk copies.
@@ -902,6 +916,13 @@ pub enum ControlToShell {
     /// Whether deletion of chat or task history still owes physical disk cleanup.
     /// Current on connect and on change; not a receipt for any user command.
     HistoryCleanupPending(bool),
+    /// The highest-priority saved task notice, independent of pending shell turns.
+    TaskAttention {
+        /// The committed task, or none when no task needs a mark.
+        task: Option<Box<ThreadRow>>,
+        /// The newly committed Done to announce on this pair; never replayed on reconnect.
+        completed: Option<Box<ThreadRow>>,
+    },
 }
 
 /// What a screen hold carried into its turn. It never says the window was sent: a run can end
@@ -1042,6 +1063,17 @@ pub enum DataToBrain {
     QueuedHello(Hello, IssueSession),
     /// Once after the authenticated data Hello, before session traffic; absent uses built-in metrics.
     TextMetrics(Option<TextMetricsV1>),
+    /// A typed turn whose user confirmed replacing exactly one other task.
+    ReplaceTask {
+        /// Counted with ordinary typed turns on this connection.
+        turn: u32,
+        /// The intended destination; none means a new task.
+        target: Option<ThreadId>,
+        /// The one run that may be stopped.
+        working: WorkingTask,
+        /// The new turn, never a replay of the old one.
+        text: Content,
+    },
 }
 
 /// Brain to shell, on the data pipe.

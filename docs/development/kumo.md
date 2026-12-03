@@ -254,6 +254,19 @@ after four and five seconds respectively. These intervals start with the event, 
 surface first draws it, so a hold can't restart them. Reduced motion still wakes once to retire
 Done. With full motion a Ready presenter sleeps between short blinks.
 
+`presence::kumo::task::Attention` follows the NativeShell reducer's link events. Settings
+identify Kumo's main thread; only the brain's latest live run on another thread contributes
+Working, whether or not this shell sent the turn. A matching thread row may supply its title.
+Terminal marks come only from the current pair's committed attention snapshot, not from the
+terminal run phase or a task list read. A live completion names its own task for the 1.5-second
+hop, then the standing notice returns. A standing Done still has its title and status but doesn't
+animate, including on reconnect. A late update or a reread doesn't restart the hop; newer work,
+deletion, opening the exact Done task, or disconnect can retire it early. A notice more than five
+days past real activity no longer projects. `Attention::project` returns the matching title and
+`Facts` with the hop's deadline, leaving foreground feedback first. Opening a Done task offers
+its exact thread and run for acknowledgement; browsing lists and automatic run focus don't offer
+it.
+
 GPUI feeds only its existing confirmed-listening edge into the same mood selection. It keeps its
 existing engagement and frame pacing: no periodic idle blink, new notice or change to its shading.
 Its `Animator::tick` and the ten-state projection share the pose table and frame math.

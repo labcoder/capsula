@@ -81,7 +81,7 @@ impl Runs {
     ) -> Result<(), Refused> {
         let thread = self
             .main
-            .filter(|_| self.connected)
+            .filter(|_| self.connection.is_some())
             .ok_or(Refused::Offline)?;
         if self.clear.pending.is_some() {
             return Err(Refused::Busy);

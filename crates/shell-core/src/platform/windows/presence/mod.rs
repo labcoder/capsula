@@ -25,7 +25,7 @@ pub use capture::Affinity;
 pub use hit_mask::HitMask;
 #[cfg(any(test, feature = "test-support"))]
 pub use proxy::proxy_proc;
-pub use proxy::{Messages, Proxy};
+pub use proxy::{HoverBoundary, Messages, Proxy, is_promoted_mouse};
 pub use tray::{TrayIcon, TrayMenu, TrayMessage, TrayPick, signed_words};
 pub use window::{cursor_position, hide, place, primary_work_area, scale, shown, shown_topmost};
 

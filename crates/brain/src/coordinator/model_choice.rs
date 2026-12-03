@@ -54,7 +54,7 @@ pub(super) struct ModelChoices {
 }
 
 impl Coordinator {
-    #[cfg(test)]
+    /// The pair that owns a thread operation or saved task attention watch.
     pub(crate) fn model_session(&self) -> u64 {
         self.model_choices.session
     }

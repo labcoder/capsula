@@ -105,10 +105,12 @@ impl ListDelegate for ThreadsDelegate {
     }
 
     fn confirm(&mut self, _: bool, _: &mut Window, cx: &mut Context<'_, ListState<Self>>) {
-        if let Some(thread) = self.selection.selected {
+        if let Some(thread) = self.selection.selected
+            && let Some(row) = self.model.read(cx).row(thread).cloned()
+        {
             let owner = self.owner.clone();
             cx.defer(move |cx| {
-                let _gone = owner.update(cx, |owner, cx| owner.select_thread(Some(thread), cx));
+                let _gone = owner.update(cx, |owner, cx| owner.open_thread(&row, cx));
             });
         }
     }

@@ -845,6 +845,74 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn peek_changes_preserve_the_display_and_hide_discards_stale_peeks() {
+        use kumochi_shell_core::presence::geometry::peek::Visibility;
+
+        use super::super::dock::{peek, tests};
+        use crate::platform::shell::DockGeometry;
+
+        let _turn = tests::turn();
+        let (notices, told) = async_channel::unbounded();
+        watch(notices);
+        let parent = Window::top_level();
+        let _marker = adopted(parent.0);
+        let (bind, _) = requests();
+        assert_eq!(outcome(bind), Outcome::Done);
+        let proxy = made(bind.surface);
+        let rest = tests::confirm_hidden(bind.surface, parent.0);
+        let Ok(NativeEvent::Display(display)) = told.try_recv() else {
+            panic!("expected the placement's display witness")
+        };
+        let placed = || {
+            let Ok(NativeEvent::DockPlaced(geometry)) = told.try_recv() else {
+                panic!("expected confirmed placement")
+            };
+            geometry
+        };
+        let expect_peek = |visibility| {
+            assert_eq!(placed(), Some(DockGeometry { visibility, ..rest }));
+        };
+        expect_peek(Some(Visibility::Rest));
+
+        peek(None);
+        expect_peek(None);
+        assert!(!display.is_set());
+        assert_eq!(
+            inside(bind.surface, parent.0, Outcome::Done, || {
+                peek(Some(Visibility::Rest));
+                peek(Some(Visibility::Open));
+                assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
+            }),
+            Outcome::Done
+        );
+        expect_peek(Some(Visibility::Open));
+        assert!(!display.is_set());
+        assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
+        assert!(!presence::shown(proxy) && !presence::shown(parent.0));
+
+        let hide = Request {
+            op: Op::Hide,
+            ..bind
+        };
+        assert_eq!(outcome(hide), Outcome::Done);
+        assert!(display.is_set());
+        assert!(matches!(told.try_recv(), Ok(NativeEvent::ScreenWoke)));
+        assert_eq!(placed(), None);
+        assert_eq!(
+            inside(bind.surface, parent.0, Outcome::Done, || {
+                peek(Some(Visibility::Open));
+            }),
+            Outcome::Done
+        );
+        assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
+        tests::confirm_hidden(bind.surface, parent.0);
+        assert!(matches!(told.try_recv(), Ok(NativeEvent::Display(_))));
+        expect_peek(Some(Visibility::Rest));
+        assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
+        assert!(!presence::shown(proxy) && !presence::shown(parent.0));
+    }
+
+    #[test]
     fn a_refused_turn_drops_the_dock_and_its_proxy() {
         let _turn = super::super::dock::tests::turn();
         let parent = Window::top_level();

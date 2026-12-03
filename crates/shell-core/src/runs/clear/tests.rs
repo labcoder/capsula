@@ -1,5 +1,6 @@
 use kumochi_protocol::message::{
-    Action, DataToShell, ErrorKey, Incarnation, Phase, RunOrigin, UserError,
+    Action, AudioSession, DataToShell, ErrorKey, Incarnation, Phase, RunOrigin, UserError,
+    WorkingTask,
 };
 
 use super::{ClearChatOutcome, ClearChatUpdate, ControlToBrain, Refused, RunId, Runs, ThreadId};
@@ -152,7 +153,21 @@ fn commit_cuts_only_main_output_and_completion_leaves_new_chat_alone() {
         Some((Some(TASK), "task preview"))
     );
     runs.back_to_kumo();
-    runs.submit("fresh main", |_| true).unwrap();
+    let draft = "fresh main";
+    assert_eq!(
+        runs.submit(draft, |_| panic!("no consent")),
+        Err(Refused::Busy)
+    );
+    let offer = runs.offer_task_replacement(draft).unwrap().unwrap();
+    assert_eq!(
+        offer.working(),
+        WorkingTask {
+            thread: TASK,
+            run: RunId(5)
+        }
+    );
+    runs.confirm_task_replacement(offer, draft, AudioSession::Legacy, |_| true)
+        .unwrap();
     runs.apply_state(
         RunId(6),
         MAIN,

@@ -3,11 +3,11 @@
 
 use kumochi_protocol::message::{
     ChoiceRead, ChoiceRev, ControlToShell, Effort, MAX_PENDING_MODEL_READS, ModelChoice, ModelSlug,
-    SavedChoice, ThreadId, ThreadOp,
+    SavedChoice, ThreadId, ThreadOp, WorkingTask,
 };
 
 use super::{R, T, ack, draw_step, fresh, started};
-use crate::coordinator::{Effect, Input, ModelRead, StoreOp};
+use crate::coordinator::{Coordinator, Effect, Input, ModelRead, StoreOp};
 use crate::recall::control::READ_TIME;
 
 const MAIN: ThreadId = ThreadId(1);
@@ -173,20 +173,26 @@ fn a_repeated_request_is_answered_once() {
     );
 }
 
+fn new_chat_held_behind_step() -> (Coordinator, Vec<Effect>) {
+    let mut core = started();
+    draw_step(&mut core, R, "one").expect("current");
+    let effects = core
+        .handle(Input::ReplaceTask {
+            turn: 2,
+            target: None,
+            working: WorkingTask { thread: T, run: R },
+            text: "b".into(),
+        })
+        .expect("turn");
+    (core, effects)
+}
+
 /// A New chat's id arrives before its row: the read waits for the turn write that creates the
 /// row and goes to the store after it, so it can't answer Missing for a chat about to exist.
 #[test]
 fn a_read_of_a_new_chat_waits_for_the_write_that_creates_its_row() {
-    let mut core = started();
-    draw_step(&mut core, R, "one").expect("current");
+    let (mut core, effects) = new_chat_held_behind_step();
     let new = ThreadId(T.0 + 1);
-    let effects = core
-        .handle(Input::Turn {
-            turn: 1,
-            thread: None,
-            text: "b".into(),
-        })
-        .expect("turn");
     assert!(
         !effects
             .iter()
@@ -227,14 +233,7 @@ fn a_read_of_a_stored_chat_goes_at_once() {
 
 #[tokio::test(start_paused = true)]
 async fn a_parked_read_fails_at_its_deadline_and_frees_its_slot() {
-    let mut core = started();
-    draw_step(&mut core, R, "one").expect("current");
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "b".into(),
-    })
-    .expect("turn");
+    let (mut core, _) = new_chat_held_behind_step();
     let new = ThreadId(T.0 + 1);
     core.handle(read(1, new)).expect("parked");
     core.handle(read(2, new)).expect("parked");
@@ -350,14 +349,7 @@ async fn an_answer_taken_after_the_deadline_is_the_promised_failure() {
 /// reads fail then and are never handed to the reader, so both slots are free again.
 #[tokio::test(start_paused = true)]
 async fn a_parked_read_past_its_deadline_is_never_handed_out() {
-    let mut core = started();
-    draw_step(&mut core, R, "one").expect("current");
-    core.handle(Input::Turn {
-        turn: 1,
-        thread: None,
-        text: "b".into(),
-    })
-    .expect("turn");
+    let (mut core, _) = new_chat_held_behind_step();
     let new = ThreadId(T.0 + 1);
     core.handle(read(1, new)).expect("parked");
     core.handle(read(2, new)).expect("parked");

@@ -2003,6 +2003,7 @@ fn apply(runs: &mut Runs, handle: &LinkHandle, event: LinkEvent) -> u32 {
             thread,
             outcome,
             last_run,
+            ..
         } => {
             let credit = runs.deleted(thread, outcome, last_run);
             handle.settle_delete(thread);
@@ -2791,7 +2792,7 @@ fn queued_talk_back_waits_for_both_ends_of_a_deleted_reply() {
             });
             assert!(matches!(
                 next(&events),
-                LinkEvent::ThreadDeleted { thread: t, outcome: o, last_run: Some(r) }
+                LinkEvent::ThreadDeleted { thread: t, outcome: o, last_run: Some(r), .. }
                     if (t, o, r) == (thread, outcome, last_run)
             ));
         };

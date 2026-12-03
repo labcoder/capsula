@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use async_channel::{Receiver, RecvError, Sender};
 use kumochi_protocol::message::{
@@ -18,10 +18,11 @@ use kumochi_shell_core::link::{
     self, DrawingText, LinkEvent, LinkHandle, LinkState, Session, batch, scene_naming,
 };
 use kumochi_shell_core::platform::screen_watch::Changed;
-use kumochi_shell_core::presence::dock::{Dock, Shown};
+use kumochi_shell_core::presence::dock::{Dock, PeekEvent, Shown};
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::geometry::Position;
-use kumochi_shell_core::presence::line::machine::{LineFrame, Placement, slot};
+use kumochi_shell_core::presence::geometry::peek::Visibility;
+use kumochi_shell_core::presence::kumo::task::Attention;
 use kumochi_shell_core::presence::role::{Capability, Report, Role};
 use kumochi_shell_core::presence::surface::{
     Binding, Failure, Op, Outcome, Receipt, Request, SurfaceId,
@@ -74,41 +75,9 @@ pub(crate) enum Pick {
     Quit,
 }
 
-/// A dock placement in physical desktop pixels. Only a confirmed placement crosses to the engine.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct DockGeometry {
-    pub position: Position,
-    pub area: [i32; 4],
-    pub scale: f32,
-    pub placement: Placement,
-}
-
-impl DockGeometry {
-    pub(crate) fn new(position: Position, area: [i32; 4], scale: f32) -> Self {
-        let layout = position.layout(area, slot(scale), [0, 0], 0, scale);
-        Self {
-            position,
-            area,
-            scale,
-            placement: Placement {
-                layout,
-                frame: LineFrame::in_slot(layout.dock, scale),
-                index: position.standard_index(),
-            },
-        }
-    }
-
-    #[expect(
-        clippy::cast_precision_loss,
-        clippy::as_conversions,
-        reason = "window-local line dimensions fit in a float's significand"
-    )]
-    pub(crate) fn local_paint(self) -> [f32; 4] {
-        let [x, y, w, h] = self.placement.frame.paint;
-        let [left, top, ..] = self.placement.layout.overlay;
-        [x - left, y - top, w, h].map(|px| px as f32 / self.scale)
-    }
-}
+#[path = "shell/peek.rs"]
+mod peek;
+pub(crate) use peek::DockGeometry;
 
 /// What reaches the pump beside the link: the UI thread's answers, their deadlines, the bound
 /// window's end, and the quit.
@@ -116,6 +85,7 @@ impl DockGeometry {
 pub(crate) enum NativeEvent {
     /// Physical placement read back by the UI thread, or no confirmed line.
     DockPlaced(Option<DockGeometry>),
+    Pointer(PeekEvent),
     /// The UI thread answered a request.
     Receipt(Receipt),
     /// A request's answer was due: whatever is still out by now has failed.
@@ -270,6 +240,7 @@ pub(crate) struct Post {
 #[derive(Debug)]
 pub(crate) enum Next {
     DockPlaced(Option<DockGeometry>),
+    Peek(Option<Visibility>),
     /// A request for the UI thread.
     Post(Post),
     /// The bind's first final outcome, for its log line.
@@ -330,6 +301,7 @@ pub(crate) struct Shell {
     dock: Binding,
     /// Where the dock goes, asked of the bound window.
     placing: Dock,
+    peek: peek::Peek,
     /// The begun quit's wait, which ends when this drops: once the binding is settled.
     quitting: Option<Sender<()>>,
     /// When the bind was asked.
@@ -340,6 +312,7 @@ pub(crate) struct Shell {
     ended: bool,
     /// The brain's settings as the shell last heard them, and the position saves it sent.
     prefs: Settings,
+    attention: Attention,
     offer: Offer,
     /// The last offer's id.
     offers: u64,
@@ -363,11 +336,13 @@ impl Shell {
             quit: false,
             dock: Binding::new(Slot::Dock),
             placing: Dock::new(ANSWER),
+            peek: peek::Peek::default(),
             quitting: None,
             asked: None,
             decided: None,
             ended: false,
             prefs: Settings::default(),
+            attention: Attention::default(),
             offer: Offer::None,
             offers: 0,
             typing: Typing::default(),
@@ -412,6 +387,7 @@ impl Shell {
         let mut answered = None;
         let next = match event {
             NativeEvent::DockPlaced(geometry) => {
+                self.peek.placed(geometry);
                 self.placing
                     .refreshed(geometry.map_or(Shown::Uncertain, |g| Shown::At(g.position)));
                 if geometry.is_none() || (!self.quit && !self.dock.settled()) {
@@ -474,6 +450,10 @@ impl Shell {
             }
             NativeEvent::Noted(note) => {
                 self.owed.push(Owed::Next(Next::Note(note)));
+                None
+            }
+            NativeEvent::Pointer(event) => {
+                self.peek.input(event, now);
                 None
             }
             NativeEvent::OpenTyping => {
@@ -546,6 +526,9 @@ impl Shell {
             self.quitting = None;
         }
         let post = next.map(|request| self.post(request));
+        if !self.quit && !self.dock.settled() {
+            self.peek.apply(now, self.keys, self.panel, &mut self.owed);
+        }
         self.excluding(now);
         post
     }
@@ -811,6 +794,7 @@ impl Shell {
         if let Some(session) = self.session.take() {
             session.close();
             self.scenes.disconnected();
+            self.attention.disconnected();
             self.owed
                 .push(Owed::Act(Act::End(self.link.clone(), session)));
         }
@@ -854,6 +838,8 @@ impl Shell {
             self.excluding(Instant::now());
             return None;
         }
+        self.attention
+            .apply(&event, || (Instant::now(), SystemTime::now()));
         let act = match event {
             LinkEvent::Connected(session) => {
                 self.scenes.connected(session.generation());
@@ -937,6 +923,7 @@ impl Shell {
             | LinkEvent::GitHub { .. }
             | LinkEvent::ScreenHolds { .. }
             | LinkEvent::ThreadsChanged
+            | LinkEvent::TaskAttention { .. }
             // The rest answer flows this shell never starts: turns, holds, queued audio, requests.
             | LinkEvent::TurnRefused { .. }
             | LinkEvent::RunState { .. }
@@ -972,6 +959,7 @@ impl Shell {
 
     fn ask_quit(&mut self) -> Option<Act> {
         self.offer = Offer::None;
+        self.attention.disconnected();
         (!std::mem::replace(&mut self.quit, true)).then_some(Act::Quit)
     }
 
@@ -993,6 +981,7 @@ impl Shell {
         let session = self.session.take()?;
         session.close();
         self.scenes.disconnected();
+        self.attention.disconnected();
         Some(Act::End(self.link.clone(), session))
     }
 }

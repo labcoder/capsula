@@ -1,9 +1,11 @@
 //! Lifetime, focus, and page requests for the anchored threads surface.
 
 use std::rc::Rc;
+use std::time::SystemTime;
 
 use gpui_kit::{AnyWindowHandle, AppContext as _, Context, Entity, Subscription, Window};
-use kumochi_protocol::message::{ThreadId, ThreadRow};
+use kumochi_protocol::message::{ControlToBrain, ThreadId, ThreadRow};
+use kumochi_shell_core::presence::kumo::task::done_opened;
 
 use super::text::{Hide, Typing};
 use super::thread_view::ThreadsView;
@@ -118,9 +120,29 @@ impl Presence {
     pub(super) fn switch_thread(&mut self, row: &ThreadRow, cx: &mut Context<'_, Self>) {
         self.cancel_voice(cx);
         if self.runs.select_row(row) {
-            self.select_thread(Some(row.id), cx);
+            self.open_thread(row, cx);
             self.refresh_conversation(cx);
         }
+    }
+
+    pub(super) fn open_thread(&mut self, row: &ThreadRow, cx: &mut Context<'_, Self>) {
+        let wall = SystemTime::now();
+        if let Some(session) = &self.session
+            && let Some(op) = done_opened(row, wall)
+            && self
+                .threads
+                .read(cx)
+                .fresh_row(row.id)
+                .and_then(|fresh| done_opened(fresh, wall))
+                .as_ref()
+                == Some(&op)
+            && !self
+                .link
+                .send_control(session, ControlToBrain::ThreadOp(op))
+        {
+            tracing::debug!("a Done acknowledgement couldn't reach its connection");
+        }
+        self.select_thread(Some(row.id), cx);
     }
 
     pub(super) fn back_to_kumo(&mut self, cx: &mut Context<'_, Self>) {
@@ -327,6 +349,92 @@ mod tests {
     use kumochi_protocol::message::ThreadId;
 
     use super::{OpenError, Presence, ThreadsPanel};
+
+    #[gpui::test]
+    fn a_list_read_or_stale_open_does_not_acknowledge_the_current_done_run(
+        cx: &mut TestAppContext,
+    ) {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        use async_channel::TryRecvError;
+        use kumochi_protocol::message::{
+            ControlToBrain, DataToBrain, DataToShell, Incarnation, PageOf, RunId, TaskFact,
+            TaskRun, TaskRunOutcome, TaskState, ThreadKind, ThreadOp, ThreadRow,
+        };
+
+        use crate::link::{LinkHandle, Session};
+        use crate::presence::test_fixture;
+
+        test_fixture::without_desktop(cx);
+        let owner = test_fixture::presence(cx);
+        owner.update(cx, |owner, cx| {
+            let (mut link, _requests) = LinkHandle::recording();
+            let controls = link.record_controls();
+            owner.link = link;
+            owner.session = Some(Session::detached(1, Incarnation(1)));
+            let thread = ThreadId(8);
+            let run = RunId(21);
+            let activity = i64::try_from(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis(),
+            )
+            .unwrap();
+            let done = ThreadRow {
+                id: thread,
+                title: "Task eight".into(),
+                kind: ThreadKind::Thread,
+                updated_ms: activity,
+                choice: None,
+                task: Some(TaskFact {
+                    latest_run: Some(TaskRun {
+                        id: run,
+                        outcome: TaskRunOutcome::Done,
+                    }),
+                    last_activity_ms: activity,
+                    state: TaskState::Done,
+                }),
+            };
+            owner.threads.update(cx, |model, _| {
+                model.connected();
+                model.show_for(Some(thread));
+                let request = model
+                    .requests()
+                    .into_iter()
+                    .find_map(|request| match request {
+                        DataToBrain::PageRequest {
+                            request,
+                            page: PageOf::Threads { .. },
+                        } => Some(request),
+                        _ => None,
+                    })
+                    .expect("a thread list request");
+                model.apply_for_tests(DataToShell::ThreadList {
+                    request,
+                    threads: vec![done.clone()],
+                    next: None,
+                });
+            });
+            owner.select_thread(Some(thread), cx);
+            assert_eq!(controls.try_recv(), Err(TryRecvError::Empty));
+
+            let mut stale = done.clone();
+            stale.task.as_mut().unwrap().latest_run.as_mut().unwrap().id = RunId(20);
+            owner.open_thread(&stale, cx);
+            assert_eq!(controls.try_recv(), Err(TryRecvError::Empty));
+
+            owner.open_thread(&done, cx);
+            assert_eq!(
+                controls.try_recv(),
+                Ok(ControlToBrain::ThreadOp(ThreadOp::AcknowledgeDone {
+                    thread,
+                    run
+                }))
+            );
+            assert_eq!(controls.try_recv(), Err(TryRecvError::Empty));
+        });
+    }
 
     #[gpui::test]
     fn a_tasks_panel_that_failed_to_hide_stays_open_and_esc_still_closes_it(

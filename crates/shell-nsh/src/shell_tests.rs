@@ -532,6 +532,95 @@ fn settings_at(generation: u64, position: DockPosition) -> LinkEvent {
     }
 }
 
+#[test]
+fn task_attention_follows_the_pair_and_main_thread_without_any_submitted_turn() {
+    use kumochi_protocol::message::{
+        Phase, TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadKind, ThreadRow, WorkingTask,
+    };
+    use kumochi_shell_core::presence::kumo::{Facts, Run};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let mut shell = Shell::new(LinkHandle::detached());
+    let at = SystemTime::now();
+    let now = Instant::now();
+    let activity = i64::try_from(at.duration_since(UNIX_EPOCH).unwrap().as_millis()).unwrap();
+    let task = ThreadId(8);
+    let run = RunId(20);
+    let phase = |generation, thread, run, phase| LinkEvent::RunState {
+        generation,
+        run,
+        thread,
+        phase,
+        origin: None,
+        error: None,
+    };
+    let notice = |generation| LinkEvent::TaskAttention {
+        generation,
+        completed: None,
+        task: Some(Box::new(ThreadRow {
+            id: task,
+            title: "Task eight".into(),
+            updated_ms: activity,
+            kind: ThreadKind::Thread,
+            choice: None,
+            task: Some(TaskFact {
+                latest_run: Some(TaskRun {
+                    id: run,
+                    outcome: TaskRunOutcome::Done,
+                }),
+                last_activity_ms: activity,
+                state: TaskState::Done,
+            }),
+        })),
+    };
+
+    assert_eq!(
+        name(shell.apply(LinkEvent::Connected(session(1))).as_ref()),
+        "opened"
+    );
+    assert!(shell.apply(settings_at(1, DockPosition::Center)).is_none());
+    assert!(
+        shell
+            .apply(phase(1, ThreadId(1), RunId(19), Phase::Thinking))
+            .is_none()
+    );
+    assert_eq!(shell.attention.working(), None);
+    assert!(shell.apply(phase(1, task, run, Phase::Thinking)).is_none());
+    assert_eq!(
+        shell.attention.working(),
+        Some(WorkingTask { thread: task, run })
+    );
+    assert_eq!(
+        shell.attention.project(Facts::READY, now, at).facts.run,
+        Run::Working
+    );
+    assert!(shell.apply(phase(1, task, run, Phase::Done)).is_none());
+    assert_eq!(shell.attention.project(Facts::READY, now, at).notice, None);
+    assert!(shell.apply(notice(1)).is_none());
+    assert_eq!(
+        shell
+            .attention
+            .project(Facts::READY, now, at)
+            .notice
+            .map(|row| row.title.as_str()),
+        Some("Task eight")
+    );
+    assert_eq!(
+        name(
+            shell
+                .apply(LinkEvent::State(LinkState::Reconnecting))
+                .as_ref()
+        ),
+        "reconnecting"
+    );
+    assert_eq!(
+        name(shell.apply(LinkEvent::Connected(session(2))).as_ref()),
+        "opened"
+    );
+    assert!(shell.apply(notice(1)).is_none());
+    assert_eq!(shell.attention.project(Facts::READY, now, at).notice, None);
+}
+
 /// A shell with its dock bound and placed at the center, so a failed link asks the tray to offer
 /// Retry, and the dock's surface.
 fn placed(link: LinkHandle, now: Instant) -> (Shell, SurfaceId) {
@@ -559,6 +648,7 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Exclusion(ask, _)) => format!("{:?} {:?}", ask.op, ask.slot),
             Owed::Next(Next::Wake(_)) => "wake".to_owned(),
             Owed::Next(Next::DockPlaced(_)) => "placed".to_owned(),
+            Owed::Next(Next::Peek(want)) => format!("peek {want:?}"),
             Owed::Next(Next::Watch(_)) => "watch".to_owned(),
         })
         .collect()
@@ -967,6 +1057,55 @@ fn the_quit_closes_the_panel_once_without_giving_the_foreground_back() {
 fn keyed(shell: &mut Shell, stamp: u64, effect: KeyEffect) {
     let keys = NativeEvent::Keys { stamp, effect };
     assert!(shell.native(keys, Instant::now()).is_none());
+}
+
+#[test]
+fn passive_input_keeps_the_peek_but_only_an_explicit_request_opens_typing() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    let placed = DockGeometry::new(
+        Position::TopCenter,
+        [0, 0, 800, 600],
+        1.0,
+        Some(Visibility::Rest),
+    );
+    shell.native(NativeEvent::DockPlaced(placed), now);
+    assert_eq!(owed(&mut shell), ["placed"]);
+    shell.native(NativeEvent::Pointer(PeekEvent::HoverEntered), now);
+    assert_eq!(owed(&mut shell), ["peek Some(Open)"]);
+    keyed(&mut shell, 1, KeyEffect::Recognized(GestureId(7)));
+    shell.native(NativeEvent::Pointer(PeekEvent::HoverLeft), now);
+    shell.native(NativeEvent::Tick, now + Duration::from_secs(1));
+    assert!(
+        owed(&mut shell).is_empty(),
+        "a hold keeps the peek after hover expires"
+    );
+    shell.native(
+        NativeEvent::Keys {
+            stamp: 1,
+            effect: KeyEffect::Ended(GestureId(7)),
+        },
+        now + Duration::from_secs(1),
+    );
+    assert_eq!(owed(&mut shell), ["peek Some(Rest)"]);
+    let later = now + Duration::from_secs(2);
+    shell.native(NativeEvent::Pointer(PeekEvent::HoverEntered), later);
+    shell.native(NativeEvent::Pointer(PeekEvent::HoverLeft), later);
+    assert_eq!(owed(&mut shell), ["peek Some(Open)", "wake"]);
+    shell.native(NativeEvent::Tick, later + Duration::from_millis(259));
+    assert!(owed(&mut shell).is_empty());
+    shell.native(NativeEvent::Tick, later + Duration::from_millis(260));
+    assert_eq!(owed(&mut shell), ["peek Some(Rest)"]);
+    shell.native(NativeEvent::OpenTyping, later + Duration::from_secs(1));
+    assert_eq!(
+        owed(&mut shell),
+        ["Open { opening: 1, position: TopCenter }"]
+    );
+    assert_eq!(typed(&mut shell, [TypingEvent::Shown(1)]), ["peek None"]);
+    assert_eq!(
+        typed(&mut shell, [TypingEvent::Dismissed(1)]),
+        ["Hide { opening: 1, restore: true }", "peek Some(Rest)"]
+    );
 }
 
 #[test]
