@@ -26,6 +26,26 @@ fn just_before(at: Instant) -> Instant {
 }
 
 #[test]
+fn a_display_refresh_cannot_replace_the_answer_to_a_newer_move() {
+    let now = Instant::now();
+    let (mut binding, mut dock) = bound(now);
+    dock.refreshed(Shown::At(A));
+    let request = dock.want(B, &mut binding, now).expect("new move");
+    dock.refreshed(Shown::Uncertain);
+    assert_eq!(
+        (dock.shown(), dock.due()),
+        (Shown::At(A), Some(now + ANSWER))
+    );
+    assert_eq!(dock.receipt(request.answer(DONE), &mut binding, now), None);
+    assert_eq!(dock.shown(), Shown::At(B));
+    dock.refreshed(Shown::Uncertain);
+    assert_eq!(
+        dock.want(B, &mut binding, now).expect("can re-place").op,
+        Op::Place(B)
+    );
+}
+
+#[test]
 fn only_the_answer_to_the_request_out_says_where_the_dock_is() {
     let now = Instant::now();
     let (mut binding, mut dock) = bound(now);
