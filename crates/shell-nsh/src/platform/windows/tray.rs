@@ -3,7 +3,8 @@
 //! logs. Only this state is read in the proxy's callback, never the dock, so a tray message that
 //! the framework's `WM_SIZE` wait lets through inside a dock turn still reaches the pump.
 
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::{Rc, Weak};
 
 use kumochi_protocol::message::DockPosition;
 use kumochi_shell_core::platform::presence::{
@@ -15,9 +16,23 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use super::binding;
 use crate::platform::shell::{NativeEvent, Pick};
 
+thread_local! {
+    static TIP: RefCell<(String, Weak<TrayIcon>)> = const { RefCell::new((String::new(), Weak::new())) };
+}
+
+pub(super) fn tooltip(text: &str) {
+    let tray = TIP.with_borrow_mut(|(tip, installed)| {
+        text.clone_into(tip);
+        installed.upgrade()
+    });
+    if tray.is_some_and(|tray| tray.set_tooltip(text).is_err()) {
+        binding::tell(NativeEvent::Noted("the tray refused its status text"));
+    }
+}
+
 /// One dock's tray, shared by the dock and its proxy's callback.
 pub(super) struct TrayState {
-    tray: OnceCell<TrayIcon>,
+    tray: OnceCell<Rc<TrayIcon>>,
     labels: Labels,
     /// The placed position's index; `usize::MAX`, which checks nothing, before the first.
     pub(super) position: Cell<usize>,
@@ -53,8 +68,13 @@ impl TrayState {
 
     /// Adds the icon to `proxy`; a refusal leaves the dock working without a tray.
     pub(super) fn install(&self, proxy: HWND) {
-        match add(proxy) {
-            Ok(tray) => drop(self.tray.set(tray)),
+        let text = TIP.with_borrow(|(tip, _)| tip.clone());
+        match add(proxy, &text) {
+            Ok(tray) => {
+                let icon = Rc::new(tray);
+                TIP.with_borrow_mut(|(_, installed)| *installed = Rc::downgrade(&icon));
+                drop(self.tray.set(icon));
+            }
             Err(_) => self.lose("the tray refused the icon"),
         }
     }
@@ -130,17 +150,17 @@ fn picked(pick: TrayPick) -> Option<Pick> {
 }
 
 #[cfg(not(test))]
-fn add(proxy: HWND) -> Result<TrayIcon, WindowError> {
+fn add(proxy: HWND, tooltip: &str) -> Result<TrayIcon, WindowError> {
     use windows::Win32::UI::WindowsAndMessaging::{IDI_APPLICATION, LoadIconW};
 
     // SAFETY: loads a shared system icon, which is never destroyed.
     let icon = unsafe { LoadIconW(None, IDI_APPLICATION) }?;
-    TrayIcon::add(proxy, icon, kumochi_protocol::constants::DISPLAY_NAME)
+    TrayIcon::add(proxy, icon, tooltip)
 }
 
 /// The tests' icon, which only their notification area sees.
 #[cfg(test)]
-fn add(proxy: HWND) -> Result<TrayIcon, WindowError> {
+fn add(proxy: HWND, _: &str) -> Result<TrayIcon, WindowError> {
     TrayIcon::add_for_test(proxy, tests::NOTIFY.get())
 }
 

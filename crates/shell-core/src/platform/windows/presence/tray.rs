@@ -7,8 +7,9 @@ use std::fmt;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION, NIN_SELECT,
-    NINF_KEY, NOTIFY_ICON_MESSAGE, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
+    NIN_SELECT, NINF_KEY, NOTIFY_ICON_MESSAGE, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
+    Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CheckMenuRadioItem, CreatePopupMenu, DestroyMenu, GetForegroundWindow, HICON,
@@ -78,6 +79,7 @@ pub enum TrayMessage {
 /// [`forget`](Self::forget) before the window goes, and the drop is a backstop.
 pub struct TrayIcon {
     data: NOTIFYICONDATAW,
+    tip: Cell<[u16; 128]>,
     /// Explorer broadcasts this after it restarts, when every tray icon must be added again.
     taskbar_created: u32,
     /// Set from a successful `add` until `forget`.
@@ -124,14 +126,11 @@ impl TrayIcon {
             ..Default::default()
         };
         data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-        let tip = tooltip.encode_utf16().take(data.szTip.len() - 1);
-        for (slot, unit) in data.szTip.iter_mut().zip(tip) {
-            *slot = unit;
-        }
         // SAFETY: plain call with a NUL-terminated literal; 0 only means no re-add.
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         let tray = Self {
             data,
+            tip: Cell::new(tip(tooltip)),
             taskbar_created,
             added: Cell::new(false),
             notify,
@@ -176,8 +175,28 @@ impl TrayIcon {
         }
     }
 
+    /// Update the text on the installed icon and on its next Explorer re-add.
+    ///
+    /// # Errors
+    /// Returns an error if the icon is gone or Explorer refused the update.
+    pub fn set_tooltip(&self, text: &str) -> Result<(), WindowError> {
+        let mut data = self.data;
+        data.szTip = tip(text);
+        self.tip.set(data.szTip);
+        data.uFlags = NIF_TIP | NIF_SHOWTIP;
+        if self.added.get() && (self.notify)(NIM_MODIFY, &data) {
+            Ok(())
+        } else {
+            Err(WindowError::Tray)
+        }
+    }
+
     fn register(&self) -> Result<(), WindowError> {
-        if !(self.notify)(NIM_ADD, &self.data) {
+        let data = NOTIFYICONDATAW {
+            szTip: self.tip.get(),
+            ..self.data
+        };
+        if !(self.notify)(NIM_ADD, &data) {
             return Err(WindowError::Tray);
         }
         if !(self.notify)(NIM_SETVERSION, &self.data) {
@@ -204,6 +223,14 @@ impl fmt::Debug for TrayIcon {
             .field("added", &self.added.get())
             .finish_non_exhaustive()
     }
+}
+
+fn tip(text: &str) -> [u16; 128] {
+    let mut tip = [0; 128];
+    for (slot, unit) in tip[..127].iter_mut().zip(text.encode_utf16()) {
+        *slot = unit;
+    }
+    tip
 }
 
 fn shell_notify(message: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> bool {

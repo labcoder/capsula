@@ -53,7 +53,8 @@ pub struct Facts {
     pub run: Run,
 }
 
-const DONE: Duration = Duration::from_millis(1500);
+/// How long the Done hop names its task before the standing mood takes its place.
+pub const DONE: Duration = Duration::from_millis(1500);
 const NEEDS_YOU: Duration = Duration::from_secs(4);
 
 impl Facts {

@@ -9,7 +9,10 @@ use super::{KeysRole, Next, Owed, Panel};
 /// Physical geometry and input ownership accepted together by the UI thread.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DockGeometry {
+    /// Replay and the tray use the saved place, even when the shapes are a drag preview.
     pub position: Position,
+    pub preview: Option<Position>,
+    pub area: [i32; 4],
     pub scale: f32,
     pub shapes: Shapes,
     pub envelope: [i32; 4],
@@ -26,6 +29,8 @@ impl DockGeometry {
         let shapes = position.peek_shapes(area, scale)?;
         Some(Self {
             position,
+            preview: None,
+            area,
             scale,
             shapes,
             envelope: shapes.envelope(area, scale),
@@ -65,6 +70,9 @@ pub(super) struct Peek {
 impl Peek {
     pub(super) fn placed(&mut self, geometry: Option<DockGeometry>) {
         if let Some(g) = geometry {
+            if g.preview.is_some() {
+                self.holders = PeekHolders::default();
+            }
             if !self.live {
                 self.requested = g.visibility;
             }
