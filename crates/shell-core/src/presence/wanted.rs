@@ -283,7 +283,8 @@ enum Open {
 /// The dock's wanted state, held by the pump. One change is in flight at a time: the window asked
 /// for while a panel arrives waits for its activation, and any other request during a change
 /// is dropped. Each native owner ends every new arrival with a terminal report from its own
-/// deadline (`Activated` or `Refused`, `Shown` or `Closed`).
+/// deadline: `Activated` or `Refused` for a panel; `Shown` or `Closed` for a window, or
+/// `Minimized` for one asked from the dock.
 #[derive(Debug, Default)]
 pub struct Surfaces {
     peek: PeekHolders,
