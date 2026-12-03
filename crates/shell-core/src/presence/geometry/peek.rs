@@ -136,11 +136,16 @@ impl Position {
             DockEdge::Left => [x + inward, y + along, depth, span],
             DockEdge::Right => [x + (width - inward - depth), y + along, depth, span],
         };
+        let kumo = px(64.0);
+        let card_start = start(card_span, margin);
+        let card_start = match edge {
+            DockEdge::Left | DockEdge::Right => card_start.max(kumo.min(span - card_span - margin)),
+            DockEdge::Top | DockEdge::Bottom => card_start,
+        };
         let card = RoundedRect::new(
-            rect([start(card_span, margin), card_inset, card_span, card_depth]),
+            rect([card_start, card_inset, card_span, card_depth]),
             22.0 * scale,
         );
-        let kumo = px(64.0);
         let [card_x, card_y, card_width, _] = card.rect;
         let kumo_x = card_x.checked_add((card_width - kumo) / 2)?;
         kumo_x.checked_add(kumo)?;
@@ -551,10 +556,6 @@ mod tests {
     #[test]
     fn each_refusal_boundary_has_an_accepted_neighbour() {
         let card = |s: &Shapes| s.card().rect;
-        let near_top = Position::Along {
-            edge: DockEdge::Left,
-            permille: 0,
-        };
         let desk = [0, 0, 1440, 900];
         let (min, max) = (i32::MIN, i32::MAX);
         let cases = [
@@ -599,13 +600,6 @@ mod tests {
                 expected: [550, max - 836, 340, 92],
             },
             // So must every side of Kumo's square, which is wider than a one-pixel card.
-            Boundary {
-                position: near_top,
-                refused: ([0, min + 33, 1440, 900], 1.0),
-                accepted: ([0, min + 34, 1440, 900], 1.0),
-                shape: Shapes::kumo,
-                expected: [168, min, 64, 64],
-            },
             Boundary {
                 position: Position::TopCenter,
                 refused: ([min + 18, 0, 25, 900], 1.0),
@@ -694,6 +688,63 @@ mod tests {
                 },
                 "{position:?}"
             );
+        }
+    }
+
+    #[test]
+    fn side_edge_ends_keep_the_perch_in_the_work_area_without_moving_the_pill() {
+        let desk = [0, 0, 1440, 900];
+        let above_left = [-2160, -1350, 2160, 1350];
+        for (area, scale, edge, permille, pill, kumo, card, envelope) in [
+            (
+                desk,
+                1.0,
+                DockEdge::Left,
+                0,
+                [5, 44, 6, 64],
+                [168, 0, 64, 64],
+                [30, 64, 340, 92],
+                [0, 0, 402, 188],
+            ),
+            (
+                desk,
+                1.0,
+                DockEdge::Right,
+                DockPosition::MAX_PERMILLE,
+                [1429, 792, 6, 64],
+                [1208, 714, 64, 64],
+                [1070, 778, 340, 92],
+                [1038, 700, 402, 200],
+            ),
+            (
+                above_left,
+                1.5,
+                DockEdge::Right,
+                0,
+                [-17, -1284, 9, 96],
+                [-348, -1350, 96, 96],
+                [-555, -1254, 510, 138],
+                [-603, -1350, 603, 282],
+            ),
+            (
+                above_left,
+                1.5,
+                DockEdge::Left,
+                DockPosition::MAX_PERMILLE,
+                [-2152, -162, 9, 96],
+                [-1908, -279, 96, 96],
+                [-2115, -183, 510, 138],
+                [-2160, -300, 603, 300],
+            ),
+        ] {
+            let shapes = Position::Along { edge, permille }
+                .peek_shapes(area, scale)
+                .expect("desktop fits");
+            let at = format!("{edge:?} at {permille}, scale {scale}");
+            assert_eq!(shapes.kumo(), kumo, "{at}");
+            assert_eq!(shapes.card().rect, card, "{at}");
+            assert_eq!(shapes.pill().rect, pill, "{at}");
+            assert_eq!(shapes.envelope(area, scale), envelope, "{at}");
         }
     }
 
@@ -869,6 +920,16 @@ mod tests {
         let shapes = Position::TopLeft.peek_shapes(area, 1.0).expect("fits");
         assert_eq!(shapes.bounds(), [i32::MIN + 12, i32::MAX - 110, 116, 98]);
         assert_eq!(shapes.envelope(area, 1.0), area);
+
+        let area = [0, i32::MIN, 1440, 900];
+        let shapes = Position::Along {
+            edge: DockEdge::Left,
+            permille: 0,
+        }
+        .peek_shapes(area, 1.0)
+        .expect("fits");
+        assert_eq!(shapes.kumo(), [168, i32::MIN, 64, 64]);
+        assert_eq!(shapes.envelope(area, 1.0), [0, i32::MIN, 402, 188]);
     }
 
     #[test]
