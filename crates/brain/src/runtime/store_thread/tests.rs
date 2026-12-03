@@ -264,9 +264,13 @@ fn an_old_store_that_cant_be_removed_is_retried_in_session_and_at_the_next_start
     let store = Store::open(&scratch.db()).expect("reopen");
     assert!(!store.purge_pending());
     let (thread, attempts) = spawn(store);
+    let cleanup = thread.history_cleanup();
+    assert!(*cleanup.borrow(), "the leftover alone owes cleanup");
     assert_eq!(next(&attempts), Attempt::Failed);
+    assert!(*cleanup.borrow(), "a blocked removal still owes cleanup");
     drop(holder);
     done_after(&attempts, &[Attempt::Failed]);
+    assert!(!*cleanup.borrow(), "the leftover has now been removed");
     thread.close().blocking_recv().expect("closed");
     assert_eq!(purge_files(&scratch), Vec::<PathBuf>::new());
 }
@@ -983,6 +987,8 @@ fn main_clear_reports_its_commit_before_a_blocked_purge_and_completion_after_ret
         ..Schedule::default()
     };
     let mut purger = Purger::new(schedule, &store);
+    let mut cleanup = purger.history_cleanup.subscribe();
+    assert!(!*cleanup.borrow_and_update());
     super::serve_op(
         &mut store,
         &mut purger,
@@ -997,9 +1003,12 @@ fn main_clear_reports_its_commit_before_a_blocked_purge_and_completion_after_ret
             outcome: ClearChatOutcome::CleanupPending { last_run: None },
         }
     );
+    assert!(*cleanup.borrow_and_update());
     purger.start(&mut store);
     assert_eq!(next(&attempts), Attempt::NoRoom);
     assert_eq!(replies.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+    assert!(*cleanup.borrow_and_update());
+    assert!(!cleanup.has_changed().unwrap());
 
     purger.schedule.free_space = |_| Ok(u64::MAX);
     purger.next = Some(Instant::now());
@@ -1016,6 +1025,8 @@ fn main_clear_reports_its_commit_before_a_blocked_purge_and_completion_after_ret
         replies.try_recv().unwrap(),
         Input::MainChatPurged { key, thread }
     );
+    assert!(cleanup.has_changed().unwrap());
+    assert!(!*cleanup.borrow_and_update());
 }
 
 #[test]

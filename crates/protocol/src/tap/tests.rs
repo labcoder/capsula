@@ -24,6 +24,15 @@ fn main_chat_clear_appends_wire_tags_without_adding_recorded_payloads() {
         clear
     );
     let command = record(Direction::ToBrain, &clear);
+    for (pending, field) in [(false, 0), (true, 1)] {
+        let state = ControlToShell::HistoryCleanupPending(pending);
+        assert_eq!(postcard::to_allocvec(&state).unwrap(), [42, field]);
+        assert_eq!(
+            crate::frame::decode::<ControlToShell>(&[42, field]).unwrap(),
+            state
+        );
+        assert_eq!(record(Direction::ToShell, &state).payload, None);
+    }
     assert_eq!(
         (command.op.as_str(), command.payload),
         ("ClearMainChat", None)

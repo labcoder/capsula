@@ -203,6 +203,8 @@ impl Coordinator {
             if let Some(before) = clear.watermark {
                 self.fence_turns(thread, before, effects);
                 effects.push(Effect::RevokeMainReads { thread });
+            } else {
+                effects.push(Effect::Data(DataToShell::EventsChanged { thread }));
             }
         } else {
             self.drawing_not_deleted(thread, effects);

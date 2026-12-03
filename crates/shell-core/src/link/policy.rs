@@ -34,6 +34,7 @@ impl LinkEvent {
             | Self::DrawingNotice { generation, .. }
             | Self::ModelChoice { generation, .. }
             | Self::MainChatCleared { generation, .. }
+            | Self::HistoryCleanupPending { generation, .. }
             | Self::TextReady { generation }
             | Self::CaptureFailed { generation, .. } => current != Some(*generation),
             _ => false,
