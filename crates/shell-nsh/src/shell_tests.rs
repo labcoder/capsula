@@ -653,7 +653,7 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Wake(_)) => "wake".to_owned(),
             Owed::Next(Next::DockPlaced(_)) => "placed".to_owned(),
             Owed::Next(Next::Peek(want)) => format!("peek {want:?}"),
-            Owed::Next(Next::SettleBar) => "settled bar".to_owned(),
+            Owed::Next(Next::SettleBar(stamp)) => format!("settled bar {stamp}"),
             Owed::Next(Next::Watch(_)) => "watch".to_owned(),
             Owed::Next(Next::Kumo(_)) => "kumo".to_owned(),
         })
@@ -917,6 +917,7 @@ fn a_preview_cannot_confirm_a_saved_place_and_a_stale_release_cannot_write() {
     assert_eq!(shell.placing.shown(), Shown::Uncertain);
     assert_eq!(owed(&mut shell), ["placed", "peek Some(Rest)"]);
     let drop_at = |position| NativeEvent::BarReleased {
+        stamp: 1,
         from: Position::Center,
         position,
     };
@@ -925,7 +926,7 @@ fn a_preview_cannot_confirm_a_saved_place_and_a_stale_release_cannot_write() {
             .native(drop_at(DockPosition::BottomCenter), now)
             .is_none()
     );
-    assert_eq!(owed(&mut shell), ["settled bar"]);
+    assert_eq!(owed(&mut shell), ["settled bar 1"]);
     assert!(
         controls(&heard).is_empty(),
         "neither a move nor a stale release saves"
@@ -935,7 +936,7 @@ fn a_preview_cannot_confirm_a_saved_place_and_a_stale_release_cannot_write() {
         shell.native(drop_at(DockPosition::Center), now).is_none(),
         "same anchor needs no replay move"
     );
-    assert_eq!(owed(&mut shell), ["placed", "settled bar"]);
+    assert_eq!(owed(&mut shell), ["placed", "settled bar 1"]);
     let place = shell
         .native(drop_at(DockPosition::BottomCenter), now)
         .expect("changed drop moves");

@@ -35,7 +35,6 @@ pub(super) struct Pointer {
     // A promoted press also needs leave tracking, but doesn't hold the peek open.
     hovered: Cell<bool>,
     drag: RefCell<BarDrag>,
-    pub(super) preview: Cell<Option<Position>>,
     keys: Rc<Keys>,
     lease: Cell<Option<(HWND, EscapeHotkey)>>,
     promoted: Cell<bool>,
@@ -53,7 +52,6 @@ impl Pointer {
             tracked: HoverBoundary::default(),
             hovered: Cell::default(),
             drag: RefCell::default(),
-            preview: Cell::default(),
             lease: Cell::default(),
             promoted: Cell::default(),
         }
@@ -120,18 +118,31 @@ impl Pointer {
         native::owner() == hwnd && native::release() && self.keys.escape_trusted()
     }
 
+    pub(super) fn preview(&self) -> Option<Position> {
+        self.drag.borrow().preview()
+    }
+
+    pub(super) fn settle(&self, stamp: u64) -> bool {
+        self.drag.borrow_mut().settle(stamp)
+    }
+
     pub(super) fn cancel(&self) -> bool {
-        self.drag.borrow_mut().handle(Event::SourceClosed);
+        let moved = self.drag.borrow_mut().cancel();
         self.pressed.set(None);
-        let moved = self.preview.take().is_some();
         self.release();
         moved
     }
 
     fn interrupt(&self) {
         if self.cancel() {
-            super::preview_changed();
+            super::preview(None);
         }
+    }
+
+    fn lost(&self) {
+        self.pressed.set(None);
+        self.release();
+        super::preview(None);
     }
 
     fn begin(&self, hwnd: HWND, point: [i32; 2], g: DockGeometry, press: Press) {
@@ -173,35 +184,40 @@ impl Pointer {
             _ => Event::Preempt,
         };
         let action = self.drag.borrow_mut().handle(event);
-        let effect = match action {
+        let (effect, release) = match action {
             Action::None => {
                 if self.pressed.get() != target {
                     self.pressed.set(None);
                 }
                 return;
             }
-            Action::Preview(position) => {
+            Action::Preview(_) => {
                 self.pressed.set(None);
-                if self.preview.replace(Some(position)) != Some(position) {
-                    super::preview_changed();
-                }
+                super::preview(None);
                 return;
             }
-            Action::Click => self.button(WM_LBUTTONUP, target),
-            Action::Save(position) => Some(NativeEvent::BarReleased {
-                from: g.position,
-                position,
-            }),
-            Action::Cancel => None,
+            Action::Click => (self.button(WM_LBUTTONUP, target), None),
+            Action::Save { stamp, position } => (
+                Some(NativeEvent::BarReleased {
+                    from: g.position,
+                    position,
+                    stamp,
+                }),
+                Some(stamp),
+            ),
+            Action::Lost => {
+                self.lost();
+                return;
+            }
         };
         self.pressed.set(None);
-        let moved = self.preview.take().is_some();
         let delivered = self.release()
             && self.geometry.get() == Some(g)
+            && self.drag.borrow().awaiting_replay() == release
             && effect.is_some_and(binding::try_tell);
         // A delivered drop is settled by replay, including a snap to the saved place.
-        if moved && !delivered {
-            super::preview_changed();
+        if !delivered && release.is_some_and(|stamp| self.settle(stamp)) {
+            super::preview(None);
         }
     }
 
@@ -228,8 +244,20 @@ impl Pointer {
                 }
                 return Some(LRESULT(0));
             }
-            WM_CANCELMODE | WM_CAPTURECHANGED | WM_NCDESTROY | WM_DISPLAYCHANGE | WM_DPICHANGED
-            | WM_MBUTTONUP | WM_RBUTTONUP | WM_XBUTTONUP => {
+            WM_CAPTURECHANGED => {
+                self.pressed.set(None);
+                let loss = Event::CaptureLost {
+                    seq: input(Input::stamp),
+                    released: None,
+                };
+                let action = self.drag.borrow_mut().handle(loss);
+                if action == Action::Lost {
+                    self.lost();
+                }
+                return None;
+            }
+            WM_CANCELMODE | WM_NCDESTROY | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_MBUTTONUP
+            | WM_RBUTTONUP | WM_XBUTTONUP => {
                 self.interrupt();
                 return None;
             }
@@ -237,7 +265,7 @@ impl Pointer {
             _ => return None,
         }
         let g = self.geometry.get()?;
-        if g.preview.is_some() && !held {
+        if self.drag.borrow().awaiting_replay().is_some() {
             return Some(LRESULT(0));
         }
         let promoted = is_promoted_mouse();

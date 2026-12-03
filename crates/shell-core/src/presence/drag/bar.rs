@@ -11,8 +11,19 @@ pub enum Action {
     None,
     Preview(Position),
     Click,
-    Save(DockPosition),
-    Cancel,
+    Save { stamp: u64, position: DockPosition },
+    Lost,
+}
+
+#[derive(Default)]
+enum Preview {
+    #[default]
+    Saved,
+    Moving(Position),
+    AwaitingReplay {
+        stamp: u64,
+        at: Position,
+    },
 }
 
 #[derive(Default)]
@@ -21,7 +32,7 @@ pub struct BarDrag {
     start: [i32; 2],
     area: [i32; 4],
     scale: f32,
-    dragged: bool,
+    preview: Preview,
 }
 
 impl BarDrag {
@@ -30,6 +41,7 @@ impl BarDrag {
             || area[3] <= 0
             || !scale.is_finite()
             || scale <= 0.0
+            || self.awaiting_replay().is_some()
             || self.owner.press(Button::Left, stamp).is_none()
         {
             return false;
@@ -37,7 +49,6 @@ impl BarDrag {
         self.start = at;
         self.area = area;
         self.scale = scale;
-        self.dragged = false;
         true
     }
 
@@ -45,18 +56,49 @@ impl BarDrag {
         self.owner.live().is_some()
     }
 
+    pub fn preview(&self) -> Option<Position> {
+        match self.preview {
+            Preview::Saved => None,
+            Preview::Moving(at) | Preview::AwaitingReplay { at, .. } => Some(at),
+        }
+    }
+
+    pub fn awaiting_replay(&self) -> Option<u64> {
+        match self.preview {
+            Preview::AwaitingReplay { stamp, .. } => Some(stamp),
+            _ => None,
+        }
+    }
+
+    /// The source closed or changed: neither a held press nor a released preview survives it.
+    pub fn cancel(&mut self) -> bool {
+        self.owner.handle(Event::SourceClosed);
+        !matches!(std::mem::take(&mut self.preview), Preview::Saved)
+    }
+
+    /// An unplaced release returns to the saved place, unless a newer gesture owns it.
+    pub fn settle(&mut self, stamp: u64) -> bool {
+        self.awaiting_replay() == Some(stamp) && self.cancel()
+    }
+
     pub fn handle(&mut self, event: Event<[i32; 2]>) -> Action {
+        let Some(live) = self.owner.live else {
+            return Action::None;
+        };
         let (at, released) = match self.owner.handle_at(event) {
             Outcome::Moved(_, at) => (at, false),
             Outcome::Ended(_, End::Released(at)) => (at, true),
-            Outcome::Ended(..) => return Action::Cancel,
+            Outcome::Ended(..) => {
+                self.preview = Preview::Saved;
+                return Action::Lost;
+            }
             Outcome::Ignored => return Action::None,
         };
         let [px, py] = at.map(f64::from);
         let scale = f64::from(self.scale);
-        self.dragged |=
-            (px - f64::from(self.start[0])).hypot(py - f64::from(self.start[1])) >= 6.0 * scale;
-        if !self.dragged {
+        if self.preview().is_none()
+            && (px - f64::from(self.start[0])).hypot(py - f64::from(self.start[1])) < 6.0 * scale
+        {
             return if released {
                 Action::Click
             } else {
@@ -78,14 +120,27 @@ impl BarDrag {
         .min_by_key(|&(distance, _, _)| distance)
         .expect("four edges");
         if released {
-            Position::snapped(edge, at[axis], self.area, self.scale)
-                .map_or(Action::Cancel, Action::Save)
+            let position = Position::snapped(edge, at[axis], self.area, self.scale)
+                .expect("press validated the work area and scale");
+            self.preview = Preview::AwaitingReplay {
+                stamp: live.start,
+                at: self.preview().unwrap_or_else(|| position.into()),
+            };
+            Action::Save {
+                stamp: live.start,
+                position,
+            }
         } else {
             let along = f64::from(at[axis]) - f64::from(self.area[axis]);
-            Action::Preview(Position::Along {
+            let position = Position::Along {
                 edge,
                 permille: permille(along, self.area[axis + 2], scale),
-            })
+            };
+            if self.preview() == Some(position) {
+                return Action::None;
+            }
+            self.preview = Preview::Moving(position);
+            Action::Preview(position)
         }
     }
 }
@@ -125,7 +180,10 @@ mod tests {
         );
         assert_eq!(
             drag.handle(up([-1080, -1344])),
-            Action::Save(DockPosition::TopCenter)
+            Action::Save {
+                stamp: 1,
+                position: DockPosition::TopCenter
+            }
         );
         assert_eq!(drag.handle(up([-1080, -1344])), Action::None);
         let mut drag = pressed();
@@ -138,10 +196,13 @@ mod tests {
         );
         assert_eq!(
             drag.handle(up([-3, -638])),
-            Action::Save(DockPosition::Along {
-                edge: DockEdge::Right,
-                permille: 533
-            })
+            Action::Save {
+                stamp: 1,
+                position: DockPosition::Along {
+                    edge: DockEdge::Right,
+                    permille: 533
+                }
+            }
         );
         assert_eq!(pressed().handle(up([-1072, -1344])), Action::Click);
     }
@@ -173,8 +234,35 @@ mod tests {
                     permille: 500
                 })
             );
-            assert_eq!(drag.handle(event), Action::Cancel);
+            assert_eq!(drag.handle(event), Action::Lost);
+            assert_eq!(drag.preview(), None);
             assert_eq!(drag.handle(up([-1080, -4])), Action::None);
         }
+    }
+
+    #[test]
+    fn replay_settles_only_its_release_never_a_newer_gesture() {
+        let mut drag = pressed();
+        let at = [-1080, -4];
+        let bottom = Some(Position::Along {
+            edge: DockEdge::Bottom,
+            permille: 500,
+        });
+        drag.handle(moved(at));
+        drag.handle(up(at));
+        assert_eq!(drag.preview(), bottom);
+        assert!(!drag.press(at, [-2160, -1350, 2160, 1350], 1.5, 2));
+        assert!(drag.settle(1));
+        assert_eq!(drag.preview(), None);
+        assert!(drag.press([-1080, -1344], [-2160, -1350, 2160, 1350], 1.5, 3));
+        drag.handle(moved(at));
+        assert!(!drag.settle(1));
+        assert_eq!(drag.preview(), bottom);
+        drag.handle(up(at));
+        assert!(!drag.settle(1));
+        assert_eq!(drag.awaiting_replay(), Some(3));
+        assert!(drag.cancel());
+        assert!(!drag.settle(3));
+        assert_eq!(drag.preview(), None);
     }
 }

@@ -122,6 +122,7 @@ pub(crate) enum NativeEvent {
     /// Physical placement read back by the UI thread, or no confirmed line.
     DockPlaced(Option<DockGeometry>),
     BarReleased {
+        stamp: u64,
         from: Position,
         position: DockPosition,
     },
@@ -282,7 +283,7 @@ pub(crate) enum Next {
     DockPlaced(Option<DockGeometry>),
     Peek(Option<Visibility>),
     /// Replay did not need a placement; return any released preview to its saved place.
-    SettleBar,
+    SettleBar(u64),
     /// A request for the UI thread.
     Post(Post),
     /// The bind's first final outcome, for its log line.
@@ -484,7 +485,11 @@ impl Shell {
                 self.dock.retire()
             }
             NativeEvent::Picked(pick) => self.picked(pick, now),
-            NativeEvent::BarReleased { from, position } => {
+            NativeEvent::BarReleased {
+                from,
+                position,
+                stamp,
+            } => {
                 let current = self.panel == Panel::Closed
                     && !self.dock.settled()
                     && self.placing.accepts_release(from);
@@ -492,7 +497,7 @@ impl Shell {
                     .then(|| self.picked(Pick::Position(position), now))
                     .flatten();
                 if place.is_none() {
-                    self.owed.push(Owed::Next(Next::SettleBar));
+                    self.owed.push(Owed::Next(Next::SettleBar(stamp)));
                 }
                 place
             }
