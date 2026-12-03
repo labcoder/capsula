@@ -435,28 +435,62 @@ pixel and the first pass-through pixel on each side, check that the band fits it
 every scale, and check that only an accepted upload moves the line. Real click receipt on the
 band and pass-through beyond it are desk checks.
 
-## Bare peek geometry
+## Dock shapes
 
-Shell core supplies the bare peek's settled shapes. `Position::peek_shapes` takes the saved place,
-physical work area and current scale. The pill is 64 × 6 logical pixels (upright on the side edges);
-the 340 × 92 card stays upright and is pushed inside the work area. Along-edge positions run
-left to right or top to bottom between the 76 logical pixel centre insets; short edges use
-their midpoint. The bare peek shows the saved centre-of-screen position at top centre without
-changing the setting. GPUI still uses its 56 × 3 `LineFrame` and places along-edge choices at
-the nearest named anchor. Settings and the tray check that same named anchor without resaving it.
+Shell core places every shape of the dock from one edge. `Position::peek_shapes` takes the saved
+place, the physical work area and the current scale, and returns all the shapes or none: an area
+too small for any of them refuses the whole place. Centres are computed in physical pixels and
+rounded once. Sizes below are logical pixels.
+
+- **Bar.** The pill is 64 × 6, 5 from its edge, upright on the side edges. Along-edge positions run
+  left to right or top to bottom between the 76 centre insets, which keep the bar's ends 44 from
+  the corners; an edge too short for both insets puts the bar at its middle.
+- **Band and corridor.** The band is 96 × 24 against the edge around the bar. The corridor is the
+  band's width from the edge to the card.
+- **Peek.** The 340 × 92 card, radius 22, is 64 from a top edge and 30 from the others, centred on
+  the bar and pushed to stay 12 inside the work area. On a work area too small for it, the card
+  shrinks to what fits inside those margins (140 × 110 gives a 116 × 34 card) rather than leave it.
+- **Kumo.** A 64 square centred on the card's upper side. Kumo is a picture and owns no input pixels.
+  At the upper end of a side edge his square lies above the work area. A place whose Kumo square
+  would leave the coordinate range is refused.
+- **Panel.** 520 wide, at most 600 tall and never taller than the work area less 48, radius 22,
+  24 from the edge, centred on the bar and kept 12 inside the work area.
+
+The bare peek shows the saved centre-of-screen position at top centre without changing the
+setting. GPUI still uses its 56 × 3 `LineFrame` and places along-edge choices at the nearest named
+anchor. Settings and the tray check that same named anchor without resaving it.
+
+`Position::snapped` turns a released drag into the place to save: the bar's centre is clamped to
+the edge's usable span, then the nearest named place within 24 wins, a tie going to the lower
+permille, and otherwise the point is saved as `Along`. Distances are measured to the places'
+exact centres; only painting rounds. An empty edge or an unusable scale saves nothing.
+Neighbouring places on a top or bottom edge are (L − 152) / 2 apart, so two are within reach of
+one release only on an edge of 248 or less.
 
 `PeekHolders` tracks hover and hold independently: ending either one leaves the peek open
 while the other is active. Leaving the owned rows gets 260 ms of grace; a touch or pen tap on
 the bar holds the peek for six seconds. At rest only the bar's band owns input. When open, the mask also owns
-the corridor from the band to the card and the card's rounded shape. Rows sample the card at pixel
-centres and keep any gap between a side corridor and a rounded corner click-through. Kumo and the
-trail add no input pixels. Hover opens the peek; a click on the band does nothing, and a click on
-the open corridor or card opens the panel.
+the corridor from the band to the card and the card's rounded shape. Rows are the exact union of
+those shapes, never their bounding interval: they sample the card at pixel centres, so a side-edge
+row at the card's rounded corner holds two spans, the corridor and the card, with the app's pixels
+between them. That is two of the mask's four spans a row. Hover opens the peek; a click on the band
+does nothing, and a click on the open corridor or card opens the panel.
 
-The bounding rectangle sizes the mask; it does not fill gaps. The padded envelope is clipped
-to the work area and stays fixed as the peek opens. The [NativeShell adapter](shell-nsh.md#the-dock)
-owns applying those rows and requesting panel activation. Dragging, voice linger and
-the general surface lifecycle are separate.
+```mermaid
+flowchart LR
+    P[Position + work area + scale] --> S[Shapes]
+    S --> R[mask rows: band, or corridor + card]
+    S --> D[Dock envelope]
+    S --> PE[Panel envelope]
+    D --> PE
+```
+
+Two envelopes size the overlay. The Dock envelope bounds the corridor and card, pads them by 32
+for shadow, squash and overshoot, clips to the work area and stays fixed as the peek opens. The
+proxy's mask bitmap is sized from it too. The Panel envelope grows the Dock envelope out to the
+panel, padded the same way. The bounding rectangle only sizes things; it never fills gaps in the
+rows. The [NativeShell adapter](shell-nsh.md#the-dock) owns applying those rows and requesting
+panel activation. Dragging, voice linger and the general surface lifecycle are separate.
 
 ## Gate observer
 

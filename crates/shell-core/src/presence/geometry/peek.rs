@@ -60,18 +60,21 @@ pub enum Visibility {
 }
 
 /// The same placement supplies the paint shapes and the hit rows. Kumo and the trail are not
-/// input shapes.
+/// input shapes, and the panel's window owns its own input.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shapes {
     pill: RoundedRect,
     card: RoundedRect,
+    kumo: [i32; 4],
+    panel: RoundedRect,
     band: [i32; 4],
     corridor: [i32; 4],
 }
 
 impl Position {
-    /// Place the bare peek in a physical work area at its current scale. Returns `None` if
-    /// the inputs are invalid or the edge insets leave no room for the pill and card.
+    /// Place the dock's shapes in a physical work area at its current scale. Returns `None` if
+    /// the inputs are invalid or the edge insets leave no room for the pill, card and panel:
+    /// one place yields every shape or none.
     pub fn peek_shapes(self, area: [i32; 4], scale: f32) -> Option<Shapes> {
         let [x, y, width, height] = area;
         if width <= 0 || height <= 0 || !scale.is_finite() || scale <= 0.0 {
@@ -108,7 +111,18 @@ impl Position {
         let pill_span = px(64.0).min(span);
         let pill_depth = px(6.0);
         let pill_inset = px(5.0);
-        if pill_depth == 0 || pill_inset > card_inset - pill_depth {
+        if pill_depth == 0 {
+            return None;
+        }
+        let panel_inset = px(24.0);
+        let panel_height = px(600.0).min(height - px(48.0));
+        let (panel_span, panel_depth) = match edge {
+            DockEdge::Top | DockEdge::Bottom => (px(520.0), panel_height),
+            DockEdge::Left | DockEdge::Right => (panel_height, px(520.0)),
+        };
+        let panel_span = panel_span.min(span - 2 * margin);
+        let panel_depth = panel_depth.min(depth - panel_inset - margin);
+        if panel_span <= 0 || panel_depth <= 0 {
             return None;
         }
 
@@ -122,13 +136,28 @@ impl Position {
             DockEdge::Left => [x + inward, y + along, depth, span],
             DockEdge::Right => [x + (width - inward - depth), y + along, depth, span],
         };
+        let card = RoundedRect::new(
+            rect([start(card_span, margin), card_inset, card_span, card_depth]),
+            22.0 * scale,
+        );
+        let kumo = px(64.0);
+        let [card_x, card_y, card_width, _] = card.rect;
+        let kumo_x = card_x.checked_add((card_width - kumo) / 2)?;
+        kumo_x.checked_add(kumo)?;
         Some(Shapes {
             pill: RoundedRect::new(
                 rect([start(pill_span, 0), pill_inset, pill_span, pill_depth]),
                 3.0 * scale,
             ),
-            card: RoundedRect::new(
-                rect([start(card_span, margin), card_inset, card_span, card_depth]),
+            card,
+            kumo: [kumo_x, card_y.checked_sub(kumo)?, kumo, kumo],
+            panel: RoundedRect::new(
+                rect([
+                    start(panel_span, margin),
+                    panel_inset,
+                    panel_span,
+                    panel_depth,
+                ]),
                 22.0 * scale,
             ),
             band: rect([band_start, 0, band_span, px(24.0)]),
@@ -144,6 +173,16 @@ impl Shapes {
 
     pub fn card(&self) -> RoundedRect {
         self.card
+    }
+
+    /// Kumo's 64-pixel square, centred on the card's upper side. It owns no input pixels.
+    pub fn kumo(&self) -> [i32; 4] {
+        self.kumo
+    }
+
+    /// The docked panel's settled rectangle: centred on the bar, 24 from its edge.
+    pub fn panel(&self) -> RoundedRect {
+        self.panel
     }
 
     /// Bounding rectangle of the open corridor and card, in physical screen coordinates.
@@ -215,6 +254,20 @@ impl Shapes {
             None
         }
     }
+
+    /// The overlay while the panel is wanted: the dock's envelope out to the panel, padded the
+    /// same way and clipped to the same work area. It only grows the dock's.
+    pub fn panel_envelope(&self, area: [i32; 4], scale: f32) -> [i32; 4] {
+        let [ax, ay, aw, ah] = area;
+        let [dx, dy, dw, dh] = self.envelope(area, scale);
+        let [x, y, w, h] = self.panel.rect;
+        let pad = rounded(32.0 * f64::from(scale));
+        let left = dx.min(x.saturating_sub(pad).max(ax));
+        let top = dy.min(y.saturating_sub(pad).max(ay));
+        let right = (dx + dw).max((x + w).saturating_add(pad).min(ax + aw));
+        let bottom = (dy + dh).max((y + h).saturating_add(pad).min(ay + ah));
+        [left, top, right - left, bottom - top]
+    }
 }
 
 impl RoundedRect {
@@ -245,7 +298,347 @@ fn span([x, y, width, height]: [i32; 4], row: i32) -> Option<[i32; 2]> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Click, DockEdge, DockPosition, Hit, Position, Press, RoundedRect, Visibility};
+    use super::{
+        Click, DockEdge, DockPosition, Hit, Position, Press, RoundedRect, RowSpans, Shapes,
+        Visibility,
+    };
+
+    const NONE: RowSpans = [None; 4];
+
+    fn one(span: [i32; 2]) -> RowSpans {
+        [Some(span), None, None, None]
+    }
+
+    fn two(first: [i32; 2], second: [i32; 2]) -> RowSpans {
+        [Some(first), Some(second), None, None]
+    }
+
+    struct Placed<'a> {
+        position: Position,
+        area: [i32; 4],
+        scale: f32,
+        pill: [i32; 4],
+        card: [i32; 4],
+        kumo: [i32; 4],
+        panel: [i32; 4],
+        panel_envelope: [i32; 4],
+        rows: &'a [(i32, Visibility, RowSpans)],
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one exact table for every edge at both scales"
+    )]
+    fn every_edge_places_its_shapes_and_owns_their_exact_rows_at_100_and_150_percent() {
+        use Visibility::{Open, Rest};
+
+        let desk = [0, 0, 1440, 900];
+        let above_left = [-2160, -1350, 2160, 1350];
+        let cases = [
+            Placed {
+                position: Position::TopCenter,
+                area: desk,
+                scale: 1.0,
+                pill: [688, 5, 64, 6],
+                card: [550, 64, 340, 92],
+                kumo: [688, 0, 64, 64],
+                panel: [460, 24, 520, 600],
+                panel_envelope: [428, 0, 584, 656],
+                rows: &[
+                    (10, Rest, one([672, 768])),
+                    (40, Rest, NONE),
+                    (40, Open, one([672, 768])),
+                    (64, Open, one([567, 873])),
+                    (100, Open, one([550, 890])),
+                    (156, Open, NONE),
+                ],
+            },
+            // Off centre: the card and panel are pushed 12 inside, and Kumo follows the card.
+            Placed {
+                position: Position::TopLeft,
+                area: desk,
+                scale: 1.0,
+                pill: [44, 5, 64, 6],
+                card: [12, 64, 340, 92],
+                kumo: [150, 0, 64, 64],
+                panel: [12, 24, 520, 600],
+                panel_envelope: [0, 0, 564, 656],
+                rows: &[
+                    (10, Rest, one([28, 124])),
+                    (63, Open, one([28, 124])),
+                    (64, Open, one([29, 335])),
+                ],
+            },
+            Placed {
+                position: Position::BottomCenter,
+                area: desk,
+                scale: 1.0,
+                pill: [688, 889, 64, 6],
+                card: [550, 778, 340, 92],
+                kumo: [688, 714, 64, 64],
+                panel: [460, 276, 520, 600],
+                panel_envelope: [428, 244, 584, 656],
+                rows: &[
+                    (880, Rest, one([672, 768])),
+                    (872, Rest, NONE),
+                    (872, Open, one([672, 768])),
+                    (869, Open, one([567, 873])),
+                    (800, Open, one([550, 890])),
+                    (777, Open, NONE),
+                ],
+            },
+            Placed {
+                position: Position::MiddleLeft,
+                area: desk,
+                scale: 1.0,
+                pill: [5, 418, 6, 64],
+                card: [30, 404, 340, 92],
+                kumo: [168, 340, 64, 64],
+                panel: [24, 150, 520, 600],
+                panel_envelope: [0, 118, 576, 664],
+                rows: &[
+                    (420, Rest, one([0, 24])),
+                    (401, Open, NONE),
+                    (403, Open, one([0, 30])),
+                    (404, Open, two([0, 30], [47, 353])),
+                    (450, Open, one([0, 370])),
+                    (495, Open, two([0, 30], [47, 353])),
+                    (496, Open, one([0, 30])),
+                ],
+            },
+            Placed {
+                position: Position::MiddleRight,
+                area: desk,
+                scale: 1.0,
+                pill: [1429, 418, 6, 64],
+                card: [1070, 404, 340, 92],
+                kumo: [1208, 340, 64, 64],
+                panel: [896, 150, 520, 600],
+                panel_envelope: [864, 118, 576, 664],
+                rows: &[
+                    (420, Rest, one([1416, 1440])),
+                    (403, Open, one([1410, 1440])),
+                    (404, Open, two([1087, 1393], [1410, 1440])),
+                    (450, Open, one([1070, 1440])),
+                ],
+            },
+            Placed {
+                position: Position::TopCenter,
+                area: above_left,
+                scale: 1.5,
+                pill: [-1128, -1342, 96, 9],
+                card: [-1335, -1254, 510, 138],
+                kumo: [-1128, -1350, 96, 96],
+                panel: [-1470, -1314, 780, 900],
+                panel_envelope: [-1518, -1350, 876, 984],
+                rows: &[
+                    (-1340, Rest, one([-1152, -1008])),
+                    (-1300, Rest, NONE),
+                    (-1300, Open, one([-1152, -1008])),
+                    (-1254, Open, one([-1308, -852])),
+                    (-1200, Open, one([-1335, -825])),
+                ],
+            },
+            Placed {
+                position: Position::BottomCenter,
+                area: above_left,
+                scale: 1.5,
+                pill: [-1128, -17, 96, 9],
+                card: [-1335, -183, 510, 138],
+                kumo: [-1128, -279, 96, 96],
+                panel: [-1470, -936, 780, 900],
+                panel_envelope: [-1518, -984, 876, 984],
+                rows: &[
+                    (-10, Rest, one([-1152, -1008])),
+                    (-40, Rest, NONE),
+                    (-40, Open, one([-1152, -1008])),
+                    (-46, Open, one([-1308, -852])),
+                    (-100, Open, one([-1335, -825])),
+                ],
+            },
+            Placed {
+                position: Position::MiddleLeft,
+                area: above_left,
+                scale: 1.5,
+                pill: [-2152, -723, 9, 96],
+                card: [-2115, -744, 510, 138],
+                kumo: [-1908, -840, 96, 96],
+                panel: [-2124, -1125, 780, 900],
+                panel_envelope: [-2160, -1173, 864, 996],
+                rows: &[
+                    (-700, Rest, one([-2160, -2124])),
+                    (-745, Open, one([-2160, -2115])),
+                    (-744, Open, two([-2160, -2115], [-2088, -1632])),
+                    (-675, Open, one([-2160, -1605])),
+                ],
+            },
+            Placed {
+                position: Position::MiddleRight,
+                area: above_left,
+                scale: 1.5,
+                pill: [-17, -723, 9, 96],
+                card: [-555, -744, 510, 138],
+                kumo: [-348, -840, 96, 96],
+                panel: [-816, -1125, 780, 900],
+                panel_envelope: [-864, -1173, 864, 996],
+                rows: &[
+                    (-700, Rest, one([-36, 0])),
+                    (-745, Open, one([-45, 0])),
+                    (-744, Open, two([-528, -72], [-45, 0])),
+                    (-675, Open, one([-555, 0])),
+                ],
+            },
+        ];
+        for case in cases {
+            let Placed {
+                position,
+                area,
+                scale,
+                ..
+            } = case;
+            let at = format!("{position:?} at {scale}");
+            let (pill_radius, radius) = (3.0 * f64::from(scale), 22.0 * f64::from(scale));
+            let shapes = position.peek_shapes(area, scale).expect("desktop fits");
+            assert_eq!(
+                shapes.pill(),
+                RoundedRect {
+                    rect: case.pill,
+                    radius: pill_radius
+                },
+                "{at}"
+            );
+            assert_eq!(
+                shapes.card(),
+                RoundedRect {
+                    rect: case.card,
+                    radius
+                },
+                "{at}"
+            );
+            assert_eq!(shapes.kumo(), case.kumo, "{at}");
+            assert_eq!(
+                shapes.panel(),
+                RoundedRect {
+                    rect: case.panel,
+                    radius
+                },
+                "{at}"
+            );
+            assert_eq!(
+                shapes.panel_envelope(area, scale),
+                case.panel_envelope,
+                "{at}"
+            );
+            for &(y, visibility, spans) in case.rows {
+                assert_eq!(
+                    shapes.row_spans(y, visibility),
+                    spans,
+                    "{at}, row {y} {visibility:?}"
+                );
+            }
+        }
+    }
+
+    struct Boundary {
+        position: Position,
+        refused: ([i32; 4], f32),
+        accepted: ([i32; 4], f32),
+        shape: fn(&Shapes) -> [i32; 4],
+        expected: [i32; 4],
+    }
+
+    #[test]
+    fn each_refusal_boundary_has_an_accepted_neighbour() {
+        let card = |s: &Shapes| s.card().rect;
+        let near_top = Position::Along {
+            edge: DockEdge::Left,
+            permille: 0,
+        };
+        let desk = [0, 0, 1440, 900];
+        let (min, max) = (i32::MIN, i32::MAX);
+        let cases = [
+            // The card's 64 inset and the 12 margin take 76 of a top edge's depth.
+            Boundary {
+                position: Position::TopCenter,
+                refused: ([0, 0, 1440, 76], 1.0),
+                accepted: ([0, 0, 1440, 77], 1.0),
+                shape: card,
+                expected: [550, 64, 340, 1],
+            },
+            // Two 12 margins across.
+            Boundary {
+                position: Position::TopCenter,
+                refused: ([0, 0, 24, 900], 1.0),
+                accepted: ([0, 0, 25, 900], 1.0),
+                shape: card,
+                expected: [12, 64, 1, 92],
+            },
+            // The pill must be at least one pixel deep.
+            Boundary {
+                position: Position::TopCenter,
+                refused: (desk, 0.08),
+                accepted: (desk, 0.09),
+                shape: |s| s.pill().rect,
+                expected: [717, 0, 6, 1],
+            },
+            // The panel is never taller than the work area less 48.
+            Boundary {
+                position: Position::MiddleLeft,
+                refused: ([0, 0, 1440, 48], 1.0),
+                accepted: ([0, 0, 1440, 49], 1.0),
+                shape: |s| s.panel().rect,
+                expected: [24, 25, 520, 1],
+            },
+            // The work area's bottom must be a coordinate.
+            Boundary {
+                position: Position::TopCenter,
+                refused: ([0, max - 899, 1440, 900], 1.0),
+                accepted: ([0, max - 900, 1440, 900], 1.0),
+                shape: card,
+                expected: [550, max - 836, 340, 92],
+            },
+            // So must every side of Kumo's square, which is wider than a one-pixel card.
+            Boundary {
+                position: near_top,
+                refused: ([0, min + 33, 1440, 900], 1.0),
+                accepted: ([0, min + 34, 1440, 900], 1.0),
+                shape: Shapes::kumo,
+                expected: [168, min, 64, 64],
+            },
+            Boundary {
+                position: Position::TopCenter,
+                refused: ([min + 18, 0, 25, 900], 1.0),
+                accepted: ([min + 19, 0, 25, 900], 1.0),
+                shape: Shapes::kumo,
+                expected: [min, 0, 64, 64],
+            },
+            Boundary {
+                position: Position::TopCenter,
+                refused: ([max - 44, 0, 25, 900], 1.0),
+                accepted: ([max - 45, 0, 25, 900], 1.0),
+                shape: Shapes::kumo,
+                expected: [max - 64, 0, 64, 64],
+            },
+        ];
+        for case in cases {
+            let ((refused, at), (accepted, scale)) = (case.refused, case.accepted);
+            assert_eq!(
+                case.position.peek_shapes(refused, at),
+                None,
+                "{refused:?} at {at}"
+            );
+            let shapes = case
+                .position
+                .peek_shapes(accepted, scale)
+                .expect("the neighbour fits");
+            assert_eq!(
+                (case.shape)(&shapes),
+                case.expected,
+                "{accepted:?} at {scale}"
+            );
+        }
+    }
 
     #[test]
     fn a_click_requires_matching_ends_and_only_contact_taps_the_bar() {
