@@ -11,7 +11,10 @@ fn save_key(store: &FakeStore, service: &str, lock: &Path) -> Vec<String> {
     assert_eq!(names.len(), 1);
     let stamped = store.owned(&names[0]).expect("listed fixture key");
     assert_eq!(stamped.len(), 1);
-    assert!(stamped[0].owner.as_deref() == Some(lock.with_file_name(authority::FILE).as_path()));
+    assert!(
+        stamped[0].owner.as_deref() == Some(lock.with_file_name(authority::FILE).as_path()),
+        "the written credential is stamped with the original authority path"
+    );
     names
 }
 
@@ -20,7 +23,10 @@ fn assert_key_restored(store: &FakeStore, service: &str, lock: &Path) {
         .read_bytes(Kind::AnthropicKey)
         .expect("credential chunks remain readable")
         .expect("the authority still has a current key");
-    assert!(key.expose().as_slice() == FIXTURE_KEY);
+    assert!(
+        key.expose().as_slice() == FIXTURE_KEY,
+        "the original key loads"
+    );
 }
 
 #[test]

@@ -1179,11 +1179,11 @@ Ordinary startup sweeps only generations recorded as removed by the authority it
 under the profile lock. It does not enumerate generation names or use owner stamps to
 decide what to delete. A path stamp is not a profile ID: a missing database may have
 moved or be temporarily unavailable, and a different profile can reuse its old path.
-Unstamped and otherwise untracked generation names are left alone. Cleanup of fixed
-legacy names and staged paste names is unchanged.
+Untracked generation names are left alone whether or not they have a stamp. Cleanup of
+fixed legacy names and staged paste names is unchanged.
 
 Remove credentials while the profile's authority is still available. Deleting only the profile
 folder can leave untracked entries in the per-user store, and enough abandoned entries can
-fill it. Later starts won't recover that space. Cleanup of untracked entries is an explicit
-operation and requires knowing which exact entries can be removed; a missing database
-or a matching path stamp alone is not enough.
+fill it. Later starts won't recover that space. Untracked entries can be removed manually
+in Credential Manager only if their exact targets are known to belong to the profile being
+erased. A missing database or a matching path stamp alone is not enough.

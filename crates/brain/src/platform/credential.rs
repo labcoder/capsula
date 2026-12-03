@@ -201,16 +201,14 @@ const OWNER_PREFIX: &str = "kumochi-owner/1:";
 /// terminator, and `CredWriteW` refuses a 256-unit comment with `RPC_X_INVALID_BOUND` (1734).
 const MAX_STAMP: usize = 255;
 
-/// The profile a generation's names belong to: `kumochi-owner/1:` and its authority file's
-/// absolute path, which Windows keeps as each name's comment. Its Debug output carries no path.
+/// The writing authority's pathname, which Windows keeps in a `kumochi-owner/1:` comment.
+/// A pathname does not prove ownership. Its Debug output carries no path.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Owner(String);
 
 impl Owner {
     /// The stamp for the authority at `authority`, or none when the path isn't absolute UTF-8 or
-    /// the stamp doesn't fit the comment limit. A name written without one is never swept.
-    // shortcut: an authority path too long to stamp leaves its names unsweepable, as every name
-    // was before stamps.
+    /// the stamp doesn't fit the comment limit.
     #[must_use]
     pub fn new(authority: &Path) -> Option<Self> {
         let path = authority.to_str().filter(|_| authority.is_absolute())?;
