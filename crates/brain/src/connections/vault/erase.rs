@@ -42,18 +42,20 @@ impl<S: CredentialStore> Vault<S> {
         if !session.authority_path().exists() {
             return erase_stamped(&store, service, session.authority_path());
         }
+        let own = session.authority_path().to_path_buf();
+        let held = Arc::clone(&session);
         let Ok(mut vault) = Self::for_erase(store, service, session) else {
             return Erased::Remains;
         };
-        if vault.erase_pass().is_err() {
+        if vault.erase_pass(&own).is_err() {
             return Erased::Remains;
         }
-        let reopened = Authority::open(&vault._session, authority::Missing::Refuse);
+        let reopened = Authority::open(&held, authority::Missing::Refuse);
         let Ok(reopened) = reopened else {
             return Erased::Remains;
         };
         vault.authority = reopened;
-        vault.erase_pass().unwrap_or(Erased::Remains)
+        vault.erase_pass(&own).unwrap_or(Erased::Remains)
     }
 
     fn for_erase(store: S, service: &str, session: Arc<SessionLock>) -> Result<Self, VaultError> {
@@ -71,7 +73,7 @@ impl<S: CredentialStore> Vault<S> {
 
     /// Retires every kind, deletes every retired generation's names and the names earlier builds
     /// wrote, and lists what's left under the service.
-    fn erase_pass(&mut self) -> Result<Erased, VaultError> {
+    fn erase_pass(&mut self, own: &Path) -> Result<Erased, VaultError> {
         self.authority.remove(&KINDS, None, None)?;
         let mut clean = true;
         for kind in KINDS {
@@ -86,7 +88,6 @@ impl<S: CredentialStore> Vault<S> {
         {
             clean &= self.store.delete(&name).is_ok();
         }
-        let own = self._session.authority_path().to_path_buf();
         let listed = self.store.owned(&format!(
             "{}/{CREDENTIAL_GENERATION_SEGMENT}/",
             self.service
@@ -96,7 +97,7 @@ impl<S: CredentialStore> Vault<S> {
             let Some(found) = generation::generation_of(&self.service, &stamped.target) else {
                 continue;
             };
-            if self.authority.knows(found)? || stamped.owner.as_deref() == Some(own.as_path()) {
+            if self.authority.knows(found)? || stamped.owner.as_deref() == Some(own) {
                 clean = false;
                 self.store.delete(&stamped.target).ok();
             } else if stamped.owner.is_none() {

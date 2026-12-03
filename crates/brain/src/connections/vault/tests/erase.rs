@@ -70,7 +70,7 @@ fn a_name_that_comes_back_remains_until_a_later_erase_finds_it_gone() {
         "the second pass deleted it again"
     );
     assert_eq!(
-        Vault::erase(store.clone(), &service, lock(&path)),
+        Vault::erase(store, &service, lock(&path)),
         Erased::Clean { unattributed: 0 },
         "a retry proves the absence in a later lifetime"
     );
@@ -120,7 +120,7 @@ fn with_no_authority_only_its_own_stamps_go() {
     assert!(present(&store, &theirs) && present(&store, &stranger));
     assert!(!own.exists(), "an erase never makes an authority");
     assert_eq!(
-        Vault::erase(store.clone(), &service, lock(&path)),
+        Vault::erase(store, &service, lock(&path)),
         Erased::Clean { unattributed: 1 }
     );
 }

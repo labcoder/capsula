@@ -44,16 +44,29 @@ pub(crate) enum Models {
 
 /// What the user is told is still on this computer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
 pub(crate) enum Category {
-    History = 1,
-    Connections = 1 << 1,
-    ClaudeSignIn = 1 << 2,
-    Settings = 1 << 3,
-    Logs = 1 << 4,
-    Models = 1 << 5,
+    History,
+    Connections,
+    ClaudeSignIn,
+    Settings,
+    Logs,
+    Models,
     /// A file no category names, or the erase's own marker.
-    Other = 1 << 6,
+    Other,
+}
+
+impl Category {
+    const fn bit(self) -> u8 {
+        match self {
+            Self::History => 1,
+            Self::Connections => 1 << 1,
+            Self::ClaudeSignIn => 1 << 2,
+            Self::Settings => 1 << 3,
+            Self::Logs => 1 << 4,
+            Self::Models => 1 << 5,
+            Self::Other => 1 << 6,
+        }
+    }
 }
 
 /// The categories an erase couldn't finish.
@@ -62,7 +75,7 @@ pub(crate) struct Remaining(u8);
 
 impl Remaining {
     pub(crate) fn contains(self, category: Category) -> bool {
-        self.0 & category as u8 != 0
+        self.0 & category.bit() != 0
     }
 
     pub(crate) fn is_empty(self) -> bool {
@@ -70,7 +83,7 @@ impl Remaining {
     }
 
     fn add(&mut self, category: Category) {
-        self.0 |= category as u8;
+        self.0 |= category.bit();
     }
 }
 
@@ -349,7 +362,9 @@ fn only_listing(path: &Path, kept: &[VoicePart]) -> bool {
 /// needs for its whole life. One nobody holds is deleted like anything else.
 fn held_shell_lock(local: &Path, name: &str) -> bool {
     name.starts_with(SHELL_LOCK)
-        && name.ends_with(".lock")
+        && Path::new(name)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("lock"))
         && File::open(local.join(name)).is_ok_and(|file| file.try_lock().is_err())
 }
 
