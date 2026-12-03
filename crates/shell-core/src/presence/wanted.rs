@@ -186,7 +186,8 @@ pub enum Front {
     Other,
 }
 
-/// The window's report on one generation.
+/// The window's report on one generation, in the order its owner saw them: a restore's
+/// `Shown` follows its `Minimized`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowReport {
     /// Shown, or restored, and in front.
@@ -279,9 +280,10 @@ enum Open {
     BackToDock(Window, Panel),
 }
 
-/// The dock's wanted state, held by the pump. One change is in flight at a time: a request to
-/// type or for the window during a handover is dropped, and each native owner ends every ask
-/// with a terminal report from its own deadline (`Activated` or `Refused`, `Shown` or `Closed`).
+/// The dock's wanted state, held by the pump. One change is in flight at a time: the window asked
+/// for while a panel arrives waits for its activation, and any other request during a change
+/// is dropped. Each native owner ends every new arrival with a terminal report from its own
+/// deadline (`Activated` or `Refused`, `Shown` or `Closed`).
 #[derive(Debug, Default)]
 pub struct Surfaces {
     peek: PeekHolders,
@@ -295,6 +297,8 @@ pub struct Surfaces {
     departed: Option<Instant>,
     /// The deadline the host was last told to wake at.
     wake: Option<Instant>,
+    /// The window asked for while a panel arrives: it waits for that panel's activation.
+    pending_window: Option<Tab>,
 }
 
 /// A hide that gives the foreground back to no one; only Esc restores.
@@ -306,9 +310,10 @@ fn hide(opening: Opening) -> Effect {
 }
 
 impl Surfaces {
-    /// Applies one event at `now`: at most one request to a native window's owner, then at most
-    /// one wake, in a fixed array of `Copy` values, so a step allocates nothing.
-    pub fn step(&mut self, now: Instant, event: Event) -> [Option<Effect>; 2] {
+    /// Applies one event at `now`: at most one request to a native window's owner, the window
+    /// that waited for a panel's activation, and one wake, in a fixed array of `Copy` values, so
+    /// a step allocates nothing.
+    pub fn step(&mut self, now: Instant, event: Event) -> [Option<Effect>; 3] {
         let native = match event {
             Event::Peek(PeekEvent::HoverEntered | PeekEvent::BarTapped) if self.covered() => None,
             Event::Peek(event) => {
@@ -348,11 +353,22 @@ impl Surfaces {
                 }
             }
         };
+        let waited = match self.open {
+            Open::Panel(panel) if panel.stage == Stage::Activated => self
+                .pending_window
+                .take()
+                .and_then(|tab| self.open_window(tab)),
+            Open::Panel(_) | Open::BackToDock(..) => None,
+            Open::Dock | Open::Window(_) | Open::PopOut(..) => {
+                self.pending_window = None;
+                None
+            }
+        };
         self.open_peek = self.peek.visibility(now) == Visibility::Open;
         let due = self.peek.deadline(now);
         let wake = due.filter(|_| due != self.wake).map(Effect::Wake);
         self.wake = due;
-        [native, wake]
+        [native, waited, wake]
     }
 
     pub fn wanted(&self) -> Wanted {
@@ -410,11 +426,11 @@ impl Surfaces {
                 self.open = Open::Panel(panel);
                 Some(ask)
             }
-            Open::Window(window) => Some(Effect::ShowWindow {
+            Open::Window(window) if window.shown => Some(Effect::ShowWindow {
                 generation: window.generation,
                 tab,
             }),
-            Open::Panel(_) | Open::PopOut(..) | Open::BackToDock(..) => None,
+            Open::Window(_) | Open::Panel(_) | Open::PopOut(..) | Open::BackToDock(..) => None,
         }
     }
 
@@ -436,9 +452,16 @@ impl Surfaces {
             minimized: false,
         };
         let generation = match self.open {
-            Open::Window(window) => window.generation,
-            Open::PopOut(..) | Open::BackToDock(..) => return None,
-            Open::Panel(panel) if panel.stage == Stage::Asked => return None,
+            Open::Window(window) if window.shown => window.generation,
+            Open::Window(_) | Open::PopOut(..) => return None,
+            Open::BackToDock(..) => {
+                self.pending_window = Some(tab);
+                return None;
+            }
+            Open::Panel(panel) if panel.stage != Stage::Activated => {
+                self.pending_window = Some(tab);
+                return None;
+            }
             Open::Dock | Open::Panel(_) => {
                 self.generations = self.generations.wrapping_add(1);
                 Generation(self.generations)
@@ -552,7 +575,7 @@ impl Surfaces {
             (WindowReport::Minimized, Open::Window(_)) => {
                 self.open = Open::Window(Window {
                     minimized: true,
-                    ..window
+                    ..shown
                 });
                 None
             }

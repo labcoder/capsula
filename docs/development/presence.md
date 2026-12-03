@@ -496,8 +496,9 @@ panel activation. Dragging is separate.
 (the dock, the docked panel or the window, and whether that window is minimized), what holds
 the peek, and which surface is live. It never claims anything is on screen. Each native window's
 owner reports what it shows, tagged with the opening or generation `Surfaces` issued, and a
-report for any other one is dropped. `step(now, event)` returns `[Option<Effect>; 2]`, at most
-one request to a window's owner and then one wake, as `Copy` values, so it allocates nothing.
+report for any other one is dropped. `step(now, event)` returns `[Option<Effect>; 3]`: at most
+one request to a window's owner, the window ask that waited for a panel, and one wake, as `Copy`
+values, so it allocates nothing.
 Only `Surfaces` asks for a hide, and the hide names its opening.
 
 - **The peek's holders.** `PeekHolders` tracks the pointer and a voice turn, each on its own, and one
@@ -521,9 +522,9 @@ Only `Surfaces` asks for a hide, and the hide names its opening.
 - **The live surface** may paint Kumo and accept draft edits, and moves at one handover: to the
   window at its `Shown`, to the docked panel at its `Activated`, which hides the window. A
   refusal before then changes nothing live. A minimized window gives live to the dock, and its
-  restore takes it back. One change is in flight at a time: a request to type or for the window
-  during a handover is dropped, and every native owner ends each ask with a terminal report
-  from its own deadline. Closing the live window mid-handover ends the arriving panel too; a
+  restore takes it back. One change is in flight at a time: the window asked for while a panel
+  arrives waits for that panel's activation, any other request during a change is dropped, and
+  every native owner ends each new arrival with a terminal report from its own deadline. Closing the live window mid-handover ends the arriving panel too; a
   window minimized or closed before it arrives leaves the panel live.
 
 ```mermaid

@@ -75,7 +75,7 @@ impl Run {
     fn play(&mut self, rows: &[Row]) {
         for (index, &(ms, event, native, wake, peek)) in rows.iter().enumerate() {
             let got = self.surfaces.step(self.at(ms), event);
-            let expected = [native, wake.map(|ms| Effect::Wake(self.at(ms)))];
+            let expected = [native, None, wake.map(|ms| Effect::Wake(self.at(ms)))];
             assert_eq!(got, expected, "row {index}: {event:?} at {ms} ms");
             assert_eq!(
                 self.surfaces.wanted().peek,
@@ -410,7 +410,6 @@ fn shown_then_refused_leaves_the_window_live() {
         (50, panel(O2, PanelReport::Shown), None, None, None),
         (55, window(G1, WindowReport::Shown), None, None, None),
         (56, Event::DoubleTap, None, None, None),
-        (57, Event::OpenWindow(Tab::Settings), None, None, None),
     ]);
     assert_eq!(
         run.surfaces.wanted(),
@@ -422,7 +421,7 @@ fn shown_then_refused_leaves_the_window_live() {
             peek: None,
             live: Live::Window
         },
-        "requests during the handover are dropped and the window stays live"
+        "a request to type during the handover is dropped and the window stays live"
     );
     assert_eq!(
         run.live(),
@@ -836,5 +835,90 @@ fn a_duplicate_shown_keeps_the_linger() {
         (1100, window(G1, WindowReport::Shown), None, None, None),
         (2000, window(G1, WindowReport::Minimized), None, None, OPEN),
         (2500, Event::Tick, None, None, REST),
+    ]);
+}
+
+#[test]
+fn a_window_asked_while_a_panel_arrives_waits_for_its_activation() {
+    let mut run = Run::window_shown();
+    run.play(&[
+        (
+            10,
+            Event::BackToDock(Tab::Chat),
+            Some(ask_panel(O1, Asker::BackToDock)),
+            None,
+            None,
+        ),
+        (20, panel(O1, PanelReport::Shown), None, None, None),
+        (30, Event::OpenWindow(Tab::Settings), None, None, None),
+        (35, Event::OpenWindow(Tab::Tasks), None, None, None),
+    ]);
+    let g2 = Generation(2);
+    assert_eq!(
+        run.surfaces
+            .step(run.at(40), panel(O1, PanelReport::Activated)),
+        [
+            Some(Effect::HideWindow(G1)),
+            Some(Effect::ShowWindow {
+                generation: g2,
+                tab: Tab::Tasks
+            }),
+            None
+        ],
+        "the newest window ask runs once the handover lands"
+    );
+    run.play(&[(
+        50,
+        window(g2, WindowReport::Shown),
+        Some(hide(O1)),
+        None,
+        None,
+    )]);
+    assert_eq!(run.live(), Live::Window, "the window ends live");
+
+    let mut refused = Run::new();
+    refused.play(&[
+        (
+            0,
+            Event::DoubleTap,
+            Some(ask_panel(O1, Asker::DoubleTap)),
+            None,
+            REST,
+        ),
+        (10, Event::OpenWindow(Tab::Chat), None, None, REST),
+        (
+            20,
+            panel(O1, PanelReport::Refused),
+            Some(hide(O1)),
+            None,
+            REST,
+        ),
+        (30, panel(O1, PanelReport::Activated), None, None, REST),
+    ]);
+    assert_eq!(
+        refused.surface(),
+        Surface::Dock,
+        "a refusal drops the waiting ask"
+    );
+
+    let mut arriving = Run::new();
+    arriving.play(&[
+        (
+            0,
+            Event::OpenWindow(Tab::Chat),
+            Some(show_window(Tab::Chat)),
+            None,
+            REST,
+        ),
+        (10, Event::OpenWindow(Tab::Settings), None, None, REST),
+        (20, Event::DoubleTap, None, None, REST),
+        (30, window(G1, WindowReport::Minimized), None, None, REST),
+        (
+            40,
+            Event::DoubleTap,
+            Some(show_window(Tab::Chat)),
+            None,
+            REST,
+        ),
     ]);
 }
