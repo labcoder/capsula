@@ -73,6 +73,11 @@ pub enum SpeakFailure {
 /// The longest text one Speak carries, in UTF-8 bytes once the prompt puts a space after each `<`.
 /// It keeps the prompt and 30 s of audio inside the voice's context.
 pub const MAX_TEXT_BYTES: usize = 960;
+/// A UTF-8 character's contribution to the escaped text limit.
+pub(crate) const fn text_bytes(ch: char) -> usize {
+    ch.len_utf8() + if ch == '<' { 1 } else { 0 }
+}
+
 /// The most PCM one reply carries, in bytes: one second at 48 kHz of 16-bit samples.
 pub const MAX_PCM_BYTES: usize = 96_000;
 /// How long one Speak may run before it ends [`End::Capped`].
@@ -104,7 +109,7 @@ pub enum End {
 /// # Errors
 /// Returns [`SpeakFailure::Text`].
 pub(crate) fn check_text(text: &str) -> Result<(), SpeakFailure> {
-    if text.is_empty() || text.len() + text.matches('<').count() > MAX_TEXT_BYTES {
+    if text.is_empty() || text.chars().map(text_bytes).sum::<usize>() > MAX_TEXT_BYTES {
         Err(SpeakFailure::Text)
     } else {
         Ok(())

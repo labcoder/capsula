@@ -650,6 +650,9 @@ impl Installer {
             _ => {}
         }
         self.release_off_input(part);
+        if part == VoicePart::SpokenRepliesGpu {
+            self.advance();
+        }
         self.take()
     }
 
@@ -834,7 +837,11 @@ impl Installer {
         let next = VoicePart::ALL
             .into_iter()
             .zip(&mut self.parts)
-            .filter(|(_, entry)| entry.available && matches!(entry.phase, Phase::Queued { .. }))
+            .filter(|(part, entry)| {
+                entry.available
+                    && matches!(entry.phase, Phase::Queued { .. })
+                    && (*part != VoicePart::SpokenRepliesGpu || entry.models.is_empty())
+            })
             .min_by_key(|(_, entry)| entry.token);
         if let Some((part, entry)) = next
             && let Phase::Queued { prior } = entry.phase

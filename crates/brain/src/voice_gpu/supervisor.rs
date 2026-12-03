@@ -8,7 +8,7 @@ use kumochi_protocol::constants::VOICE_CONTAINER;
 use kumochi_protocol::voice::VoicePart;
 use tokio::time::Instant;
 
-use super::numbers;
+use super::text;
 use crate::platform::voice_wire::{
     End, GpuVoiceError, Lang, LoadFailure, MAX_PCM_BYTES, Ready, VoiceReply, VoiceRequest,
     check_text,
@@ -102,12 +102,43 @@ impl GpuVoiceSupervisor {
         container: &str,
         grant: fn(&Container, &Path) -> io::Result<()>,
     ) -> io::Result<GpuVoiceHandle> {
+        Self::open(exe, jobs, deadlines, container, grant, None)
+    }
+
+    pub(crate) fn start_owned(
+        exe: PathBuf,
+        jobs: Arc<Job>,
+        limit: Arc<Job>,
+    ) -> io::Result<GpuVoiceHandle> {
+        Self::open(
+            exe,
+            jobs,
+            DEADLINES,
+            VOICE_CONTAINER,
+            Container::grant_file,
+            Some(limit),
+        )
+    }
+
+    fn open(
+        exe: PathBuf,
+        jobs: Arc<Job>,
+        deadlines: Deadlines,
+        container: &str,
+        grant: fn(&Container, &Path) -> io::Result<()>,
+        limit: Option<Arc<Job>>,
+    ) -> io::Result<GpuVoiceHandle> {
         let container = Arc::new(Container::open(container)?);
         if let Err(error) = grant(&container, &exe) {
             tracing::warn!(kind = ?error.kind(), "the voice worker's executable wasn't granted");
         }
         Ok(GpuVoiceHandle {
-            inner: supervise::start::<GpuVoice>(exe, jobs, Some(Arc::clone(&container)))?,
+            inner: supervise::start_with_limit::<GpuVoice>(
+                exe,
+                jobs,
+                Some(Arc::clone(&container)),
+                limit,
+            )?,
             deadlines,
             container: Some(container),
         })
@@ -124,6 +155,15 @@ pub struct GpuVoiceHandle {
 }
 
 impl GpuVoiceHandle {
+    #[cfg(test)]
+    pub(crate) fn fixture(rig: &crate::supervise::fixture::Rig<GpuVoice>) -> Self {
+        Self {
+            inner: rig.handle.clone(),
+            deadlines: DEADLINES,
+            container: None,
+        }
+    }
+
     /// Loads the voice from the part folder `dir`, replacing any voice. In order: the brain checks
     /// `dir`'s path, holds every folder on it and both weight files in it, grants the container
     /// read and run on `dir`, sends the Load, and releases its handles only once the Load has
@@ -136,13 +176,24 @@ impl GpuVoiceHandle {
     /// Returns `Load(WeightPath)` for a path or folder that fails the check, without asking the
     /// worker; `Grant`, `NoRoom`, the worker's `Load` refusal, `WorkerLost` or `ExitUnconfirmed`.
     pub async fn load(&self, dir: PathBuf) -> Result<Ready, GpuVoiceError> {
+        self.load_tracked(dir).await.map(|(ready, _)| ready)
+    }
+
+    pub(crate) async fn load_tracked(
+        &self,
+        dir: PathBuf,
+    ) -> Result<(Ready, Generation), GpuVoiceError> {
         let voice = self.clone();
         tokio::spawn(async move { voice.load_held(dir).await })
             .await
             .map_err(|_| GpuVoiceError::WorkerLost)?
     }
 
-    async fn load_held(&self, dir: PathBuf) -> Result<Ready, GpuVoiceError> {
+    pub(crate) fn ended(&self) -> tokio::sync::watch::Receiver<Option<Generation>> {
+        self.inner.ended()
+    }
+
+    async fn load_held(&self, dir: PathBuf) -> Result<(Ready, Generation), GpuVoiceError> {
         let (checked, container) = (dir.clone(), self.container.clone());
         let chain = tokio::task::spawn_blocking(move || {
             let names: Vec<_> = VoicePart::SpokenRepliesGpu
@@ -167,7 +218,9 @@ impl GpuVoiceHandle {
             .await;
         drop(chain);
         match reply? {
-            (VoiceReply::Ready(ready), _) => Ok(ready),
+            (VoiceReply::Ready(ready), from) if (8_000..=48_000).contains(&ready.rate) => {
+                Ok((ready, from))
+            }
             (VoiceReply::NoRoom { free, total }, _) => Err(GpuVoiceError::NoRoom { free, total }),
             (VoiceReply::Failed(failure), _) => Err(failure.into()),
             (_, from) => Err(self.lose(from)),
@@ -196,18 +249,25 @@ impl GpuVoiceHandle {
     /// queue is full, or `ExitUnconfirmed`.
     pub fn speak(&self, seq: u64, lang: Lang, text: String) -> Result<Speech, GpuVoiceError> {
         check_text(&text)?;
-        let until = Instant::now() + self.deadlines.speak;
-        let language = match lang {
-            Lang::English => "en",
+        let spelled = match lang {
+            Lang::English => text::english(&text),
         };
-        let text = match numbers::spell(&text, language) {
+        let text = match spelled {
             Cow::Borrowed(_) => text,
-            Cow::Owned(spelled) => {
-                // shortcut: one Speak cannot split; the GPU reply route must split expanded text before activation.
-                check_text(&spelled)?;
-                spelled
-            }
+            Cow::Owned(spelled) => spelled,
         };
+        self.speak_prepared(seq, lang, text)
+    }
+
+    /// Sends one already-normalized chunk without spelling numbers a second time.
+    pub(crate) fn speak_prepared(
+        &self,
+        seq: u64,
+        lang: Lang,
+        text: String,
+    ) -> Result<Speech, GpuVoiceError> {
+        check_text(&text)?;
+        let until = Instant::now() + self.deadlines.speak;
         Ok(Speech {
             stream: self
                 .inner

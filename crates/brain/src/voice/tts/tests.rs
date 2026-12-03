@@ -257,6 +257,7 @@ impl Harness {
                 rate,
                 text: text.into(),
                 out,
+                gpu: None,
             })
             .expect("nothing else is waiting");
         events
@@ -378,6 +379,7 @@ fn unload_while_full_rejects_the_waiting_speak_and_drops_the_model() {
             rate: SAMPLE_RATE,
             text: "third".into(),
             out,
+            gpu: None,
         }),
         Err(TtsBusy)
     );
@@ -443,11 +445,11 @@ fn a_stream_start_failure_leaves_the_owner_able_to_speak_and_unload() {
 #[test]
 fn gain_clipping_and_conversion_are_exact() {
     assert_eq!(
-        to_pcm(&[0.0, 0.1, 0.5, -0.25, 0.6, -0.6, 1.0, -1.0]),
+        to_pcm(&[0.0, 0.1, 0.5, -0.25, 0.6, -0.6, 1.0, -1.0], super::GAIN),
         Some(vec![0, 6172, 30861, -15430, 32767, -32767, 32767, -32767])
     );
-    assert_eq!(to_pcm(&[0.0, f32::INFINITY]), None);
-    assert_eq!(to_pcm(&[]), Some(vec![]));
+    assert_eq!(to_pcm(&[0.0, f32::INFINITY], super::GAIN), None);
+    assert_eq!(to_pcm(&[], super::GAIN), Some(vec![]));
 }
 
 #[test]
