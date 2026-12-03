@@ -83,6 +83,14 @@ pub(crate) struct Profile {
     pub(crate) claude: PathBuf,
 }
 
+impl Profile {
+    /// Whether an erase of `local` may use these folders: Claude Code's is `local` itself, and
+    /// the roaming folder neither holds `local` nor sits inside it.
+    pub(crate) fn fits(&self, local: &Path) -> bool {
+        same(&self.claude, local) && !within(&self.roaming, local) && !within(local, &self.roaming)
+    }
+}
+
 /// The erase owed in `local`, if any. A marker that can't be read or trusted, or markers for both
 /// choices, is an error: never "nothing owed".
 ///
@@ -154,10 +162,7 @@ pub(crate) fn run<S: CredentialStore>(
     let Ok(Some(owed)) = owed(local) else {
         return refused;
     };
-    if !same(&profile.claude, local)
-        || within(&profile.roaming, local)
-        || within(local, &profile.roaming)
-    {
+    if !profile.fits(local) {
         return refused;
     }
     let mut remaining = Remaining::default();
