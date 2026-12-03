@@ -87,6 +87,10 @@ pub(crate) fn on_peek(
             })
             .clone()
     };
+    // shortcut: the pin's Windows backend opens the GPU device with the blocking `Renderer::new`
+    // on the UI thread, so the first shader to mount stalls it once; the warm-up moves that stall
+    // off the first peek and can't remove it. Drop the warm-up once the backend opens the device
+    // with the pin's async `Renderer::open`.
     // A hidden window's shader draws nothing, so the warm-up waits for the dock's placement and a
     // frame of it. A dock that is placed again warms again.
     let placed = computed(move || geometry.with(Option::is_some));
@@ -136,13 +140,15 @@ fn mounted(
     let start = Instant::now();
     let preset = preset.map(|preset| (preset, preset.facts(start)));
     let compiles = program.is_some();
+    // A memo, so a place that moves and still holds the cloud doesn't step the presenter.
+    let fits = computed(move || place.with(|place| place.is_some_and(Place::drawn)));
     // Read after the mount too: the platform learns it has no GPU when its first shader mounts.
     let read = move || {
         Input::new(
             preset,
             facts.get(),
             reduce_motion(),
-            compiles && shaders_available() && place.with(|place| place.is_some_and(Place::drawn)),
+            compiles && shaders_available() && fits.get(),
         )
     };
     let first = untracked(read);
@@ -321,5 +327,14 @@ mod tests {
         declared.sort_unstable_by_key(|(name, _)| *name);
         set.sort_unstable_by_key(|(name, _)| *name);
         assert_eq!(declared, set);
+    }
+
+    #[test]
+    fn the_compiler_that_passes_kumo_s_shader_refuses_it_with_one_wrong_type() {
+        // The pass above is the validator's the GPU pipeline is built with: the same source
+        // with one function returning the wrong type doesn't compile.
+        let broken = SOURCE.replacen("fn sq(x: f32) -> f32", "fn sq(x: f32) -> vec2f", 1);
+        assert_ne!(broken, SOURCE);
+        assert!(Shader::compile(&broken).is_err());
     }
 }

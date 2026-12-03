@@ -115,8 +115,8 @@ const SINK: f32 = 6.0 / 35.0;
 const HEAD: f32 = 1.23;
 
 /// The body at its widest pose, half across, and at its lowest below the floor, in body units:
-/// breathing in, and Failed's sag.
-const SPREAD: [f32; 2] = [0.92, 0.06];
+/// the right lobe's edge, 0.9165, at the breath's widest, 1.0096 across, and Failed's sag.
+const SPREAD: [f32; 2] = [0.93, 0.06];
 
 /// The box the shader draws around Kumo, in body units from the floor's centre: its half width,
 /// its rise and its drop. The light fades to nothing inside it.

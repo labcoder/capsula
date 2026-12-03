@@ -14,7 +14,7 @@ use kumochi_shell_core::presence::kumo::{
 };
 use kumochi_shell_core::strings::Strings;
 
-use super::{Input, Place, Preset, Stage, Words, place, words};
+use super::{Input, Place, Preset, SPREAD, Stage, Words, place, words};
 use crate::platform::shell::{DockGeometry, Told};
 use crate::ui::theme::{Look, Size};
 
@@ -526,7 +526,7 @@ fn a_window_too_small_for_the_whole_body_shows_the_word_alone() {
             .expect("a small work area still fits a smaller card");
         place(geometry, Some(64.0)).expect("an open peek")
     };
-    // 66 points across hold the body at its widest, 64.7 points, on a square that stands a
+    // 66 points across hold the body at its widest, 65.4 points, on a square that stands a
     // point right of the middle; 65 don't.
     let at = small(Position::TopCenter, [0, 0, 66, 900], 1.0);
     assert_eq!((at.frame[0], at.frame[2], at.k[0]), (0.0, 66.0, 33.0));
@@ -554,4 +554,27 @@ fn a_window_too_small_for_the_whole_body_shows_the_word_alone() {
     // At 150% a 100-pixel window is 66 and two thirds points: the box ends there, not a point on.
     let scaled = small(Position::TopCenter, [0, 0, 100, 900], 1.5);
     assert_eq!((scaled.frame[0], scaled.frame[2]), (0.0, 100.0 / 1.5));
+    // At 200% a 131-pixel window is 65.5 points: the breath's widest, 32.54 points from a
+    // middle at 33, would pass its edge by a hair, so the word alone.
+    let breath = small(Position::TopCenter, [0, 0, 131, 900], 2.0);
+    assert!(!breath.drawn());
+}
+
+#[test]
+fn every_state_s_widest_pose_stays_inside_the_room_kept_for_it() {
+    // The right lobe's edge at rest in `kumo.wgsl`: its centre, 0.5625, and its radius, 0.354.
+    const EDGE: f32 = 0.5625 + 0.354;
+    let now = Instant::now();
+    let mut widest = 0.0_f32;
+    for (name, _) in STATES {
+        let facts = Preset::parse(name).expect(name).facts(now);
+        let mut stage = Stage::new(facts, now);
+        for frame in 0..900 {
+            let shown = stage.step(live(facts), now + Duration::from_millis(16) * frame);
+            widest = widest.max(shown.words.pose[0] * EDGE);
+        }
+    }
+    // A voice state's breath, 1.6% tall, is 0.96% wide at its trough.
+    assert!((widest - EDGE * 1.0096).abs() < 1e-4, "{widest}");
+    assert!(widest <= SPREAD[0], "{widest}");
 }

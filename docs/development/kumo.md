@@ -346,7 +346,8 @@ flowchart LR
   ([shell-nsh.md](shell-nsh.md#the-dock)). Where the work area leaves less (a top dock, or a side
   dock at its upper end), Kumo sits deeper in the card and its light fades before the window's
   edge, so nothing is cut. A window too small to hold the body at its widest and lowest pose
-  shows the word alone, still. A change of placement redraws.
+  shows the word alone, still. A change of placement redraws, and steps the presenter only when
+  it changes whether the cloud fits.
 - **The stage and its clock.** `Stage` holds the mounted Kumo's `Animator` and `FrameLoop`.
   The view steps it when its input changes and when the wake it last asked for comes:
   `Wake::Frame` awaits NativeShell's `next_frame` and steps on the frames the rate admits,
@@ -379,6 +380,24 @@ flowchart LR
   Any other build refuses the flag as unknown. It exists for captures and measurements of states,
   sizes and rates that nothing in this shell reaches yet.
 
+Measured on Rez (a Gate release build of 7c53d2a0, 2,560 by 1,440 at 144 Hz and 100%, under the
+measuring lock, 2026-12-03; two 38-second launches a case, the last 30 seconds counted):
+
+| Kumo on the peek | Presents a second | Longest gap | GPU 3D engine, this process |
+| --- | --- | --- | --- |
+| Working, in focus (60 cap) | 48.0 | 22.4 ms | 0.32 to 0.34% |
+| Working, ambient (30 cap) | 28.8 | 35.7 ms | 0.19 to 0.20% |
+| Working, uncapped | 144.0 | 7.4 ms | 1.01 to 1.02% |
+| Ready | 2.5, around its blinks | 3.4 s | 0.02% |
+| Quiet, and the plain Kumo | none after the first 5 s | | 0.00% |
+
+Private memory is 138 to 140 MB with the shader Kumo on the peek, 135 to 136 MB with the plain
+one and 131 MB with the peek closed. The UI thread stopped answering for 72 to 88 ms when the
+first shader view mounted, in each of 13 launches. Uncapped, the process used 0.96 to 1.38 ms of
+CPU a step; at the capped rates Windows' process times, sampled on a tick the frames nearly
+keep step with, can't count so short a burst, so CPU there is not measured. Nor are the time to
+the first shader pixels, the first paint after a reopen, or allocations.
+
 Known limits:
 
 - No voice level reaches this shell yet, so Listening and Speaking breathe and blink without
@@ -390,8 +409,10 @@ Known limits:
   would then be blank beside its word; the plain views cover only a program that doesn't compile
   and a machine that reports no shaders.
 - The pin's Windows backend opens the GPU device on the UI thread when a window's first shader
-  view mounts, which blocks that thread once. The warm-up puts that moment after the dock's
-  first frame instead of at the first peek; it doesn't remove it.
+  view mounts, which blocks that thread once, for 72 to 88 ms as measured above. The warm-up
+  puts that moment after the dock's first frame instead of at the first peek; it doesn't remove
+  it. The pin has an opening that doesn't block (`Renderer::open`); its Windows backend doesn't
+  use it yet.
 - A moving Kumo allocates on each step inside NativeShell: the frame request, the signal writes
   and the copy of the uniforms. The shell's own stepping allocates only the lists that one
   uniform takes, nine a step, and skips a write whose value is the one already shown.
