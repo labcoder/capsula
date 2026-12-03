@@ -150,7 +150,7 @@ impl Shapes {
     /// Classify a point using the same rows the proxy owns. The band takes precedence over the
     /// corridor, so clicking the bar still does nothing while the peek is open.
     pub fn hit(&self, [x, y]: [i32; 2], open: bool) -> Option<Hit> {
-        let contains = |[left, right]| (left..right).contains(&x);
+        let contains = |[left, right]: [i32; 2]| (left..right).contains(&x);
         if span(self.band, y).is_some_and(contains) {
             Some(Hit::Bar)
         } else if self.row_spans(y, open).into_iter().flatten().any(contains) {

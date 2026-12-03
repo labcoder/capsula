@@ -174,8 +174,8 @@ mod peek_tests {
 
     #[test]
     fn hover_and_hold_each_keep_the_peek_open() {
-        let set_hover = PeekVisibility::set_hovered;
-        let set_hold = PeekVisibility::set_held;
+        let set_hover: fn(&mut PeekVisibility, bool) = PeekVisibility::set_hovered;
+        let set_hold: fn(&mut PeekVisibility, bool) = PeekVisibility::set_held;
         for (start, end) in [(set_hover, set_hold), (set_hold, set_hover)] {
             let mut peek = PeekVisibility::default();
             assert!(!peek.is_open());
