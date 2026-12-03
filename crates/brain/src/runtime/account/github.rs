@@ -74,8 +74,10 @@ impl std::fmt::Debug for VerificationEvent {
     }
 }
 
+const CLIENT_BUILD_LIMIT: Duration = Duration::from_secs(15);
+
 enum VerificationPhase {
-    Construction(JoinHandle<Result<SharedHttp, HttpError>>),
+    Construction(JoinHandle<VerificationOutcome>),
     Request(JoinHandle<Option<VerificationOutcome>>),
     Completed(VerificationStage),
 }
@@ -87,8 +89,9 @@ struct Verification {
     cancelled: bool,
     connect_cut: Arc<crate::platform::ConnectCut>,
     operation: Option<Operation>,
-    /// The gate's leave for a credential-issuing request, until its answer is handled.
-    _permit: Option<Permit>,
+    build_deadline: Instant,
+    /// The gate's leave once a request is dispatched, until its answer is handled.
+    sent: Option<Permit>,
     kind: OperationKind,
     phase: VerificationPhase,
 }
@@ -301,8 +304,11 @@ impl GitHub {
             verification.cancelled = true;
             verification.connect_cut.close();
             verification.operation = None;
-            if let VerificationPhase::Request(task) = &verification.phase {
-                task.abort();
+            match &verification.phase {
+                VerificationPhase::Request(task) if verification.sent.is_none() => task.abort(),
+                VerificationPhase::Construction(_)
+                | VerificationPhase::Request(_)
+                | VerificationPhase::Completed(_) => {}
             }
         }
         if self.verification.as_ref().is_some_and(|verification| {
@@ -377,11 +383,14 @@ impl GitHub {
             return self.resume_suspended(jobs, events, http);
         }
         let input = match event.outcome {
-            VerificationOutcome::Built(Ok(client)) => {
+            VerificationOutcome::Built(Ok(client))
+                if Instant::now() < verification.build_deadline =>
+            {
                 let operation = verification
                     .operation
                     .take()
                     .expect("eligible construction owns its operation");
+                verification.sent = operation.permit().map(Permit::share);
                 let request = execute(
                     verification.stamp,
                     self.machine.fence(),
@@ -403,6 +412,9 @@ impl GitHub {
             VerificationOutcome::Built(Err(error)) => {
                 verification.kind.failed(event.stamp, ApiError::Http(error))
             }
+            VerificationOutcome::Built(Ok(_)) => verification
+                .kind
+                .failed(event.stamp, ApiError::Http(HttpError::Timeout)),
             VerificationOutcome::User(result) => Input::User {
                 stamp: event.stamp,
                 result,
@@ -889,6 +901,12 @@ impl GitHub {
             .checked_add(1)
             .expect("operation identities never wrap");
         let build = Arc::clone(http);
+        let limit = Instant::now() + CLIENT_BUILD_LIMIT;
+        let build_deadline = self
+            .machine
+            .connect_deadline()
+            .map_or(limit, |at| at.min(limit));
+        let build = tokio::task::spawn_blocking(move || build());
         self.verification = Some(Verification {
             id: self.next_verification,
             stamp,
@@ -896,9 +914,13 @@ impl GitHub {
             cancelled: false,
             connect_cut: Arc::default(),
             kind: operation.kind(),
-            _permit: operation.permit().map(Permit::share),
+            build_deadline,
+            sent: None,
             operation: Some(operation),
-            phase: VerificationPhase::Construction(tokio::task::spawn_blocking(move || build())),
+            phase: VerificationPhase::Construction(tokio::spawn(build_client(
+                build,
+                build_deadline,
+            ))),
         });
         Vec::new()
     }
@@ -1014,10 +1036,7 @@ async fn next_request(owner: &mut Option<Verification>) -> VerificationEvent {
     let (stage, outcome) = match &mut verification.phase {
         VerificationPhase::Construction(task) => (
             VerificationStage::Construction,
-            match task.await {
-                Ok(result) => VerificationOutcome::Built(result),
-                Err(_) => VerificationOutcome::Stopped,
-            },
+            task.await.unwrap_or(VerificationOutcome::Stopped),
         ),
         VerificationPhase::Request(task) => (
             VerificationStage::Request,
@@ -1035,6 +1054,20 @@ async fn next_request(owner: &mut Option<Verification>) -> VerificationEvent {
         session: verification.session,
         stage,
         outcome,
+    }
+}
+
+async fn build_client(
+    mut task: JoinHandle<Result<SharedHttp, HttpError>>,
+    deadline: Instant,
+) -> VerificationOutcome {
+    match tokio::time::timeout_at(deadline, &mut task).await {
+        Ok(Ok(result)) => VerificationOutcome::Built(result),
+        Ok(Err(_)) => VerificationOutcome::Stopped,
+        Err(_) => {
+            task.abort();
+            VerificationOutcome::Built(Err(HttpError::Timeout))
+        }
     }
 }
 

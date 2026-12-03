@@ -227,6 +227,70 @@ async fn account_close_fences_launch_before_tokio_polls_the_aborted_listener() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn exchange_retires_a_cancelled_or_expired_factory_before_it_can_dispatch() {
+    for cancel in [true, false] {
+        let (entered, building) = oneshot::channel();
+        let (release, held) = std_mpsc::channel();
+        let (built, finished) = oneshot::channel();
+        let signals = Mutex::new(Some((entered, held, built)));
+        let sent = Arc::new(AtomicBool::new(false));
+        let observe = Arc::clone(&sent);
+        let net = Net {
+            http: Arc::new(move || {
+                let (entered, held, built) = signals.lock().unwrap().take().unwrap();
+                entered.send(()).unwrap();
+                held.recv_timeout(Duration::from_secs(5)).ok();
+                built.send(()).unwrap();
+                Ok(SharedHttp::new(Counted(Arc::clone(&observe))))
+            }),
+            ..crate::test_support::net()
+        };
+        let gate = crate::connections::issuing::Gate::default();
+        let (stop, cancelled) = oneshot::channel();
+        let mut stop = Some(stop);
+        let (events, mut replied) = mpsc::unbounded_channel();
+        let work = tokio::spawn(exchange_task(
+            gate.permit().expect("unfenced"),
+            1,
+            1,
+            Authorization {
+                client_id: Secret::new(Zeroizing::new("fixture-client".into())),
+                code: Secret::new(Zeroizing::new("fixture-code".into())),
+                nonce: Secret::new(Zeroizing::new("fixture-nonce".into())),
+                verifier: Secret::new(Zeroizing::new("v".repeat(43))),
+                redirect: "http://127.0.0.1:1/auth/callback".into(),
+            },
+            (Instant::now() + Duration::from_secs(8), cancelled),
+            net,
+            events,
+        ));
+        building.await.unwrap();
+        assert!(!gate.fence(), "the build still owns its permit");
+        if cancel {
+            drop(stop.take());
+        } else {
+            tokio::time::advance(Duration::from_secs(8)).await;
+        }
+        let Input::Exchanged {
+            attempt: 1,
+            result: Err(error),
+        } = replied.recv().await.unwrap()
+        else {
+            panic!("expected a failed exchange");
+        };
+        assert!(matches!(
+            (cancel, error),
+            (true, ExchangeError::Request) | (false, ExchangeError::PreDispatchTimeout)
+        ));
+        work.await.unwrap();
+        assert!(gate.fence(), "the builder can no longer dispatch");
+        release.send(()).expect("the construction was still held");
+        finished.await.unwrap();
+        assert!(!sent.load(Ordering::SeqCst));
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn refresh_and_revocation_time_out_before_a_held_factory_can_dispatch() {
     for refreshing in [true, false] {
         let (entered, building) = oneshot::channel();

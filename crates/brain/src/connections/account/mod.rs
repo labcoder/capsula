@@ -26,6 +26,7 @@ use kumochi_protocol::message::{
     AccountEmail, AccountOp, AccountRecovery, AccountView, Action, ErrorKey, PlanState,
     SavedSignInFailure, UserError,
 };
+use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
 use crate::config::tuning::TokenTuning;
@@ -37,7 +38,6 @@ use sweep::{Pass, Why};
 
 use super::http_client::HttpError;
 use super::issuing::{Gate, Permit};
-use super::marker::Disposition;
 use super::oauth::exchange::{ExchangeError, OAuthCode, TokenSet};
 use super::oauth::id_token::{IdentityError, VerifiedIdentity, check_subject, permits_plan};
 use super::oauth::{Authorization, BindError, Intent, LaunchError, SignInError};
@@ -172,6 +172,8 @@ pub enum Effect {
         authorization: Authorization,
         /// The gate's leave to send it, held until it ends.
         permit: Permit,
+        /// Closed when the attempt ends; only the client build may be cancelled.
+        cancelled: oneshot::Receiver<()>,
     },
     /// Revoke these listed entries within one network budget, then report [`Input::Revoked`].
     Revoke(Vec<Secret<Revocable>>),
@@ -226,9 +228,13 @@ struct Loaded {
 enum Step {
     Listening,
     /// The new registration is being saved; its callback waits.
-    Registering(Authorization),
-    /// Waiting for the lane, or for the exchange.
-    Exchanging,
+    Registering(Box<Authorization>),
+    /// The attempt owns its queued exchange, even while the pending flag is being written.
+    Queued(Box<Authorization>, Permit),
+    /// Dropping the attempt closes the pre-dispatch cancellation channel.
+    Exchanging {
+        _cancel: oneshot::Sender<()>,
+    },
     /// The verified set is being saved as the account.
     Saving,
 }
@@ -417,8 +423,8 @@ impl AccountState {
             }
             // Loading, nothing is known to sign out; one already leaving goes on as it was.
             Input::Erase => {
-                if !self.busy && self.leaving.is_none() {
-                    self.leave(Disposition::Erase, &mut effects);
+                if !self.busy {
+                    self.erase_sign_out(&mut effects);
                 }
             }
             Input::Vault(done) => self.done(done, &mut effects),
@@ -650,6 +656,7 @@ impl AccountState {
             }
         };
         // Decided by the attempt: a replaced attempt's registration may have landed since.
+        let authorization = Box::new(authorization);
         if !self.live.as_ref().is_some_and(|live| live.registers) {
             return self.wait_for_lane(authorization, effects);
         }

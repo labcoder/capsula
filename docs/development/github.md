@@ -32,6 +32,10 @@ Deactivation only updates focus: switching to the browser leaves Settings open.
 The brain's durable Connected transition is completion. A later CancelConnect is
 ignored and EOF preserves that credential, even if its view has not reached the
 shell; reopening Settings shows it and Sign out removes it.
+Client construction has at most 15 seconds, or the remaining device-code lifetime
+if shorter. Cancellation retires its unsent operation immediately. An issuing request
+already dispatched keeps its erase permit until it settles; its result cannot revive
+a canceled attempt.
 
 ## Shell snapshots
 
