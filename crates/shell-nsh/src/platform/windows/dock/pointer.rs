@@ -198,7 +198,10 @@ impl Pointer {
             return;
         }
         self.pressed.set(Some((press, Some(point))));
-        if press.touch_or_pen || !native::admitted(&self.keys) || !native::owner().is_invalid() {
+        if press.touch_or_pen
+            || !native::admitted(&self.keys)
+            || native::primary_down(HWND::default()) != Some(true)
+        {
             return;
         }
         let Some(escape) = native::escape(hwnd, &self.keys) else {
@@ -342,7 +345,7 @@ impl Pointer {
         }
         self.tick(
             stamp,
-            || native::sample(hwnd),
+            || native::primary_down(hwnd),
             || {
                 peek(hwnd, WM_LBUTTONUP)
                     .is_some_and(|msg| msg.message == WM_LBUTTONUP && msg.hwnd == hwnd)
@@ -529,14 +532,14 @@ mod native {
         unsafe { KillTimer(Some(hwnd), id) }.is_ok()
     }
 
-    pub(super) fn sample(hwnd: HWND) -> Option<bool> {
-        if owner() != hwnd || !input_desktop() || cursor_position().is_err() {
+    pub(super) fn primary_down(expected_capture: HWND) -> Option<bool> {
+        if owner() != expected_capture || !input_desktop() || cursor_position().is_err() {
             return None;
         }
         // SAFETY: reads only the system's physical-to-logical primary-button mapping.
         let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
         let primary = if swapped { VK_RBUTTON } else { VK_LBUTTON };
-        // SAFETY: one physical button during this press only. Zero cancels; it never certifies up.
+        // SAFETY: one physical button during this press only. Zero never certifies a release.
         Some(unsafe { GetAsyncKeyState(i32::from(primary.0)) < 0 })
     }
 
@@ -600,8 +603,12 @@ pub(super) mod native {
     pub(super) fn stop_timer(_: HWND, id: usize) -> bool {
         TIMER.take() == Some(id)
     }
-    pub(super) fn sample(hwnd: HWND) -> Option<bool> {
-        if owner() == hwnd { SAMPLE.get() } else { None }
+    pub(super) fn primary_down(expected_capture: HWND) -> Option<bool> {
+        if owner() == expected_capture {
+            SAMPLE.get()
+        } else {
+            None
+        }
     }
     pub(super) fn can_release(_: HWND) -> bool {
         !CANCEL_QUEUED.get()

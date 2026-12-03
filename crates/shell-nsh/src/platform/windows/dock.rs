@@ -817,8 +817,20 @@ pub(super) mod tests {
             ui.pointer
                 .message(proxy, msg.message, msg.wParam, msg.lParam)
         };
-        SAMPLE.set(Some(false));
-        send(WM_LBUTTONDOWN, 1, 202, 40);
+        for reading in [None, Some(false)] {
+            SAMPLE.set(reading);
+            send(WM_LBUTTONDOWN, 1, 202, 40);
+            assert_eq!(TIMER.get(), None, "ineligible press never starts a drag");
+            send(WM_LBUTTONUP, 0, 202, 40);
+            assert!(matches!(told.try_recv(), Ok(NativeEvent::OpenTyping)));
+            assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
+        }
+        let press = |y| {
+            SAMPLE.set(Some(true));
+            send(WM_LBUTTONDOWN, 1, 202, y);
+            SAMPLE.set(Some(false));
+        };
+        press(40);
         queue_up(202, 40);
         tick();
         dispatch_up();
@@ -827,7 +839,7 @@ pub(super) mod tests {
             "the queued corridor up remains its original click"
         );
         assert_eq!(TIMER.get(), None);
-        send(WM_LBUTTONDOWN, 1, 202, 4);
+        press(4);
         send(WM_MOUSEMOVE, 1, 208, 4);
         queue_up(202, 896);
         tick();
@@ -845,7 +857,7 @@ pub(super) mod tests {
         send(WM_LBUTTONUP, 0, 202, 896);
         assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
         for (queued, posted) in [(false, false), (true, false), (true, true)] {
-            send(WM_LBUTTONDOWN, 1, 202, 4);
+            press(4);
             send(WM_MOUSEMOVE, 1, 208, 4);
             if queued {
                 queue_up(202, 896);
