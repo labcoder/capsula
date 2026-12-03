@@ -56,7 +56,8 @@ use nsh_core::desktop::{
 use nsh_core::element::desktop::{current_window, on_quit_request, quit, set_quit_mode, window};
 use nsh_core::element::{
     Component, Element, ElementRef, IntoElement, NoEvent, Owner, ParentElement, Props, Scope,
-    Styled, blocking, element_ref, native, px, run_on_main_thread, spawn, timer, timer_until, view,
+    Styled, blocking, element_ref, native, px, run_on_main_thread, signal, spawn, timer,
+    timer_until, view,
 };
 use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, Components, Root, run_app};
 
@@ -125,9 +126,12 @@ impl Component for EmptyApp {
                 natives.try_send(NativeEvent::OpenTyping).ok();
             });
         }
-        let failed = link.is_none();
+        if link.is_none() {
+            drop(blocking(|| tracing::error!("can't start the link")));
+        }
         let poster = natives.clone();
         let marker = element_ref();
+        let geometry = signal(None);
         let panel = typing::Panel::new(natives.clone(), root);
         // Queued before the pump's first request, so the marker's end is told from the bind on, and
         // the dock's keys have their link and route before its first placement makes them.
@@ -158,6 +162,7 @@ impl Component for EmptyApp {
             REPORT,
             acts,
             move |next| match next {
+                Next::DockPlaced(placed) => geometry.set(placed),
                 Next::Post(next) => post(&next, &poster, root, marker),
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
@@ -179,9 +184,6 @@ impl Component for EmptyApp {
                 })),
             },
         ));
-        if failed {
-            drop(blocking(|| tracing::error!("can't start the link")));
-        }
         window()
             .id("main")
             .attributes(dock_window_attributes())
@@ -196,7 +198,7 @@ impl Component for EmptyApp {
                             .w(px(0.0))
                             .h(px(0.0)),
                     )
-                    .child(dock_line::DockLine::element(dock_line::DockLineProps {}))
+                    .child(dock_line::line(geometry))
             })
     }
 }
