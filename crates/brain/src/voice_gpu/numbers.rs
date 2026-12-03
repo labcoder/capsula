@@ -65,11 +65,11 @@ const PT: Locale = Locale {
 const NUMBER_SPACES: [char; 3] = [' ', '\u{a0}', '\u{202f}'];
 
 pub(super) fn spell<'a>(text: &'a str, language: &str) -> Cow<'a, str> {
-    let locale = match language.split('-').next() {
-        Some("en") => &EN,
-        Some("es") => &ES,
-        Some("fr") => &FR,
-        Some("pt") => &PT,
+    let locale = match language {
+        "en" | "en-US" => &EN,
+        "es" | "es-ES" => &ES,
+        "fr" | "fr-FR" => &FR,
+        "pt" | "pt-BR" => &PT,
         _ => return Cow::Borrowed(text),
     };
     let boundaries = text
@@ -197,6 +197,7 @@ impl Locale {
     }
 
     fn integer(&self, out: &mut String, digits: &str) {
+        // shortcut: numbers use standalone forms; add noun agreement if voice quality needs it.
         if digits.len() > 1
             && !digits.starts_with('0')
             && let Ok(value) = digits.parse()
@@ -369,6 +370,8 @@ mod tests {
     fn leaves_other_languages_and_non_prose_tokens_unchanged() {
         for (lang, raw) in [
             ("de-DE", "12,5 um 07:30 und 2026"),
+            ("es-MX", "1,500 pesos y 2.500"),
+            ("pt-PT", "1.500 em 2026"),
             ("ja", "12と2026"),
             ("", "42"),
             ("en", ""),
