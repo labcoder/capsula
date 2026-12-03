@@ -44,6 +44,16 @@ impl AccountState {
     /// promotion write makes the sign-out durable. A dispatched save of the current attempt
     /// still lands, as a disk fact Prepare adopts; the promotion queues behind it.
     pub(super) fn sign_out(&mut self, effects: &mut Vec<Effect>) {
+        let disposition = if self.unavailable {
+            Disposition::Erase
+        } else {
+            Disposition::Keep
+        };
+        self.leave(disposition, effects);
+    }
+
+    /// A sign-out that keeps what `disposition` says, once there's an account to sign out.
+    pub(super) fn leave(&mut self, disposition: Disposition, effects: &mut Vec<Effect>) {
         if !self.saving_current()
             && self
                 .loaded
@@ -54,11 +64,6 @@ impl AccountState {
         {
             return;
         }
-        let disposition = if self.unavailable {
-            Disposition::Erase
-        } else {
-            Disposition::Keep
-        };
         self.attempt += 1;
         self.admitting = None;
         self.deferred = None;

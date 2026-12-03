@@ -410,3 +410,23 @@ async fn assert_profile_free(scratch: &Scratch) {
         }
     }
 }
+
+#[test]
+fn an_owed_erase_keeps_the_profile_closed() {
+    let scratch = Scratch::trusted("startup-erase-owed");
+    let lock = Arc::new(
+        crate::platform::SessionLock::try_acquire(&scratch.dir().join(SESSION_LOCK))
+            .expect("profile lock"),
+    );
+    erase::mark(scratch.dir(), erase::Models::Remove).expect("owed");
+    let mut acquired = false;
+
+    let opened = open_state_held(lock, None, Budget::default(), &mut acquired);
+
+    assert!(matches!(opened, Err(BrainError::EraseOwed)));
+    assert!(!acquired);
+    assert!(
+        !scratch.dir().join(STORE_FILE).exists(),
+        "the store is never made while the erase is owed"
+    );
+}

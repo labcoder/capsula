@@ -54,6 +54,38 @@ impl Store {
         ))
     }
 
+    /// Whether an erase may be recorded: no thread has an active run or a filing send. One
+    /// immediate transaction, so no writer is mid-way, and it writes nothing.
+    ///
+    /// # Errors
+    /// Fails if the store is unavailable.
+    pub(crate) fn erase_admits(&mut self) -> Result<bool, StoreError> {
+        if !self.serving {
+            return Err(StoreError::Closed);
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let active: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE state = 'active')",
+            [],
+            |row| row.get(0),
+        )?;
+        if active {
+            return Ok(false);
+        }
+        let threads = tx
+            .prepare("SELECT DISTINCT thread FROM actions")?
+            .query_map([], |row| row.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for thread in threads {
+            if actions::has_pending_send(&tx, thread)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Removes a hidden task's rows and records the purge as owed in one transaction. Foreign
     /// keys have no cascade, so a table this misses makes the last delete fail.
     pub(super) fn remove(&mut self, thread: i64) -> Result<(), StoreError> {

@@ -80,6 +80,8 @@ pub struct KeyWriteJob {
     plan: KeyStageId,
     permit: StagePermit,
     key: PastedAnthropicKey,
+    /// Held until the write returns, so [`KeyPaste::writing`] sees the permit outlive a disconnect.
+    live: Arc<()>,
 }
 
 pub struct KeyWriteResult {
@@ -110,6 +112,7 @@ impl KeyWriteJob {
             plan,
             permit,
             key,
+            live: _live,
         } = self;
         KeyWriteResult {
             at,
@@ -160,6 +163,7 @@ pub struct KeyPaste {
     reconciliation: Option<u64>,
     recovery_read: bool,
     failure: Option<PasteFailure>,
+    writer: Weak<()>,
 }
 
 impl fmt::Debug for KeyPaste {
@@ -202,8 +206,14 @@ impl KeyPaste {
             request: self.request,
             confirmation_epoch: self.confirmation_epoch.wrapping_add(1),
             failure: unknown.then_some(PasteFailure::Unconfirmed),
+            writer: mem::take(&mut self.writer),
             ..Self::default()
         };
+    }
+
+    /// A [`KeyWriteJob`] still holds its permit, so the credential store may be written.
+    pub fn writing(&self) -> bool {
+        self.writer.strong_count() != 0
     }
 
     pub fn view(&self) -> Option<KeyView> {
@@ -340,11 +350,14 @@ impl KeyPaste {
         match *result {
             Ok(plan) => {
                 self.stage = Stage::Writing(at, plan.id);
+                let live = Arc::new(());
+                self.writer = Arc::downgrade(&live);
                 Some(KeyWriteJob {
                     at,
                     plan: plan.id,
                     permit: StagePermit::new(plan),
                     key,
+                    live,
                 })
             }
             Err(error) => {

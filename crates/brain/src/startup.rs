@@ -5,18 +5,24 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::AtomicBool};
 
 use kumochi_protocol::BUILD_ID;
-use kumochi_protocol::constants::{SHELL_EXE, STORE_FILE};
-use kumochi_protocol::message::{CAPABILITY_LEN, Capability, Incarnation, RunId, ThreadId};
+use kumochi_protocol::constants::{
+    CREDENTIAL_SERVICE, SESSION_LOCK, SHELL_EXE, STORE_FILE, VOICE_CONTAINER,
+};
+use kumochi_protocol::message::{
+    CAPABILITY_LEN, Capability, Category, EraseState, Incarnation, Remaining, RunId, ThreadId,
+};
 
 use crate::config::Config;
 use crate::config::tuning::{OAuthTuning, TokenTuning};
 use crate::connections::model::budget::Budget;
 #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
 use crate::connections::model::text_observation::Observation;
-use crate::ipc::{self, Identity, Pipes};
+use crate::erase;
+use crate::ipc::{self, Identity, Maintained, Pipes};
 use crate::platform::{self, Job, Mode, SessionLock, native_workers};
 use crate::runtime::{Brain, Quit, Selected, Shutdown, Stage, account::Accounts};
 use crate::store::{self, SceneState, Store};
+use crate::tap::Tap;
 use crate::{
     BrainError, STARTUP_LOG_TARGET, StartMode, accounts, credential, engine, serve, start_screen,
 };
@@ -71,13 +77,36 @@ struct Lifecycle {
 
 pub(super) async fn run_admitted(
     admission: Result<StartMode, BrainError>,
+    start_logging: impl FnOnce() -> bool,
     #[cfg(test)] starting: impl FnOnce(),
 ) -> Result<(), BrainError> {
     let mode = admission?;
     #[cfg(test)]
     starting();
-    let lifecycle = Lifecycle::acquire(platform::session_id()?)?;
-    let opened = open_state(mode, &lifecycle.exe, &mut false)?;
+    let mut lifecycle = Lifecycle::acquire(platform::session_id()?)?;
+    let store = store::default_path()?;
+    // The profile is taken before logging, so a start that owes an erase writes no log.
+    let profile = match super::profile_lock(&store.with_file_name(SESSION_LOCK)) {
+        Ok(profile) => profile,
+        Err(error) => {
+            start_logging();
+            return Err(error);
+        }
+    };
+    match erase::owed(profile.data_dir()) {
+        Ok(None) => {}
+        Ok(Some(_)) => {
+            if lifecycle.maintain(&profile).await? == Maintained::Quit {
+                lifecycle.retract_capability();
+                return Ok(());
+            }
+        }
+        Err(_) => return Err(BrainError::EraseOwed),
+    }
+    if !start_logging() {
+        return Err(BrainError::Logging);
+    }
+    let opened = open_state(mode, &lifecycle.exe, profile, &store, &mut false)?;
     let mut lifecycle = lifecycle.start(Mode::Detached, opened, accounts, |_, _| Ok(()))?;
     let identity = lifecycle.publish_capability()?;
     tracing::info!(target: STARTUP_LOG_TARGET, incarnation = ?identity.incarnation, build = BUILD_ID, "listening");
@@ -184,6 +213,42 @@ impl Lifecycle {
 
     /// Quits or closes the Brain, ends the helpers with `shut_down` and deletes a published
     /// capability with `delete`; tests pass failing ones.
+    /// Serves a start that owes an erase until it's complete or the shell quits. It runs before
+    /// logging and before anything else of the profile opens.
+    async fn maintain(&mut self, profile: &Arc<SessionLock>) -> Result<Maintained, BrainError> {
+        let identity = self.publish_capability()?;
+        let remote_confirmed = erase::remote_confirmed(profile.data_dir());
+        let epochs = &mut self.stages.epochs;
+        let incarnation = identity.incarnation;
+        let lock = Arc::clone(profile);
+        Ok(self
+            .pipes
+            .maintain(
+                &identity,
+                &mut Tap::from_env(),
+                || epochs.reserve(incarnation),
+                || {
+                    let lock = Arc::clone(&lock);
+                    tokio::task::spawn_blocking(move || {
+                        let remaining = erase_profile(&lock);
+                        if remaining.is_empty() {
+                            EraseState::Complete { remote_confirmed }
+                        } else {
+                            EraseState::Incomplete { remaining }
+                        }
+                    })
+                },
+            )
+            .await?)
+    }
+
+    /// Deletes the capability a maintenance start published when it ends without starting.
+    fn retract_capability(&mut self) {
+        if self.published && credential::delete(self.session).is_ok() {
+            self.published = false;
+        }
+    }
+
     async fn settle(
         &mut self,
         ended: &Result<Option<tokio::time::Instant>, ipc::IpcError>,
@@ -345,7 +410,44 @@ enum Checkpoint {
     Helpers,
 }
 
-fn open_state(mode: StartMode, exe: &Path, acquired: &mut bool) -> Result<OpenedState, BrainError> {
+/// Erases the profile `lock` holds, with the platform's credential store, folders and container.
+fn erase_profile(lock: &Arc<SessionLock>) -> Remaining {
+    let mut remaining = Remaining::default();
+    let roaming = platform::config_dir();
+    let claude = native_workers::claude_base();
+    let credentials = platform::credential::admitted_store();
+    match (roaming, claude, credentials) {
+        (Some(roaming), Some(claude), Ok(credentials)) => {
+            remaining = erase::run(
+                lock,
+                &erase::Profile { roaming, claude },
+                credentials,
+                CREDENTIAL_SERVICE,
+                || platform::Container::delete(VOICE_CONTAINER),
+            );
+        }
+        (roaming, claude, credentials) => {
+            for (missing, category) in [
+                (roaming.is_none(), Category::Settings),
+                (claude.is_none(), Category::ClaudeSignIn),
+                (credentials.is_err(), Category::Connections),
+            ] {
+                if missing {
+                    remaining.add(category);
+                }
+            }
+        }
+    }
+    remaining
+}
+
+fn open_state(
+    mode: StartMode,
+    exe: &Path,
+    profile: Arc<SessionLock>,
+    store: &Path,
+    acquired: &mut bool,
+) -> Result<OpenedState, BrainError> {
     #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
     Observation::prepare(exe);
     #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
@@ -357,10 +459,11 @@ fn open_state(mode: StartMode, exe: &Path, acquired: &mut bool) -> Result<Opened
         let _ = (mode, exe);
         None
     };
-    OpenedState::load_marking(
-        &store::default_path()?,
+    OpenedState::open_marking(
+        || super::open_held(profile, store),
         platform::config_dir,
         replay,
+        Budget::from_env(),
         acquired,
     )
 }
@@ -375,6 +478,11 @@ fn open_state_held(
     acquired: &mut bool,
 ) -> Result<OpenedState, BrainError> {
     let folder = profile.data_dir().to_owned();
+    // shortcut: a parent-bound start can't run an owed erase, so it refuses to open; run it here
+    // when this platform's credential store can name every entry.
+    if !matches!(erase::owed(&folder), Ok(None)) {
+        return Err(BrainError::EraseOwed);
+    }
     let store = folder.join(STORE_FILE);
     OpenedState::open_marking(
         || super::open_held(profile, &store),
@@ -397,6 +505,7 @@ impl OpenedState {
 
     /// Sets `acquired` once a store may be open, so its owner can tell a failure after that from
     /// one before.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     fn load_marking(
         path: &Path,
         config_dir: impl FnOnce() -> Option<PathBuf>,

@@ -716,6 +716,18 @@ fn serve_op(
             answer(acks, Input::MainChatStored { key, outcome });
             purger.op_arrived(store);
         }
+        StoreOp::EraseAdmits { key } => {
+            purger.op_arriving();
+            let admitted = match store.reconnect().and_then(|()| store.erase_admits()) {
+                Ok(admitted) => Some(admitted),
+                Err(error) => {
+                    tracing::warn!(%error, "an erase couldn't be checked");
+                    None
+                }
+            };
+            answer(acks, Input::EraseChecked { key, admitted });
+            purger.op_arrived(store);
+        }
         StoreOp::SetTitle {
             thread,
             title,

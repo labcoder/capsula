@@ -14,6 +14,7 @@ pub(crate) mod credit_fixture;
 mod data;
 #[cfg(test)]
 mod draw_stream_tests;
+mod erase;
 mod hold;
 mod issues;
 mod local;
@@ -313,6 +314,8 @@ pub(crate) struct Brain {
     account: Accounts,
     issue_epochs: IssueEpochs,
     filing: issues::Filing,
+    /// A Delete everything ended serving; from then on nothing reopens the brain for work.
+    erasing: Option<erase::Ending>,
     /// Claude Code's connection; its calls run on its own lane.
     claude: claude::Claude,
     /// Holds the next settings write until it sends or drops.
@@ -526,6 +529,7 @@ impl Brain {
             account,
             issue_epochs,
             filing: issues::Filing::new(),
+            erasing: None,
             claude: claude::Claude::default(),
             #[cfg(test)]
             config_gate: None,
@@ -671,7 +675,9 @@ impl Brain {
     pub(crate) async fn quit(mut self, deadline: Instant) -> Shutdown {
         self.settings_owed = Some(settings::Owed::default());
         self.local.cancel_check();
-        self.claude.stop();
+        if !self.signing_out() {
+            self.claude.stop();
+        }
         self.offline(Input::ShellLost);
         self.voice_quit();
         self.pump_settings_offline();
@@ -721,6 +727,13 @@ impl Brain {
         .unwrap_or(false);
         let store = self.close_store(deadline).await;
         let settings = self.drain_settings_by(deadline).await;
+        // The sign-outs' cap is their own; what's left closes in its usual time after them.
+        let deadline = if self.signing_out() {
+            self.finish_sign_outs().await;
+            deadline.max(Instant::now() + close_wait())
+        } else {
+            deadline
+        };
         let claude = self.close_claude(deadline).await;
         let account = self
             .account
@@ -931,6 +944,18 @@ impl Brain {
                 self.settle_mcp();
                 return Some(effects);
             }
+            Input::EraseProfile {
+                request,
+                remove_models,
+            } => {
+                let models = if remove_models {
+                    crate::erase::Models::Remove
+                } else {
+                    crate::erase::Models::Keep
+                };
+                return Some(self.erase_profile(request, models));
+            }
+            Input::EraseChecked { key, admitted } => return self.erase_checked(key, admitted),
             Input::MainChatPurged { key, thread } => {
                 return (key.epoch == self.epoch).then(|| {
                     vec![Effect::Control(ControlToShell::MainChatCleared {
@@ -1181,6 +1206,7 @@ impl Brain {
         let data_writer = write_data(&mut data_out, &queue, &ready, &room);
         tokio::pin!(data_writer);
         let mut reading = true;
+        let mut writing = true;
         let mut ended = {
             let data_reader = read_data::<WATCH_FATAL>(
                 &mut data_in,
@@ -1216,11 +1242,24 @@ impl Brain {
                     ended
                 }
                 ended = data_reader => ended,
-                ended = &mut control_writer => ended,
+                ended = &mut control_writer => {
+                    writing = false;
+                    ended
+                }
                 ended = &mut data_writer => ended,
                 ended = core => ended,
             }
         };
+        if let Some(deadline) = self.erase_ended().filter(|_| writing) {
+            // The erase's answer is the last frame: the writer ends once it's out.
+            drop(out_tx);
+            if tokio::time::timeout_at(deadline, &mut control_writer)
+                .await
+                .is_err()
+            {
+                tracing::warn!("the erase's answer wasn't written in time");
+            }
+        }
         if WATCH_FATAL && let Some(cause) = fence.and_then(Fence::check) {
             ended = Ended::Fatal(cause);
         }
@@ -1234,7 +1273,12 @@ impl Brain {
         self.holds.lost();
         self.filing.cancel();
         queue.borrow_mut().end_reads();
-        if reading && !quitting && (!WATCH_FATAL || !matches!(ended, Ended::Fatal(_))) {
+        // An erase's end isn't a loss: nothing the shell sent after it is waited for.
+        if reading
+            && !quitting
+            && self.erasing.is_none()
+            && (!WATCH_FATAL || !matches!(ended, Ended::Fatal(_)))
+        {
             #[cfg(test)]
             self.observer.send(Seen::Grace).ok();
             let grace = tokio::time::sleep(QUIT_GRACE);
@@ -1280,6 +1324,7 @@ impl Brain {
             None => ended,
         };
         self.offline(Input::ShellLost);
+        self.drop_unrecorded_erase();
         self.account.connections.stage_session(None);
         self.account.github_session(None);
         self.deadline = None;
@@ -1577,6 +1622,9 @@ impl Brain {
             if let Err(ended) = self.apply(effects, Some(&mut link)) {
                 tracing::warn!(?ended, "ending the connection");
                 return ended;
+            }
+            if let Some(deadline) = self.erase_ended() {
+                return Ended::Quit { deadline };
             }
         }
     }

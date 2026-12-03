@@ -679,6 +679,17 @@ impl OutputOwner {
             .is_some_and(|(_, owner)| owner.ack.is_some())
     }
 
+    /// A maintenance start registers no audio, so its pair stays up unregistered: no turn is
+    /// admitted, and the startup deadline doesn't end it.
+    pub(in crate::link) fn excuse_registration(&self, session: u64) {
+        let mut state = self.lock();
+        if let Some((_, owner)) = state.queue(session)
+            && let Some(ack) = owner.ack.take()
+        {
+            let _excused = ack.try_send(());
+        }
+    }
+
     pub(in crate::link) fn acknowledge_queued(
         &self,
         session: u64,

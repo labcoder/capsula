@@ -554,3 +554,29 @@ fn a_held_send_past_its_hold_fails_the_run_and_keeps_its_deletes() {
     assert_eq!(core.handle(due(lease(R, 1, 1))), Ok(expected));
     assert_eq!(core.handle(settled(lease(R, 1, 1))), Ok(Vec::new()));
 }
+
+const ERASE: crate::coordinator::EraseKey = crate::coordinator::EraseKey {
+    epoch: 1,
+    request: 3,
+    models: crate::erase::Models::Keep,
+};
+
+#[test]
+fn an_erase_waits_for_the_current_run_its_ending_and_an_unsettled_send() {
+    let mut core = sending(&[T]);
+    assert!(!core.fence_erase(ERASE), "a current run");
+    core.handle(Input::Stop {
+        run: R,
+        revealed: Vec::new(),
+    })
+    .expect("current");
+    assert!(!core.fence_erase(ERASE), "a run still ending");
+    core.handle(Input::RunStored { run: R }).expect("ending");
+    assert_eq!((core.current_run(), core.ending_runs()), (None, 0));
+    assert!(!core.fence_erase(ERASE), "a send that hasn't settled");
+    assert_eq!(core.erasing(), None);
+    core.handle(settled(lease(R, 1, 1))).unwrap();
+    assert!(core.fence_erase(ERASE));
+    assert_eq!(core.erasing(), Some(ERASE));
+    assert!(!core.fence_erase(ERASE), "an erase already fenced");
+}

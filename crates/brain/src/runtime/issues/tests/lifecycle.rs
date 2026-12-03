@@ -519,3 +519,36 @@ async fn another_draft_consumes_each_approval_but_cannot_repeat_an_unknown_or_di
     }
     brain.close().await;
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn an_erase_is_busy_while_an_issue_is_filing() {
+    let scratch = Scratch::new("github-filing-erase-busy");
+    let server = Arc::new(FilingServer::default());
+    let (mut brain, action) = reviewed_filing_owner(&scratch, &server).await;
+    let effects = brain
+        .issue_op(
+            brain.issue_session().unwrap(),
+            402,
+            &IssueOp::Consent {
+                draft: action.draft,
+                hash: action.hash(),
+                approval: ApprovalRev(2),
+                decision: Decision::File,
+            },
+            Some(brain.epoch),
+        )
+        .unwrap();
+    assert_eq!(
+        brain.erase_profile(5, crate::erase::Models::Keep),
+        [crate::coordinator::Effect::Control(
+            kumochi_protocol::message::ControlToShell::ProfileErase {
+                request: Some(5),
+                state: kumochi_protocol::message::EraseState::Busy,
+            }
+        )]
+    );
+    assert_eq!(brain.coordinator.erasing(), None);
+    brain.apply(effects, None).unwrap();
+    brain.close().await;
+}

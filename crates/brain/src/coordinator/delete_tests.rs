@@ -598,3 +598,35 @@ fn a_clear_owed_for_the_threads_scene_retires_across_the_delete() {
         assert_eq!(core.debt(), 0, "{outcome:?}");
     }
 }
+
+const ERASE: crate::coordinator::EraseKey = crate::coordinator::EraseKey {
+    epoch: 1,
+    request: 3,
+    models: crate::erase::Models::Remove,
+};
+
+#[test]
+fn an_erase_waits_for_a_delete_or_a_clear_in_flight() {
+    let mut core = Coordinator::new(MAIN, U, RunId(9), Vec::new());
+    core.handle(delete(U, 0)).unwrap();
+    assert!(!core.fence_erase(ERASE), "a delete in flight");
+    core.handle(answer(U, Deleted::Hidden, None)).unwrap();
+    core.clear_main(CLEAR, 0);
+    assert!(!core.fence_erase(ERASE), "a clear in flight");
+    core.handle(Input::MainChatStored {
+        key: CLEAR,
+        outcome: ClearChatOutcome::Busy,
+    })
+    .unwrap();
+    assert!(core.fence_erase(ERASE));
+}
+
+#[test]
+fn a_fenced_erase_refuses_every_turn_until_it_lets_go() {
+    let mut core = Coordinator::new(MAIN, U, RunId(9), Vec::new());
+    assert!(core.fence_erase(ERASE));
+    assert_eq!(core.handle(turn(None)), Ok(refused(None)));
+    assert_eq!(core.handle(turn(Some(MAIN))), Ok(refused(Some(MAIN))));
+    core.release_erase();
+    assert_eq!(next_run(&mut core), RunId(10));
+}

@@ -163,6 +163,13 @@ pub(super) fn control_input(message: ControlToBrain) -> Result<Option<Input>, En
             request,
             after_turns,
         }),
+        ControlToBrain::EraseProfile {
+            request,
+            remove_models,
+        } => Some(Input::EraseProfile {
+            request,
+            remove_models,
+        }),
         ControlToBrain::ThreadOp(op) => Some(Input::ThreadOp(op)),
         ControlToBrain::ReadModel { request, thread } => Some(Input::ReadModel { request, thread }),
         ControlToBrain::StopScenes { run, cuts } => Some(Input::StopScenes { run, cuts }),

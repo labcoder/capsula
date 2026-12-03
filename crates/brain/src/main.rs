@@ -178,12 +178,32 @@ fn run_diagnostic(_: DevCheck) -> ExitCode {
 }
 
 fn run_detached() -> ExitCode {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            if logging::init(constants::BRAIN_LOG).is_ok() {
+                log_runtime_start_failed(&error);
+            }
+            return ExitCode::FAILURE;
+        }
+    };
+    // Logging starts only once the profile owes no erase, so an erase never writes a new log.
+    let ran = runtime.block_on(kumochi_brain::run(start_logging));
+    kumochi_brain::shut_down(runtime);
+    ExitCode::from(detached_exit(ran))
+}
+
+/// Starts the brain's log and the scene thread. False when either can't start.
+fn start_logging() -> bool {
     if logging::init(constants::BRAIN_LOG).is_err() {
-        return ExitCode::FAILURE;
+        return false;
     }
     if let Err(error) = kumochi_scene::deferred::start() {
         log_scene_start_failed(&error);
-        return ExitCode::FAILURE;
+        return false;
     }
     tracing::info!(
         build = kumochi_protocol::BUILD_ID,
@@ -191,19 +211,7 @@ fn run_detached() -> ExitCode {
         edition = constants::EDITION,
         "brain started"
     );
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            log_runtime_start_failed(&error);
-            return ExitCode::FAILURE;
-        }
-    };
-    let ran = runtime.block_on(kumochi_brain::run());
-    kumochi_brain::shut_down(runtime);
-    ExitCode::from(detached_exit(ran))
+    true
 }
 
 /// The detached brain's exit code for how `run` ended: a busy profile and a full credential store

@@ -58,7 +58,7 @@ pub(crate) use availability::PictureRoutes;
 pub(crate) use availability::{Arrived, model_unavailable};
 pub use availability::{Availability, Ready, RefusedKey};
 pub use cards::{CardRead, Cards};
-pub use delete::ClearMainKey;
+pub use delete::{ClearMainKey, EraseKey};
 pub use hold::{HoldKey, HoldRead, HoldSnapshot};
 pub use inline::{CompactBuilt, CompactContext};
 pub(crate) use job::JobAsk;
@@ -376,6 +376,21 @@ pub enum Input {
         request: u32,
         /// The submits sent before confirmation.
         after_turns: u32,
+    },
+    /// The shell confirmed Delete everything; the runtime answers it on this connection.
+    EraseProfile {
+        /// The connection-local request.
+        request: u32,
+        /// Also delete the downloaded speech models.
+        remove_models: bool,
+    },
+    /// The store's check of an erase: whether no thread has an active run or a filing send, or
+    /// `None` when it couldn't tell.
+    EraseChecked {
+        /// The fenced erase it answers.
+        key: EraseKey,
+        /// Nothing still owns the profile.
+        admitted: Option<bool>,
     },
     /// The writer settled the logical clear.
     MainChatStored {
@@ -953,6 +968,8 @@ pub struct Coordinator {
     deleting: Vec<delete::Deleting>,
     /// The main chat keeps its identity but shares the pending deletion fence.
     clearing_main: Option<delete::ClearingMain>,
+    /// A Delete everything fenced every turn and ask; once it's recorded, for good.
+    erasing: Option<EraseKey>,
     /// Threads hidden or removed on this connection while a submit sent before their delete is
     /// still unread, with how many submits came before it.
     fenced: Vec<(ThreadId, u32)>,
@@ -1040,6 +1057,7 @@ impl Coordinator {
             ready_armed: false,
             deleting: Vec::new(),
             clearing_main: None,
+            erasing: None,
             fenced: Vec::new(),
             crossed: Vec::new(),
             model_choices: model_choice::ModelChoices::default(),
@@ -1135,6 +1153,8 @@ impl Coordinator {
             Input::HoldPrepared { .. }
             | Input::IssueWritten { .. }
             | Input::ClearMainChat { .. }
+            | Input::EraseProfile { .. }
+            | Input::EraseChecked { .. }
             | Input::MainChatPurged { .. } => return Err(Stale),
             Input::StopScenes { run, .. } if run < self.session_start || run > self.last_run => {
                 return Err(Stale);

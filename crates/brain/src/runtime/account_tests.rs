@@ -819,7 +819,12 @@ fn seeded(scratch: &Scratch, store: &FakeStore, http: SharedHttp, expires_at: u6
 }
 
 /// [`seeded`], building each client with `http`.
-fn seeded_on(scratch: &Scratch, store: &FakeStore, http: HttpFactory, expires_at: u64) -> Accounts {
+pub(super) fn seeded_on(
+    scratch: &Scratch,
+    store: &FakeStore,
+    http: HttpFactory,
+    expires_at: u64,
+) -> Accounts {
     seeded_at(
         scratch,
         store,

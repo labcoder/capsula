@@ -36,6 +36,7 @@ use sign_out::Leaving;
 use sweep::{Pass, Why};
 
 use super::http_client::HttpError;
+use super::marker::Disposition;
 use super::oauth::exchange::{ExchangeError, OAuthCode, TokenSet};
 use super::oauth::id_token::{IdentityError, VerifiedIdentity, check_subject, permits_plan};
 use super::oauth::{Authorization, BindError, Intent, LaunchError, SignInError};
@@ -49,6 +50,8 @@ pub enum Input {
     Op(AccountOp),
     /// A shell connected: a good moment to try a Busy session lock again.
     Connected,
+    /// Delete everything was recorded: sign out, revoking first, and erase the registration too.
+    Erase,
     /// The credential job in flight ended.
     Vault(Done),
     /// An attempt's listener ended.
@@ -402,6 +405,12 @@ impl AccountState {
             Input::Connected => {
                 if self.busy {
                     self.reload();
+                }
+            }
+            // Loading, nothing is known to sign out; one already leaving goes on as it was.
+            Input::Erase => {
+                if !self.busy && self.leaving.is_none() {
+                    self.leave(Disposition::Erase, &mut effects);
                 }
             }
             Input::Vault(done) => self.done(done, &mut effects),

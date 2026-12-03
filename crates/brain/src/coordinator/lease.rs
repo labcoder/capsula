@@ -177,6 +177,11 @@ impl Coordinator {
             .collect()
     }
 
+    /// A granted send hasn't settled.
+    pub(super) fn sends_held(&self) -> bool {
+        self.leases.iter().any(|lease| !lease.failed)
+    }
+
     /// Threads a lease that failed closed carries.
     pub(super) fn fenced_for_good(&self) -> BTreeSet<ThreadId> {
         self.leases

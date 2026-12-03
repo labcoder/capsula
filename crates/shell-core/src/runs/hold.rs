@@ -179,7 +179,7 @@ impl Runs {
         if !self.connected || self.main.is_none() {
             return Err(Refused::Offline);
         }
-        if self.main_chat_write_blocked() {
+        if self.write_blocked() {
             return Err(Refused::Busy);
         }
         if self.hold.is_some()

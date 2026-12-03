@@ -734,9 +734,10 @@ pub(super) fn not_started(error: super::macos::NotStarted, deadline: Instant) ->
 }
 
 /// The session path's attempt: the initiator, both greetings with the zero placeholder and the
-/// brain's `ShellTuning`, and then the next control frame, which must be Settings. The runtime
-/// sends Settings first once it has committed, so it's the attempt's completion point. It stays in
-/// the control leg, so the link reads it first and in order.
+/// brain's `ShellTuning`, and then the next control frame, which must be Settings, or a
+/// maintenance start's `ProfileErase`. The runtime sends Settings first once it has committed, so
+/// it's the attempt's completion point. It stays in the control leg, so the link reads it first
+/// and in order.
 #[cfg(target_os = "macos")]
 pub(super) fn over_pair(
     ends: super::macos::ShellEnds,
@@ -767,7 +768,9 @@ pub(super) fn over_pair(
         return Err(LinkError::Io(std::io::ErrorKind::TimedOut.into()));
     }
     match settings? {
-        Some(ControlToShell::Settings { .. }) => Ok(connection),
+        Some(
+            ControlToShell::Settings { .. } | ControlToShell::ProfileErase { request: None, .. },
+        ) => Ok(connection),
         _ => Err(LinkError::Rejected),
     }
 }
@@ -850,6 +853,7 @@ pub(crate) fn welcome(control: &mut impl Read) -> Result<IssueSession, LinkError
             | ControlToShell::ThreadDeleted { .. }
             | ControlToShell::MainChatCleared { .. }
             | ControlToShell::HistoryCleanupPending(_)
+            | ControlToShell::ProfileErase { .. }
             | ControlToShell::TurnRefused { .. }
             | ControlToShell::Settings { .. }
             | ControlToShell::SpokenRepliesDefaulted(_)

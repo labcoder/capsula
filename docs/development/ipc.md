@@ -989,6 +989,46 @@ sequenceDiagram
   waits for deletes in flight as it does for ending runs. A delete that hid nothing, or a ninth
   refused on that connection, makes the quit incomplete. A delete read with the control pipe's end is still applied.
 
+## Delete everything
+
+`ControlToBrain::EraseProfile { request, remove_models }` asks the brain to erase the whole
+profile (`store.md#delete-everything` lists what goes). It's answered on the same connection by
+`ControlToShell::ProfileErase { request: Some(request), state }`, and never replayed on a later
+connection.
+
+```mermaid
+sequenceDiagram
+    participant S as Shell
+    participant B as Brain
+    participant N as Next brain start
+    S->>B: EraseProfile
+    alt work owns the profile
+        B->>S: ProfileErase Busy
+    else accepted
+        B->>B: fence, store check, marker
+        B->>S: ProfileErase Restarting
+        B->>B: remote sign-outs (capped), exit
+        S->>N: reconnect or launch
+        N->>N: profile lock, marker found, no log
+        N->>S: Welcome, ShellTuning, ProfileErase Erasing
+        N->>S: ProfileErase Complete or Incomplete
+        Note over N,S: Complete: the connection closes and the ordinary start goes on
+    end
+```
+
+The live brain answers `Busy` while work owns the profile, `Failed` when the erase couldn't be
+recorded or this platform's credential store can't name every entry, and `Restarting` only after
+the marker is made and flushed.
+
+A start that finds the marker owed serves a maintenance connection: the ordinary handshake, then
+`ProfileErase { request: None, state: Erasing }` and its outcome, and nothing else. It runs the
+erase at once, whether or not a shell is connected, so a lost status, a cold launch and a slow
+erase all reach the next shell. On it the brain accepts only `Quitting` and, after
+`Incomplete { remaining }`, `EraseProfile` as Try again, answered with that request. On
+`Complete { remote_confirmed }` it closes the connection and the same pipes serve the ordinary
+start, which the shell reaches by reconnecting. Logging starts only after that, so an erase writes
+no new log. A start that can't read the markers refuses to open anything.
+
 ## The shell's side
 
 `crates/shell-core/src/link.rs` connects and reads control on the link thread, because pipe reads

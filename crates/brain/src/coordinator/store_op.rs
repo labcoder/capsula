@@ -314,6 +314,12 @@ pub enum StoreOp {
         /// The pinned thread, not a caller-selected target.
         thread: ThreadId,
     },
+    /// Check, writing nothing, that no thread has an active run or a filing send, so an erase may
+    /// be recorded. `EraseChecked` answers it.
+    EraseAdmits {
+        /// The fenced erase.
+        key: super::EraseKey,
+    },
     /// Retitle a live task. A user title always applies; a model title only over first words,
     /// and only in the deletion generation it names. `TitleSet` answers it.
     SetTitle {
@@ -436,6 +442,7 @@ impl StoreOp {
             | Self::KeepScene { .. }
             | Self::Delete { .. }
             | Self::ClearMain { .. }
+            | Self::EraseAdmits { .. }
             | Self::SetTitle { .. }
             | Self::StoreSummary { .. }
             | Self::SetModel { .. }
@@ -525,6 +532,10 @@ impl StoreOp {
             Self::ClearMain { key, .. } => Input::MainChatStored {
                 key: *key,
                 outcome: ClearChatOutcome::Failed,
+            },
+            Self::EraseAdmits { key } => Input::EraseChecked {
+                key: *key,
+                admitted: None,
             },
             Self::CommitCall(call) => Input::CallCommitted {
                 key: call.key.clone(),

@@ -16,6 +16,7 @@ use crate::chat_notice::Source;
 use crate::drawing::{Broken, Chunk, Effect};
 use crate::link::policy::{self, GitHub, Models, Offered, RunStop, STOP_RETRY, Sent, Told};
 use crate::link::{Batch, LinkEvent, LinkState};
+use crate::runs::EraseUpdate;
 use crate::settings::Update;
 use kumochi_protocol::message::{
     ConnectionsView, ControlToBrain, DataToShell, HeldScreen, PartState, Phase, RunId, RunOrigin,
@@ -237,6 +238,17 @@ impl Presence {
                     outcome,
                     last_run,
                 } => self.thread_deleted(thread, outcome, last_run, cx),
+                LinkEvent::ProfileErase {
+                    generation,
+                    request,
+                    state,
+                } => {
+                    if let Some(EraseUpdate::Reset { .. }) =
+                        self.runs.profile_erased(generation, request, state)
+                    {
+                        self.forget_profile(cx);
+                    }
+                }
                 LinkEvent::MainChatCleared { .. } | LinkEvent::HistoryCleanupPending { .. } => {}
                 LinkEvent::TurnRefused { turn, thread, .. } => {
                     self.runs.refused(turn, thread);
@@ -623,6 +635,17 @@ impl Presence {
         }
     }
 
+    /// The brain's profile is new: Welcome is owed again, and no list or history is the old one's.
+    fn forget_profile(&mut self, cx: &mut Context<'_, Self>) {
+        self.onboarding_run = crate::onboarding::ThisRun::Owed;
+        for model in [&self.threads, &self.chat] {
+            model.update(cx, |state, cx| {
+                state.forget_profile();
+                cx.notify();
+            });
+        }
+    }
+
     fn settings_changed(
         &mut self,
         generation: u64,
@@ -642,6 +665,13 @@ impl Presence {
             return;
         }
         self.runs.settings(view.main_thread);
+        if self
+            .runs
+            .profile_viewed(generation, view.onboarded)
+            .is_some()
+        {
+            self.forget_profile(cx);
+        }
         #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
         self.submit_draw_fixture(cx);
         if !view.hold_to_talk {
