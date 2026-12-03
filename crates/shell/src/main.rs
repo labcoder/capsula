@@ -136,6 +136,7 @@ fn run_connected(flags: presence::Launch) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let restart = link.clone();
     let platform = gpui_kit::platform::current_platform(false);
     let drawing_text = platform.text_system();
     gpui_kit::Application::with_platform(platform)
@@ -169,5 +170,8 @@ fn run_connected(flags: presence::Launch) -> ExitCode {
                 .detach();
             }
         });
+    if restart.restarting() {
+        return ExitCode::from(constants::SHELL_EXIT_RESTART);
+    }
     ExitCode::SUCCESS
 }

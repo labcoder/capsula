@@ -1,20 +1,17 @@
-use kumochi_protocol::message::{ControlToBrain, EraseState, Remaining, RunId};
+use kumochi_protocol::message::{ControlToBrain, EraseState, Remaining};
 
 use super::{Refused, Runs};
 use crate::key_paste::KeyPaste;
 
-/// One Delete everything per connection, and whether one sent is still owed its outcome.
+/// One Delete everything per connection.
 #[derive(Default)]
 pub(super) struct Erase {
     generation: Option<u64>,
     request: u32,
-    /// Sent on this connection and not answered yet.
+    /// Sent on this connection and not answered yet, or answered Restarting.
     pending: Option<u32>,
     /// This connection may send one: none was sent on it, or maintenance reported Incomplete.
     ready: bool,
-    /// Sent and not refused: until a `Complete`, on this connection or a later one, the old
-    /// profile may already be gone, so writes wait.
-    owed: bool,
 }
 
 /// What an erase's answer changes in the shell.
@@ -24,15 +21,14 @@ pub enum EraseUpdate {
     Busy,
     /// Nothing was erased; the brain may stop serving.
     Failed,
-    /// The erase is recorded and the brain restarts to do it; the link reconnects on its own.
+    /// The erase may be recorded: this shell ends and the brain starts a fresh one.
     Restarting,
     /// A start is erasing; nothing else runs until it ends.
     Erasing,
     /// The erase stopped with these left. Try again sends it once more on this connection.
     Incomplete(Remaining),
-    /// The erase this shell sent is done and the profile is new: Welcome is owed again
-    /// (`ThisRun::Owed`), and the old runs, target and drawing are gone.
-    Reset { remote_confirmed: bool },
+    /// An erase finished: a notice only, since a fresh shell already shows the new profile.
+    Complete { remote_confirmed: bool },
 }
 
 impl Erase {
@@ -40,18 +36,14 @@ impl Erase {
         if self.generation != Some(generation) {
             *self = Self {
                 generation: Some(generation),
-                ready: !self.owed,
-                owed: self.owed,
+                ready: true,
                 ..Self::default()
             };
         }
     }
 
     pub(super) fn disconnected(&mut self) {
-        *self = Self {
-            owed: self.owed,
-            ..Self::default()
-        };
+        *self = Self::default();
     }
 }
 
@@ -86,20 +78,18 @@ impl Runs {
             return Err(Refused::Offline);
         }
         let erase = &mut self.erase;
-        (erase.request, erase.pending) = (request, Some(request));
-        (erase.ready, erase.owed) = (false, true);
+        (erase.request, erase.pending, erase.ready) = (request, Some(request), false);
         Ok(())
     }
 
-    /// Turns, holds and retries wait while an erase is owed, or while Clear is unanswered on the
-    /// main chat.
+    /// Turns, holds and retries wait while an erase is pending, or while Clear is unanswered on
+    /// the main chat.
     pub(super) fn write_blocked(&self) -> bool {
-        self.erase.owed || self.main_chat_write_blocked()
+        self.erase.pending.is_some() || self.main_chat_write_blocked()
     }
 
     /// Applies a `ProfileErase` from connection `generation`: an answer to this connection's
-    /// pending request, or, with no request, a start's own report. A `Complete` resets only an
-    /// erase this shell sent.
+    /// pending request, or, with no request, a start's own report.
     pub fn profile_erased(
         &mut self,
         generation: u64,
@@ -124,36 +114,15 @@ impl Runs {
             }
             EraseState::Busy => EraseUpdate::Busy,
             EraseState::Failed => EraseUpdate::Failed,
-            EraseState::Restarting => EraseUpdate::Restarting,
+            EraseState::Restarting => return Some(EraseUpdate::Restarting),
             EraseState::Incomplete { remaining } => {
                 erase.ready = true;
                 EraseUpdate::Incomplete(remaining)
             }
-            EraseState::Complete { remote_confirmed } => {
-                if !std::mem::take(&mut erase.owed) {
-                    return None;
-                }
-                (erase.pending, erase.ready) = (None, false);
-                self.forget_profile();
-                return Some(EraseUpdate::Reset { remote_confirmed });
-            }
+            EraseState::Complete { remote_confirmed } => EraseUpdate::Complete { remote_confirmed },
         };
         erase.pending = None;
-        erase.owed &= !matches!(update, EraseUpdate::Busy | EraseUpdate::Failed);
         Some(update)
-    }
-
-    fn forget_profile(&mut self) {
-        self.back_to_kumo();
-        self.answered = RunId(0);
-        self.fence = RunId(0);
-        self.clear.last_run = None;
-        self.pending_stops.clear();
-        self.shown = None;
-        self.detached_shown_thread = None;
-        self.deleting.clear();
-        self.gone.clear();
-        self.drawing.forget_profile();
     }
 }
 

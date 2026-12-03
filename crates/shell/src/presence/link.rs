@@ -16,7 +16,6 @@ use crate::chat_notice::Source;
 use crate::drawing::{Broken, Chunk, Effect};
 use crate::link::policy::{self, GitHub, Models, Offered, RunStop, STOP_RETRY, Sent, Told};
 use crate::link::{Batch, LinkEvent, LinkState};
-use crate::runs::EraseUpdate;
 use crate::settings::Update;
 use kumochi_protocol::message::{
     ConnectionsView, Content, ControlToBrain, DataToShell, HeldScreen, PartState, Phase, RunId,
@@ -244,10 +243,8 @@ impl Presence {
                     request,
                     state,
                 } => {
-                    if let Some(EraseUpdate::Reset { .. }) =
-                        self.runs.profile_erased(generation, request, state)
-                    {
-                        self.forget_profile(cx);
+                    if let Some(update) = self.runs.profile_erased(generation, request, state) {
+                        tracing::info!(?update, "profile erase");
                     }
                 }
                 LinkEvent::MainChatCleared { .. } | LinkEvent::HistoryCleanupPending { .. } => {}
@@ -644,21 +641,6 @@ impl Presence {
         }
     }
 
-    /// The erase this shell sent is done: nothing queued for the old profile is sent to the new
-    /// one, Welcome is owed again, and no list or history is the old one's.
-    fn forget_profile(&mut self, cx: &mut Context<'_, Self>) {
-        self.settings.update(cx, |state, _| state.forget_profile());
-        self.link.forget_profile();
-        self.onboarding_run = crate::onboarding::ThisRun::Owed;
-        for model in [&self.threads, &self.chat] {
-            model.update(cx, |state, cx| {
-                state.forget_profile();
-                cx.notify();
-            });
-        }
-        self.request_pages(cx);
-    }
-
     fn settings_changed(
         &mut self,
         generation: u64,
@@ -972,6 +954,11 @@ impl Presence {
     }
 
     pub(super) fn link_state(&mut self, state: LinkState, cx: &mut Context<'_, Self>) {
+        // The brain starts a fresh shell for the erase; this one ends without telling it Quit.
+        if state == LinkState::Restarting {
+            self.quit(cx);
+            return;
+        }
         self.chat_notice.clear();
         self.end_selection(crate::presenter::overlay_input::ExitCause::BrainLost, cx);
         let lead = state.lead();

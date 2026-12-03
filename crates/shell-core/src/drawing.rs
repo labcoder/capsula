@@ -103,14 +103,6 @@ impl Drawing {
         }
     }
 
-    /// A new profile numbers its scenes afresh, so nothing shown or cleared belongs to it. The
-    /// current connection's recovery stays.
-    pub(crate) fn forget_profile(&mut self) {
-        self.shown.clear();
-        self.clear_intent = false;
-        self.cleared.clear();
-    }
-
     /// The connection ended. Shown scenes stay until the next `Scenes` reconciles them.
     pub(crate) fn disconnected(&mut self) {
         self.recovery = Recovery::Offline;

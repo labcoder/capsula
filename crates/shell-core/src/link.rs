@@ -48,9 +48,6 @@ pub use reader::scene_naming;
 
 /// How long one connection attempt may take, starting the brain included.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long the reconnect after an erase's restart may take: the old brain's remote sign-outs
-/// (up to about 15 s) and the erase both come before the next brain answers [guess].
-const ERASE_RESTART_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long Quit waits for the brain to take `Quitting` and close the pipe.
 pub(crate) const QUIT_TIMEOUT: Duration = Duration::from_secs(3);
 /// A second brain loss within this long needs the user's Retry [guess, v1 §2.3].
@@ -78,6 +75,9 @@ pub enum LinkState {
     OutputUnavailable,
     /// The brain we started exited because Credential Manager is full; Retry starts it again.
     StoreFull,
+    /// An erase this shell asked for may be recorded: the brain starts a fresh shell, and this
+    /// one ends without Quit and never reconnects.
+    Restarting,
 }
 
 /// What the link tells the UI thread, in the order it happened. Nothing from the brain comes
@@ -549,9 +549,8 @@ enum Attendance {
     Lost,
     Retry,
     TalkBackChanged,
-    /// The connection an erase was sent on, or a maintenance start's after Complete, ended: the
-    /// brain restarts on purpose, so its loss isn't a crash.
-    Restarting,
+    /// A maintenance start ended its connection after Complete, so its loss isn't a crash.
+    Handover,
 }
 
 /// What the data writer sends.
@@ -740,9 +739,11 @@ struct Shared {
     refusal: OnceLock<Refusal>,
     /// A maintenance start's connection, or zero: it takes only `Quitting` and `EraseProfile`.
     erase_fence: AtomicU64,
-    /// The connection an erase was sent on, or zero, until the erase is refused or its profile is
-    /// forgotten. Until then every connection takes only `Quitting` and `EraseProfile`.
+    /// The connection an unanswered erase was sent on, or zero. It takes only `Quitting` and
+    /// `EraseProfile` until Busy or Failed.
     erase_owed: AtomicU64,
+    /// An erase ended an ordinary link: the shell exits with `SHELL_EXIT_RESTART`.
+    restart: AtomicBool,
 }
 
 /// Why a link that doesn't relaunch ended: the first refusal it met, by kind. A first touch
@@ -1032,7 +1033,7 @@ impl Shared {
 
     fn erase_fenced(&self, generation: u64) -> bool {
         generation != 0
-            && (self.erase_owed.load(Ordering::SeqCst) != 0
+            && (self.erase_owed.load(Ordering::SeqCst) == generation
                 || self.erase_fence.load(Ordering::SeqCst) == generation)
     }
 
@@ -1511,6 +1512,12 @@ impl LinkHandle {
         QuitEnding::Ended(self.shared.quit_end.get().copied())
     }
 
+    /// Whether an erase ended the link, so the shell exits for a fresh one.
+    #[must_use]
+    pub fn restarting(&self) -> bool {
+        self.shared.restart.load(Ordering::SeqCst)
+    }
+
     /// The refusal a link that doesn't relaunch ended on, once it has.
     #[must_use]
     pub fn refusal(&self) -> Option<Refusal> {
@@ -1545,13 +1552,6 @@ impl LinkHandle {
                     && queue_deletes(outbox, &mut self.shared.deletes())
             })
             .unwrap_or(false)
-    }
-
-    /// The erase's profile is gone: deletes held for its threads are dropped, and the connection
-    /// takes writes again.
-    pub fn forget_profile(&self) {
-        self.shared.deletes().clear();
-        self.shared.erase_owed.store(0, Ordering::SeqCst);
     }
 
     /// The brain answered `thread`'s delete, so it's no longer sent.
@@ -2187,12 +2187,11 @@ impl Link {
         let mut state = LinkState::Connecting;
         let mut last_loss: Option<Instant> = None;
         let mut repair_of = None;
-        let mut budget = CONNECT_TIMEOUT;
         loop {
             if self.quitting() || events.send_blocking(LinkEvent::State(state)).is_err() {
                 return;
             }
-            let reconnect_by = Instant::now() + std::mem::replace(&mut budget, CONNECT_TIMEOUT);
+            let reconnect_by = Instant::now() + CONNECT_TIMEOUT;
             let (connection, child) = match connect(repair_of, reconnect_by) {
                 Ok(connected) => connected,
                 Err(failed) if self.quitting() => {
@@ -2228,13 +2227,11 @@ impl Link {
             let attended =
                 self.attend_until(connection, child.as_ref(), events, reconnect_by, &attempt);
             let settled = child.map(platform::ChildOwner::settle);
-            let owed = self.shared.erase_owed.load(Ordering::SeqCst);
-            let attended =
-                if attended == Attendance::Lost && attempt.generation.get() == Some(&owed) {
-                    Attendance::Restarting
-                } else {
-                    attended
-                };
+            let restart = attended == Attendance::Lost
+                && attempt.generation.get().is_some_and(|&generation| {
+                    self.shared.erase_owed.load(Ordering::SeqCst) == generation
+                        && self.shared.erase_fence.load(Ordering::SeqCst) != generation
+                });
             if self.quitting() {
                 if let Some(settled) = settled {
                     let _first = self.shared.quit_end.set(QuitEnd {
@@ -2247,10 +2244,12 @@ impl Link {
             if attended == Attendance::Ended {
                 return;
             }
-            if !matches!(
-                attended,
-                Attendance::TalkBackChanged | Attendance::Restarting
-            ) {
+            if restart && self.relaunch == Relaunch::Ordinary {
+                self.shared.restart.store(true, Ordering::SeqCst);
+                let _notified = events.send_blocking(LinkEvent::State(LinkState::Restarting));
+                return;
+            }
+            if !matches!(attended, Attendance::TalkBackChanged | Attendance::Handover) {
                 tracing::warn!("lost the brain");
             }
             if self.relaunch == Relaunch::Never {
@@ -2261,9 +2260,6 @@ impl Link {
                 return;
             };
             (state, last_loss, repair_of) = next;
-            if self.shared.erase_owed.load(Ordering::SeqCst) != 0 {
-                budget = ERASE_RESTART_TIMEOUT;
-            }
         }
     }
 
@@ -2290,7 +2286,7 @@ impl Link {
         if attended == Attendance::TalkBackChanged && refused_tail.is_none() {
             return Some((LinkState::Reconnecting, last_loss, Some(previous)));
         }
-        if attended == Attendance::Restarting && refused_tail.is_none() {
+        if attended == Attendance::Handover && refused_tail.is_none() {
             return Some((LinkState::Reconnecting, last_loss, None));
         }
         let now = Instant::now();
@@ -2946,10 +2942,10 @@ fn watch(
                     EraseState::Busy | EraseState::Failed => {
                         shared.erase_owed.store(0, Ordering::SeqCst);
                     }
-                    EraseState::Restarting => *attendance = Attendance::Restarting,
+                    EraseState::Restarting => {}
                     EraseState::Complete { .. } => {
                         if shared.erase_fence.load(Ordering::SeqCst) == generation {
-                            *attendance = Attendance::Restarting;
+                            *attendance = Attendance::Handover;
                         }
                     }
                     EraseState::Erasing | EraseState::Incomplete { .. } => {
@@ -2959,6 +2955,7 @@ fn watch(
                         }
                     }
                 }
+                // Restarting ends the connection here, whether or not the brain closes it.
                 if events
                     .send_blocking(LinkEvent::ProfileErase {
                         generation,
@@ -2966,6 +2963,7 @@ fn watch(
                         state,
                     })
                     .is_err()
+                    || state == EraseState::Restarting
                 {
                     return;
                 }

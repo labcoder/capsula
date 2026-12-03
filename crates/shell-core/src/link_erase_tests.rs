@@ -1,6 +1,6 @@
 use std::sync::{Arc, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::message::{
@@ -9,9 +9,9 @@ use kumochi_protocol::message::{
 };
 
 use super::fixture::{PATIENCE, attended, attended_queued, connected, next, pair, patient};
-use super::{LinkEvent, LinkState, start_scripted};
+use super::{LinkEvent, LinkHandle, LinkState, Refusal, Relaunch, start_scripted_with};
 use crate::key_paste::KeyPaste;
-use crate::platform::{Connection, HANDSHAKE_TIMEOUT};
+use crate::platform::{Connection, HANDSHAKE_TIMEOUT, PipeClient};
 use crate::runs::{EraseUpdate, Runs};
 
 fn erase(request: u32) -> ControlToBrain {
@@ -87,20 +87,9 @@ fn an_unanswered_erase_fences_every_write_and_a_restart_is_no_lost_brain() {
     assert!(link.handle.send_control(&session, ControlToBrain::Pong));
     assert_eq!(read(&link.control), ControlToBrain::Pong);
 
-    assert!(link.handle.send_control(&session, erase(2)));
-    assert_eq!(read(&link.control), erase(2));
-    report(&link.control, Some(2), EraseState::Restarting);
-    assert_eq!(
-        erased(next(&events)),
-        (generation, Some(2), EraseState::Restarting)
-    );
-    assert!(!link.handle.send_control(&session, ControlToBrain::Pong));
     drop(link.control);
     drop(link.data);
-    assert!(
-        !link.link.join().expect("joined"),
-        "the brain said it would end this connection"
-    );
+    link.link.join().expect("joined");
 }
 
 #[test]
@@ -143,17 +132,24 @@ fn a_maintenance_start_stays_connected_without_settings_and_takes_try_again() {
     );
 }
 
-#[test]
-fn the_erase_s_connection_ends_on_purpose_and_its_reconnect_waits_longer() {
+/// A link whose every attempt hands the test a new brain's control and data pipes.
+fn scripted(
+    label: &'static str,
+    relaunch: Relaunch,
+) -> (
+    LinkHandle,
+    mpsc::Receiver<LinkEvent>,
+    mpsc::Receiver<(PipeClient, PipeClient)>,
+) {
     let (events, states) = async_channel::unbounded();
     let (brains, ends) = mpsc::channel();
     let mut attempt = 0_u64;
-    let link = start_scripted(events, AudioSession::Legacy, move |_, _, by| {
+    let link = start_scripted_with(events, AudioSession::Legacy, relaunch, move |_, _, _| {
         attempt += 1;
-        let (control, shell_control) = pair(&format!("erase-budget-{attempt}-control"));
-        let (data, shell_data) = pair(&format!("erase-budget-{attempt}-data"));
+        let (control, shell_control) = pair(&format!("{label}-{attempt}-control"));
+        let (data, shell_data) = pair(&format!("{label}-{attempt}-data"));
         brains
-            .send((by.saturating_duration_since(Instant::now()), control, data))
+            .send((control, data))
             .expect("the test takes each brain");
         Ok((
             Connection {
@@ -170,53 +166,89 @@ fn the_erase_s_connection_ends_on_purpose_and_its_reconnect_waits_longer() {
         ))
     });
     let states = patient(states);
-    let brain = || ends.recv_timeout(PATIENCE).expect("an attempt");
     assert!(matches!(
         next(&states),
         LinkEvent::State(LinkState::Connecting)
     ));
-    let (budget, control, data) = brain();
-    assert!(budget <= Duration::from_secs(10));
-    let first = connected(next(&states));
-    link.delete(ThreadId(4));
-    assert!(link.send_control(&first, erase(1)));
+    (link, states, ends)
+}
+
+fn ended(states: &mpsc::Receiver<LinkEvent>) -> bool {
+    matches!(
+        states.recv_timeout(PATIENCE),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    )
+}
+
+#[test]
+fn restarting_ends_the_link_for_a_fresh_shell_but_try_again_in_maintenance_does_not() {
+    let (link, states, brains) = scripted("erase-restarting", Relaunch::Ordinary);
+    let (control, data) = brains.recv_timeout(PATIENCE).expect("an attempt");
+    let maintenance = connected(next(&states));
+    report(&control, None, EraseState::Erasing);
+    assert_eq!(
+        erased(next(&states)),
+        (maintenance.generation(), None, EraseState::Erasing)
+    );
+    assert!(link.send_control(&maintenance, erase(1)));
     assert_eq!(read(&control), erase(1));
     drop((control, data));
-    assert!(
-        matches!(next(&states), LinkEvent::State(LinkState::Reconnecting)),
-        "the connection the erase was sent on ends on purpose, even with Restarting lost"
-    );
-    let (budget, control, data) = brain();
-    assert!(
-        budget > Duration::from_secs(50),
-        "the reconnect waits for the brain's sign-outs and erase"
-    );
-    let second = connected(next(&states));
-    assert!(!link.send_deletes(&second));
-    assert!(!link.send_control(&second, ControlToBrain::Pong));
-    let complete = EraseState::Complete {
-        remote_confirmed: true,
-    };
-    report(&control, None, complete);
-    assert_eq!(erased(next(&states)), (second.generation(), None, complete));
-    link.forget_profile();
-    assert!(link.send_deletes(&second));
-    assert!(link.send_control(&second, ControlToBrain::Pong));
+    assert!(matches!(
+        next(&states),
+        LinkEvent::State(LinkState::Reconnecting)
+    ));
+
+    let (control, _data) = brains.recv_timeout(PATIENCE).expect("an attempt");
+    let ordinary = connected(next(&states));
+    assert!(link.send_control(&ordinary, erase(1)));
+    assert_eq!(read(&control), erase(1));
+    report(&control, Some(1), EraseState::Restarting);
     assert_eq!(
-        read(&control),
-        ControlToBrain::Pong,
-        "no delete for the old profile reaches the new one"
+        erased(next(&states)),
+        (ordinary.generation(), Some(1), EraseState::Restarting)
     );
-    drop((control, data));
     assert!(
-        matches!(next(&states), LinkEvent::State(LinkState::Reconnecting)),
-        "the erase's loss wasn't counted, so this is the first"
+        matches!(next(&states), LinkEvent::State(LinkState::Restarting)),
+        "the link ends the connection without waiting for the brain to close it"
     );
-    let (budget, control, data) = brain();
-    assert!(budget <= Duration::from_secs(10));
-    let _third = connected(next(&states));
+    assert!(link.restarting());
+    assert!(ended(&states), "a restarting link never reconnects");
+}
+
+#[test]
+fn an_erase_s_connection_ending_unanswered_restarts_the_shell_but_not_after_busy() {
+    let (link, states, brains) = scripted("erase-unanswered", Relaunch::Ordinary);
+    for state in [Some(EraseState::Busy), None] {
+        let (control, data) = brains.recv_timeout(PATIENCE).expect("an attempt");
+        let session = connected(next(&states));
+        assert!(link.send_control(&session, erase(1)));
+        assert_eq!(read(&control), erase(1));
+        if let Some(state) = state {
+            report(&control, Some(1), state);
+            assert_eq!(
+                erased(next(&states)),
+                (session.generation(), Some(1), state)
+            );
+        }
+        drop((control, data));
+    }
+    assert!(matches!(
+        next(&states),
+        LinkEvent::State(LinkState::Restarting)
+    ));
+    assert!(link.restarting());
+    assert!(ended(&states));
+}
+
+#[test]
+fn a_link_that_never_relaunches_ends_lost_instead_of_restarting() {
+    let (link, states, brains) = scripted("erase-never", Relaunch::Never);
+    let (control, data) = brains.recv_timeout(PATIENCE).expect("an attempt");
+    let session = connected(next(&states));
+    assert!(link.send_control(&session, erase(1)));
+    assert_eq!(read(&control), erase(1));
     drop((control, data));
     assert!(matches!(next(&states), LinkEvent::State(LinkState::Failed)));
-    assert!(link.begin_quit());
-    link.finish_quit();
+    assert_eq!(link.refusal(), Some(Refusal::Lost));
+    assert!(!link.restarting());
 }

@@ -660,22 +660,6 @@ impl Threads {
         self.select(None);
     }
 
-    /// A new profile: nothing listed, opened or deleting belongs to it, so the list is read
-    /// afresh.
-    pub fn forget_profile(&mut self) {
-        self.rows.clear();
-        self.next = None;
-        self.listed = false;
-        self.cached.clear();
-        self.pages.clear();
-        self.unconfirmed.clear();
-        self.fresh.clear();
-        self.deleting.clear();
-        self.delete_failed = false;
-        self.select(None);
-        self.refresh();
-    }
-
     pub fn disconnected(&mut self) {
         self.retire_issue_confirmation();
         let mut reads = self.reads.borrow_mut();

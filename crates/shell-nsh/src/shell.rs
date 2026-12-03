@@ -861,9 +861,10 @@ impl Shell {
                         self.owed.push(Owed::Next(Next::Offer(Some(self.offers))));
                         None
                     }
-                    LinkState::Failed | LinkState::StoreFull | LinkState::OutputUnavailable => {
-                        self.ask_quit()
-                    }
+                    LinkState::Failed
+                    | LinkState::StoreFull
+                    | LinkState::OutputUnavailable
+                    | LinkState::Restarting => self.ask_quit(),
                     LinkState::Reconnecting => Some(Act::Reconnecting),
                     LinkState::Connecting | LinkState::Connected => None,
                 }
