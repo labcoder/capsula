@@ -1,8 +1,8 @@
 use std::time::Instant;
 
-use kumochi_shell_core::presence::dock::{PeekEvent, PeekHolders};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{RoundedRect, Shapes, Visibility};
+use kumochi_shell_core::presence::wanted::{Ending, PeekEvent, PeekHolders};
 
 use super::{KeysRole, Next, Owed, Panel};
 
@@ -96,9 +96,9 @@ impl Peek {
         }
         self.holders.update(
             if !keys.failed && keys.current.is_some() {
-                PeekEvent::HoldBegan
+                PeekEvent::TurnBegan
             } else {
-                PeekEvent::HoldEnded
+                PeekEvent::TurnEnded(Ending::Dropped)
             },
             now,
         );

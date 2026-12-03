@@ -3,8 +3,8 @@
 use std::cell::Cell;
 
 use kumochi_shell_core::platform::presence::{HoverBoundary, is_promoted_mouse, signed_words};
-use kumochi_shell_core::presence::dock::PeekEvent;
 use kumochi_shell_core::presence::geometry::peek::{Click, Hit, Press};
+use kumochi_shell_core::presence::wanted::PeekEvent;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::WindowsAndMessaging::{

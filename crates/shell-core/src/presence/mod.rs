@@ -1,4 +1,4 @@
-//! The models behind the presence: the dock's placements, the drag owner, the drawing host, the
+//! The models behind the presence: what the dock wants, the dock's placements, the drag owner, the drawing host, the
 //! capture exclusion's lease, Kumo, the frame pacing, the dock line's machine, the perch rules, the pull, the layout, the roles, the surface
 //! bindings and the thread selection.
 
@@ -52,3 +52,4 @@ pub mod surface;
 pub mod teardown;
 pub mod thread_selection;
 pub mod typing;
+pub mod wanted;

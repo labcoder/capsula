@@ -467,9 +467,7 @@ exact centres; only painting rounds. An empty edge or an unusable scale saves no
 Neighbouring places on a top or bottom edge are (L − 152) / 2 apart, so two are within reach of
 one release only on an edge of 248 or less.
 
-`PeekHolders` tracks hover and hold independently: ending either one leaves the peek open
-while the other is active. Leaving the owned rows gets 260 ms of grace; a touch or pen tap on
-the bar holds the peek for six seconds. At rest only the bar's band owns input. When open, the mask also owns
+[What the dock wants](#what-the-dock-wants) decides when the peek is open. At rest only the bar's band owns input. When open, the mask also owns
 the corridor from the band to the card and the card's rounded shape. Rows are the exact union of
 those shapes, never their bounding interval: they sample the card at pixel centres, so a side-edge
 row at the card's rounded corner holds two spans, the corridor and the card, with the app's pixels
@@ -491,7 +489,55 @@ work area and stays fixed as the peek opens. The
 proxy's mask bitmap is sized from it too. The Panel envelope grows the Dock envelope out to the
 panel, padded the same way. The bounding rectangle only sizes things; it never fills gaps in the
 rows. The [NativeShell adapter](shell-nsh.md#the-dock) owns applying those rows and requesting
-panel activation. Dragging, voice linger and the general surface lifecycle are separate.
+panel activation. Dragging is separate.
+
+## What the dock wants
+
+`presence::wanted::Surfaces` is the one writer of what is wanted: which surface should be open
+(the dock, the docked panel or the window, and whether that window is minimized), what holds
+the peek, and which surface is live. It never claims anything is on screen. Each native window's
+owner reports what it shows, tagged with the opening or generation `Surfaces` issued, and a
+report for any other one is dropped. `step(now, event)` returns `[Option<Effect>; 3]`: at most
+one request to a window's owner, the window ask that waited for a panel, and one wake, as `Copy`
+values, so it allocates nothing.
+Only `Surfaces` asks for a hide, and the hide names its opening.
+
+- **The peek's holders.** `PeekHolders` tracks the pointer and a voice turn, each on its own, and one
+  deadline that every holder only extends, so none ever shortens another. Leaving the owned rows
+  gives 260 ms of grace, a touch or pen tap on the bar six seconds, a spoken turn's end 1.5 s and a
+  failed one's six seconds; a turn dropped before anything was said gives none. A tick carries
+  only the clock, so a late timer closes nothing whose deadline still runs. The dock owns no pixel
+  under a fullscreen app, once the panel reports `Shown`, or while the window is shown and not
+  minimized. Showing the panel or the window, and entering or leaving fullscreen, releases the
+  pointer and the deadlines; a voice turn stays. Until the NativeShell pump holds a `Surfaces`, its bare peek drives `PeekHolders` directly.
+- **Requests to type.** Only a click inside the open peek, the shortcut's double tap, the tray's
+  icon and the window's "Back to the dock" make one; a hover, a tap or click on the bar, voice and
+  every report never do. While a window exists, minimized or not, every request but "Back to the
+  dock" shows that window on the asked tab instead. The double tap does nothing under a
+  fullscreen app; an unknown fullscreen state counts as clear. Esc restores the previous app
+  only for a peek click or a double tap, never for a tray ask.
+- **Leaving.** A departure to another app closes the panel only after its activation. The tray's
+  icon closes a wanted panel, and a tray click within 250 ms of a departure's close is that same
+  gesture and does nothing. A fullscreen report closes the docked panel itself and leaves the
+  window alone. A refusal is answered with the opening's hide, like every other close.
+- **The live surface** may paint Kumo and accept draft edits, and moves at one handover: to the
+  window at its `Shown`, to the docked panel at its `Activated`, which hides the window. A
+  refusal before then changes nothing live. A minimized window gives live to the dock, and its
+  restore takes it back. One change is in flight at a time: the window asked for while a panel
+  arrives waits for that panel's activation, any other request during a change is dropped, and
+  every native owner ends each new arrival with a terminal report from its own deadline. Closing the live window mid-handover ends the arriving panel too; a
+  window minimized or closed before it arrives leaves the panel live.
+
+```mermaid
+stateDiagram-v2
+    Dock --> Panel: peek click, double tap, tray
+    Panel --> Dock: Esc, departure, tray, fullscreen, refused
+    Panel --> Window: open as window, live at Shown
+    Window --> Panel: back to the dock, live at Activated
+    Window --> Minimized: minimized, live to the dock
+    Minimized --> Window: any request to type, live at Shown
+    Window --> Dock: closed
+```
 
 ## Gate observer
 
