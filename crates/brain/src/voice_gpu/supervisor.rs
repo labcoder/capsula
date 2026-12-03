@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -7,6 +8,7 @@ use kumochi_protocol::constants::VOICE_CONTAINER;
 use kumochi_protocol::voice::VoicePart;
 use tokio::time::Instant;
 
+use super::numbers;
 use crate::platform::voice_wire::{
     End, GpuVoiceError, Lang, LoadFailure, MAX_PCM_BYTES, Ready, VoiceReply, VoiceRequest,
     check_text,
@@ -186,15 +188,26 @@ impl GpuVoiceHandle {
         }
     }
 
-    /// Speaks `text` as `seq`, which must be above every earlier Speak's. A newer request ends
-    /// it, and so does [`GpuVoiceHandle::cancel`].
+    /// Spells numbers in `text` for the GPU voice and speaks it as `seq`, which must be above
+    /// every earlier Speak's. A newer request or [`GpuVoiceHandle::cancel`] ends it.
     ///
     /// # Errors
-    /// Returns `Speak(Text)` for text a Speak can't carry, `WorkerLost` when the queue is full,
-    /// or `ExitUnconfirmed`.
+    /// Returns `Speak(Text)` if the raw or spelled text can't fit a Speak, `WorkerLost` when the
+    /// queue is full, or `ExitUnconfirmed`.
     pub fn speak(&self, seq: u64, lang: Lang, text: String) -> Result<Speech, GpuVoiceError> {
         check_text(&text)?;
         let until = Instant::now() + self.deadlines.speak;
+        let language = match lang {
+            Lang::English => "en",
+        };
+        let text = match numbers::spell(&text, language) {
+            Cow::Borrowed(_) => text,
+            Cow::Owned(spelled) => {
+                // shortcut: one Speak cannot split; the GPU reply route must split expanded text before activation.
+                check_text(&spelled)?;
+                spelled
+            }
+        };
         Ok(Speech {
             stream: self
                 .inner
@@ -325,8 +338,8 @@ mod tests {
 
     use super::{DEADLINES, GpuVoice, GpuVoiceHandle, Spoken};
     use crate::platform::voice_wire::{
-        End, GpuVoiceError, Lang, LoadFailure, MAX_PCM_BYTES, Ready, SpeakFailure, VoiceReply,
-        VoiceRequest,
+        End, GpuVoiceError, Lang, LoadFailure, MAX_PCM_BYTES, MAX_TEXT_BYTES, Ready, SpeakFailure,
+        VoiceReply, VoiceRequest,
     };
     use crate::platform::{self, ModelFiles};
     use crate::supervise::{self, Generation, Kind as _, fixture};
@@ -337,6 +350,67 @@ mod tests {
     #[test]
     fn the_worker_runs_alone_in_its_job() {
         assert_eq!(GpuVoice::PROCESS_LIMIT, Some(1));
+    }
+
+    #[tokio::test]
+    async fn speak_sends_spelled_text_to_the_gpu_worker() {
+        let mut rig = fixture::start::<GpuVoice>();
+        let voice = GpuVoiceHandle {
+            inner: rig.handle.clone(),
+            deadlines: DEADLINES,
+            container: None,
+        };
+        let mut speech = voice
+            .speak(1, Lang::English, "About 42.".to_owned())
+            .expect("sent");
+        let (id, request) = rig.next().await;
+        assert!(matches!(
+            request,
+            VoiceRequest::Speak { text, .. } if text == "About forty-two."
+        ));
+        rig.reply(
+            id,
+            &VoiceReply::Done {
+                seq: 1,
+                end: End::Spoken,
+            },
+        )
+        .await;
+        assert_eq!(speech.next().await, Some(Ok(Spoken::Done(End::Spoken))));
+        rig.actor.abort();
+    }
+
+    #[tokio::test]
+    async fn speak_checks_the_escaped_spelled_text_limit() {
+        let mut rig = fixture::start::<GpuVoice>();
+        let voice = GpuVoiceHandle {
+            inner: rig.handle.clone(),
+            deadlines: DEADLINES,
+            container: None,
+        };
+        let filler = "x".repeat(MAX_TEXT_BYTES - "< forty-two".len() - 1);
+        let overflow = format!("<{filler} 42!");
+        assert!(matches!(
+            voice.speak(1, Lang::English, overflow),
+            Err(GpuVoiceError::Speak(SpeakFailure::Text))
+        ));
+        let at_limit = format!("<{filler} 42");
+        let mut speech = voice.speak(2, Lang::English, at_limit).expect("sent");
+        let (id, request) = rig.next().await;
+        assert!(matches!(
+            request,
+            VoiceRequest::Speak { seq: 2, text, .. } if text == format!("<{filler} forty-two")
+        ));
+        rig.reply(
+            id,
+            &VoiceReply::Done {
+                seq: 2,
+                end: End::Spoken,
+            },
+        )
+        .await;
+        assert_eq!(speech.next().await, Some(Ok(Spoken::Done(End::Spoken))));
+        rig.actor.abort();
     }
 
     #[tokio::test]
