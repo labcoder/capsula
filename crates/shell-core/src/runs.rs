@@ -194,6 +194,7 @@ impl fmt::Debug for Submitted {
             .field("revision", &self.revision)
             .field("turn", &self.turn)
             .field("thread", &self.thread)
+            .field("replaces", &self.replaces)
             .field("text_len", &self.text.as_ref().map(|text| text.len()))
             .field("answering", &self.answering)
             .finish()
