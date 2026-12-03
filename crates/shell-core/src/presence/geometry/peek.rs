@@ -1,6 +1,8 @@
 //! Settled placement and pointer ownership for the bare dock peek.
 
-use super::Position;
+use kumochi_protocol::message::{DockEdge, DockPosition};
+
+use super::{Position, along_center, rounded};
 use crate::presence::line::machine::RowSpans;
 
 /// A paint shape in physical pixels. The rectangle is `[x, y, width, height]`.
@@ -36,29 +38,6 @@ pub struct Shapes {
     corridor: [i32; 4],
 }
 
-#[derive(Clone, Copy)]
-enum Edge {
-    Top,
-    Bottom,
-    Left,
-    Right,
-}
-
-impl Edge {
-    fn rect(
-        self,
-        [x, y, width, height]: [i32; 4],
-        [along, inward, span, depth]: [i32; 4],
-    ) -> [i32; 4] {
-        match self {
-            Self::Top => [x + along, y + inward, span, depth],
-            Self::Bottom => [x + along, y + (height - inward - depth), span, depth],
-            Self::Left => [x + inward, y + along, depth, span],
-            Self::Right => [x + (width - inward - depth), y + along, depth, span],
-        }
-    }
-}
-
 impl Position {
     /// Place the bare peek in a physical work area at its current scale. Returns `None` if
     /// the inputs are invalid or the edge insets leave no room for the pill and card.
@@ -69,20 +48,22 @@ impl Position {
         }
         x.checked_add(width)?;
         y.checked_add(height)?;
-        let (edge, along) = match self {
-            Self::TopLeft => (Edge::Top, 0.0),
-            Self::TopCenter | Self::Center => (Edge::Top, 0.5),
-            Self::TopRight => (Edge::Top, 1.0),
-            Self::MiddleLeft => (Edge::Left, 0.5),
-            Self::MiddleRight => (Edge::Right, 0.5),
-            Self::BottomLeft => (Edge::Bottom, 0.0),
-            Self::BottomCenter => (Edge::Bottom, 0.5),
-            Self::BottomRight => (Edge::Bottom, 1.0),
+        let end = DockPosition::MAX_PERMILLE;
+        let (edge, permille) = match self {
+            Self::TopLeft => (DockEdge::Top, 0),
+            Self::TopCenter | Self::Center => (DockEdge::Top, end / 2),
+            Self::TopRight => (DockEdge::Top, end),
+            Self::MiddleLeft => (DockEdge::Left, end / 2),
+            Self::MiddleRight => (DockEdge::Right, end / 2),
+            Self::BottomLeft => (DockEdge::Bottom, 0),
+            Self::BottomCenter => (DockEdge::Bottom, end / 2),
+            Self::BottomRight => (DockEdge::Bottom, end),
+            Self::Along { edge, permille } => (edge, permille),
         };
         let (span, depth, card_span, card_depth, card_inset) = match edge {
-            Edge::Top => (width, height, 340.0, 92.0, 64.0),
-            Edge::Bottom => (width, height, 340.0, 92.0, 30.0),
-            Edge::Left | Edge::Right => (height, width, 92.0, 340.0, 30.0),
+            DockEdge::Top => (width, height, 340.0, 92.0, 64.0),
+            DockEdge::Bottom => (width, height, 340.0, 92.0, 30.0),
+            DockEdge::Left | DockEdge::Right => (height, width, 92.0, 340.0, 30.0),
         };
         let scale = f64::from(scale);
         let px = |dp: f64| rounded(dp * scale);
@@ -100,13 +81,16 @@ impl Position {
             return None;
         }
 
-        let span_px = f64::from(span);
-        let end_margin = (76.0 * scale).min(span_px / 2.0);
-        let center = rounded(end_margin + along * (span_px - 2.0 * end_margin));
+        let center = along_center(span, scale, permille);
         let start = |size: i32, margin| (center - size / 2).clamp(margin, span - size - margin);
         let band_span = px(96.0).min(span);
         let band_start = start(band_span, 0);
-        let rect = |local| edge.rect(area, local);
+        let rect = |[along, inward, span, depth]: [i32; 4]| match edge {
+            DockEdge::Top => [x + along, y + inward, span, depth],
+            DockEdge::Bottom => [x + along, y + (height - inward - depth), span, depth],
+            DockEdge::Left => [x + inward, y + along, depth, span],
+            DockEdge::Right => [x + (width - inward - depth), y + along, depth, span],
+        };
         Some(Shapes {
             pill: RoundedRect::new(
                 rect([start(pill_span, 0), pill_inset, pill_span, pill_depth]),
@@ -199,18 +183,9 @@ fn span([x, y, width, height]: [i32; 4], row: i32) -> Option<[i32; 2]> {
     (y..y + height).contains(&row).then_some([x, x + width])
 }
 
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    reason = "physical coordinates are rounded to whole pixels; oversize dimensions saturate before fitting"
-)]
-fn rounded(value: f64) -> i32 {
-    value.round() as i32
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Hit, Position, RoundedRect, Visibility};
+    use super::{DockEdge, DockPosition, Hit, Position, RoundedRect, Visibility};
 
     #[test]
     fn saved_places_put_the_pill_on_an_edge_and_keep_the_card_inside() {
@@ -301,6 +276,46 @@ mod tests {
                 "{position:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_along_place_moves_the_pill_card_and_hit_rows_at_fractional_scale() {
+        let shapes = Position::from(DockPosition::Along {
+            edge: DockEdge::Left,
+            permille: 237,
+        })
+        .peek_shapes([-1800, -1125, 1800, 1125], 1.25)
+        .expect("desktop fits");
+        assert_eq!(
+            shapes.pill(),
+            RoundedRect {
+                rect: [-1794, -848, 8, 80],
+                radius: 3.75
+            }
+        );
+        assert_eq!(
+            shapes.card(),
+            RoundedRect {
+                rect: [-1762, -865, 425, 115],
+                radius: 27.5
+            }
+        );
+        assert_eq!(
+            shapes.row_spans(-865, Visibility::Open),
+            [Some([-1800, -1762]), Some([-1740, -1359]), None, None]
+        );
+        assert_eq!(
+            shapes.row_spans(-808, Visibility::Rest),
+            [Some([-1800, -1770]), None, None, None]
+        );
+        assert_eq!(
+            shapes.row_spans(-808, Visibility::Open),
+            [Some([-1800, -1337]), None, None, None]
+        );
+        assert_eq!(shapes.hit([-1780, -865], Visibility::Open), Some(Hit::Bar));
+        assert_eq!(shapes.hit([-1750, -865], Visibility::Open), None);
+        assert_eq!(shapes.hit([-1720, -865], Visibility::Open), Some(Hit::Peek));
+        assert_eq!(shapes.row_spans(-562, Visibility::Open), [None; 4]);
     }
 
     #[test]

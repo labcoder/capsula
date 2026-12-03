@@ -109,7 +109,7 @@ mod tests {
         let _area = crate::platform::work_area_fixture::set(area);
         let owner = crate::presence::test_fixture::presence(cx);
         owner.update(cx, |presence, cx| {
-            presence.layout = Position::TopCenter.layout(area, [58, 21], [380, 124], 0);
+            presence.layout = Position::TopCenter.layout(area, [58, 21], [380, 124], 0, 1.0);
             presence.presenter = crate::presenter::tests::painter_fixture(Box::new(
                 crate::presenter::tests::Charged(0),
             ))
@@ -132,13 +132,13 @@ mod tests {
                         .intersects(panel)
                 );
             }
-            presence.layout = Position::TopRight.layout(area, [58, 21], [380, 124], 0);
+            presence.layout = Position::TopRight.layout(area, [58, 21], [380, 124], 0, 1.0);
             presence.reanchor_panels(cx).expect("re-anchor typing");
             presence.place_drawings(cx.weak_entity(), cx);
             let moved = presence.text.as_ref().expect("typing").bounds;
             assert_eq!(&moved[2..], &bounds[2..]);
             assert_ne!(transforms(presence, 2), open);
-            presence.layout = Position::TopCenter.layout(area, [58, 21], [380, 124], 0);
+            presence.layout = Position::TopCenter.layout(area, [58, 21], [380, 124], 0, 1.0);
             presence.reanchor_panels(cx).expect("restore anchor");
             presence.place_drawings(cx.weak_entity(), cx);
             assert_eq!(transforms(presence, 2), open);
@@ -155,7 +155,7 @@ mod tests {
         let _area = crate::platform::work_area_fixture::set(area);
         let owner = crate::presence::test_fixture::presence(cx);
         owner.update(cx, |presence, cx| {
-            presence.layout = Position::TopCenter.layout(area, [58, 21], [380, 124], 0);
+            presence.layout = Position::TopCenter.layout(area, [58, 21], [380, 124], 0, 1.0);
             presence.presenter = crate::presenter::tests::painter_fixture(Box::new(
                 crate::presenter::tests::Charged(0),
             ))
@@ -189,7 +189,7 @@ mod tests {
         let _area = crate::platform::work_area_fixture::set(area);
         let owner = crate::presence::test_fixture::presence(cx);
         owner.update(cx, |presence, cx| {
-            presence.layout = Position::TopCenter.layout(area, [58, 21], [380, 124], 0);
+            presence.layout = Position::TopCenter.layout(area, [58, 21], [380, 124], 0, 1.0);
             let (mut presenter, now, job) = crate::presenter::tests::preparing();
             presenter
                 .completed(job.run(&mut crate::presenter::tests::Shaper), now)
@@ -235,7 +235,7 @@ mod tests {
         let _area = crate::platform::work_area_fixture::set(area);
         let owner = crate::presence::test_fixture::presence(cx);
         owner.update(cx, |presence, cx| {
-            presence.layout = Position::TopCenter.layout(area, [58, 21], [380, 124], 0);
+            presence.layout = Position::TopCenter.layout(area, [58, 21], [380, 124], 0, 1.0);
             presence.presenter = crate::presenter::tests::painter_fixture(Box::new(
                 crate::presenter::tests::Charged(0),
             ))
