@@ -6,6 +6,7 @@ use tokio::sync::{mpsc, watch};
 
 use super::{LoadEvent, Reports};
 use crate::platform::Job;
+use crate::supervise::Generation;
 use crate::voice_gpu::{
     GpuVoiceError, GpuVoiceHandle, GpuVoiceSupervisor, Lang, LoadFailure, Speech,
 };
@@ -27,6 +28,8 @@ pub(crate) struct Resident {
     pub(crate) rate: u32,
     ask: u64,
     voice: GpuVoiceHandle,
+    loaded: Generation,
+    ended: watch::Receiver<Option<Generation>>,
     retired: AtomicBool,
     seq: AtomicU64,
     commands: mpsc::WeakUnboundedSender<Command>,
@@ -35,6 +38,7 @@ pub(crate) struct Resident {
 impl Resident {
     pub(crate) fn usable(&self) -> bool {
         !self.retired.load(Ordering::Acquire)
+            && self.ended.borrow().is_none_or(|end| end < self.loaded)
     }
 
     pub(crate) fn speak(&self, text: String) -> Result<Speech, GpuVoiceError> {
@@ -49,6 +53,22 @@ impl Resident {
             commands.send(Command::Stop(self.ask, LoadEvent::Lost)).ok();
         }
     }
+}
+
+fn track_loss(resident: &Arc<Resident>) {
+    let mut ended = resident.ended.clone();
+    let loaded = resident.loaded;
+    let resident = Arc::downgrade(resident);
+    drop(tokio::spawn(async move {
+        if ended
+            .wait_for(|end| end.is_some_and(|end| end >= loaded))
+            .await
+            .is_ok()
+            && let Some(resident) = resident.upgrade()
+        {
+            resident.lost();
+        }
+    }));
 }
 
 impl Gpu {
@@ -144,34 +164,45 @@ async fn run(
                 })
                 .await
                 .unwrap_or_else(|_| Err(std::io::Error::other("worker start task failed")));
-                let (voice, outcome) = match opened {
-                    Ok(voice) => {
-                        let outcome = voice.load(dir).await;
-                        (Some(voice), outcome)
-                    }
+                let outcome = match opened {
+                    Ok(voice) => voice
+                        .load_tracked(dir)
+                        .await
+                        .map(|(model, loaded)| (voice, model, loaded)),
                     Err(error) => {
                         tracing::warn!(kind = ?error.kind(), "GPU voice worker did not start");
-                        (None, Err(GpuVoiceError::WorkerLost))
+                        Err(GpuVoiceError::WorkerLost)
                     }
                 };
-                match (voice, outcome) {
-                    (Some(voice), Ok(model)) => {
-                        ready.send_replace(Some(Arc::new(Resident {
+                match outcome {
+                    Ok((voice, model, loaded)) => {
+                        let resident = Arc::new(Resident {
                             rate: model.rate,
                             ask,
+                            ended: voice.ended(),
                             voice,
+                            loaded,
                             retired: AtomicBool::new(false),
                             seq: AtomicU64::new(0),
                             commands: commands.clone(),
-                        })));
+                        });
+                        track_loss(&resident);
+                        ready.send_replace(Some(resident));
                         current = Some((ask, limit));
                         reports.send(ask, LoadEvent::Loaded);
                     }
-                    (_, Err(error)) => {
+                    Err(error) => {
+                        tracing::warn!(?error, "GPU voice load refused");
                         unconfirmed = !stop(limit, ask, &ready).await;
-                        reports.send(ask, refused(error, unconfirmed));
+                        reports.send(
+                            ask,
+                            if unconfirmed {
+                                LoadEvent::Unavailable
+                            } else {
+                                refused(error)
+                            },
+                        );
                     }
-                    (None, Ok(_)) => unreachable!("only a started worker can load"),
                 }
             }
             Command::Stop(ask, event) => {
@@ -198,11 +229,8 @@ async fn run(
     }
 }
 
-fn refused(error: GpuVoiceError, unconfirmed: bool) -> LoadEvent {
-    tracing::warn!(?error, "GPU voice load refused");
-    if unconfirmed {
-        LoadEvent::Unavailable
-    } else if matches!(
+fn refused(error: GpuVoiceError) -> LoadEvent {
+    if matches!(
         error,
         GpuVoiceError::Grant | GpuVoiceError::Load(LoadFailure::WeightPath)
     ) {

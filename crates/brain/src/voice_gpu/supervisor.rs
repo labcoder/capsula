@@ -176,13 +176,24 @@ impl GpuVoiceHandle {
     /// Returns `Load(WeightPath)` for a path or folder that fails the check, without asking the
     /// worker; `Grant`, `NoRoom`, the worker's `Load` refusal, `WorkerLost` or `ExitUnconfirmed`.
     pub async fn load(&self, dir: PathBuf) -> Result<Ready, GpuVoiceError> {
+        self.load_tracked(dir).await.map(|(ready, _)| ready)
+    }
+
+    pub(crate) async fn load_tracked(
+        &self,
+        dir: PathBuf,
+    ) -> Result<(Ready, Generation), GpuVoiceError> {
         let voice = self.clone();
         tokio::spawn(async move { voice.load_held(dir).await })
             .await
             .map_err(|_| GpuVoiceError::WorkerLost)?
     }
 
-    async fn load_held(&self, dir: PathBuf) -> Result<Ready, GpuVoiceError> {
+    pub(crate) fn ended(&self) -> tokio::sync::watch::Receiver<Option<Generation>> {
+        self.inner.ended()
+    }
+
+    async fn load_held(&self, dir: PathBuf) -> Result<(Ready, Generation), GpuVoiceError> {
         let (checked, container) = (dir.clone(), self.container.clone());
         let chain = tokio::task::spawn_blocking(move || {
             let names: Vec<_> = VoicePart::SpokenRepliesGpu
@@ -207,7 +218,9 @@ impl GpuVoiceHandle {
             .await;
         drop(chain);
         match reply? {
-            (VoiceReply::Ready(ready), _) if (8_000..=48_000).contains(&ready.rate) => Ok(ready),
+            (VoiceReply::Ready(ready), from) if (8_000..=48_000).contains(&ready.rate) => {
+                Ok((ready, from))
+            }
             (VoiceReply::NoRoom { free, total }, _) => Err(GpuVoiceError::NoRoom { free, total }),
             (VoiceReply::Failed(failure), _) => Err(failure.into()),
             (_, from) => Err(self.lose(from)),

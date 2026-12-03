@@ -152,6 +152,7 @@ impl Drop for Dispatching {
 struct Notices {
     losses: broadcast::Sender<Generation>,
     exits: broadcast::Sender<Exit>,
+    ended: watch::Sender<Option<Generation>>,
     /// Set when an exit goes unconfirmed, before its loss is broadcast; never cleared.
     fatal: Arc<AtomicBool>,
 }
@@ -272,6 +273,7 @@ impl<K: Kind> Handle<K> {
                 notices: Notices {
                     losses: broadcast::channel(QUEUE).0,
                     exits: broadcast::channel(QUEUE).0,
+                    ended: watch::channel(None).0,
                     fatal: Arc::default(),
                 },
             },
@@ -403,6 +405,11 @@ impl<K: Kind> Handle<K> {
     /// generation that ended, after every request it held has been answered.
     pub(crate) fn lost(&self) -> broadcast::Receiver<Generation> {
         self.notices.losses.subscribe()
+    }
+
+    /// The latest generation that stopped serving, even while its exit is being confirmed.
+    pub(crate) fn ended(&self) -> watch::Receiver<Option<Generation>> {
+        self.notices.ended.subscribe()
     }
 }
 
@@ -868,6 +875,7 @@ async fn run<K: Kind>(
             &mut intents,
         )
         .await;
+        notices.ended.send_replace(Some(generation));
         if let Some(reason) = reason {
             tracing::warn!(kind = K::NAME, ?reason, "worker lost");
         } else {

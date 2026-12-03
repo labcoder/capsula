@@ -18,17 +18,16 @@ pub(super) fn frames<'a>(
     let mut active: Option<Speech> = None;
     std::iter::from_fn(move || {
         loop {
-            if !voice.usable() {
-                return Some(Err(TtsError::Synthesis));
-            }
             if active.is_none() {
-                match voice.speak(chunks.next()?.to_owned()) {
-                    Ok(speech) => active = Some(speech),
-                    Err(_) => {
-                        voice.lost();
-                        return Some(Err(TtsError::Synthesis));
-                    }
+                let next = chunks.next()?;
+                if !voice.usable() {
+                    return Some(Err(TtsError::Synthesis));
                 }
+                let Ok(speech) = voice.speak(next.to_owned()) else {
+                    voice.lost();
+                    return Some(Err(TtsError::Synthesis));
+                };
+                active = Some(speech);
             }
             let speech = active.as_mut().expect("the next chunk has a Speak");
             let next = runtime.block_on(async {

@@ -30,8 +30,7 @@ fn pressure_refusals_are_not_automatic_retries() {
         GpuVoiceError::Load(LoadFailure::Spilled),
         GpuVoiceError::Load(LoadFailure::OverBudget),
     ] {
-        assert_eq!(refused(error, false), LoadEvent::Failed);
-        assert_eq!(refused(error, true), LoadEvent::Unavailable);
+        assert_eq!(refused(error), LoadEvent::Failed);
     }
 }
 
@@ -39,14 +38,122 @@ fn resident(
     rig: &fixture::Rig<GpuVoice>,
     commands: &mpsc::UnboundedSender<Command>,
 ) -> Arc<Resident> {
+    let voice = GpuVoiceHandle::fixture(rig);
     Arc::new(Resident {
         rate: 24_000,
         ask: 11,
-        voice: GpuVoiceHandle::fixture(rig),
+        ended: voice.ended(),
+        voice,
+        loaded: Generation(0),
         retired: AtomicBool::new(false),
         seq: AtomicU64::new(0),
         commands: commands.downgrade(),
     })
+}
+
+#[tokio::test]
+async fn an_idle_generation_loss_routes_the_next_reply_to_cpu() {
+    let mut rig = fixture::start::<GpuVoice>();
+    let (commands, mut events) = mpsc::unbounded_channel();
+    let ready = resident(&rig, &commands);
+    track_loss(&ready);
+    assert!(ready.usable());
+    rig.handle
+        .retirement()
+        .request(Generation(0))
+        .expect("worker retires");
+    timeout(WAIT, rig.held())
+        .await
+        .expect("exit still unconfirmed");
+    assert!(!ready.usable(), "readiness ends before exit confirmation");
+    assert!(matches!(
+        timeout(WAIT, events.recv())
+            .await
+            .expect("owner hears loss"),
+        Some(Command::Stop(11, LoadEvent::Lost))
+    ));
+    let mut pump = pump().await;
+    pump.speak(
+        RunId(1),
+        SegmentId(0),
+        24_000,
+        "Hello.".to_owned(),
+        Some(ready),
+    );
+    pump.credit(RunId(1), 8);
+    assert_eq!(
+        timeout(WAIT, pump.next()).await.expect("CPU PCM"),
+        (
+            RunId(1),
+            TtsEvent::Pcm {
+                segment: 0,
+                samples: vec![0]
+            }
+        )
+    );
+    rig.confirm.send(true).expect("confirm fixture exit");
+    rig.actor.abort();
+}
+
+#[tokio::test]
+async fn a_split_says_each_chunk_but_reports_one_segment() {
+    let mut rig = fixture::start::<GpuVoice>();
+    let (commands, _) = mpsc::unbounded_channel();
+    let mut pump = pump().await;
+    let run = RunId(1);
+    let head = format!("<{}x;", "é".repeat(473));
+    pump.speak(
+        run,
+        SegmentId(0),
+        24_000,
+        format!("{head} 42!"),
+        Some(resident(&rig, &commands)),
+    );
+    pump.credit(run, 8);
+    for (seq, expected) in [(0, head.as_str()), (1, "forty-two!")] {
+        let (id, request) = timeout(WAIT, rig.next()).await.expect("GPU chunk");
+        assert!(
+            matches!(request, VoiceRequest::Speak { seq: sent, text, .. }
+            if sent == seq && text == expected)
+        );
+        rig.reply(
+            id,
+            &VoiceReply::Pcm {
+                seq,
+                pcm: vec![0, 8],
+            },
+        )
+        .await;
+        rig.reply(
+            id,
+            &VoiceReply::Done {
+                seq,
+                end: End::Spoken,
+            },
+        )
+        .await;
+        assert_eq!(
+            timeout(WAIT, pump.next()).await.expect("chunk PCM"),
+            (
+                run,
+                TtsEvent::Pcm {
+                    segment: 0,
+                    samples: vec![2048]
+                }
+            )
+        );
+    }
+    assert_eq!(
+        timeout(WAIT, pump.next()).await.expect("segment end"),
+        (
+            run,
+            TtsEvent::Done {
+                segment: 0,
+                total: 2
+            }
+        )
+    );
+    rig.actor.abort();
 }
 
 async fn pump() -> Pump {

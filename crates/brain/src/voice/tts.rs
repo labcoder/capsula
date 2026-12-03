@@ -317,7 +317,7 @@ impl Owner {
                     }
                 }
                 Next::Speak(speak) => match &engine {
-                    Some((_, loaded)) => self.speak(loaded, speak),
+                    Some((_, loaded)) => self.speak(loaded, &speak),
                     None => speak.fail(TtsError::NotLoaded),
                 },
             }
@@ -372,7 +372,7 @@ impl Owner {
     }
 
     /// Returning drops the stream, which stops and joins Phonon's workers on this thread.
-    fn speak<E: Engine>(&mut self, engine: &E, speak: Speak) {
+    fn speak<E: Engine>(&mut self, engine: &E, speak: &Speak) {
         let mine = speak.generation;
         if self.moved(mine) {
             return;
@@ -386,14 +386,14 @@ impl Owner {
             let stream = gpu::frames(
                 voice,
                 &text,
-                &speak,
+                speak,
                 runtime.clone(),
                 self.generation.clone(),
             );
-            self.synthesize(&speak, (voice.rate, 1.0), stream);
+            self.synthesize(speak, (voice.rate, 1.0), stream);
         } else {
             match engine.stream(&speak.text) {
-                Ok(stream) => self.synthesize(&speak, engine.format(), stream),
+                Ok(stream) => self.synthesize(speak, engine.format(), stream),
                 Err(error) => {
                     self.deliver(&speak.out, mine, failed(speak.segment, error));
                 }
