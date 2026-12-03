@@ -1,5 +1,12 @@
 # Third-party source notices
 
+## NativeShell (development shell)
+
+The unshipped `kumochi-shell-nsh` links [NativeShell v0.8.0](https://github.com/longbridge/nsh/tree/v0.8.0)
+under [Apache-2.0](https://github.com/longbridge/nsh/blob/v0.8.0/LICENSE-APACHE). Its layout dependency
+[Taffy 0.16.1](https://crates.io/crates/taffy/0.16.1) is available under MIT.
+No NativeShell code is vendored, and its optional updater isn't linked.
+
 ## Pele flowchart parser
 
 The bounded flowchart parser in `crates/scene/src/mermaid/` is adapted from

@@ -48,12 +48,13 @@ use kumochi_shell_core::logging;
 use kumochi_shell_core::presence::role::{Report, Role};
 use kumochi_shell_core::presence::surface::{Failure, Outcome};
 use kumochi_shell_core::startup::{self, Refused};
-use nsh_core::JsonValue;
-use nsh_core::desktop::{MainWindowOptions, WindowFrameStyle, WindowLevel, WindowPointerEvents};
-use nsh_core::element::desktop::{main_window, on_quit_request, quit};
+use nsh_core::desktop::{
+    QuitMode, WindowAttributes, WindowFrameStyle, WindowLevel, WindowPointerEvents,
+};
+use nsh_core::element::desktop::{current_window, on_quit_request, quit, set_quit_mode, window};
 use nsh_core::element::{
-    Component, IntoElement, NoEvent, Owner, ParentElement, Props, Scope, Styled, blocking, native,
-    px, run_on_main_thread, spawn, timer, timer_until, view,
+    Component, Element, ElementRef, IntoElement, NoEvent, Owner, ParentElement, Props, Scope,
+    Styled, blocking, element_ref, native, px, run_on_main_thread, spawn, timer, timer_until, view,
 };
 use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, Components, Root, run_app};
 
@@ -105,8 +106,8 @@ impl Component for EmptyApp {
             move || ask_quit(&owner, root, &natives)
         };
         let close = asker(&owner);
-        main_window().on_close_press(move |_| close());
         on_quit_request(asker(&owner));
+        set_quit_mode(QuitMode::Explicit);
         if let Some(left) = props.quit_after_ms {
             let ask = asker(&owner);
             spawn(async move {
@@ -123,6 +124,7 @@ impl Component for EmptyApp {
         }
         let failed = link.is_none();
         let poster = natives.clone();
+        let marker = element_ref();
         let panel = typing::Panel::new(natives.clone(), root);
         // Queued before the pump's first request, so the marker's end is told from the bind on, and
         // the dock's keys have their link and route before its first placement makes them.
@@ -153,7 +155,7 @@ impl Component for EmptyApp {
             REPORT,
             acts,
             move |next| match next {
-                Next::Post(next) => post(&next, &poster, root),
+                Next::Post(next) => post(&next, &poster, root, marker),
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
                 Next::Exclusion(ask, held) => exclude(ask, held, &poster, root),
@@ -173,17 +175,22 @@ impl Component for EmptyApp {
         if failed {
             drop(blocking(|| tracing::error!("can't start the link")));
         }
-        // Zero-size, so the pin never shows its window, and with a prop, so the pin hands the marker
-        // its first props as it adopts it (docs/development/shell-nsh.md).
-        view()
-            .child(
-                native(binding::MARKER)
-                    .prop(binding::ADOPTED, JsonValue::Bool(true))
-                    .absolute()
-                    .w(px(0.0))
-                    .h(px(0.0)),
-            )
-            .child(dock_line::DockLine::element(dock_line::DockLineProps {}))
+        window()
+            .id("main")
+            .attributes(dock_window_attributes())
+            .on_close_press(move |_| close())
+            .content(move || {
+                current_window().hide();
+                view()
+                    .child(
+                        native(binding::MARKER)
+                            .element_ref(&marker)
+                            .absolute()
+                            .w(px(0.0))
+                            .h(px(0.0)),
+                    )
+                    .child(dock_line::DockLine::element(dock_line::DockLineProps {}))
+            })
     }
 }
 
@@ -217,11 +224,12 @@ fn ask<T: Send + 'static>(
 
 /// Runs `next` on the UI thread and hands its answer to the pump, as `Lost` if it never comes back,
 /// or `Due` if its deadline comes first.
-fn post(next: &Post, natives: &Sender<NativeEvent>, root: Owner) {
+fn post(next: &Post, natives: &Sender<NativeEvent>, root: Owner, marker: ElementRef) {
     let request = next.request;
+    let node = marker.node();
     let natives = natives.clone();
     ask(
-        move || binding::run(request),
+        move || binding::run(request, node),
         next.due,
         root,
         move |answered| {
@@ -337,11 +345,9 @@ pub(crate) fn start(
 
 /// The main window, the dock: hidden until its first placement, frameless, never focused or
 /// activated, above the dock level, click-through, transparent and off the taskbar, and fixed but
-/// for where the shell puts it. The Overlay kind's set, which a main window can't take as a kind.
-fn dock_window() -> MainWindowOptions {
-    let mut window = MainWindowOptions::default();
-    window.default_visible = Some(false);
-    let attributes = &mut window.attributes;
+/// for where the shell puts it.
+fn dock_window_attributes() -> WindowAttributes {
+    let mut attributes = WindowAttributes::default();
     // A close press asks the one quit instead of closing at once.
     attributes.close_on_press = Some(false);
     attributes.frame = Some(WindowFrameStyle::None);
@@ -360,10 +366,10 @@ fn dock_window() -> MainWindowOptions {
     attributes.level = Some(WindowLevel::AboveDock);
     attributes.pointer_events = Some(WindowPointerEvents::None);
     attributes.transparent = Some(true);
-    window
+    attributes
 }
 
-/// Runs the app until it quits, then ends the process: 0 when its message loop ended with 0, else 1.
+/// Runs the app until it quits: 0 when its message loop ended with 0, else 1.
 pub(crate) fn run(deadline: Option<Instant>, backstop: Backstop) -> ExitCode {
     BACKSTOP
         .set(backstop)
@@ -377,7 +383,6 @@ pub(crate) fn run(deadline: Option<Instant>, backstop: Backstop) -> ExitCode {
         }),
     })
     .app_id(constants::SHELL_APP_ID)
-    .main_window(dock_window())
     .appearance(Look::default().appearance());
     // Read here, on the main thread, since this crate never logs on the engine thread.
     let root = if let Ok(tokens) = theme::tokens() {
@@ -420,10 +425,8 @@ mod tests {
     }
 
     #[test]
-    fn the_dock_window_is_a_hidden_click_through_overlay_that_never_takes_focus() {
-        let window = dock_window();
-        let a = &window.attributes;
-        assert_eq!(window.default_visible, Some(false));
+    fn the_dock_window_is_a_click_through_overlay_that_never_takes_focus() {
+        let a = dock_window_attributes();
         assert_eq!(
             (
                 a.close_on_press,
