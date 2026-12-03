@@ -31,23 +31,14 @@ const WARM_FOR: Duration = Duration::from_secs(1);
 /// The word's top below the card's.
 const WORD_TOP: f32 = 27.0;
 
-/// One of the shader's words from the placement: its name in `kumo.wgsl` and its value.
-type Placed = (&'static str, fn(Place) -> [f32; 4]);
-
-const PLACED: [Placed; 4] = [
-    ("k", |place| place.k),
-    ("p0", |place| place.puffs[0]),
-    ("p1", |place| place.puffs[1]),
-    ("p2", |place| place.puffs[2]),
-];
-
-/// Its palette, from the theme.
-const PALETTE: [(&str, Tone); 5] = [
-    ("top", Tone::KumoTop),
-    ("mid", Tone::KumoMid),
-    ("low", Tone::KumoFloor),
-    ("ink", Tone::KumoEye),
-    ("shadow", Tone::KumoShadow),
+/// The shader's palette from the theme, in the order `kumo.wgsl` indexes it after the placement:
+/// top, mid, low, ink and shadow.
+const PALETTE: [Tone; 5] = [
+    Tone::KumoTop,
+    Tone::KumoMid,
+    Tone::KumoFloor,
+    Tone::KumoEye,
+    Tone::KumoShadow,
 ];
 
 /// The body's base and three lobes as the shader joins them, each a centre and half size in body
@@ -200,19 +191,15 @@ fn mounted(
             let Some(program) = program.clone() else {
                 return view().into_element();
             };
-            // The pose's words go as one uniform: the pin copies every uniform at each write.
-            let mut cloud = shader().source(program).size_full().uniform("w", move || {
-                UniformValue::List(Vec::from(words.get().packed().map(UniformValue::from)))
-            });
-            for (name, word) in PLACED {
-                cloud = cloud.uniform(name, move || place.get().map_or([0.0; 4], word));
-            }
-            for (name, tone) in PALETTE {
-                cloud = cloud.uniform(name, move || color(tint(tone)));
-            }
+            // Every word goes as one uniform: when one bound uniform changes, the pin applies
+            // each of them again, on its own copy of them all.
+            let cloud = shader().source(program).size_full();
             cloud
-                .uniform("reach", move || {
-                    place.get().map_or(0.0, |place| place.reach)
+                .uniform("w", move || {
+                    let placed = place.get().unwrap_or_default().packed();
+                    let numbers = words.get().packed().into_iter().chain(placed);
+                    let palette = PALETTE.map(|tone| color(tint(tone)).into());
+                    UniformValue::List(numbers.map(UniformValue::from).chain(palette).collect())
                 })
                 .into_element()
         },
@@ -312,24 +299,12 @@ mod tests {
             !program.animated(),
             "it reads no clock, so a still pose draws once"
         );
-        let mut declared: Vec<(&str, UniformType)> = program
+        let declared: Vec<(&str, UniformType)> = program
             .uniforms()
             .iter()
             .map(|field| (&*field.name, field.ty))
             .collect();
-        let mut set: Vec<(&str, UniformType)> = PLACED
-            .iter()
-            .map(|(name, _)| *name)
-            .chain(PALETTE.iter().map(|(name, _)| *name))
-            .map(|name| (name, UniformType::Vec4))
-            .chain([
-                ("w", UniformType::Vec4Array(8)),
-                ("reach", UniformType::F32),
-            ])
-            .collect();
-        declared.sort_unstable_by_key(|(name, _)| *name);
-        set.sort_unstable_by_key(|(name, _)| *name);
-        assert_eq!(declared, set);
+        assert_eq!(declared, [("w", UniformType::Vec4Array(18))]);
     }
 
     #[test]
