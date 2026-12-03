@@ -138,7 +138,11 @@ fn clear_survives_restart_and_purge_without_touching_task_rows() {
     let mut store = opened(&scratch);
     let (protected, unknown, removed, pin) = plant(&mut store);
     let marks = sequences(&store);
-    assert_eq!(hits(&store, MAIN_MARK), 3, "user, assistant and draft title");
+    assert_eq!(
+        hits(&store, MAIN_MARK),
+        3,
+        "user, assistant and draft title"
+    );
     assert_eq!(hits(&store, TASK_MARK), 1);
     assert!(contains(&raw_bytes(&scratch.db()), MAIN_MARK));
     assert_eq!(
