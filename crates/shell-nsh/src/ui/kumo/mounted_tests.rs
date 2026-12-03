@@ -151,7 +151,7 @@ fn a_moving_kumo_takes_a_frame_at_a_time_and_sends_the_renderer_one_new_layer_a_
 }
 
 #[test]
-fn the_renderer_gets_the_placement_s_words_where_the_shader_indexes_them() {
+fn the_renderer_gets_the_placement_words_at_the_expected_offsets() {
     let (_, first) = mount("working", None);
     let [Some(sent)] = <[_; 1]>::try_from(layers(&first)).expect("one shader view") else {
         panic!("the cloud has a layer to draw");
