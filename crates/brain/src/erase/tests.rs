@@ -181,7 +181,14 @@ fn a_file_held_without_delete_sharing_remains_and_the_erase_stays_owed() {
 
     assert_eq!(
         names(&fixture.local),
-        [REMOVE_PENDING, REMOVE_PROVED, STORE_FILE, SESSION_LOCK]
+        [
+            CLAUDE_CODE_LOCK,
+            REMOVE_PENDING,
+            REMOVE_PROVED,
+            STORE_FILE,
+            SESSION_LOCK
+        ],
+        "Claude Code's lock goes only with the last of the rest"
     );
     assert_eq!(
         owed(&fixture.local),
