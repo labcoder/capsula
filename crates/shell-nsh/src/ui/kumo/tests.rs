@@ -1,0 +1,475 @@
+#![expect(
+    clippy::float_cmp,
+    reason = "these words are copied constants and exact products, so they compare exactly"
+)]
+
+use std::time::{Duration, Instant};
+
+use kumochi_shell_core::link::LinkState;
+use kumochi_shell_core::presence::frame_rate::{Focus, KumoRate};
+use kumochi_shell_core::presence::geometry::Position;
+use kumochi_shell_core::presence::geometry::peek::{RoundedRect, Visibility};
+use kumochi_shell_core::presence::kumo::{
+    Animator, Facts, FrameState, Mood, Motion, Run, Voice, Wake,
+};
+use kumochi_shell_core::strings::Strings;
+
+use super::{BODY, HEAD, Input, Preset, Stage, Words, place, words};
+use crate::platform::shell::{DockGeometry, Told};
+use crate::ui::theme::{Look, Size};
+
+const STATES: [(&str, Mood); 10] = [
+    ("ready", Mood::Ready),
+    ("listening", Mood::Listening),
+    ("speaking", Mood::Speaking),
+    ("thinking", Mood::Thinking),
+    ("working", Mood::Working),
+    ("done", Mood::Done),
+    ("needs-you", Mood::NeedsYou),
+    ("failed", Mood::Failed),
+    ("offline", Mood::Offline),
+    ("quiet", Mood::Quiet),
+];
+
+const AREA: [i32; 4] = [0, 0, 1600, 900];
+
+fn live(facts: Facts) -> Input {
+    Input::new(None, Told::only(facts), false, true)
+}
+
+fn run(run: Run) -> Facts {
+    Facts {
+        run,
+        ..Facts::READY
+    }
+}
+
+/// Whether each word of `got` is `want`'s, to the rounding of a few f32 steps.
+fn near(got: [f32; 4], want: [f32; 4]) -> bool {
+    got.iter()
+        .zip(want)
+        .all(|(got, want)| (got - want).abs() < 1e-6)
+}
+
+fn open(position: Position, scale: f32) -> DockGeometry {
+    DockGeometry::new(position, AREA, scale, Some(Visibility::Open)).expect("the desktop fits it")
+}
+
+#[test]
+fn the_idle_pose_is_exactly_the_approved_rest_face() {
+    assert_eq!(
+        words(&FrameState::IDLE),
+        Words {
+            pose: [1.0, 1.0, 0.0, 1.0],
+            eyes: [[-0.2, 0.4, 0.052, 0.101], [0.2, 0.4, 0.052, 0.101]],
+            lids: [[0.0; 4]; 2],
+            light: [183.0 / 255.0, 164.0 / 255.0, 1.0, 0.7],
+            glow: [0.08, 0.62, 0.59, 1.0],
+            fx: [0.0; 4],
+        }
+    );
+}
+
+#[test]
+fn each_channel_of_a_pose_reaches_its_word_in_the_drawing_s_units() {
+    let mut pose = FrameState::IDLE;
+    pose.body_scale.y = 1.05;
+    pose.body_lift = 0.075;
+    pose.opacity = 0.5;
+    pose.saturation = 0.25;
+    pose.eyes[1].center.x += 0.1;
+    pose.eyes[1].center.y -= 0.05;
+    pose.eyes[1].half_h = 0.049;
+    pose.eyes[1].lid = 0.3;
+    pose.eyes[0].smile = 1.0;
+    pose.eyes[0].droop = 0.4;
+    pose.glow_k = 1.6;
+    pose.glow_pos.x += 0.1;
+    pose.glow_r *= 2.0;
+    pose.rim_k = 1.5;
+    pose.mouth = 0.25;
+    let got = words(&pose);
+    // An offset of 0.1 in the presenter's units is 0.114 here; half the height is half the rest.
+    assert!(near(got.pose, [1.0, 1.05, 0.0855, 0.5]), "{:?}", got.pose);
+    assert!(
+        near(got.eyes[1], [0.314, 0.343, 0.052, 0.0505]),
+        "{:?}",
+        got.eyes[1]
+    );
+    assert_eq!(got.eyes[0], [-0.2, 0.4, 0.052, 0.101]);
+    assert_eq!(got.lids, [[0.0, 1.0, 0.4, 0.0], [0.3, 0.0, 0.0, 0.0]]);
+    assert_eq!(got.light[3], 1.6);
+    assert!(near(got.glow, [0.194, 0.62, 1.18, 1.5]), "{:?}", got.glow);
+    assert_eq!(got.fx, [0.75, 0.25, 0.0, 0.0]);
+    // The rain's clock is a word only while it rains.
+    pose.time = 3.0;
+    assert_eq!(words(&pose).fx[3], 0.0);
+    pose.rain = 0.5;
+    assert_eq!(words(&pose).fx, [0.75, 0.25, 0.5, 3.0]);
+}
+
+#[test]
+fn each_state_shows_its_word_and_sets_no_channel_the_shader_lacks() {
+    let now = Instant::now();
+    let strings = Strings::english();
+    for ((name, state), word) in STATES.into_iter().zip([
+        "Ready",
+        "Listening",
+        "Speaking",
+        "Thinking",
+        "Working",
+        "Done",
+        "Needs you",
+        "Something failed",
+        "Offline",
+        "Quiet",
+    ]) {
+        let preset = Preset::parse(name).expect(name);
+        let facts = preset.facts(now);
+        assert_eq!(facts.mood(now), state, "{name}");
+        let mut stage = Stage::new(facts, now);
+        let shown = stage.step(live(facts), now);
+        assert_eq!(strings.get(shown.state.word()), word);
+        // `words` has no place for blush or sparkle; a presenter that starts setting them needs one.
+        let mut presenter = Animator::new(state, 1);
+        for motion in [Motion::Full, Motion::Reduced] {
+            let pose = presenter.present(facts, now, motion, 1.0).pose;
+            assert_eq!(
+                (pose.blush, pose.eyes[0].sparkle, pose.eyes[1].sparkle),
+                (0.0, 0.0, 0.0),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_settled_state_holds_equal_words_and_asks_for_no_frame() {
+    let now = Instant::now();
+    for (facts, wake) in [
+        (
+            Facts {
+                voice: Voice::Off,
+                ..Facts::READY
+            },
+            Wake::None,
+        ),
+        (
+            Facts {
+                link: LinkState::Reconnecting,
+                ..Facts::READY
+            },
+            Wake::None,
+        ),
+        // A notice past its motion stands still for as long as it stands.
+        (run(Run::NeedsYou(now)), Wake::None),
+        (run(Run::Failed(now)), Wake::None),
+        // Ready sleeps until its next blink.
+        (
+            Facts::READY,
+            Wake::At(now + Duration::from_secs(10) + Duration::from_millis(3600)),
+        ),
+    ] {
+        let start = now + Duration::from_secs(10);
+        let mut stage = Stage::new(facts, start);
+        let first = stage.step(live(facts), start);
+        assert_eq!(first.wake, wake, "{facts:?}");
+        let later = stage.step(live(facts), start + Duration::from_secs(1));
+        assert_eq!(later, first, "{facts:?}");
+    }
+}
+
+#[test]
+fn a_change_of_state_eases_over_frames_and_a_loop_keeps_moving() {
+    let now = Instant::now();
+    let mut stage = Stage::new(Facts::READY, now);
+    let rest = stage.step(live(Facts::READY), now);
+    let working = live(run(Run::Working));
+    // Three seconds of rest move nothing: the first Working frame still shows Ready's lids.
+    let at = now + Duration::from_secs(3);
+    let first = stage.step(working, at);
+    assert_eq!(
+        (first.state, first.wake, first.words.lids),
+        (Mood::Working, Wake::Frame, rest.words.lids)
+    );
+    let mut last = first;
+    for frame in 1..=120 {
+        last = stage.step(working, at + Duration::from_millis(16) * frame);
+    }
+    // Settled into Working's half lids, and still bobbing.
+    assert_eq!((last.words.lids[0][0], last.wake), (0.5, Wake::Frame));
+    let next = stage.step(working, at + Duration::from_millis(16) * 121);
+    assert_ne!(next.words.pose[2], last.words.pose[2]);
+}
+
+#[test]
+fn reduced_motion_and_the_plain_kumo_take_no_frames_and_keep_done_s_deadline() {
+    let now = Instant::now();
+    let done = run(Run::Done(now));
+    let end = now + Duration::from_millis(1500);
+    for input in [
+        Input::new(None, Told::only(done), true, true),
+        Input::new(None, Told::only(done), false, false),
+    ] {
+        let mut stage = Stage::new(done, now);
+        let shown = stage.step(input, now + Duration::from_millis(200));
+        assert_eq!((shown.state, shown.wake), (Mood::Done, Wake::At(end)));
+        // The still pose is Done's smile, not a hop's middle.
+        assert_eq!((shown.words.lids[0][1], shown.words.pose[2]), (1.0, 0.0));
+        let after = stage.step(input, end);
+        assert_eq!((after.state, after.wake), (Mood::Ready, Wake::None));
+    }
+    // Shaders that stop drawing mid-hop leave the same one deadline.
+    let mut stage = Stage::new(done, now);
+    let hop = stage.step(live(done), now + Duration::from_millis(200));
+    assert_eq!(hop.wake, Wake::Frame);
+    let fell_back = stage.step(
+        Input::new(None, Told::only(done), false, false),
+        now + Duration::from_millis(216),
+    );
+    assert_eq!(
+        (fell_back.state, fell_back.wake),
+        (Mood::Done, Wake::At(end))
+    );
+}
+
+#[test]
+fn a_peek_reopened_after_done_ended_shows_ready_and_arms_only_its_blink() {
+    let now = Instant::now();
+    let done = run(Run::Done(now));
+    let mut stage = Stage::new(done, now);
+    assert_eq!(stage.step(live(done), now).wake, Wake::Frame);
+    // The peek closed, which dropped that stage and its wake; it opens again after the hop's end.
+    let later = now + Duration::from_secs(4);
+    let mut stage = Stage::new(done, later);
+    let shown = stage.step(live(done), later);
+    assert_eq!(
+        (shown.state, shown.wake),
+        (Mood::Ready, Wake::At(later + Duration::from_millis(3600)))
+    );
+    // The pump's facts change at the hop's end shows nothing new.
+    let cleared = stage.step(live(Facts::READY), later);
+    assert_eq!(cleared, shown);
+}
+
+#[test]
+fn a_hop_gives_way_to_what_follows_it_at_its_own_end_and_never_to_ready() {
+    let now = Instant::now();
+    let end = now + Duration::from_millis(1500);
+    let told = Told {
+        facts: run(Run::Done(now)),
+        then: Some((end, run(Run::NeedsYou(now)))),
+    };
+    for (reduced, during) in [(false, Wake::Frame), (true, Wake::At(end))] {
+        let input = Input::new(None, told, reduced, true);
+        let mut stage = Stage::new(told.at(now), now);
+        let hop = stage.step(input, now + Duration::from_millis(1499));
+        assert_eq!((hop.state, hop.wake), (Mood::Done, during));
+        // The wake the hop asked for is the only one: no word from the pump comes between.
+        assert_eq!(stage.step(input, end).state, Mood::NeedsYou);
+    }
+}
+
+#[test]
+fn a_bottom_or_side_dock_s_window_leaves_kumo_six_points_into_the_card() {
+    for position in [
+        Position::BottomLeft,
+        Position::BottomCenter,
+        Position::BottomRight,
+        Position::MiddleLeft,
+        Position::MiddleRight,
+    ] {
+        for scale in [1.0, 1.25, 1.5] {
+            let at = place(open(position, scale), 64.0).expect("an open peek");
+            let [.., unit, perch] = at.k;
+            assert!((perch * unit - 6.0).abs() < 0.05, "{position:?} at {scale}");
+        }
+    }
+}
+
+#[test]
+fn kumo_steps_at_the_cap_for_its_focus_and_on_every_frame_uncapped() {
+    let refresh = Some(Duration::from_secs_f64(1.0 / 144.0));
+    let now = Instant::now();
+    let working = run(Run::Working);
+    for (preset, steps) in [
+        ("working", 96),
+        ("working:ambient", 58),
+        ("working:uncapped", 288),
+    ] {
+        let preset = Preset::parse(preset).expect(preset);
+        let input = Input::new(
+            Some((preset, working)),
+            Told::only(Facts::READY),
+            false,
+            true,
+        );
+        let mut stage = Stage::new(working, now);
+        assert_eq!(stage.step(input, now).wake, Wake::Frame);
+        // Two seconds of a 144 Hz display's frames: 48 a second in focus, 28.8 ambient.
+        let stepped = (1..=288_u32)
+            .filter(|frame| {
+                let at = now + Duration::from_secs_f64(f64::from(*frame) / 144.0);
+                let admitted = stage.admits(input, at, refresh);
+                if admitted {
+                    stage.step(input, at);
+                }
+                admitted
+            })
+            .count();
+        assert_eq!(stepped, steps, "{preset:?}");
+    }
+}
+
+#[test]
+fn a_preset_names_a_state_and_its_options_and_nothing_else() {
+    let preset =
+        Preset::parse("thinking:48:day:ambient:uncapped:still:plain").expect("every option");
+    assert_eq!(
+        (preset.state, preset.width, preset.look),
+        (Mood::Thinking, Size::KumoCarried, Some(Look::Day))
+    );
+    assert_eq!(
+        (preset.rate, preset.focus, preset.still, preset.plain),
+        (KumoRate::Uncapped, Focus::Ambient, true, true)
+    );
+    let plain = Preset::parse("ready").expect("a state alone");
+    assert_eq!(
+        (plain.width, plain.look, plain.rate, plain.focus),
+        (Size::KumoPeek, None, KumoRate::Balanced, Focus::Main)
+    );
+    assert_eq!(
+        Preset::parse("ready:32:dusk").map(|p| (p.width, p.look)),
+        Some((Size::KumoPerch, Some(Look::Dusk)))
+    );
+    for refused in [
+        "",
+        "sleepy",
+        "ready:",
+        "ready:64",
+        "ready:Day",
+        ":day",
+        "ready,day",
+    ] {
+        assert_eq!(Preset::parse(refused), None, "{refused:?}");
+    }
+    // A preset's facts, stillness and plainness win over the live ones.
+    let now = Instant::now();
+    let facts = preset.facts(now);
+    let input = Input::new(Some((preset, facts)), Told::only(Facts::READY), false, true);
+    assert_eq!(
+        (
+            input.told,
+            input.motion,
+            input.shader,
+            input.rate,
+            input.focus
+        ),
+        (
+            Told::only(facts),
+            Motion::Reduced,
+            false,
+            KumoRate::Uncapped,
+            Focus::Ambient
+        )
+    );
+    let live = Input::new(None, Told::only(Facts::READY), false, true);
+    assert_eq!(
+        (live.told, live.motion, live.shader, live.rate, live.focus),
+        (
+            Told::only(Facts::READY),
+            Motion::Full,
+            true,
+            KumoRate::Balanced,
+            Focus::Main
+        )
+    );
+}
+
+#[test]
+fn kumo_perches_on_the_middle_of_the_card_s_top_edge_six_points_in() {
+    let at = place(open(Position::TopCenter, 1.0), 64.0).expect("an open peek");
+    let unit = 64.0 / BODY;
+    // The card is 340 by 92, 64 points under the top edge and 32 into the window.
+    assert_eq!(at.card, [32.0, 64.0, 340.0]);
+    let [left, top, width, height] = at.frame;
+    let [x, y, per_unit, perch] = at.k;
+    assert_eq!((left + x, per_unit), (32.0 + 170.0, unit));
+    assert!(
+        (top + y - 70.0).abs() < 0.05,
+        "the floor is 6 points into the card"
+    );
+    assert!((perch * unit - 6.0).abs() < 0.05);
+    // Under the top edge the box stops at the window's top, and the light fades before it.
+    assert_eq!(top, 0.0);
+    assert!((at.reach * unit - (top + y)).abs() < 1e-3);
+    assert!(left >= 0.0 && left + width <= 404.0 && top + height <= 188.0);
+    // The trail climbs from the crown to where the bar was, 8 points under the edge.
+    let ys = at.puffs.map(|[_, y, ..]| y);
+    assert!(ys[0] > ys[1] && ys[1] > ys[2] && ys[2] > 8.0 && ys[0] < top + y - unit);
+    let sizes = at.puffs.map(|[.., unit, _]| (unit * BODY).round());
+    assert_eq!(
+        (sizes, at.puffs.map(|[.., alpha]| alpha)),
+        ([13.0, 11.0, 8.0], [1.0; 3])
+    );
+}
+
+#[test]
+fn kumo_and_its_trail_stay_inside_the_window_at_every_edge_and_scale() {
+    for position in [
+        Position::TopLeft,
+        Position::TopCenter,
+        Position::TopRight,
+        Position::MiddleLeft,
+        Position::MiddleRight,
+        Position::BottomLeft,
+        Position::BottomCenter,
+        Position::BottomRight,
+    ] {
+        for scale in [1.0, 1.25, 1.5] {
+            for width in [32.0, 48.0, 64.0] {
+                let geometry = open(position, scale);
+                let [_, _, window_width, window_height, _] = geometry.local_shape(RoundedRect {
+                    rect: geometry.envelope,
+                    radius: 0.0,
+                });
+                let at = place(geometry, width).expect("an open peek");
+                let [left, top, across, down] = at.frame;
+                let [x, y, unit, perch] = at.k;
+                let context = format!("{position:?} at {scale} and {width}");
+                assert!(left >= 0.0 && top >= 0.0, "{context}");
+                assert!(
+                    left + across <= window_width.ceil() && top + down <= window_height.ceil(),
+                    "{context}"
+                );
+                // The crown at its tallest pose clears the window's top and the box's.
+                assert!(
+                    top + y >= HEAD * unit - 1e-3 && y >= HEAD * unit - 1e-3,
+                    "{context}"
+                );
+                assert!(perch * unit >= 6.0 * width / 64.0 - 0.05, "{context}");
+                assert!(
+                    x - BODY / 2.0 * unit >= 0.0 && x + BODY / 2.0 * unit <= across,
+                    "{context}"
+                );
+                for [x, y, unit, alpha] in at.puffs {
+                    assert!(
+                        alpha == 1.0 && x > unit && x < across - unit && y > unit && y <= down,
+                        "{context}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_closed_peek_and_a_width_of_nothing_place_no_kumo() {
+    for visibility in [None, Some(Visibility::Rest)] {
+        let geometry = DockGeometry::new(Position::TopCenter, AREA, 1.0, visibility).expect("fits");
+        assert_eq!(place(geometry, 64.0), None);
+    }
+    for width in [0.0, -1.0, f32::NAN] {
+        assert_eq!(place(open(Position::TopCenter, 1.0), width), None);
+    }
+}

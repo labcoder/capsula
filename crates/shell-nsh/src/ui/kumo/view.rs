@@ -1,0 +1,317 @@
+//! Kumo's view: one shader box for Kumo and the trail, its word on the card, plain views where no
+//! shader draws, and the task that waits for whatever the presenter asked for.
+
+use std::cell::{OnceCell, RefCell};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use kumochi_shell_core::presence::kumo::Wake;
+use kumochi_shell_core::strings::Strings;
+use nsh_base::theme;
+use nsh_core::element::desktop::{displays, window_state};
+use nsh_core::element::{
+    AdaptiveColor, AnyElement, FontWeight, IntoElement, Memo, ParentElement, Signal, Styled, View,
+    blocking, color, computed, effect, next_frame, px, reduce_motion, shader, shaders_available,
+    signal, spawn, text, timer, timer_until, untracked, view, when,
+};
+use nsh_core::shader::Shader;
+
+use super::{Input, Place, Preset, Stage, Words};
+use crate::platform::shell::{DockGeometry, Told};
+use crate::ui::theme::{Size, Tone};
+
+const SOURCE: &str = include_str!("../kumo.wgsl");
+
+/// The warm-up (docs/development/kumo.md): this long after the dock mounts, the program draws
+/// one transparent point for this long, so the first peek doesn't wait for the pipeline.
+const WARM_AFTER: Duration = Duration::from_millis(500);
+const WARM_FOR: Duration = Duration::from_secs(1);
+
+/// The word's top below the card's.
+const WORD_TOP: f32 = 27.0;
+
+/// One of the shader's words: its name in `kumo.wgsl` and where its value comes from.
+type Word<T> = (&'static str, fn(&T) -> [f32; 4]);
+
+/// The shader's words from the pose.
+const POSE: [Word<Words>; 8] = [
+    ("pose", |words| words.pose),
+    ("eye_l", |words| words.eyes[0]),
+    ("lid_l", |words| words.lids[0]),
+    ("eye_r", |words| words.eyes[1]),
+    ("lid_r", |words| words.lids[1]),
+    ("light", |words| words.light),
+    ("glow", |words| words.glow),
+    ("fx", |words| words.fx),
+];
+
+/// Its words from the placement.
+const PLACED: [Word<Place>; 4] = [
+    ("k", |place| place.k),
+    ("p0", |place| place.puffs[0]),
+    ("p1", |place| place.puffs[1]),
+    ("p2", |place| place.puffs[2]),
+];
+
+/// Its palette, from the theme.
+const PALETTE: [(&str, Tone); 5] = [
+    ("top", Tone::KumoTop),
+    ("mid", Tone::KumoMid),
+    ("low", Tone::KumoFloor),
+    ("ink", Tone::KumoEye),
+    ("shadow", Tone::KumoShadow),
+];
+
+/// The body's base and three lobes as the shader joins them, each a centre and half size in body
+/// units, for the plain Kumo.
+const SILHOUETTE: [[f32; 4]; 4] = [
+    [0.01, 0.19, 0.56, 0.19],
+    [-0.542, 0.365, 0.365, 0.365],
+    [-0.021, 0.542, 0.542, 0.542],
+    [0.5625, 0.333, 0.354, 0.354],
+];
+
+/// Kumo on the open peek, mounted and gone with it, and the warm-up before the first one. `facts`
+/// are the pump's; a `preset` shows its own instead.
+pub(crate) fn on_peek(
+    facts: Signal<Told>,
+    geometry: Signal<Option<DockGeometry>>,
+    preset: Option<Preset>,
+) -> [AnyElement; 2] {
+    let width = preset.map_or(Size::KumoPeek, |preset| preset.width);
+    let place = computed(move || {
+        let width = theme().number(width.token())?;
+        super::place(geometry.get()?, width)
+    });
+    // Compiled once, by the warm-up or the first peek, whichever comes first.
+    let compiled = Rc::new(OnceCell::new());
+    let program = move || {
+        compiled
+            .get_or_init(|| {
+                let program = Shader::compile(SOURCE).ok();
+                if program.is_none() {
+                    drop(blocking(|| {
+                        tracing::warn!("Kumo's shader didn't compile; drawing the plain Kumo");
+                    }));
+                }
+                program
+            })
+            .clone()
+    };
+    let warming = signal(false);
+    spawn(async move {
+        timer(WARM_AFTER).await;
+        warming.set(true);
+        timer(WARM_FOR).await;
+        warming.set(false);
+    });
+    let warm = program.clone();
+    [
+        when(
+            move || warming.get() && shaders_available(),
+            move || {
+                warm().map_or_else(
+                    || view().into_element(),
+                    |program| {
+                        let point = shader().source(program).absolute();
+                        point.w(px(1.0)).h(px(1.0)).into_element()
+                    },
+                )
+            },
+        )
+        .into_element(),
+        when(
+            move || place.with(Option::is_some),
+            move || mounted(facts, place, preset, program()),
+        )
+        .into_element(),
+    ]
+}
+
+/// The open peek's Kumo: the stage and its clock, the cloud's box and the word.
+fn mounted(
+    facts: Signal<Told>,
+    place: Memo<Option<Place>>,
+    preset: Option<Preset>,
+    program: Option<Shader>,
+) -> [AnyElement; 2] {
+    let start = Instant::now();
+    let preset = preset.map(|preset| (preset, preset.facts(start)));
+    let compiles = program.is_some();
+    // Read after the mount too: the platform learns it has no GPU when its first shader mounts.
+    let read = move || {
+        Input::new(
+            preset,
+            facts.get(),
+            reduce_motion(),
+            compiles && shaders_available(),
+        )
+    };
+    let first = untracked(read);
+    let stage = Rc::new(RefCell::new(Stage::new(first.told.at(start), start)));
+    let shown = signal(stage.borrow_mut().step(first, start));
+    effect(move || {
+        let (input, refresh) = (read(), refresh());
+        let next = stage.borrow_mut().step(input, Instant::now());
+        shown.set(next);
+        let stage = Rc::clone(&stage);
+        // This run's task ends at the effect's next run and when the peek closes, so at most one
+        // wake is ever pending and a closed peek leaves none.
+        spawn(async move {
+            let mut wake = next.wake;
+            loop {
+                let now = match wake {
+                    Wake::Frame => loop {
+                        let at = next_frame().await;
+                        if stage.borrow_mut().admits(input, at, refresh) {
+                            break at;
+                        }
+                    },
+                    Wake::At(at) => {
+                        timer_until(at).await;
+                        Instant::now()
+                    }
+                    Wake::None => return,
+                };
+                let next = stage.borrow_mut().step(input, now);
+                shown.set(next);
+                wake = next.wake;
+            }
+        });
+    });
+    let words = computed(move || shown.get().words);
+    let mood = computed(move || shown.get().state);
+    let drawn = computed(move || read().shader);
+    let cloud = when(
+        move || drawn.get(),
+        move || {
+            let Some(program) = program.clone() else {
+                return view().into_element();
+            };
+            let mut cloud = shader().source(program).size_full();
+            for (name, word) in POSE {
+                let word = computed(move || word(&words.get()));
+                cloud = cloud.uniform(name, move || word.get());
+            }
+            for (name, word) in PLACED {
+                let word = computed(move || place.get().map_or([0.0; 4], |place| word(&place)));
+                cloud = cloud.uniform(name, move || word.get());
+            }
+            for (name, tone) in PALETTE {
+                cloud = cloud.uniform(name, move || color(tint(tone)));
+            }
+            cloud
+                .uniform("reach", move || {
+                    place.get().map_or(0.0, |place| place.reach)
+                })
+                .into_element()
+        },
+    )
+    .otherwise(move || plain(place, words));
+    let strings = Strings::english();
+    let word = text(move || strings.get(mood.get().word()))
+        .absolute()
+        .text_center()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(move || px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
+        .text_color(move || theme().foreground)
+        .style_with(move |style| {
+            let Some(place) = place.get() else {
+                return style.hidden();
+            };
+            let [left, top, width] = place.card;
+            style.left(px(left)).top(px(top + WORD_TOP)).w(px(width))
+        });
+    let cloud = view()
+        .absolute()
+        .style_with(move |style| {
+            let Some(place) = place.get() else {
+                return style.hidden();
+            };
+            let [left, top, width, height] = place.frame;
+            style.left(px(left)).top(px(top)).w(px(width)).h(px(height))
+        })
+        .child(cloud);
+    [cloud.into_element(), word.into_element()]
+}
+
+/// Kumo from plain views, for a machine whose shaders don't draw: the silhouette in one tone and
+/// the pose's eyes, still.
+fn plain(place: Memo<Option<Place>>, words: Memo<Words>) -> View {
+    view()
+        .size_full()
+        .opacity(move || words.get().pose[3])
+        .children(SILHOUETTE.map(|shape| blob(place, words, Tone::KumoMid, move |_| shape)))
+        .children([0, 1].map(|eye| blob(place, words, Tone::KumoEye, move |words| words.eyes[eye])))
+}
+
+/// One rounded piece of the plain Kumo: `shape`'s centre and half size in body units.
+fn blob(
+    place: Memo<Option<Place>>,
+    words: Memo<Words>,
+    tone: Tone,
+    shape: impl Fn(&Words) -> [f32; 4] + 'static,
+) -> View {
+    view()
+        .absolute()
+        .bg(move || tint(tone))
+        .style_with(move |style| {
+            let Some(place) = place.get() else {
+                return style.hidden();
+            };
+            let [x, y, unit, _] = place.k;
+            let [across, up, half_width, half_height] = shape(&words.get());
+            style
+                .left(px(x + (across - half_width) * unit))
+                .top(px(y - (up + half_height) * unit))
+                .w(px(2.0 * half_width * unit))
+                .h(px(2.0 * half_height * unit))
+                .rounded(px(half_width.min(half_height) * unit))
+        })
+}
+
+fn tint(tone: Tone) -> AdaptiveColor {
+    let theme = theme();
+    theme.color(tone.token()).unwrap_or(theme.primary)
+}
+
+/// The refresh interval of the display the dock is on, or the primary one's, if either tells.
+fn refresh() -> Option<Duration> {
+    let on = window_state().and_then(|window| window.display);
+    let displays = displays();
+    let display = displays
+        .iter()
+        .find(|display| Some(&display.id) == on.as_ref())
+        .or_else(|| displays.iter().find(|display| display.primary))?;
+    let hertz = display.refresh_rate.filter(|hertz| *hertz >= 1.0)?;
+    Some(Duration::from_secs_f32(hertz.recip()))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_shader_compiles_clockless_with_exactly_the_words_the_view_sets() {
+        let program = Shader::compile(SOURCE).expect("Kumo's shader compiles");
+        assert!(
+            !program.animated(),
+            "it reads no clock, so a still pose draws once"
+        );
+        let mut declared: Vec<&str> = program
+            .uniforms()
+            .iter()
+            .map(|field| &*field.name)
+            .collect();
+        let mut set: Vec<&str> = POSE
+            .iter()
+            .map(|(name, _)| *name)
+            .chain(PLACED.iter().map(|(name, _)| *name))
+            .chain(PALETTE.iter().map(|(name, _)| *name))
+            .chain(["reach"])
+            .collect();
+        declared.sort_unstable();
+        set.sort_unstable();
+        assert_eq!(declared, set);
+    }
+}

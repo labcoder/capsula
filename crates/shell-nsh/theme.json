@@ -98,7 +98,8 @@
       "light-listen": "#9FCBFF",
       "light-speak": "#B8B2F7",
       "light-attention": "#FFC2A6",
-      "light-error": "#F27A8A"
+      "light-error": "#F27A8A",
+      "kumo-shadow": "#07061A"
     },
     "light": {
       "background": "#FAF9FF",
@@ -141,7 +142,8 @@
       "light-listen": "#62AAF5",
       "light-speak": "#8D84F3",
       "light-attention": "#FF9F78",
-      "light-error": "#E8566C"
+      "light-error": "#E8566C",
+      "kumo-shadow": "#4F548C"
     }
   }
 }
