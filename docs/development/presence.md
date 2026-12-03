@@ -506,8 +506,8 @@ Only `Surfaces` asks for a hide, and the hide names its opening.
   failed one's six seconds; a turn dropped before anything was said gives none. A tick carries
   only the clock, so a late timer closes nothing whose deadline still runs. The dock owns no pixel
   under a fullscreen app, once the panel reports `Shown`, or while the window is shown and not
-  minimized. Showing the panel or the window releases the pointer and the deadlines; a voice turn
-  stays. Until the NativeShell pump holds a `Surfaces`, its bare peek drives `PeekHolders` directly.
+  minimized. Showing the panel or the window, and entering or leaving fullscreen, releases the
+  pointer and the deadlines; a voice turn stays. Until the NativeShell pump holds a `Surfaces`, its bare peek drives `PeekHolders` directly.
 - **Requests to type.** Only a click inside the open peek, the shortcut's double tap, the tray's
   icon and the window's "Back to the dock" make one; a hover, a tap or click on the bar, voice and
   every report never do. While a window exists, minimized or not, every request but "Back to the
@@ -517,11 +517,14 @@ Only `Surfaces` asks for a hide, and the hide names its opening.
 - **Leaving.** A departure to another app closes the panel only after its activation. The tray's
   icon closes a wanted panel, and a tray click within 250 ms of a departure's close is that same
   gesture and does nothing. A fullscreen report closes the docked panel itself and leaves the
-  window alone.
+  window alone. A refusal is answered with the opening's hide, like every other close.
 - **The live surface** may paint Kumo and accept draft edits, and moves at one handover: to the
   window at its `Shown`, to the docked panel at its `Activated`, which hides the window. A
   refusal before then changes nothing live. A minimized window gives live to the dock, and its
-  restore takes it back.
+  restore takes it back. One change is in flight at a time: a request to type or for the window
+  during a handover is dropped, and every native owner ends each ask with a terminal report
+  from its own deadline. Closing the live window mid-handover ends the arriving panel too; a
+  window minimized or closed before it arrives leaves the panel live.
 
 ```mermaid
 stateDiagram-v2

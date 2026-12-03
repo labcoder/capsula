@@ -170,7 +170,7 @@ pub enum PanelReport {
     Shown,
     /// Windows reads it back in front.
     Activated,
-    /// It couldn't be shown or activated, and hid itself.
+    /// It couldn't be shown or activated: the step answers with its hide.
     Refused,
     /// Esc in its field, after `escape::decide` chose to dismiss.
     Dismissed,
@@ -264,16 +264,30 @@ struct Window {
     minimized: bool,
 }
 
-/// The dock's wanted state, held by the pump. While the panel and the window both exist, the
-/// one arriving is wanted and the other stays live until the handover.
+/// Which surfaces exist and which way a handover runs; the live one follows from it.
+#[derive(Clone, Copy, Debug, Default)]
+enum Open {
+    #[default]
+    Dock,
+    /// The docked panel, asked from the dock or live.
+    Panel(Panel),
+    /// The window, asked from the dock or shown.
+    Window(Window),
+    /// The live panel while the window that replaces it arrives.
+    PopOut(Panel, Window),
+    /// The live window while the docked panel that replaces it arrives.
+    BackToDock(Window, Panel),
+}
+
+/// The dock's wanted state, held by the pump. One change is in flight at a time: a request to
+/// type or for the window during a handover is dropped, and each native owner ends every ask
+/// with a terminal report from its own deadline (`Activated` or `Refused`, `Shown` or `Closed`).
 #[derive(Debug, Default)]
 pub struct Surfaces {
     peek: PeekHolders,
     /// The holders' visibility at the last step.
-    open: bool,
-    panel: Option<Panel>,
-    window: Option<Window>,
-    live: Live,
+    open_peek: bool,
+    open: Open,
     fullscreen: bool,
     openings: u64,
     generations: u64,
@@ -281,6 +295,14 @@ pub struct Surfaces {
     departed: Option<Instant>,
     /// The deadline the host was last told to wake at.
     wake: Option<Instant>,
+}
+
+/// A hide that gives the foreground back to no one; only Esc restores.
+fn hide(opening: Opening) -> Effect {
+    Effect::HidePanel {
+        opening,
+        restore: false,
+    }
 }
 
 impl Surfaces {
@@ -301,26 +323,32 @@ impl Surfaces {
             Event::DoubleTap if !self.fullscreen => self.ask(Tab::Chat, Asker::DoubleTap),
             Event::PeekClicked | Event::DoubleTap | Event::Tick => None,
             Event::TrayClicked => self.tray(now),
-            Event::OpenWindow(tab) => Some(self.show_window(tab)),
-            Event::BackToDock(tab) => match (self.panel, self.window) {
-                (None, Some(window)) if window.shown && !window.minimized => {
-                    Some(self.open_panel(tab, Asker::BackToDock))
+            Event::OpenWindow(tab) => self.open_window(tab),
+            Event::BackToDock(tab) => match self.open {
+                Open::Window(window) if window.shown && !window.minimized => {
+                    let (panel, ask) = self.new_panel(tab, Asker::BackToDock);
+                    self.open = Open::BackToDock(window, panel);
+                    Some(ask)
                 }
                 _ => None,
             },
             Event::Panel(opening, report) => self.panel_report(opening, report, now),
             Event::Window(generation, report) => self.window_report(generation, report),
             Event::Fullscreen(primary) => {
-                self.fullscreen = primary == Primary::Fullscreen;
-                if self.fullscreen {
+                let fullscreen = primary == Primary::Fullscreen;
+                // Entering or leaving, the bar starts at rest; only a turn still running holds it.
+                if fullscreen != self.fullscreen {
                     self.peek.release_pointer();
-                    self.close_panel()
+                }
+                self.fullscreen = fullscreen;
+                if fullscreen {
+                    self.take_panel().map(hide)
                 } else {
                     None
                 }
             }
         };
-        self.open = self.peek.visibility(now) == Visibility::Open;
+        self.open_peek = self.peek.visibility(now) == Visibility::Open;
         let due = self.peek.deadline(now);
         let wake = due.filter(|_| due != self.wake).map(Effect::Wake);
         self.wake = due;
@@ -328,15 +356,28 @@ impl Surfaces {
     }
 
     pub fn wanted(&self) -> Wanted {
-        let surface = match (self.panel, self.window) {
-            (Some(panel), Some(window)) if window.shown => Surface::Panel(panel.ask),
-            (_, Some(window)) => Surface::Window {
-                minimized: window.minimized,
-            },
-            (Some(panel), None) => Surface::Panel(panel.ask),
-            (None, None) => Surface::Dock,
+        let (surface, live) = match self.open {
+            Open::Dock => (Surface::Dock, Live::Dock),
+            Open::Panel(panel) => (Surface::Panel(panel.ask), Live::Dock),
+            Open::PopOut(_, window) => (
+                Surface::Window {
+                    minimized: window.minimized,
+                },
+                Live::Dock,
+            ),
+            Open::BackToDock(_, panel) => (Surface::Panel(panel.ask), Live::Window),
+            Open::Window(window) => (
+                Surface::Window {
+                    minimized: window.minimized,
+                },
+                if window.shown && !window.minimized {
+                    Live::Window
+                } else {
+                    Live::Dock
+                },
+            ),
         };
-        let peek = (!self.covered()).then_some(if self.open {
+        let peek = (!self.covered()).then_some(if self.open_peek {
             Visibility::Open
         } else {
             Visibility::Rest
@@ -344,48 +385,84 @@ impl Surfaces {
         Wanted {
             surface,
             peek,
-            live: self.live,
+            live,
         }
     }
 
     /// A shown panel, a shown window or a fullscreen app leaves the dock no pixel.
     fn covered(&self) -> bool {
+        let window = |window: Window| window.shown && !window.minimized;
         self.fullscreen
-            || self.panel.is_some_and(|panel| panel.stage != Stage::Asked)
-            || self
-                .window
-                .is_some_and(|window| window.shown && !window.minimized)
+            || match self.open {
+                Open::Dock => false,
+                Open::Panel(panel) => panel.stage != Stage::Asked,
+                Open::Window(shown) => window(shown),
+                Open::PopOut(..) | Open::BackToDock(..) => true,
+            }
     }
 
-    /// A request to type: a window that exists takes it instead, and one panel opening at a time.
+    /// A request to type: a window that exists takes it instead, and nothing starts while a
+    /// panel is asked or a handover runs.
     fn ask(&mut self, tab: Tab, from: Asker) -> Option<Effect> {
-        if let Some(window) = self.window {
-            return Some(Effect::ShowWindow {
+        match self.open {
+            Open::Dock => {
+                let (panel, ask) = self.new_panel(tab, from);
+                self.open = Open::Panel(panel);
+                Some(ask)
+            }
+            Open::Window(window) => Some(Effect::ShowWindow {
                 generation: window.generation,
                 tab,
-            });
+            }),
+            Open::Panel(_) | Open::PopOut(..) | Open::BackToDock(..) => None,
         }
-        self.panel.is_none().then(|| self.open_panel(tab, from))
     }
 
-    fn open_panel(&mut self, tab: Tab, from: Asker) -> Effect {
+    fn new_panel(&mut self, tab: Tab, from: Asker) -> (Panel, Effect) {
         self.openings = self.openings.wrapping_add(1);
         let (opening, ask) = (Opening(self.openings), Ask { tab, from });
-        self.panel = Some(Panel {
+        let panel = Panel {
             opening,
             ask,
             stage: Stage::Asked,
-        });
-        Effect::AskPanel { opening, ask }
+        };
+        (panel, Effect::AskPanel { opening, ask })
     }
 
-    /// Hides the panel without giving the foreground back; only Esc restores.
-    fn close_panel(&mut self) -> Option<Effect> {
-        let panel = self.panel.take()?;
-        Some(Effect::HidePanel {
-            opening: panel.opening,
-            restore: false,
-        })
+    fn open_window(&mut self, tab: Tab) -> Option<Effect> {
+        let window = |generation| Window {
+            generation,
+            shown: false,
+            minimized: false,
+        };
+        let generation = match self.open {
+            Open::Window(window) => window.generation,
+            Open::PopOut(..) | Open::BackToDock(..) => return None,
+            Open::Panel(panel) if panel.stage == Stage::Asked => return None,
+            Open::Dock | Open::Panel(_) => {
+                self.generations = self.generations.wrapping_add(1);
+                Generation(self.generations)
+            }
+        };
+        match self.open {
+            Open::Dock => self.open = Open::Window(window(generation)),
+            Open::Panel(panel) => self.open = Open::PopOut(panel, window(generation)),
+            _ => {}
+        }
+        Some(Effect::ShowWindow { generation, tab })
+    }
+
+    /// Ends whichever panel exists, keeping the window it shares a handover with.
+    fn take_panel(&mut self) -> Option<Opening> {
+        let (rest, panel) = match self.open {
+            Open::Panel(panel) => (Open::Dock, panel),
+            Open::PopOut(panel, window) | Open::BackToDock(window, panel) => {
+                (Open::Window(window), panel)
+            }
+            Open::Dock | Open::Window(_) => return None,
+        };
+        self.open = rest;
+        Some(panel.opening)
     }
 
     /// The icon's toggle: the click that a departure just answered is consumed.
@@ -398,39 +475,26 @@ impl Surfaces {
             return None;
         }
         if matches!(self.wanted().surface, Surface::Panel(_)) {
-            return self.close_panel();
+            return self.take_panel().map(hide);
         }
         self.ask(Tab::Chat, Asker::Tray)
     }
 
-    fn show_window(&mut self, tab: Tab) -> Effect {
-        if let Some(window) = self.window {
-            return Effect::ShowWindow {
-                generation: window.generation,
-                tab,
-            };
-        }
-        self.generations = self.generations.wrapping_add(1);
-        let generation = Generation(self.generations);
-        self.window = Some(Window {
-            generation,
-            shown: false,
-            minimized: false,
-        });
-        Effect::ShowWindow { generation, tab }
-    }
-
-    /// Only the current opening's reports count, each in its stage.
+    /// Only the current opening's reports count, each in its stage. The arriving panel's
+    /// activation is the handover from a live window.
     fn panel_report(
         &mut self,
         opening: Opening,
         report: PanelReport,
         now: Instant,
     ) -> Option<Effect> {
-        let panel = self
-            .panel
-            .as_mut()
-            .filter(|panel| panel.opening == opening)?;
+        let panel = match &mut self.open {
+            Open::Panel(panel) | Open::PopOut(panel, _) | Open::BackToDock(_, panel) => panel,
+            Open::Dock | Open::Window(_) => return None,
+        };
+        if panel.opening != opening {
+            return None;
+        }
         match (report, panel.stage) {
             (PanelReport::Shown, Stage::Asked) => {
                 panel.stage = Stage::Shown;
@@ -439,59 +503,83 @@ impl Surfaces {
             }
             (PanelReport::Activated, Stage::Shown) => {
                 panel.stage = Stage::Activated;
-                if self.live != Live::Window {
+                let Open::BackToDock(window, panel) = self.open else {
                     return None;
-                }
-                self.live = Live::Dock;
-                self.window
-                    .take()
-                    .map(|window| Effect::HideWindow(window.generation))
+                };
+                self.open = Open::Panel(panel);
+                Some(Effect::HideWindow(window.generation))
             }
-            (PanelReport::Refused, _) => {
-                self.panel = None;
-                None
-            }
+            (PanelReport::Refused, _) => self.take_panel().map(hide),
             (PanelReport::Dismissed, Stage::Shown | Stage::Activated) => {
                 let restore = panel.ask.from.restores();
-                self.panel = None;
-                Some(Effect::HidePanel { opening, restore })
+                self.take_panel()
+                    .map(|opening| Effect::HidePanel { opening, restore })
             }
             (PanelReport::Left(Front::Other), Stage::Activated) => {
                 self.departed = Some(now);
-                self.close_panel()
+                self.take_panel().map(hide)
             }
             _ => None,
         }
     }
 
-    /// Only the current generation's reports count. A shown window takes live from the dock and
-    /// hides the panel it replaces; a minimized one gives live back.
+    /// Only the current generation's reports count. The arriving window's `Shown` is the
+    /// handover from a live panel; one minimized or closed before it never arrived.
     fn window_report(&mut self, generation: Generation, report: WindowReport) -> Option<Effect> {
-        let window = self
-            .window
-            .as_mut()
-            .filter(|window| window.generation == generation)?;
-        match report {
-            WindowReport::Shown => {
-                window.shown = true;
-                window.minimized = false;
+        let window = match self.open {
+            Open::Window(window) | Open::PopOut(_, window) | Open::BackToDock(window, _) => window,
+            Open::Dock | Open::Panel(_) => return None,
+        };
+        if window.generation != generation {
+            return None;
+        }
+        let shown = Window {
+            shown: true,
+            minimized: false,
+            ..window
+        };
+        match (report, self.open) {
+            (WindowReport::Shown, Open::Window(_)) if !window.shown || window.minimized => {
                 self.peek.release_pointer();
-                if self.live == Live::Window {
-                    return None;
-                }
-                self.live = Live::Window;
-                self.close_panel()
-            }
-            WindowReport::Minimized => {
-                window.minimized = true;
-                self.live = Live::Dock;
-                self.close_panel()
-            }
-            WindowReport::Closed => {
-                self.window = None;
-                self.live = Live::Dock;
+                self.open = Open::Window(shown);
                 None
             }
+            (WindowReport::Shown, Open::PopOut(panel, _)) => {
+                self.peek.release_pointer();
+                self.open = Open::Window(shown);
+                Some(hide(panel.opening))
+            }
+            (WindowReport::Minimized, Open::Window(_)) => {
+                self.open = Open::Window(Window {
+                    minimized: true,
+                    ..window
+                });
+                None
+            }
+            (WindowReport::Minimized, Open::PopOut(panel, _)) => {
+                self.open = Open::Panel(panel);
+                Some(Effect::HideWindow(generation))
+            }
+            (WindowReport::Minimized, Open::BackToDock(_, panel)) => {
+                self.open = Open::Window(Window {
+                    minimized: true,
+                    ..window
+                });
+                Some(hide(panel.opening))
+            }
+            (WindowReport::Closed, Open::PopOut(panel, _)) => {
+                self.open = Open::Panel(panel);
+                None
+            }
+            (WindowReport::Closed, Open::BackToDock(_, panel)) => {
+                self.open = Open::Dock;
+                Some(hide(panel.opening))
+            }
+            (WindowReport::Closed, _) => {
+                self.open = Open::Dock;
+                None
+            }
+            _ => None,
         }
     }
 }

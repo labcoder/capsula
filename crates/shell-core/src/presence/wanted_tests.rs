@@ -4,7 +4,7 @@ use super::Ending::{Dropped, Failed, Spoken};
 use super::PeekEvent::{BarTapped, HoverEntered, HoverLeft, TurnBegan, TurnEnded};
 use super::{
     Ask, Asker, Effect, Event, Front, Generation, Live, Opening, PanelReport, PeekHolders, Primary,
-    Surface, Surfaces, Tab, Visibility, WindowReport,
+    Surface, Surfaces, Tab, Visibility, Wanted, WindowReport,
 };
 use crate::presence::geometry::peek::{Click, Hit, Press};
 
@@ -191,6 +191,8 @@ fn a_hold_while_the_window_is_minimized_peeks() {
         (200, window(G1, WindowReport::Minimized), None, None, OPEN),
         (1000, peek(TurnEnded(Spoken)), None, Some(2500), OPEN),
         (2500, Event::Tick, None, None, REST),
+        (3000, peek(TurnBegan), None, None, OPEN),
+        (3100, peek(TurnEnded(Dropped)), None, None, REST),
     ]);
     assert_eq!(
         run.surface(),
@@ -382,7 +384,13 @@ fn shown_then_refused_leaves_the_window_live() {
             None,
         ),
         (20, panel(O1, PanelReport::Shown), None, None, None),
-        (30, panel(O1, PanelReport::Refused), None, None, None),
+        (
+            30,
+            panel(O1, PanelReport::Refused),
+            Some(hide(O1)),
+            None,
+            None,
+        ),
     ]);
     assert_eq!(
         run.surface(),
@@ -401,7 +409,21 @@ fn shown_then_refused_leaves_the_window_live() {
         ),
         (50, panel(O2, PanelReport::Shown), None, None, None),
         (55, window(G1, WindowReport::Shown), None, None, None),
+        (56, Event::DoubleTap, None, None, None),
+        (57, Event::OpenWindow(Tab::Settings), None, None, None),
     ]);
+    assert_eq!(
+        run.surfaces.wanted(),
+        Wanted {
+            surface: Surface::Panel(Ask {
+                tab: Tab::Chat,
+                from: Asker::BackToDock
+            }),
+            peek: None,
+            live: Live::Window
+        },
+        "requests during the handover are dropped and the window stays live"
+    );
     assert_eq!(
         run.live(),
         Live::Window,
@@ -545,6 +567,8 @@ fn an_unknown_fullscreen_state_counts_as_clear() {
     run.play(&[
         (0, Event::Fullscreen(Primary::Fullscreen), None, None, None),
         (10, Event::DoubleTap, None, None, None),
+        (11, peek(TurnBegan), None, None, None),
+        (12, peek(TurnEnded(Spoken)), None, Some(1512), None),
         (20, Event::Fullscreen(Primary::Unknown), None, None, REST),
         (
             30,
@@ -711,4 +735,106 @@ fn a_tap_renews_six_seconds_independently_of_hover_and_a_turn() {
         Visibility::Rest,
         "a dropped turn lingers not"
     );
+}
+
+#[test]
+fn closing_the_live_window_mid_handover_ends_the_arriving_panel() {
+    let mut run = Run::window_shown();
+    run.play(&[
+        (
+            10,
+            Event::BackToDock(Tab::Chat),
+            Some(ask_panel(O1, Asker::BackToDock)),
+            None,
+            None,
+        ),
+        (20, panel(O1, PanelReport::Shown), None, None, None),
+        (
+            30,
+            window(G1, WindowReport::Closed),
+            Some(hide(O1)),
+            None,
+            REST,
+        ),
+        (40, panel(O1, PanelReport::Activated), None, None, REST),
+    ]);
+    assert_eq!(
+        run.surfaces.wanted(),
+        Wanted {
+            surface: Surface::Dock,
+            peek: REST,
+            live: Live::Dock
+        },
+        "close leaves the bar"
+    );
+}
+
+#[test]
+fn a_window_minimized_or_closed_before_it_arrives_leaves_the_panel_live() {
+    let mut run = Run::activated();
+    run.play(&[(
+        30,
+        Event::OpenWindow(Tab::Chat),
+        Some(show_window(Tab::Chat)),
+        None,
+        None,
+    )]);
+    assert_eq!(
+        run.surfaces.wanted(),
+        Wanted {
+            surface: Surface::Window { minimized: false },
+            peek: None,
+            live: Live::Dock
+        },
+        "the window is wanted, the panel still live"
+    );
+    run.play(&[
+        (
+            40,
+            window(G1, WindowReport::Minimized),
+            Some(Effect::HideWindow(G1)),
+            None,
+            None,
+        ),
+        (50, window(G1, WindowReport::Shown), None, None, None),
+    ]);
+    assert!(
+        matches!(run.surface(), Surface::Panel(_)) && run.live() == Live::Dock,
+        "the panel never handed over"
+    );
+}
+
+#[test]
+fn an_old_generation_report_after_a_reopen_changes_nothing() {
+    let mut run = Run::window_shown();
+    let g2 = Generation(2);
+    run.play(&[
+        (10, window(G1, WindowReport::Closed), None, None, REST),
+        (
+            20,
+            Event::OpenWindow(Tab::Chat),
+            Some(Effect::ShowWindow {
+                generation: g2,
+                tab: Tab::Chat,
+            }),
+            None,
+            REST,
+        ),
+        (30, window(g2, WindowReport::Shown), None, None, None),
+        (40, window(G1, WindowReport::Closed), None, None, None),
+        (50, window(G1, WindowReport::Minimized), None, None, None),
+    ]);
+    assert_eq!(run.live(), Live::Window, "the second window stays live");
+}
+
+#[test]
+fn a_duplicate_shown_keeps_the_linger() {
+    let mut run = Run::window_shown();
+    run.play(&[
+        (100, peek(TurnBegan), None, None, None),
+        (1000, peek(TurnEnded(Spoken)), None, Some(2500), None),
+        (1100, window(G1, WindowReport::Shown), None, None, None),
+        (2000, window(G1, WindowReport::Minimized), None, None, OPEN),
+        (2500, Event::Tick, None, None, REST),
+    ]);
 }
