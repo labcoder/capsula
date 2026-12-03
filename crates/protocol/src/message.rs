@@ -1061,6 +1061,17 @@ pub enum DataToBrain {
     QueuedHello(Hello, IssueSession),
     /// Once after the authenticated data Hello, before session traffic; absent uses built-in metrics.
     TextMetrics(Option<TextMetricsV1>),
+    /// A typed turn whose user confirmed replacing exactly one other task.
+    ReplaceTask {
+        /// Counted with ordinary typed turns on this connection.
+        turn: u32,
+        /// The intended destination; none means a new task.
+        target: Option<ThreadId>,
+        /// The one run that may be stopped.
+        working: WorkingTask,
+        /// The new turn, never a replay of the old one.
+        text: Content,
+    },
 }
 
 /// Brain to shell, on the data pipe.

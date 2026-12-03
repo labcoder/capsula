@@ -972,6 +972,7 @@ impl Shared {
                     && out.try_send(message).is_ok();
             }
             ControlToBrain::VoiceHoldRecognized { gesture, .. }
+            | ControlToBrain::TaskHoldRecognized { gesture, .. }
             | ControlToBrain::ScreenHoldRecognized { gesture, .. } => {
                 if hold.is_some()
                     || input.consent_answers != 0
@@ -1716,7 +1717,8 @@ impl LinkHandle {
                 turn,
                 screen: ScreenChoice::None,
                 ..
-            } => Some(*turn),
+            }
+            | DataToBrain::ReplaceTask { turn, .. } => Some(*turn),
             DataToBrain::TextSubmit { .. } | DataToBrain::AskAbout { .. } if session.io.queued => {
                 return false;
             }
@@ -1744,7 +1746,11 @@ impl LinkHandle {
                 }
                 let turn = matches!(
                     &out,
-                    DataOut::Submit(DataToBrain::TextSubmit { .. } | DataToBrain::AskAbout { .. })
+                    DataOut::Submit(
+                        DataToBrain::TextSubmit { .. }
+                            | DataToBrain::ReplaceTask { .. }
+                            | DataToBrain::AskAbout { .. }
+                    )
                 );
                 if turn && outbox.submits.load(Ordering::SeqCst) == u32::MAX {
                     self.shared.lose(session.generation, &session.alive);
@@ -3255,8 +3261,10 @@ fn write_data(
                 write_data_frame(&mut &*data, message, &mut encoded, || {
                     let DataToBrain::MicPcm(packet) = message else {
                         #[cfg(any(test, feature = "test-support"))]
-                        if matches!(message, DataToBrain::TextSubmit { .. })
-                            && shared.hold_text_writer.load(Ordering::Acquire) != 0
+                        if matches!(
+                            message,
+                            DataToBrain::TextSubmit { .. } | DataToBrain::ReplaceTask { .. }
+                        ) && shared.hold_text_writer.load(Ordering::Acquire) != 0
                         {
                             shared.hold_text_writer.store(2, Ordering::Release);
                             while shared.hold_text_writer.load(Ordering::Acquire) != 0

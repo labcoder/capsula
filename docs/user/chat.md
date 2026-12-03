@@ -5,6 +5,10 @@ Kumo, or to the task you explicitly [switched to](tasks.md). Browsing Tasks does
 where your next message goes. Esc stops work, clears the drawing, then closes the panel;
 closing and reopening keeps your draft.
 
+If a different task is still working, typing or holding to talk here won't stop it
+automatically. The typing panel tells you another task is working and keeps your draft.
+Wait for the task to finish, or stop it explicitly and send again.
+
 The panel shows the focused conversation below the input, including live answers. **Tasks…**
 opens the separate browser without changing where your next message goes. A task header
 offers **Back to Kumo**. Tab or click into the message region to use Page Up and Page Down;

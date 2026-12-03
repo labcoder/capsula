@@ -56,6 +56,45 @@ fn prepared(core: &Coordinator, thread: Option<ThreadId>) -> HoldSnapshot {
     snapshot
 }
 
+#[test]
+fn a_cross_task_hold_checks_the_exact_run_again_after_release() {
+    let mut core = ready_for("captured");
+    let typed = |turn| Input::Turn {
+        turn,
+        thread: Some(T),
+        text: "working task".into(),
+    };
+    core.handle(typed(1)).unwrap();
+    let stale = prepared(&core, None);
+
+    core.handle(typed(2)).unwrap();
+    let current = core.current_run();
+    assert_eq!(current, Some(RunId(11)));
+    assert_eq!(
+        core.submit_hold(stale.clone(), "late recognized words".into(), None),
+        Err(()),
+    );
+    assert!(stale.cancel.load(Ordering::SeqCst));
+    assert_eq!(core.current_run(), current);
+
+    let blank = prepared(&core, None);
+    assert_eq!(core.submit_hold(blank.clone(), "\n ".into(), None), Err(()));
+    assert_eq!(core.submit_hold(blank, "later words".into(), None), Err(()));
+    assert_eq!(core.current_run(), current);
+
+    let aborted = prepared(&core, None);
+    aborted.cancel.store(true, Ordering::SeqCst);
+    assert_eq!(
+        core.submit_hold(aborted, "aborted words".into(), None),
+        Err(())
+    );
+    assert_eq!(core.current_run(), current);
+
+    core.submit_hold(prepared(&core, None), "new task".into(), None)
+        .unwrap();
+    assert_eq!(core.current_run(), Some(RunId(12)));
+}
+
 fn sending(core: &mut Coordinator) -> Vec<Effect> {
     core.handle_with_screen_grant(Input::SendReady {
         key: SendKey::Build(engine_key(core, R)),

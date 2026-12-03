@@ -9,8 +9,7 @@ use super::{Coordinator, Effect};
 
 impl Coordinator {
     /// Counted like a typed turn, then classified once, whether or not the part resolves, so the
-    /// delete fences it passed retire. A part that no longer resolves, or a thread being deleted,
-    /// refuses it; otherwise its run replaces the current one and the shell is asked to follow.
+    /// delete fences it passed retire. The ask has no authority to interrupt another task.
     pub(super) fn asked(
         &mut self,
         turn: u32,
@@ -25,7 +24,8 @@ impl Coordinator {
             .drawing
             .part(scene, element)
             .map(|(thread, alt, part)| (thread, text(&part, alt)));
-        let admitted = self.admits(part.as_ref().map(|&(thread, _)| thread));
+        let target = part.as_ref().map(|&(thread, _)| thread);
+        let admitted = self.admits(target) && self.replacement_for(target).is_none();
         let Some((thread, Some(text))) = part.filter(|_| admitted) else {
             tracing::debug!(admitted, "ask about a part dropped");
             effects.push(Effect::Control(ControlToShell::TurnRefused {

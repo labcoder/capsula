@@ -231,6 +231,7 @@ impl Tapped for DataToBrain {
             Self::Hello(_) => "Hello",
             Self::QueuedHello(..) => "QueuedHello",
             Self::TextSubmit { .. } => "TextSubmit",
+            Self::ReplaceTask { .. } => "ReplaceTask",
             Self::TextMetrics(_) => "TextMetrics",
             Self::Credit { .. } => "Credit",
             Self::PageRequest { .. } => "PageRequest",

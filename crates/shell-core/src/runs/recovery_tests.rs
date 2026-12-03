@@ -3,7 +3,8 @@
 //! a delete of its thread, a disconnect or a new brain drops the text itself, not only the restore.
 
 use kumochi_protocol::message::{
-    Content, DataToShell, ErrorKey, Incarnation, Phase, RunId, RunOrigin, ThreadId, UserError,
+    AudioSession, Content, DataToShell, ErrorKey, Incarnation, Phase, RunId, RunOrigin, ThreadId,
+    UserError,
 };
 
 use super::{Applied, Refused, Runs};
@@ -68,6 +69,63 @@ fn failed(
     origin: Option<RunOrigin>,
 ) -> Option<Content> {
     ended(runs, run, thread, Phase::Failed, Some(key), origin).restore
+}
+
+fn confirmed_replacement() -> Runs {
+    let mut runs = ready();
+    runs.apply_state(RunId(8), ThreadId(2), Phase::Thinking, None);
+    assert!(runs.select_thread(Some(ThreadId(3))));
+    let offer = runs.offer_task_replacement(MARKER).unwrap().unwrap();
+    runs.confirm_task_replacement(offer, MARKER, AudioSession::Legacy, |_| true)
+        .unwrap();
+    runs
+}
+
+#[test]
+fn a_confirmed_refusal_returns_its_exact_draft_once_without_stopping_the_working_task() {
+    use crate::presence::typing::restore;
+
+    let mut runs = confirmed_replacement();
+    let target = Some(ThreadId(3));
+    assert_eq!(runs.refused(1, Some(ThreadId(2))), None);
+    assert_eq!(runs.refused(2, target), None);
+    let draft = runs.refused(1, target).expect("the exact rejected draft");
+    assert_eq!(restore("new draft", draft.clone()), None);
+    assert_eq!(restore("", draft), Some(MARKER.into()));
+    assert_eq!(runs.refused(1, target), None);
+    assert_eq!(runs.stoppable(), Some(RunId(8)));
+}
+
+#[test]
+fn a_replacement_refusal_cannot_restore_after_draft_ownership_is_lost() {
+    let target = Some(ThreadId(3));
+    for change in [
+        "edit",
+        "selection",
+        "deletion",
+        "newer send",
+        "stop",
+        "owned stop",
+    ] {
+        let mut runs = confirmed_replacement();
+        match change {
+            "edit" => runs.draft_edited(),
+            "selection" => {
+                runs.back_to_kumo();
+                assert!(runs.select_thread(target));
+            }
+            "deletion" => assert!(runs.confirm_delete(ThreadId(3))),
+            "newer send" => {
+                let offer = runs.offer_task_replacement("newer").unwrap().unwrap();
+                runs.confirm_task_replacement(offer, "newer", AudioSession::Legacy, |_| true)
+                    .unwrap();
+            }
+            "stop" => assert!(runs.stop().is_some()),
+            "owned stop" => assert!(runs.fence_run(RunId(8)).is_some()),
+            _ => unreachable!(),
+        }
+        assert_eq!(runs.refused(1, target), None, "{change}");
+    }
 }
 
 #[test]
@@ -389,10 +447,10 @@ fn any_other_ending_uses_the_text_up_and_a_later_valid_failure_cannot_revive_it(
             "{phase:?}"
         );
     }
-    // A turn the brain refused before naming a run takes its text with it.
+    // An ordinary turn the brain refused before naming a run takes its text with it.
     let mut runs = ready();
     submit(&mut runs, "x");
-    runs.refused(1, Some(ThreadId(1)));
+    assert_eq!(runs.refused(1, Some(ThreadId(1))), None);
     assert_eq!(runs.kept(), Vec::<usize>::new());
     assert_eq!(failed(&mut runs, 1, 1, ErrorKey::SessionEnded, None), None);
 }

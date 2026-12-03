@@ -269,7 +269,14 @@ impl<'a> Recognition<'a> {
             Err(_) => (Text::HoldFailed, Unsent::StopOn(session)),
         };
         Self {
-            screen: matches!(request, Ok(ControlToBrain::ScreenHoldRecognized { .. })),
+            screen: matches!(
+                request,
+                Ok(ControlToBrain::ScreenHoldRecognized { .. }
+                    | ControlToBrain::TaskHoldRecognized {
+                        screen: Some(_),
+                        ..
+                    })
+            ),
             notice,
             unsent,
         }
