@@ -1,7 +1,4 @@
-//! `cargo xtask live marks` and `cargo xtask live draw`: runs the copied dev brain once in the
-//! check's mode, bounded and in a kill-on-close job, and prints the brain's lines and one line from
-//! its exit code. `KUMOCHI_LIVE_BUDGET` reaches the brain through the environment; 0 is the dry
-//! run.
+//! Runs the copied dev brain in a bounded kill-on-close job for marks, draw and screen-focus.
 
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
@@ -16,16 +13,27 @@ use crate::platform;
 /// How long the check may run [guess: 37 requests at well under 45 s each].
 const LIMIT: Duration = Duration::from_mins(30);
 /// The brain's lines kept; anything else it printed is dropped.
-const KEPT: [&str; 4] = ["marks-check ", "request=", "mark=", "summary "];
+const KEPT: [&str; 6] = [
+    "marks-check ",
+    "request=",
+    "mark=",
+    "screen-focus ",
+    "case=",
+    "summary ",
+];
 
 /// Runs the brain in `folder`'s `bin` with `flag`, reported as `name`. Any exit but 0 fails.
-pub(super) fn run(folder: &Path, flag: &str, name: &str) -> Result<()> {
+pub(super) fn run(folder: &Path, flag: &str, name: &str, budget: Option<u32>) -> Result<()> {
     platform::Job::kill_on_close()
         .and_then(platform::Job::hold_self)
         .context("putting the run in a job")?;
     refuse_running(&platform::processes()?, std::process::id())?;
-    let child = brain_command(&folder.join("bin").join(BRAIN_EXE))
-        .arg(flag)
+    let mut command = brain_command(&folder.join("bin").join(BRAIN_EXE));
+    command.arg(flag);
+    if let Some(budget) = budget {
+        command.arg("screen-focus").arg(budget.to_string());
+    }
+    let child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -36,16 +44,19 @@ pub(super) fn run(folder: &Path, flag: &str, name: &str) -> Result<()> {
     for line in &lines {
         println!("{line}");
     }
-    println!(
-        "{}",
-        summary(
-            name,
-            status.as_ref().ok().and_then(ExitStatus::code),
-            &lines
-        )
-    );
+    if budget.is_none() {
+        println!(
+            "{}",
+            summary(
+                name,
+                status.as_ref().ok().and_then(ExitStatus::code),
+                &lines
+            )
+        );
+    }
     read.context("reading the check's lines")?;
-    ensure!(status?.success(), "the {name} stopped");
+    let status = status?;
+    ensure!(status.success(), "the {name} stopped ({status})");
     Ok(())
 }
 

@@ -1,7 +1,7 @@
 //! `cargo xtask live <check>`: the real dev brain, on the developer's own dev account, driven over
 //! its real pipes by slice 2's gate client. `account` only reads the non-secret account view;
 //! `signin` and `claude-signin` perform their respective sign-in flows, `claude-question` asks
-//! Claude Code three questions, and `catalog-provenance`, `image`, `marks` and `draw` run only the
+//! Claude Code three questions. Checks such as `marks`, `screen-focus` and `draw` run only the
 //! copied brain, each in its own mode.
 //!
 //! The brain serves only the `kumochi.exe` beside it, so, as in the slice 2 gate, an outer xtask
@@ -72,6 +72,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
             | Check::Image
             | Check::ImageDiagnostic
             | Check::Marks
+            | Check::ScreenFocus(_)
             | Check::Draw
             | Check::VoiceFetch,
         ) => {
@@ -97,6 +98,7 @@ enum Check {
     Image,
     ImageDiagnostic,
     Marks,
+    ScreenFocus(u32),
     Draw,
     VoiceFetch,
     ChatGptText(u32),
@@ -129,6 +131,7 @@ impl Check {
             Self::Image => &["image"],
             Self::ImageDiagnostic => &["image", "--diagnostic"],
             Self::Marks => &["marks"],
+            Self::ScreenFocus(_) => &["screen-focus"],
             Self::Draw => &["draw"],
             Self::VoiceFetch => &["voice-fetch"],
             Self::ChatGptText(_) => &["chatgpt-text"],
@@ -152,6 +155,19 @@ fn entry(identity: ProductIdentity, args: &[String]) -> Result<Entry> {
         && command == "chatgpt-text"
     {
         Check::ChatGptText(chatgpt_text::budget(options)?)
+    } else if let [command, options @ ..] = words
+        && command == "screen-focus"
+        && !inner
+    {
+        Check::ScreenFocus(match options {
+            [] => 0,
+            [flag, value] if flag == "--budget" => value
+                .parse::<u32>()
+                .ok()
+                .filter(|budget| *budget <= 30)
+                .context("screen-focus needs a request budget from 0 to 30")?,
+            _ => bail!("usage: cargo xtask live screen-focus [--budget N]"),
+        })
     } else {
         Check::ALL
         .into_iter()
@@ -174,7 +190,7 @@ fn entry(identity: ProductIdentity, args: &[String]) -> Result<Entry> {
                 ))
         })
         .context(
-            "usage: cargo xtask live account | signin | claude-signin [--disconnect] | claude-question | catalog-provenance | image [--diagnostic] | marks | draw | voice-fetch | chatgpt-text first-text --budget N",
+            "usage: cargo xtask live account | signin | claude-signin [--disconnect] | claude-question | catalog-provenance | image [--diagnostic] | marks | screen-focus [--budget N] | draw | voice-fetch | chatgpt-text first-text --budget N",
         )?
     };
     Ok(if inner {
@@ -212,7 +228,7 @@ fn prepare(check: Check) -> Result<()> {
         _ => None,
     };
     println!("live {name}: building the dev brain (at most {BUILD_LIMIT:?})");
-    build_brain()?;
+    build_brain(check)?;
     let me = std::env::current_exe()?;
     let target = me.parent().context("xtask has a folder")?;
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
@@ -222,13 +238,13 @@ fn prepare(check: Check) -> Result<()> {
         .join(LIVE_RUNS_DIR);
     let folder = live.join(stamp.to_string());
     let bin = folder.join(LIVE_RUN_BIN_DIR);
-    if matches!(check, Check::ChatGptText(_)) {
+    if matches!(check, Check::ChatGptText(_) | Check::ScreenFocus(_)) {
         fs::create_dir_all(&live)?;
         fs::create_dir(&folder)?;
     }
     fs::create_dir_all(&bin)?;
     fs::copy(target.join(BRAIN_EXE), bin.join(BRAIN_EXE)).context("copying the brain")?;
-    if text_plan.is_none() {
+    if text_plan.is_none() && !matches!(check, Check::ScreenFocus(_)) {
         println!("live {name}: running in {}", folder.display());
     }
     if check == Check::Catalog {
@@ -237,8 +253,11 @@ fn prepare(check: Check) -> Result<()> {
     match check {
         Check::Image => return image::run(&folder, IMAGE_CHECK_ARG),
         Check::ImageDiagnostic => return image::run(&folder, IMAGE_DIAGNOSTIC_ARG),
-        Check::Marks => return marks::run(&folder, MARKS_CHECK_ARG, "marks check"),
-        Check::Draw => return marks::run(&folder, DRAW_CHECK_ARG, "draw check"),
+        Check::Marks => return marks::run(&folder, MARKS_CHECK_ARG, "marks check", None),
+        Check::ScreenFocus(budget) => {
+            return marks::run(&folder, MARKS_CHECK_ARG, "screen focus check", Some(budget));
+        }
+        Check::Draw => return marks::run(&folder, DRAW_CHECK_ARG, "draw check", None),
         Check::VoiceFetch => return voice_fetch::run(&folder),
         _ => {}
     }
@@ -262,9 +281,12 @@ fn prepare(check: Check) -> Result<()> {
 }
 
 /// Builds the dev brain, ending the build and everything it started past [`BUILD_LIMIT`].
-fn build_brain() -> Result<()> {
+fn build_brain(check: Check) -> Result<()> {
     let mut cargo = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     cargo.args(["build", "--quiet", "--package", "kumochi-brain"]);
+    if matches!(check, Check::ScreenFocus(0)) {
+        cargo.arg("--offline");
+    }
     build(cargo, BUILD_LIMIT)
 }
 
@@ -860,7 +882,36 @@ mod tests {
             let error = entry(ProductIdentity::DEV, &args(list)).expect_err("refused");
             assert_eq!(
                 format!("{error:#}"),
-                "usage: cargo xtask live account | signin | claude-signin [--disconnect] | claude-question | catalog-provenance | image [--diagnostic] | marks | draw | voice-fetch | chatgpt-text first-text --budget N"
+                "usage: cargo xtask live account | signin | claude-signin [--disconnect] | claude-question | catalog-provenance | image [--diagnostic] | marks | screen-focus [--budget N] | draw | voice-fetch | chatgpt-text first-text --budget N"
+            );
+        }
+    }
+
+    #[test]
+    fn screen_focus_is_dev_only_and_dry_unless_explicitly_budgeted() {
+        let args = |list: &[&str]| list.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        for identity in [ProductIdentity::RELEASE, ProductIdentity::GATE] {
+            assert!(entry(identity, &args(&["screen-focus", "--budget", "30"])).is_err());
+        }
+        for (list, budget) in [
+            (&["screen-focus"][..], 0),
+            (&["screen-focus", "--budget", "30"], 30),
+        ] {
+            assert_eq!(
+                entry(ProductIdentity::DEV, &args(list)).expect("debug"),
+                Entry::Prepare(Check::ScreenFocus(budget))
+            );
+        }
+        assert!(entry(ProductIdentity::DEV, &args(&["screen-focus", "--inner"])).is_err());
+        for value in ["31", "-1", "invalid"] {
+            let error = entry(
+                ProductIdentity::DEV,
+                &args(&["screen-focus", "--budget", value]),
+            )
+            .expect_err("invalid request allowance");
+            assert_eq!(
+                error.to_string(),
+                "screen-focus needs a request budget from 0 to 30"
             );
         }
     }

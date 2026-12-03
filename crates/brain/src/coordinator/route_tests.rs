@@ -505,7 +505,9 @@ pub(super) fn line(text: &str) -> crate::context::InputItem {
     }
 }
 
-const PICTURE_LINE: &str = "The image is a picture of the user's screen, 1280 by 720 pixels, taken when they let go of the talk keys, with their mouse pointer where it was then.";
+fn picture_line() -> crate::context::InputItem {
+    line(&crate::context::screen_picture_line(1280, 720).expect("bundled picture line"))
+}
 pub(super) const CANT_SEE: &str = "The screen was not included: this model can't be sent images.";
 
 /// A build of `key` whose request names `choice`, with the first build's snapshot.
@@ -623,7 +625,7 @@ fn a_claude_routes_picture_goes_only_with_its_own_switch_on() {
             vec![
                 user(),
                 crate::context::InputItem::Image(jpeg()),
-                line(PICTURE_LINE),
+                picture_line(),
             ]
         } else {
             vec![user(), line(CANT_SEE)]
@@ -666,7 +668,7 @@ fn a_grant_refuses_a_picture_whose_fact_alone_went_false_and_rebuilds_without_it
         Some(vec![
             user(),
             crate::context::InputItem::Image(jpeg()),
-            line(PICTURE_LINE)
+            picture_line()
         ])
     );
     assert_eq!(
@@ -894,7 +896,7 @@ fn a_pictured_request_whose_picture_went_and_came_back_is_never_granted() {
         Some(vec![
             user(),
             crate::context::InputItem::Image(jpeg()),
-            line(PICTURE_LINE)
+            picture_line()
         ])
     );
     the_fact_goes_and_comes_back(&mut core);
@@ -960,7 +962,7 @@ fn a_claude_code_generation_change_loses_only_a_claude_code_picture() {
             vec![
                 user(),
                 crate::context::InputItem::Image(jpeg()),
-                line(PICTURE_LINE),
+                picture_line(),
             ]
         };
         assert_eq!(started_input(&effects), Some(expected), "{kind:?}");

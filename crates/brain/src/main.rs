@@ -25,7 +25,7 @@ const REFUSED: u8 = 76;
 enum Route {
     Detached,
     ParentBound,
-    BadParentBound,
+    BadArguments,
     Bridge(String),
     Screen,
     Speech,
@@ -38,6 +38,7 @@ enum DevCheck {
     Image,
     ImageDiagnostic,
     Marks,
+    ScreenFocus(u32),
     Draw,
     CatalogProvenance,
     VoiceFetch,
@@ -49,7 +50,7 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
             if args.next().is_none() {
                 Route::ParentBound
             } else {
-                Route::BadParentBound
+                Route::BadArguments
             }
         }
         Some(arg) if arg == MCP_BRIDGE => Route::Bridge(
@@ -64,7 +65,19 @@ fn route(mut args: impl Iterator<Item = OsString>) -> Route {
         Some(arg) if arg == constants::IMAGE_DIAGNOSTIC_ARG => {
             Route::Diagnostic(DevCheck::ImageDiagnostic)
         }
-        Some(arg) if arg == constants::MARKS_CHECK_ARG => Route::Diagnostic(DevCheck::Marks),
+        Some(arg) if arg == constants::MARKS_CHECK_ARG => match args.next().as_deref() {
+            None => Route::Diagnostic(DevCheck::Marks),
+            Some(mode) if mode == "screen-focus" => {
+                let budget = args.next().and_then(|arg| arg.to_str()?.parse().ok());
+                match budget {
+                    Some(budget) if args.next().is_none() => {
+                        Route::Diagnostic(DevCheck::ScreenFocus(budget))
+                    }
+                    _ => Route::BadArguments,
+                }
+            }
+            _ => Route::BadArguments,
+        },
         Some(arg) if arg == constants::DRAW_CHECK_ARG => Route::Diagnostic(DevCheck::Draw),
         Some(arg) if arg == constants::CATALOG_PROVENANCE_ARG => {
             Route::Diagnostic(DevCheck::CatalogProvenance)
@@ -84,7 +97,7 @@ fn main() -> ExitCode {
         Mode::Detached
     };
     match route {
-        Route::BadParentBound => ExitCode::from(BAD_ARGUMENTS),
+        Route::BadArguments => ExitCode::from(BAD_ARGUMENTS),
         _ if !supports(mode) => ExitCode::from(UNAVAILABLE),
         Route::ParentBound => ExitCode::from(parent_bound()),
         Route::Detached => run_detached(),
@@ -152,6 +165,7 @@ fn run_diagnostic(diagnostic: DevCheck) -> ExitCode {
         DevCheck::Image => image_check::run(image_check::Set::Check),
         DevCheck::ImageDiagnostic => image_check::run(image_check::Set::Diagnostic),
         DevCheck::Marks => marks_check::run(),
+        DevCheck::ScreenFocus(budget) => marks_check::run_screen_focus(budget),
         DevCheck::Draw => draw_check::run(),
         DevCheck::CatalogProvenance => provenance::run().code(),
         DevCheck::VoiceFetch => kumochi_brain::voice_gpu::fetch_check(),
