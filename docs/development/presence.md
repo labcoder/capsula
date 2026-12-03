@@ -451,7 +451,8 @@ rounded once. Sizes below are logical pixels.
   the bar and pushed to stay 12 inside the work area. On a work area too small for it, the card
   shrinks to what fits inside those margins (140 × 110 gives a 116 × 34 card) rather than leave it.
 - **Kumo.** A 64 square centred on the card's upper side. Kumo is a picture and owns no input pixels.
-  At the upper end of a side edge his square lies above the work area.
+  At the upper end of a side edge his square lies above the work area. A place whose Kumo square
+  would leave the coordinate range is refused.
 - **Panel.** 520 wide, at most 600 tall and never taller than the work area less 48, radius 22,
   24 from the edge, centred on the bar and kept 12 inside the work area.
 
@@ -461,8 +462,10 @@ anchor. Settings and the tray check that same named anchor without resaving it.
 
 `Position::snapped` turns a released drag into the place to save: the bar's centre is clamped to
 the edge's usable span, then the nearest named place within 24 wins, a tie going to the lower
-permille, and otherwise the point is saved as `Along`. Neighbouring places on a top or bottom edge
-are (L − 152) / 2 apart, so two are within reach of one release only on an edge of 248 or less.
+permille, and otherwise the point is saved as `Along`. Distances are measured to the places'
+exact centres; only painting rounds. An empty edge or an unusable scale saves nothing.
+Neighbouring places on a top or bottom edge are (L − 152) / 2 apart, so two are within reach of
+one release only on an edge of 248 or less.
 
 `PeekHolders` tracks hover and hold independently: ending either one leaves the peek open
 while the other is active. Leaving the owned rows gets 260 ms of grace; a touch or pen tap on
@@ -483,11 +486,11 @@ flowchart LR
 ```
 
 Two envelopes size the overlay. The Dock envelope bounds the corridor and card, pads them by 32
-for shadow, squash and overshoot, clips to the work area and stays fixed as the peek opens; the proxy's mask bitmap is sized from
-it too. The Panel envelope grows the Dock envelope out to the panel, padded the same way. The
-bounding rectangle only sizes things; it never fills gaps in the rows. The
-[NativeShell adapter](shell-nsh.md#the-dock) owns applying those rows and requesting panel
-activation. Dragging, voice linger and the general surface lifecycle are separate.
+for shadow, squash and overshoot, clips to the work area and stays fixed as the peek opens. The
+proxy's mask bitmap is sized from it too. The Panel envelope grows the Dock envelope out to the
+panel, padded the same way. The bounding rectangle only sizes things; it never fills gaps in the
+rows. The [NativeShell adapter](shell-nsh.md#the-dock) owns applying those rows and requesting
+panel activation. Dragging, voice linger and the general surface lifecycle are separate.
 
 ## Gate observer
 

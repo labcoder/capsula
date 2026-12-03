@@ -122,8 +122,14 @@ impl Position {
     /// What a drag released with the bar's centre at `centre` saves. `centre` is in physical
     /// screen pixels along `edge`. It is clamped to the edge's usable span first; then the nearest
     /// named place within 24 logical pixels wins, a tie going to the lower permille; otherwise
-    /// the point itself is kept.
-    pub fn snapped(edge: DockEdge, centre: i32, area: [i32; 4], scale: f32) -> DockPosition {
+    /// the point itself is kept. Distances are measured to the places' exact centres; only
+    /// painting rounds. An empty edge or an unusable scale saves nothing.
+    pub fn snapped(
+        edge: DockEdge,
+        centre: i32,
+        area: [i32; 4],
+        scale: f32,
+    ) -> Option<DockPosition> {
         const END: u16 = DockPosition::MAX_PERMILLE;
         let [x, y, width, height] = area;
         let (origin, span, named): (i32, i32, &[(u16, DockPosition)]) = match edge {
@@ -148,28 +154,29 @@ impl Position {
             DockEdge::Left => (y, height, &[(END / 2, DockPosition::MiddleLeft)]),
             DockEdge::Right => (y, height, &[(END / 2, DockPosition::MiddleRight)]),
         };
+        if span <= 0 || !scale.is_finite() || scale <= 0.0 {
+            return None;
+        }
         let scale = f64::from(scale);
-        let along = centre
-            .saturating_sub(origin)
-            .clamp(along_center(span, scale, 0), along_center(span, scale, END));
+        let place = |permille| along_exact(span, scale, permille);
+        let along = (f64::from(centre) - f64::from(origin)).clamp(place(0), place(END));
         let nearest = named
             .iter()
-            .map(|&(permille, place)| ((along - along_center(span, scale, permille)).abs(), place))
-            .min_by_key(|&(distance, _)| distance);
-        if let Some((distance, place)) = nearest
-            && distance <= rounded(24.0 * scale)
+            .map(|&(permille, named)| ((along - place(permille)).abs(), named))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((distance, named)) = nearest
+            && distance <= 24.0 * scale
         {
-            return place;
+            return Some(named);
         }
         let end_margin = end_margin(span, scale);
-        let permille = rounded(
-            (f64::from(along) - end_margin) / (f64::from(span) - 2.0 * end_margin) * f64::from(END),
-        );
-        DockPosition::Along {
+        let permille =
+            rounded((along - end_margin) / (f64::from(span) - 2.0 * end_margin) * f64::from(END));
+        Some(DockPosition::Along {
             edge,
             permille: u16::try_from(permille.clamp(0, i32::from(END)))
                 .expect("a clamped permille fits u16"),
-        }
+        })
     }
 }
 
@@ -196,11 +203,16 @@ fn end_margin(span: i32, scale: f64) -> f64 {
     (76.0 * scale).min(f64::from(span) / 2.0)
 }
 
-fn along_center(span: i32, scale: f64, permille: u16) -> i32 {
+/// Where a place's centre falls along its edge, in unrounded physical pixels.
+fn along_exact(span: i32, scale: f64, permille: u16) -> f64 {
     let end_margin = end_margin(span, scale);
     let along =
         f64::from(permille.min(DockPosition::MAX_PERMILLE)) / f64::from(DockPosition::MAX_PERMILLE);
-    rounded(end_margin + along * (f64::from(span) - 2.0 * end_margin))
+    end_margin + along * (f64::from(span) - 2.0 * end_margin)
+}
+
+fn along_center(span: i32, scale: f64, permille: u16) -> i32 {
+    rounded(along_exact(span, scale, permille))
 }
 
 #[expect(
@@ -430,7 +442,7 @@ mod tests {
         ] {
             assert_eq!(
                 Position::snapped(edge, centre, area, scale),
-                expected,
+                Some(expected),
                 "{edge:?} at {centre}, {scale}"
             );
         }
@@ -438,20 +450,45 @@ mod tests {
 
     #[test]
     fn only_an_edge_of_248_or_less_puts_two_places_in_reach_and_the_lower_wins() {
-        use kumochi_protocol::message::DockPosition::{MiddleLeft, TopCenter, TopLeft};
+        use kumochi_protocol::message::DockPosition::{MiddleLeft, TopCenter, TopLeft, TopRight};
 
-        // Neighbours are (248 - 152) / 2 = 48 apart, so their midpoint is 24 from both.
         let snap =
             |centre, width| Position::snapped(DockEdge::Top, centre, [0, 0, width, 900], 1.0);
-        assert_eq!(snap(100, 248), TopLeft);
-        assert_eq!(snap(148, 248), TopCenter);
-        assert_eq!(snap(100, 249), TopLeft);
-        assert_eq!(snap(101, 249), TopCenter);
+        // Neighbours are (248 - 152) / 2 = 48 apart, so their midpoint is 24 from both.
+        assert_eq!(snap(100, 248), Some(TopLeft));
+        assert_eq!(snap(148, 248), Some(TopCenter));
+        // At 249 the centres are 76, 124.5 and 173: no release is within 24 of two of them.
+        assert_eq!(snap(100, 249), Some(TopLeft));
+        assert_eq!(snap(101, 249), Some(TopCenter));
+        assert_eq!(snap(148, 249), Some(TopCenter));
+        assert_eq!(snap(149, 249), Some(TopRight));
         // Too short for both margins: every place is the middle, so the lowest wins.
-        assert_eq!(snap(149, 150), TopLeft);
+        assert_eq!(snap(149, 150), Some(TopLeft));
         assert_eq!(
             Position::snapped(DockEdge::Left, 0, [0, 0, 1440, 150], 1.0),
-            MiddleLeft
+            Some(MiddleLeft)
+        );
+    }
+
+    #[test]
+    fn an_empty_edge_or_an_unusable_scale_saves_nothing() {
+        for (area, scale) in [
+            ([0, 0, 0, 900], 1.0),
+            ([0, 0, -10, 900], 1.0),
+            ([0, 0, 1440, 900], 0.0),
+            ([0, 0, 1440, 900], -30_000_000.0),
+            ([0, 0, 1440, 900], f32::NAN),
+            ([0, 0, 1440, 900], f32::INFINITY),
+        ] {
+            assert_eq!(
+                Position::snapped(DockEdge::Top, 0, area, scale),
+                None,
+                "{area:?} at {scale}"
+            );
+        }
+        assert_eq!(
+            Position::snapped(DockEdge::Top, i32::MIN, [i32::MAX - 1, 0, 1, 900], 1.0),
+            Some(kumochi_protocol::message::DockPosition::TopLeft)
         );
     }
 
