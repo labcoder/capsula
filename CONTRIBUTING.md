@@ -37,7 +37,7 @@ THIRD-PARTY-NOTICES.md  notices for incorporated third-party source
 ## Checks and CI
 
 The commands are in `AGENTS.md`. CI (`.github/workflows/ci.yml`, Windows) runs fmt, clippy and tests; all must pass.
-- Deny runs for dependency/CI configuration changes and every scheduled or manual run.
+- Deny runs for dependency, `rust-toolchain.toml`, and CI configuration changes, and on every scheduled or manual run.
 - `kumochi-shell-nsh` has its own clippy, test and deny steps; the shared ones exclude it.
 - Cloud runs: `cloud-ci` PRs into main, `batch/**` pushes, manual dispatch, daily main checks.
 
