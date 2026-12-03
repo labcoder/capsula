@@ -5,7 +5,7 @@ Kumo, or to the task you explicitly [switched to](tasks.md). Browsing Tasks does
 where your next message goes. Esc stops work, clears the drawing, then closes the panel;
 closing and reopening keeps your draft.
 
-If a different task is still working, typing or holding to talk in Kumo won't stop it
+If a different task is still working, typing or holding to talk here won't stop it
 automatically. The typing panel tells you another task is working and keeps your draft.
 Wait for the task to finish, or stop it explicitly and send again.
 
