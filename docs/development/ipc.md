@@ -1007,7 +1007,8 @@ sequenceDiagram
 `ControlToBrain::EraseProfile { request, remove_models }` asks the brain to erase the whole
 profile (`store.md#delete-everything` lists what goes). It's answered on the same connection by
 `ControlToShell::ProfileErase { request: Some(request), state }`, and never replayed on a later
-connection.
+connection. Each connection gets one request: a second one on it is answered `Busy`, refused or
+not, so a shell retries only after it reconnects.
 
 ```mermaid
 sequenceDiagram
@@ -1026,21 +1027,37 @@ sequenceDiagram
         N->>S: Welcome, ShellTuning, ProfileErase Erasing
         N->>S: ProfileErase Complete or Incomplete
         Note over N,S: Complete: the connection closes and the ordinary start goes on
+        N->>S: first frame of the next connection: ProfileErase None Complete
     end
 ```
 
-The live brain answers `Busy` while work owns the profile, `Failed` when the erase couldn't be
-recorded or this platform's credential store can't name every entry, and `Restarting` only after
-the marker is made and flushed.
+The live brain answers `Busy` while work owns the profile (a run, a lease held or failed closed,
+a delete, a Clear, the background job, an issue filing, a key paste or a settings write),
+`Failed` when the erase couldn't be recorded, this platform's credential store can't name every
+entry, or the profile's folders aren't the ones a start erases (the same check maintenance makes),
+and `Restarting` only after the marker is made and flushed. From the fence on, the brain refuses
+unapplied every control that writes the profile outside the coordinator (settings, thread,
+drawing, account, connection, GitHub and issue ops), live or drained after the pipe ends. Once the
+marker may exist the brain ends as Quit however the pair ended, even when the answer couldn't be
+queued, and its exit writes nothing more to the profile besides the remote sign-outs.
 
 A start that finds the marker owed serves a maintenance connection: the ordinary handshake, then
-`ProfileErase { request: None, state: Erasing }` and its outcome, and nothing else. It runs the
-erase at once, whether or not a shell is connected, so a lost status, a cold launch and a slow
-erase all reach the next shell. On it the brain accepts only `Quitting` and, after
-`Incomplete { remaining }`, `EraseProfile` as Try again, answered with that request. On
-`Complete { remote_confirmed }` it closes the connection and the same pipes serve the ordinary
-start, which the shell reaches by reconnecting. Logging starts only after that, so an erase writes
-no new log. A start that can't read the markers refuses to open anything.
+`ProfileErase { request: None, state }` as the erase stands, and nothing else. It runs the erase at
+once, whether or not a shell is connected. It hears the shell's frames and the erase together, so
+`Quitting` and the pipe's end are heard while the erase runs. It accepts `EraseProfile` as Try
+again only once per `Incomplete { remaining }`, answered `Erasing` with that request; any other is
+answered `Busy`. Each status write is bounded by the handshake timeout. The erase's result
+decides: on `Complete { remote_confirmed }` maintenance ends whether or not a shell heard it, its
+capability is deleted, and the same pipes serve the ordinary start, which publishes a new one.
+Nothing is logged or tapped until then, so an erase writes no new log. A start that can't read the
+markers refuses to open anything.
+
+The first ordinary connection after a completed erase gets
+`ProfileErase { request: None, state: Complete { remote_confirmed } }` as its first control frame,
+once per completion; a start that didn't erase never sends it. Until it's sent, a marker in the
+local folder (`erase-complete.confirmed` or `erase-complete.unconfirmed`) keeps it across an exit,
+and it's removed before the frame is queued. When that removal fails the frame isn't sent, so it's
+never sent twice.
 
 ## The shell's side
 

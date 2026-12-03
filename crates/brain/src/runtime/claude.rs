@@ -76,6 +76,8 @@ pub(crate) struct Claude {
     again: bool,
     /// A Disconnect is still to finish.
     cleaning: bool,
+    /// Whether the last Disconnect's own sign-out exited cleanly; none since Delete everything's.
+    logged_out: Option<bool>,
     /// The generation a Cancel started: its Status decides whether Kumochi's folder goes.
     cancelled: Option<u64>,
     /// The launches admitted, until each one's teardown is over and its report, if one is due,
@@ -192,6 +194,7 @@ impl Claude {
             recheck: None,
             again: false,
             cleaning: false,
+            logged_out: None,
             cancelled: None,
             launches: Vec::new(),
             warm: None,
@@ -344,14 +347,16 @@ impl Claude {
     /// lane refused the job.
     pub(crate) fn disconnect_for_erase(&mut self) -> bool {
         let owed = self.lane.is_some() && self.sign_in == SignInStore::FileWithDacl;
+        self.logged_out = None;
         self.op(ConnectionOp::DisconnectClaudeCode);
         !owed || self.cleaning
     }
 
-    /// Whether the Disconnect has ended, and whether it removed the sign-in; `None` while it runs.
+    /// Whether the Disconnect has ended, and whether Claude Code confirmed its sign-out; `None`
+    /// while it runs. With none started there was nothing to sign out.
     pub(crate) fn erase_signed_out(&self) -> Option<bool> {
         if !self.cleaning {
-            Some(true)
+            Some(self.logged_out != Some(false))
         } else if self.out.is_none() {
             Some(false)
         } else {
@@ -402,8 +407,9 @@ impl Claude {
                     (false, SignInStore::FileWithDacl) => ClaudeCodeView::SignedOut { version },
                 };
             }
-            Ok(Outcome::Removed) => {
+            Ok(Outcome::Removed { logged_out }) => {
                 self.cleaning = false;
+                self.logged_out = Some(logged_out);
                 if self.finds {
                     self.again = true;
                 } else {

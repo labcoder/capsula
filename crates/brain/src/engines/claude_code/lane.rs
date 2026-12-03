@@ -104,8 +104,11 @@ pub(crate) enum Outcome {
     },
     /// The sign-in ended, however it went; a Status tells.
     LoginEnded,
-    /// Kumochi's folder and its marker are gone, or there was no marker.
-    Removed,
+    /// Kumochi's folder and its marker are gone, or there was no marker. `logged_out`: Claude
+    /// Code's own sign-out ran and exited cleanly first.
+    Removed {
+        logged_out: bool,
+    },
 }
 
 /// Why a call gave nothing. It carries nothing Claude Code printed and no path.
@@ -410,22 +413,25 @@ impl Worker {
                 self.hold()?;
                 platform::mark(&self.host.base.join(CLAUDE_CODE_DELETING))
                     .map_err(|_| Failure::Cleanup)?;
+                let mut logged_out = false;
                 if logout
                     && let Ok((program, _)) = self.found()
                     && let Ok(folders) = self.preflight()
                 {
                     let logout = piped(STATUS_CAP);
-                    // How the sign-out went changes nothing: the folder goes either way.
-                    self.call(&program, &folders.paths, &EntryPoint::Logout, logout)
-                        .ok();
+                    // The folder goes either way; only a clean exit says the account signed out.
+                    logged_out = matches!(
+                        self.call(&program, &folders.paths, &EntryPoint::Logout, logout),
+                        Ok((0, _))
+                    );
                 }
                 self.found = None;
                 self.settle()?;
-                Ok(Outcome::Removed)
+                Ok(Outcome::Removed { logged_out })
             }
             Work::Cleanup => {
                 self.settle()?;
-                Ok(Outcome::Removed)
+                Ok(Outcome::Removed { logged_out: false })
             }
         }
     }

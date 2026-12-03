@@ -125,6 +125,23 @@ pub(super) async fn read_control<const WATCH_FATAL: bool>(
     }
 }
 
+/// The controls that write the profile outside the coordinator, whose own fence refuses turns and
+/// asks; a fenced or recorded erase refuses them unapplied.
+fn writes_profile(message: &ControlToBrain) -> bool {
+    matches!(
+        message,
+        ControlToBrain::Settings(_)
+            | ControlToBrain::ThreadOp(_)
+            | ControlToBrain::DeleteThread { .. }
+            | ControlToBrain::ClearDrawing { .. }
+            | ControlToBrain::ClearMainChat { .. }
+            | ControlToBrain::AccountOp(_)
+            | ControlToBrain::Connection(_)
+            | ControlToBrain::GitHub(_)
+            | ControlToBrain::Issue { .. }
+    )
+}
+
 #[expect(clippy::too_many_lines, reason = "one flat arm per control message")]
 pub(super) fn control_input(message: ControlToBrain) -> Result<Option<Input>, Ended> {
     Ok(match message {
@@ -283,6 +300,9 @@ impl Brain {
     /// Applies a control frame with no shell to tell, as `serve` does once the core has gone.
     pub(super) fn control_offline(&mut self, message: ControlToBrain, len: usize, tap: &mut Tap) {
         tap.record(Pipe::Control, Direction::ToBrain, &message, len);
+        if self.erase_fenced() && writes_profile(&message) {
+            return;
+        }
         if let ControlToBrain::VoiceHoldStopped { gesture } = &message {
             self.holds.stopped(crate::coordinator::HoldKey {
                 epoch: self.epoch,
@@ -306,8 +326,10 @@ impl Brain {
             message,
             ControlToBrain::ReadModel { .. }
                 | ControlToBrain::ThreadOp(ThreadOp::AcknowledgeDone { .. })
+                | ControlToBrain::EraseProfile { .. }
         ) {
-            // The disconnected shell cannot start a read or mark a task opened.
+            // The disconnected shell cannot start a read, mark a task opened or hear an erase's
+            // answer.
             return;
         }
         if let ControlToBrain::AccountOp(op) = message {
@@ -344,6 +366,9 @@ impl Brain {
     ) -> Result<Option<Input>, Ended> {
         link.tap
             .record(Pipe::Control, Direction::ToBrain, &message, len);
+        if self.erase_fenced() && writes_profile(&message) {
+            return Ok(None);
+        }
         if let Some(registration) = link.registration
             && let Some((rate, output, narration)) = registration.get().control(&message)?
         {

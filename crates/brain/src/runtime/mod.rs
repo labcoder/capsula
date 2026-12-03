@@ -25,6 +25,7 @@ mod store_thread;
 mod terminal;
 #[cfg(test)]
 mod terminal_tests;
+pub(crate) use erase::Receipt;
 pub(crate) use issues::IssueEpochs;
 #[cfg(test)]
 pub(crate) use store_thread::REFUSE_SPAWN;
@@ -314,8 +315,9 @@ pub(crate) struct Brain {
     account: Accounts,
     issue_epochs: IssueEpochs,
     filing: issues::Filing,
-    /// A Delete everything ended serving; from then on nothing reopens the brain for work.
-    erasing: Option<erase::Ending>,
+    /// Delete everything: the one request each connection gets, the exit a recorded one began, and
+    /// a finished one's report. Boxed: `quit` moves the brain into its future.
+    erase: Box<erase::Live>,
     /// Claude Code's connection; its calls run on its own lane.
     claude: claude::Claude,
     /// Holds the next settings write until it sends or drops.
@@ -455,6 +457,7 @@ impl Brain {
             asks: access,
         } = engine;
         let (last_thread, last_run) = high_water;
+        let erase = Box::new(erase::Live::new(profile.data_dir()));
         let (inputs_tx, inputs) = mpsc::unbounded_channel();
         #[cfg(test)]
         let (observer, seen) = mpsc::unbounded_channel();
@@ -529,7 +532,7 @@ impl Brain {
             account,
             issue_epochs,
             filing: issues::Filing::new(),
-            erasing: None,
+            erase,
             claude: claude::Claude::default(),
             #[cfg(test)]
             config_gate: None,
@@ -675,17 +678,24 @@ impl Brain {
     pub(crate) async fn quit(mut self, deadline: Instant) -> Shutdown {
         self.settings_owed = Some(settings::Owed::default());
         self.local.cancel_check();
+        // An erase's exit writes nothing more to the profile the next start erases.
+        let erasing = self.erase_ended().is_some();
         if !self.signing_out() {
             self.claude.stop();
         }
         self.offline(Input::ShellLost);
         self.voice_quit();
-        self.pump_settings_offline();
+        if !erasing {
+            self.pump_settings_offline();
+        }
         let filing_in_time = self.finish_filing(deadline).await;
         #[cfg(test)]
         self.observer.send(Seen::QuitDraining).ok();
         let mut undeleted = self.coordinator.refused_delete();
         let cleared = tokio::time::timeout_at(deadline, async {
+            if self.erase_ended().is_some() {
+                return true;
+            }
             while self.coordinator.ending_runs() > 0
                 || self.coordinator.clears_in_flight()
                 || self.coordinator.deletes_pending()
@@ -726,7 +736,11 @@ impl Brain {
         .await
         .unwrap_or(false);
         let store = self.close_store(deadline).await;
-        let settings = self.drain_settings_by(deadline).await;
+        let settings = if erasing {
+            Stage::Confirmed
+        } else {
+            self.drain_settings_by(deadline).await
+        };
         // The sign-outs' cap is their own; what's left closes in its usual time after them.
         let deadline = if self.signing_out() {
             self.finish_sign_outs().await;
@@ -1276,7 +1290,7 @@ impl Brain {
         // An erase's end isn't a loss: nothing the shell sent after it is waited for.
         if reading
             && !quitting
-            && self.erasing.is_none()
+            && self.erase_ended().is_none()
             && (!WATCH_FATAL || !matches!(ended, Ended::Fatal(_)))
         {
             #[cfg(test)]
@@ -1319,7 +1333,9 @@ impl Brain {
                 self.control_after_loss(message, len, tap, audio);
             }
         }
-        let ended = match quit.get() {
+        // An erase that may be recorded ends the brain however the pair ended, so no other shell
+        // is served on its profile.
+        let ended = match self.erase_ended().or(quit.get()) {
             Some(deadline) => Ended::Quit { deadline },
             None => ended,
         };
@@ -1621,12 +1637,14 @@ impl Brain {
                 ping_sent = None;
                 self.deadline = None;
             }
-            if let Err(ended) = self.apply(effects, Some(&mut link)) {
-                tracing::warn!(?ended, "ending the connection");
-                return ended;
-            }
+            let applied = self.apply(effects, Some(&mut link));
+            // A recorded erase ends serving whether or not its answer could be queued.
             if let Some(deadline) = self.erase_ended() {
                 return Ended::Quit { deadline };
+            }
+            if let Err(ended) = applied {
+                tracing::warn!(?ended, "ending the connection");
+                return ended;
             }
             if hold_reply_failed {
                 return Ended::Lost;
@@ -1637,6 +1655,9 @@ impl Brain {
     /// A connection's first frames: the settings and the account, then anything owed from while
     /// no shell was connected.
     fn open(&mut self, link: &mut Link<'_, '_>) -> Result<(), Ended> {
+        if let Some(receipt) = self.erase_receipt() {
+            link.control(&receipt).map_err(|Full| Ended::Lost)?;
+        }
         if self
             .voice
             .as_mut()

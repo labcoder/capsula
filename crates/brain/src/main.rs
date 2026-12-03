@@ -178,17 +178,12 @@ fn run_diagnostic(_: DevCheck) -> ExitCode {
 }
 
 fn run_detached() -> ExitCode {
-    let runtime = match tokio::runtime::Builder::new_current_thread()
+    // Unlogged when it fails: nothing is written before the profile is known to owe no erase.
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-    {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            if logging::init(constants::BRAIN_LOG).is_ok() {
-                log_runtime_start_failed(&error);
-            }
-            return ExitCode::FAILURE;
-        }
+    else {
+        return ExitCode::FAILURE;
     };
     // Logging starts only once the profile owes no erase, so an erase never writes a new log.
     let ran = runtime.block_on(kumochi_brain::run(start_logging));
@@ -244,14 +239,6 @@ fn log_scene_start_failed(error: &io::Error) {
         kind = "scene_thread",
         os_code = error.raw_os_error(),
         "can't start scene destruction"
-    );
-}
-
-fn log_runtime_start_failed(error: &io::Error) {
-    tracing::error!(
-        kind = "async_runtime",
-        os_code = error.raw_os_error(),
-        "can't start the async runtime"
     );
 }
 

@@ -1,20 +1,20 @@
 //! A start that owes an erase (OSC-917) serves nothing but the erase's status. It answers the
-//! ordinary handshake, then sends `ProfileErase` until the erase is complete, accepting only
-//! `Quitting` and, after an incomplete erase, `EraseProfile` as Try again. The same pipes then
-//! serve the ordinary start, so a lost status, a cold launch and a slow erase all reach a shell.
+//! ordinary handshake, then sends `ProfileErase` as the erase stands, accepting only `Quitting`
+//! and, once per incomplete erase, `EraseProfile` as Try again. The erase's own result decides how
+//! maintenance ends: a complete one ends it whether or not a shell heard, and the brain then
+//! reports it to its first ordinary connection. The same pipes go on to serve the ordinary start.
 
-use kumochi_protocol::frame::{self, HEADER_LEN, Pipe};
+use kumochi_protocol::frame::Pipe;
 use kumochi_protocol::message::{
     Category, ControlToBrain, ControlToShell, EraseState, IssueSession, Remaining, ShellTuning,
 };
-use kumochi_protocol::tap::Direction;
-use tokio::io::AsyncWriteExt as _;
+use tokio::io::{AsyncWrite, AsyncWriteExt as _};
 use tokio::task::JoinHandle;
-use tokio::time::Instant;
+use tokio::time::{Instant, timeout_at};
 
 use super::{
     HANDSHAKE_TIMEOUT, Identity, IpcError, NO_SHELL_TIMEOUT, PipeLegs, Pipes, SessionError,
-    check_client, greet, read,
+    check_client, framed, greet, read, send,
 };
 use crate::tap::Tap;
 
@@ -27,19 +27,44 @@ pub(crate) enum Maintained {
     Quit,
 }
 
-/// One erase under way, and the request it answers.
-struct Running {
-    erase: JoinHandle<EraseState>,
-    request: Option<u32>,
+/// The owed erase: the attempt under way, if one is, and the one retry an incomplete one allows.
+struct Owed {
+    running: Option<(JoinHandle<EraseState>, Option<u32>)>,
+    state: EraseState,
+    retry: bool,
 }
 
-impl Running {
-    async fn finish(&mut self) -> EraseState {
-        (&mut self.erase).await.unwrap_or_else(|_| {
+impl Owed {
+    /// Waits for the attempt under way and takes its result; the request it answers.
+    async fn finish(&mut self) -> Option<u32> {
+        let (erase, request) = self.running.as_mut().expect("an attempt under way");
+        self.state = erase.await.unwrap_or_else(|_| {
             let mut remaining = Remaining::default();
             remaining.add(Category::Other);
             EraseState::Incomplete { remaining }
-        })
+        });
+        let request = *request;
+        self.running = None;
+        self.retry = true;
+        request
+    }
+
+    fn complete(&self) -> bool {
+        matches!(self.state, EraseState::Complete { .. })
+    }
+
+    /// Answers a Try again: the incomplete erase's one retry starts, and anything else is Busy.
+    fn try_again(
+        &mut self,
+        request: u32,
+        erase: impl FnOnce() -> JoinHandle<EraseState>,
+    ) -> EraseState {
+        if !std::mem::take(&mut self.retry) {
+            return EraseState::Busy;
+        }
+        self.running = Some((erase(), Some(request)));
+        self.state = EraseState::Erasing;
+        self.state
     }
 }
 
@@ -52,39 +77,31 @@ impl Pipes {
     pub(crate) async fn maintain(
         &mut self,
         identity: &Identity,
-        tap: &mut Tap,
         mut reserve: impl FnMut() -> IssueSession,
         mut erase: impl FnMut() -> JoinHandle<EraseState>,
     ) -> Result<Maintained, IpcError> {
-        let mut running = Some(Running {
-            erase: erase(),
-            request: None,
-        });
-        let mut state = EraseState::Erasing;
+        // Nothing is recorded: a pipe tap would write to disk before the erase completes.
+        let mut tap = Tap::default();
+        let mut owed = Owed {
+            running: Some((erase(), None)),
+            state: EraseState::Erasing,
+            retry: false,
+        };
         loop {
             tokio::select! {
                 accepted = self.control.connect() => accepted?,
-                finished = async { running.as_mut().expect("guarded").finish().await }, if running.is_some() => {
-                    running = None;
-                    state = finished;
-                    if matches!(state, EraseState::Complete { .. }) {
+                _ = owed.finish(), if owed.running.is_some() => {
+                    if owed.complete() {
                         return Ok(Maintained::Complete);
                     }
                     continue;
                 }
-                () = tokio::time::sleep(NO_SHELL_TIMEOUT), if running.is_none() => {
+                () = tokio::time::sleep(NO_SHELL_TIMEOUT), if owed.running.is_none() => {
                     return Ok(Maintained::Quit);
                 }
             }
             let served = self
-                .serve_status(
-                    identity,
-                    tap,
-                    &mut reserve,
-                    &mut erase,
-                    &mut running,
-                    &mut state,
-                )
+                .serve_status(identity, &mut tap, &mut reserve, &mut erase, &mut owed)
                 .await;
             self.renew()?;
             match served {
@@ -92,18 +109,22 @@ impl Pipes {
                 Ok(None) => {}
                 Err(error) => tracing::warn!(%error, "connection refused"),
             }
+            // The erase's result decides, whether or not its status reached the shell.
+            if owed.complete() {
+                return Ok(Maintained::Complete);
+            }
         }
     }
 
-    /// Greets one shell and serves it the status. None: the shell left and another may come.
+    /// Greets one shell and serves it the status, hearing its frames and the erase together.
+    /// None: the shell left and another may come.
     async fn serve_status(
         &mut self,
         identity: &Identity,
         tap: &mut Tap,
         reserve: &mut impl FnMut() -> IssueSession,
         erase: &mut impl FnMut() -> JoinHandle<EraseState>,
-        running: &mut Option<Running>,
-        state: &mut EraseState,
+        owed: &mut Owed,
     ) -> Result<Option<Maintained>, SessionError> {
         let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
         check_client(&self.control, &identity.shell_image)?;
@@ -118,30 +139,31 @@ impl Pipes {
             session: admitted.session,
             tuning: ShellTuning::default(),
         };
-        tokio::time::timeout_at(deadline, self.write(&tuning, tap))
+        timeout_at(deadline, send(&mut legs, &tuning, tap))
             .await
             .map_err(|_| SessionError::Timeout)??;
-        self.status(None, *state, tap).await?;
+        let (mut control_in, mut control_out) = tokio::io::split(&mut self.control);
+        status(&mut control_out, tap, None, owed.state).await?;
         loop {
-            if let Some(erasing) = running.as_mut() {
-                *state = erasing.finish().await;
-                let request = erasing.request;
-                *running = None;
-                self.status(request, *state, tap).await?;
-                if matches!(state, EraseState::Complete { .. }) {
-                    return Ok(Some(Maintained::Complete));
+            let read = read::<ControlToBrain>(&mut control_in, Pipe::Control);
+            tokio::pin!(read);
+            let frame = loop {
+                tokio::select! {
+                    frame = &mut read => break frame,
+                    request = owed.finish(), if owed.running.is_some() => {
+                        let told = status(&mut control_out, tap, request, owed.state).await;
+                        if owed.complete() {
+                            return Ok(Some(Maintained::Complete));
+                        }
+                        told?;
+                    }
                 }
-                continue;
-            }
-            match read::<ControlToBrain>(&mut self.control, Pipe::Control).await {
+            };
+            match frame {
                 Ok(Some(ControlToBrain::Quitting)) => return Ok(Some(Maintained::Quit)),
                 Ok(Some(ControlToBrain::EraseProfile { request, .. })) => {
-                    *running = Some(Running {
-                        erase: erase(),
-                        request: Some(request),
-                    });
-                    *state = EraseState::Erasing;
-                    self.status(Some(request), *state, tap).await?;
+                    let state = owed.try_again(request, &mut *erase);
+                    status(&mut control_out, tap, Some(request), state).await?;
                 }
                 // Nothing else is served while the erase is owed.
                 Ok(Some(_)) => {}
@@ -149,26 +171,59 @@ impl Pipes {
             }
         }
     }
+}
 
-    async fn status(
-        &mut self,
-        request: Option<u32>,
-        state: EraseState,
-        tap: &mut Tap,
-    ) -> Result<(), SessionError> {
-        self.write(&ControlToShell::ProfileErase { request, state }, tap)
-            .await
+/// Sends one status within `HANDSHAKE_TIMEOUT`; a shell that can't take it by then is gone.
+async fn status(
+    out: &mut (impl AsyncWrite + Unpin),
+    tap: &mut Tap,
+    request: Option<u32>,
+    state: EraseState,
+) -> Result<(), SessionError> {
+    let frame = framed(&ControlToShell::ProfileErase { request, state }, tap)?;
+    timeout_at(Instant::now() + HANDSHAKE_TIMEOUT, out.write_all(&frame))
+        .await
+        .map_err(|_| SessionError::Timeout)??;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn incomplete() -> JoinHandle<EraseState> {
+        tokio::spawn(async {
+            let mut remaining = Remaining::default();
+            remaining.add(Category::Logs);
+            EraseState::Incomplete { remaining }
+        })
     }
 
-    async fn write(&mut self, message: &ControlToShell, tap: &mut Tap) -> Result<(), SessionError> {
-        let frame = frame::encode(message, Pipe::Control)?;
-        tap.record(
-            Pipe::Control,
-            Direction::ToShell,
-            message,
-            frame.len() - HEADER_LEN,
+    #[tokio::test]
+    async fn an_incomplete_erase_allows_one_try_again_and_none_while_one_runs() {
+        let mut owed = Owed {
+            running: Some((incomplete(), None)),
+            state: EraseState::Erasing,
+            retry: false,
+        };
+        assert_eq!(
+            owed.try_again(1, incomplete),
+            EraseState::Busy,
+            "the first attempt runs"
         );
-        self.control.write_all(&frame).await?;
-        Ok(())
+        assert_eq!(owed.finish().await, None);
+        assert_eq!(owed.try_again(2, incomplete), EraseState::Erasing);
+        assert_eq!(
+            owed.try_again(3, incomplete),
+            EraseState::Busy,
+            "the retry runs"
+        );
+        assert_eq!(owed.finish().await, Some(2));
+        assert!(matches!(owed.state, EraseState::Incomplete { .. }));
+        assert_eq!(
+            owed.try_again(4, incomplete),
+            EraseState::Erasing,
+            "another incomplete allows one more"
+        );
     }
 }

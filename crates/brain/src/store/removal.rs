@@ -66,24 +66,14 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let active: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM runs WHERE state = 'active')",
+        let owned: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE state = 'active')
+             OR EXISTS(SELECT 1 FROM actions
+                       WHERE json_extract(stage, '$.kind') IN ('preflight', 'posting'))",
             [],
             |row| row.get(0),
         )?;
-        if active {
-            return Ok(false);
-        }
-        let threads = tx
-            .prepare("SELECT DISTINCT thread FROM actions")?
-            .query_map([], |row| row.get::<_, i64>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        for thread in threads {
-            if actions::has_pending_send(&tx, thread)? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        Ok(!owned)
     }
 
     /// Removes a hidden task's rows and records the purge as owed in one transaction. Foreign

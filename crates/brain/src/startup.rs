@@ -1,7 +1,7 @@
 //! Detached startup and the lifetime of its process-wide resources.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, atomic::AtomicBool};
 
 use kumochi_protocol::BUILD_ID;
@@ -20,9 +20,8 @@ use crate::connections::model::text_observation::Observation;
 use crate::erase;
 use crate::ipc::{self, Identity, Maintained, Pipes};
 use crate::platform::{self, Job, Mode, SessionLock, native_workers};
-use crate::runtime::{Brain, Quit, Selected, Shutdown, Stage, account::Accounts};
+use crate::runtime::{Brain, Quit, Receipt, Selected, Shutdown, Stage, account::Accounts};
 use crate::store::{self, SceneState, Store};
-use crate::tap::Tap;
 use crate::{
     BrainError, STARTUP_LOG_TARGET, StartMode, accounts, credential, engine, serve, start_screen,
 };
@@ -85,29 +84,31 @@ pub(super) async fn run_admitted(
     starting();
     let mut lifecycle = Lifecycle::acquire(platform::session_id()?)?;
     let store = store::default_path()?;
-    // The profile is taken before logging, so a start that owes an erase writes no log.
-    let profile = match super::profile_lock(&store.with_file_name(SESSION_LOCK)) {
-        Ok(profile) => profile,
-        Err(error) => {
-            start_logging();
-            return Err(error);
-        }
-    };
-    match erase::owed(profile.data_dir()) {
-        Ok(None) => {}
+    // Nothing is logged until the profile is known to owe no erase, so an erase writes no log.
+    let profile = super::profile_lock(&store.with_file_name(SESSION_LOCK))?;
+    let local = profile.data_dir().to_owned();
+    let receipt = match erase::owed(&local) {
+        Ok(None) => Receipt::left(&local),
         Ok(Some(_)) => {
-            if lifecycle.maintain(&profile).await? == Maintained::Quit {
-                lifecycle.retract_capability();
+            let maintained = lifecycle.maintain(&profile).await;
+            // Its capability goes however maintenance ended; the ordinary start publishes anew.
+            lifecycle.retract_capability();
+            let Some(complete) = maintained? else {
                 return Ok(());
-            }
+            };
+            Some(Receipt::completed(&local, complete))
         }
         Err(_) => return Err(BrainError::EraseOwed),
-    }
+    };
     if !start_logging() {
         return Err(BrainError::Logging);
     }
     let opened = open_state(mode, &lifecycle.exe, profile, &store, &mut false)?;
     let mut lifecycle = lifecycle.start(Mode::Detached, opened, accounts, |_, _| Ok(()))?;
+    if let Some(receipt) = receipt {
+        let brain = lifecycle.stages.brain.as_mut().expect("started brain");
+        brain.owe_erase_receipt(receipt);
+    }
     let identity = lifecycle.publish_capability()?;
     tracing::info!(target: STARTUP_LOG_TARGET, incarnation = ?identity.incarnation, build = BUILD_ID, "listening");
     let brain = lifecycle.stages.brain.as_mut().expect("started brain");
@@ -211,21 +212,21 @@ impl Lifecycle {
         Ok(identity)
     }
 
-    /// Quits or closes the Brain, ends the helpers with `shut_down` and deletes a published
-    /// capability with `delete`; tests pass failing ones.
-    /// Serves a start that owes an erase until it's complete or the shell quits. It runs before
-    /// logging and before anything else of the profile opens.
-    async fn maintain(&mut self, profile: &Arc<SessionLock>) -> Result<Maintained, BrainError> {
+    /// Serves a start that owes an erase until it's complete or the shell quits: the `Complete` it
+    /// reached, or none. It runs before logging and before anything else of the profile opens.
+    async fn maintain(
+        &mut self,
+        profile: &Arc<SessionLock>,
+    ) -> Result<Option<EraseState>, BrainError> {
         let identity = self.publish_capability()?;
         let remote_confirmed = erase::remote_confirmed(profile.data_dir());
         let epochs = &mut self.stages.epochs;
         let incarnation = identity.incarnation;
         let lock = Arc::clone(profile);
-        Ok(self
+        let maintained = self
             .pipes
             .maintain(
                 &identity,
-                &mut Tap::from_env(),
                 || epochs.reserve(incarnation),
                 || {
                     let lock = Arc::clone(&lock);
@@ -239,16 +240,20 @@ impl Lifecycle {
                     })
                 },
             )
-            .await?)
+            .await?;
+        Ok((maintained == Maintained::Complete)
+            .then_some(EraseState::Complete { remote_confirmed }))
     }
 
-    /// Deletes the capability a maintenance start published when it ends without starting.
+    /// Deletes the capability this lifecycle published, the item its session names.
     fn retract_capability(&mut self) {
         if self.published && credential::delete(self.session).is_ok() {
             self.published = false;
         }
     }
 
+    /// Quits or closes the Brain, ends the helpers with `shut_down` and deletes a published
+    /// capability with `delete`; tests pass failing ones.
     async fn settle(
         &mut self,
         ended: &Result<Option<tokio::time::Instant>, ipc::IpcError>,
@@ -412,33 +417,47 @@ enum Checkpoint {
 
 /// Erases the profile `lock` holds, with the platform's credential store, folders and container.
 fn erase_profile(lock: &Arc<SessionLock>) -> Remaining {
-    let mut remaining = Remaining::default();
-    let roaming = platform::config_dir();
-    let claude = native_workers::claude_base();
     let credentials = platform::credential::admitted_store();
-    match (roaming, claude, credentials) {
-        (Some(roaming), Some(claude), Ok(credentials)) => {
-            remaining = erase::run(
-                lock,
-                &erase::Profile { roaming, claude },
-                credentials,
-                CREDENTIAL_SERVICE,
-                || platform::Container::delete(VOICE_CONTAINER),
-            );
+    match (erase_roots(lock.data_dir()), credentials) {
+        (Ok(profile), Ok(credentials)) => {
+            erase::run(lock, &profile, credentials, CREDENTIAL_SERVICE, || {
+                platform::Container::delete(VOICE_CONTAINER)
+            })
         }
-        (roaming, claude, credentials) => {
-            for (missing, category) in [
-                (roaming.is_none(), Category::Settings),
-                (claude.is_none(), Category::ClaudeSignIn),
-                (credentials.is_err(), Category::Connections),
-            ] {
-                if missing {
-                    remaining.add(category);
-                }
+        (roots, credentials) => {
+            let mut remaining = Remaining::default();
+            if let Err(category) = roots {
+                remaining.add(category);
             }
+            if credentials.is_err() {
+                remaining.add(Category::Connections);
+            }
+            remaining
         }
     }
-    remaining
+}
+
+/// The folders an erase of `local` empties besides it, the one check a live request and a
+/// maintenance start share: Claude Code's base must be `local` and the roaming folder apart from
+/// it, as `erase::run` requires. Otherwise what's left: a folder that's missing or misplaced.
+pub(crate) fn erase_roots(local: &Path) -> Result<erase::Profile, Category> {
+    let roaming = platform::config_dir().ok_or(Category::Settings)?;
+    let claude = native_workers::claude_base().ok_or(Category::ClaudeSignIn)?;
+    let within = |inner: &Path, outer: &Path| {
+        let name = |part: Component<'_>| part.as_os_str().to_string_lossy().to_lowercase();
+        let mut inner = inner.components().map(name);
+        outer
+            .components()
+            .map(name)
+            .all(|part| inner.next() == Some(part))
+    };
+    if !(within(&claude, local) && within(local, &claude))
+        || within(&roaming, local)
+        || within(local, &roaming)
+    {
+        return Err(Category::Other);
+    }
+    Ok(erase::Profile { roaming, claude })
 }
 
 fn open_state(

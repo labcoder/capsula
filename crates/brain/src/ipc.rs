@@ -611,6 +611,12 @@ async fn send(
     message: &ControlToShell,
     tap: &mut Tap,
 ) -> Result<(), SessionError> {
+    legs.write_control(&framed(message, tap)?).await?;
+    Ok(())
+}
+
+/// `message` as one control frame, recorded on `tap`.
+fn framed(message: &ControlToShell, tap: &mut Tap) -> Result<Vec<u8>, SessionError> {
     let frame = frame::encode(message, Pipe::Control)?;
     tap.record(
         Pipe::Control,
@@ -618,8 +624,7 @@ async fn send(
         message,
         frame.len() - HEADER_LEN,
     );
-    legs.write_control(&frame).await?;
-    Ok(())
+    Ok(frame)
 }
 
 /// Reads one frame. `None` means the client closed between frames, which on a named pipe

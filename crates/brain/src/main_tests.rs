@@ -4,7 +4,7 @@ use kumochi_brain::ipc::IpcError;
 
 use super::{
     BrainError, DevCheck, Route, constants, detached_exit, log_brain_stopped,
-    log_runtime_start_failed, log_scene_start_failed, logging, route,
+    log_scene_start_failed, logging, route,
 };
 
 #[path = "../../../tests/support/scratch.rs"]
@@ -167,15 +167,6 @@ fn scene_start_log_excludes_error_text() {
         "can't start scene destruction",
         "scene_thread",
         log_scene_start_failed,
-    );
-}
-
-#[test]
-fn runtime_start_log_excludes_error_text() {
-    check_startup_log(
-        "can't start the async runtime",
-        "async_runtime",
-        log_runtime_start_failed,
     );
 }
 

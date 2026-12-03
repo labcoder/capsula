@@ -580,3 +580,26 @@ fn an_erase_waits_for_the_current_run_its_ending_and_an_unsettled_send() {
     assert_eq!(core.erasing(), Some(ERASE));
     assert!(!core.fence_erase(ERASE), "an erase already fenced");
 }
+
+#[test]
+fn an_erase_waits_for_a_send_that_failed_closed() {
+    let mut core = fresh();
+    core.handle(Input::Turn {
+        turn: 1,
+        thread: None,
+        text: "hi".into(),
+    })
+    .expect("a turn is never stale");
+    core.handle(Input::TurnStored { run: R }).expect("current");
+    core.handle(built(R, 1, &[T])).expect("current");
+    core.handle(Input::SendReady {
+        key: key(R, 1),
+        hold: Some(Duration::from_secs(40)),
+    })
+    .expect("asked");
+    core.handle(due(lease(R, 1, 1))).expect("held");
+    core.handle(Input::RunStored { run: R }).expect("ending");
+    assert_eq!((core.current_run(), core.ending_runs()), (None, 0));
+    assert!(!core.fence_erase(ERASE), "its outcome is unknown");
+    assert_eq!(core.erasing(), None);
+}

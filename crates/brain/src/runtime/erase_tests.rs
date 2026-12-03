@@ -1,13 +1,16 @@
-//! Delete everything's live phase: Busy while a key paste is staged, the store's refusal letting
-//! the fence go, the marker made before Restarting and a failed one answering Failed, serving
-//! ending either way, and the remote sign-outs the exit records only when they're confirmed.
+//! Delete everything's live phase: one request per connection, Failed outside the folders a start
+//! erases, Busy while a key paste or a settings write is under way, the store's refusal letting
+//! the fence go, writers refused while it holds, the marker made before Restarting and a failed
+//! one answering Failed, serving ending either way and for good, an exit that writes nothing
+//! more, the remote sign-outs recorded only when they're confirmed, and a finished erase's report.
 
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use kumochi_protocol::message::{
-    AccountView, ConnectionOp, ControlToBrain, ControlToShell, EraseState, KeyStageId, KeyStagePlan,
+    AccountView, ConnectionOp, ControlToBrain, ControlToShell, EraseState, KeyStageId,
+    KeyStagePlan, SettingsOp,
 };
 use tokio::time::{Instant, timeout};
 
@@ -16,7 +19,7 @@ use crate::connections::http_client::HttpError;
 use crate::connections::vault::fake::FakeStore;
 use crate::coordinator::{Effect, EraseKey, Input, StoreOp};
 use crate::erase::Models;
-use crate::runtime::{Brain, Ended};
+use crate::runtime::{Brain, Ended, Receipt, Seen};
 use crate::tap::Tap;
 use crate::test_support::Scratch;
 
@@ -52,6 +55,13 @@ fn refused() -> Vec<Effect> {
     })]
 }
 
+/// A brain whose profile's folders are taken as the ones a start erases.
+fn erasable(scratch: &Scratch) -> Brain {
+    let mut brain = patient_brain(scratch, "");
+    brain.erase.roots_fit = true;
+    brain
+}
+
 /// The erase a fresh profile owes, read the way the next start reads it.
 fn owed(local: &Path) -> Option<Models> {
     crate::erase::owed(local)
@@ -68,7 +78,8 @@ async fn serve(
 ) -> (Vec<(ControlToShell, Option<Models>)>, Ended) {
     let ((control, data), mut shell) = duplex();
     let mut tap = Tap::from_env();
-    let client = async {
+    // The shell hangs up once it has its answers.
+    let client = async move {
         assert_eq!(shell.scenes().await, []);
         let mut answers = Vec::new();
         for (message, before) in sends {
@@ -105,7 +116,7 @@ async fn serve(
 async fn a_recorded_erase_answers_restarting_after_its_marker_and_stops_serving() {
     let scratch = Scratch::trusted("erase-recorded");
     let local = scratch.dir().to_owned();
-    let mut brain = patient_brain(&scratch, "");
+    let mut brain = erasable(&scratch);
     let (answers, ended) = serve(&mut brain, &local, vec![(erase(7, Models::Remove), None)]).await;
     assert_eq!(
         answers,
@@ -132,7 +143,7 @@ async fn a_recorded_erase_answers_restarting_after_its_marker_and_stops_serving(
 async fn a_marker_that_fails_answers_failed_keeps_the_fence_and_stops_serving() {
     let scratch = Scratch::trusted("erase-marker-fails");
     let local = scratch.dir().to_owned();
-    let mut brain = patient_brain(&scratch, "");
+    let mut brain = erasable(&scratch);
     // Something that isn't a marker at its name: the write is refused.
     std::fs::create_dir(local.join("erase-keep-models.pending")).expect("a folder at its name");
     let ((control, data), mut shell) = duplex();
@@ -164,10 +175,10 @@ async fn a_marker_that_fails_answers_failed_keeps_the_fence_and_stops_serving() 
 
 #[cfg(windows)]
 #[tokio::test]
-async fn a_store_refusal_lets_the_fence_go_and_answers_busy() {
+async fn a_store_refusal_lets_the_fence_go_and_uses_up_the_connections_request() {
     let scratch = Scratch::trusted("erase-store-refuses");
     let local = scratch.dir().to_owned();
-    let mut brain = patient_brain(&scratch, "");
+    let mut brain = erasable(&scratch);
     let db = scratch.db();
     let raw = rusqlite::Connection::open(&db).expect("raw open");
     raw.busy_timeout(PATIENCE).expect("busy timeout");
@@ -197,8 +208,16 @@ async fn a_store_refusal_lets_the_fence_go_and_answers_busy() {
         answers,
         [
             (answered(1, EraseState::Busy), None),
-            (answered(2, EraseState::Restarting), Some(Models::Keep)),
-        ]
+            (answered(2, EraseState::Busy), None),
+        ],
+        "the second request on one connection is refused, though nothing owns the profile now"
+    );
+    assert_eq!(ended, Ended::Lost);
+    let (answers, ended) = serve(&mut brain, &local, vec![(erase(1, Models::Keep), None)]).await;
+    assert_eq!(
+        answers,
+        [(answered(1, EraseState::Restarting), Some(Models::Keep))],
+        "the next connection's request is its own"
     );
     let Ended::Quit { deadline } = ended else {
         panic!("serving ended as {ended:?}, not through Quit");
@@ -210,7 +229,7 @@ async fn a_store_refusal_lets_the_fence_go_and_answers_busy() {
 #[tokio::test]
 async fn an_unadopted_key_paste_keeps_an_erase_busy() {
     let scratch = Scratch::new("erase-paste-busy");
-    let mut brain = patient_brain(&scratch, "");
+    let mut brain = erasable(&scratch);
     super::admit_staging_fixture(&mut brain);
     let (sender, _queued) = std::sync::mpsc::channel();
     brain.account.jobs = Some(sender);
@@ -228,6 +247,7 @@ async fn an_unadopted_key_paste_keeps_an_erase_busy() {
         busy,
         "a plan being made"
     );
+    brain.erase.asked = None;
     let plan = KeyStagePlan {
         id: KeyStageId([1; 16]),
         len: 16,
@@ -245,6 +265,7 @@ async fn an_unadopted_key_paste_keeps_an_erase_busy() {
         "a plan waiting for the shell's write"
     );
     assert_eq!(brain.coordinator.erasing(), None);
+    brain.erase.asked = None;
     brain.account.connections.stage_session(Some(brain.epoch));
     let key = EraseKey {
         epoch: brain.epoch,
@@ -285,6 +306,7 @@ async fn an_offline_chatgpt_revoke_still_exits_and_leaves_the_sign_out_unconfirm
     let offline: super::super::account::HttpFactory = Arc::new(|| Err(HttpError::Configuration));
     let accounts = super::accounts::seeded_on(&scratch, &store, offline, 4_000_000_000);
     let mut brain = crate::test_support::brain_with(&scratch, "", accounts);
+    brain.erase.roots_fit = true;
     assert!(matches!(brain.account.view(), AccountView::SignedIn { .. }));
     accept(&mut brain).await;
     assert_eq!(owed(&local), Some(Models::Keep));
@@ -295,4 +317,128 @@ async fn an_offline_chatgpt_revoke_still_exits_and_leaves_the_sign_out_unconfirm
         "the sign-out settled before its cap"
     );
     assert!(!crate::erase::remote_confirmed(&local));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_request_outside_the_folders_a_start_erases_fails_and_fences_nothing() {
+    let scratch = Scratch::trusted("erase-roots");
+    let local = scratch.dir().to_owned();
+    let mut brain = patient_brain(&scratch, "");
+    assert!(
+        !brain.erase.roots_fit,
+        "Claude Code's base is never a scratch folder"
+    );
+    assert_eq!(
+        brain.erase_profile(1, Models::Keep),
+        [Effect::Control(answered(1, EraseState::Failed))]
+    );
+    assert_eq!(brain.coordinator.erasing(), None);
+    assert_eq!(owed(&local), None);
+    brain.close().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_settings_write_keeps_an_erase_busy_and_a_fenced_one_refuses_writers() {
+    let scratch = Scratch::trusted("erase-writers");
+    let mut brain = erasable(&scratch);
+    brain
+        .queue_settings(SettingsOp::SetShowScreen(false), None)
+        .expect("no shell");
+    assert_eq!(
+        brain.erase_profile(1, Models::Keep),
+        [Effect::Control(answered(1, EraseState::Busy))],
+        "a settings change waits to be written"
+    );
+    brain.drain_settings().await;
+    brain.erase.asked = None;
+    assert!(matches!(
+        brain.erase_profile(2, Models::Keep).as_slice(),
+        [Effect::Store(StoreOp::EraseAdmits { .. })]
+    ));
+    brain.control_offline(
+        ControlToBrain::Settings(SettingsOp::SetShowScreen(true)),
+        0,
+        &mut Tap::default(),
+    );
+    assert!(
+        brain.settings_ops.is_empty() && brain.config_write.is_none(),
+        "refused, not applied"
+    );
+    brain.close().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn an_erase_exit_writes_no_settings() {
+    let scratch = Scratch::trusted("erase-exit-writes");
+    let mut brain = erasable(&scratch);
+    let mut seen = brain.seen.take().expect("observer");
+    accept(&mut brain).await;
+    let deadline = brain.erase_ended().expect("recorded");
+    brain
+        .queue_settings(SettingsOp::SetShowScreen(false), None)
+        .expect("no shell");
+    brain.quit(deadline).await;
+    while let Ok(seen) = seen.try_recv() {
+        assert_ne!(seen, Seen::SettingsCommitted, "the profile is erased next");
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_recorded_erase_ends_a_pair_lost_any_other_way_as_its_quit() {
+    let scratch = Scratch::trusted("erase-terminal");
+    let mut brain = erasable(&scratch);
+    accept(&mut brain).await;
+    let deadline = brain.erase_ended().expect("recorded");
+    let ((control, data), shell) = duplex();
+    // The shell is gone where the answer would have gone.
+    drop(shell);
+    let ended = timeout(PATIENCE, brain.serve(control, data, &mut Tap::default()))
+        .await
+        .expect("in time");
+    assert_eq!(ended, Ended::Quit { deadline });
+    brain.quit(deadline).await;
+}
+
+/// The first control frame of a connection, once its Scenes came.
+async fn first_frame(brain: &mut Brain) -> ControlToShell {
+    let ((control, data), mut shell) = duplex();
+    let mut tap = Tap::default();
+    let client = async move {
+        let first = shell.next_wire_control().await.expect("readable");
+        assert_eq!(shell.scenes().await, []);
+        first.expect("a frame")
+    };
+    let served = async { tokio::join!(brain.serve(control, data, &mut tap), client) };
+    timeout(PATIENCE * 2, served).await.expect("in time").1
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_finished_erase_is_the_next_connections_first_frame_once_even_across_an_exit() {
+    let scratch = Scratch::trusted("erase-receipt");
+    let local = scratch.dir().to_owned();
+    let complete = EraseState::Complete {
+        remote_confirmed: true,
+    };
+    let mut brain = patient_brain(&scratch, "");
+    // A maintenance start completed, and its process exited before a shell came.
+    drop(Receipt::completed(&local, complete));
+    brain.owe_erase_receipt(Receipt::left(&local).expect("kept across the exit"));
+    assert_eq!(
+        first_frame(&mut brain).await,
+        ControlToShell::ProfileErase {
+            request: None,
+            state: complete
+        }
+    );
+    assert!(Receipt::left(&local).is_none(), "removed once delivered");
+    assert!(!matches!(
+        first_frame(&mut brain).await,
+        ControlToShell::ProfileErase { .. }
+    ));
+    brain.close().await;
 }
