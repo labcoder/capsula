@@ -155,15 +155,9 @@ impl Coordinator {
         !refused
     }
 
-    pub(crate) fn clear_main(
-        &mut self,
-        key: ClearMainKey,
-        after_turns: u32,
-        filing: bool,
-    ) -> Vec<Effect> {
+    pub(crate) fn clear_main(&mut self, key: ClearMainKey, after_turns: u32) -> Vec<Effect> {
         let thread = self.main_thread;
-        if filing
-            || self.main_clearing()
+        if self.main_clearing()
             || self
                 .current
                 .iter()
