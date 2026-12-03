@@ -191,10 +191,13 @@ impl Presence {
     /// owed. The pair's own blockers, its consent among them, are `hold_block`'s.
     fn hold_refusal(&self, cx: &Context<'_, Self>) -> Option<Text> {
         let settings = self.settings.read(cx);
-        settings.hold_to_talk_notice().or_else(|| {
-            (settings.show_screen_pending() || self.link.voice_stop_pending())
-                .then_some(Text::TurnBusy)
-        })
+        settings
+            .hold_to_talk_notice()
+            .or_else(|| self.task_replacement_notice())
+            .or_else(|| {
+                (settings.show_screen_pending() || self.link.voice_stop_pending())
+                    .then_some(Text::TurnBusy)
+            })
     }
 
     /// Ends the waiting input. A drain whose stop went out keeps its run and deadline for a
@@ -293,7 +296,9 @@ impl Presence {
                 stamp,
                 ..
             }) if self.hold_owned(*gesture, token, *stamp) => self.hold_refusal(cx),
-            Some(Next::Typed { held, opening }) if self.held_unchanged(held, *opening, cx) => None,
+            Some(Next::Typed { held, opening }) if self.held_unchanged(held, *opening, cx) => {
+                self.task_replacement_notice()
+            }
             Some(_) => Some(Text::HoldCancelled),
         };
         if let Some(notice) = refused {
@@ -466,11 +471,11 @@ impl Presence {
                     None => {}
                 }
             }
-            Next::Typed { .. } => {
-                if notice.is_some_and(|notice| notice != Text::HoldCancelled) {
-                    self.refuse_submit(Text::TurnBusy, cx);
-                }
-            }
+            Next::Typed { .. } => match notice {
+                Some(Text::AnotherTaskWorking) => self.refuse_submit(Text::AnotherTaskWorking, cx),
+                Some(Text::HoldCancelled) | None => {}
+                Some(_) => self.refuse_submit(Text::TurnBusy, cx),
+            },
         }
     }
 }

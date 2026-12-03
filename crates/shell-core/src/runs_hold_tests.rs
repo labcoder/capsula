@@ -12,6 +12,46 @@ fn ready() -> Runs {
 }
 
 #[test]
+fn only_a_warned_hold_can_name_the_working_task_and_a_stale_warning_spends_the_gesture() {
+    let mut runs = ready();
+    let working = WorkingTask {
+        thread: ThreadId(2),
+        run: RunId(7),
+    };
+    runs.apply_state(working.run, working.thread, Phase::Thinking, None);
+    assert_eq!(runs.hold_warning(), Some(working));
+    assert_eq!(
+        runs.begin_screen_hold(GestureId(1), 0, false, None, None),
+        Err(Refused::Busy),
+    );
+    let current = WorkingTask {
+        run: RunId(8),
+        ..working
+    };
+    runs.apply_state(current.run, current.thread, Phase::Thinking, None);
+    for warning in [working, current] {
+        assert_eq!(
+            runs.begin_warned_screen_hold(GestureId(2), 0, None, None, warning),
+            Err(Refused::Busy),
+        );
+    }
+    assert_eq!(
+        runs.begin_warned_screen_hold(GestureId(3), 0, None, None, current),
+        Ok(ControlToBrain::TaskHoldRecognized {
+            gesture: GestureId(3),
+            thread: Some(ThreadId(1)),
+            selection: 1,
+            working: current,
+            screen: None,
+        }),
+    );
+    assert_eq!(runs.hold_replacement(), Some(current));
+    runs.cancel_hold();
+    assert_eq!(runs.hold_replacement(), None);
+    assert_eq!(runs.stoppable(), Some(RunId(8)));
+}
+
+#[test]
 fn owned_stop_registration_is_released_without_allocating_on_duplicate_or_raw_end() {
     let mut runs = ready();
     state(&mut runs, 7, 1, 1, Phase::Thinking);

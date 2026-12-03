@@ -203,6 +203,57 @@ async fn a_hold_with_no_ready_connection_is_refused_as_no_connection() {
 }
 
 #[tokio::test]
+async fn only_a_fresh_recognition_naming_the_working_task_can_arm_cross_task_input() {
+    let scratch = Scratch::new("hold-working-task-admission");
+    let (mut brain, _release, _decoded, _fetch) =
+        crate::runtime::tests::holds::input(&scratch, Vec::new(), "not submitted").await;
+    brain.offline(Input::Turn {
+        turn: 1,
+        thread: None,
+        text: "working task".into(),
+    });
+    let working = brain.coordinator.working_task().unwrap();
+    let (out, mut output) = mpsc::channel(8);
+    let queue = RefCell::new(DataQueue::new(0));
+    let ready = Notify::new();
+    let mut tap = Tap::from_env();
+    let mut link = Link::new(&out, &queue, &ready, &mut tap);
+    brain
+        .hold_control(
+            &ControlToBrain::VoiceHoldRecognized {
+                gesture: KEY.gesture,
+                thread: None,
+                selection: 1,
+            },
+            &mut link,
+        )
+        .unwrap();
+    assert_eq!(
+        status(&mut output),
+        HoldStatus::Failed(HoldFailure::ChoiceChanged)
+    );
+
+    let warned = |gesture| ControlToBrain::TaskHoldRecognized {
+        gesture,
+        thread: None,
+        selection: 1,
+        working,
+        screen: None,
+    };
+    brain.hold_control(&warned(KEY.gesture), &mut link).unwrap();
+    assert!(brain.holds.pending.is_none(), "refusal spent the gesture");
+    assert!(output.is_empty());
+    let fresh = GestureId(KEY.gesture.0 + 1);
+    brain.hold_control(&warned(fresh), &mut link).unwrap();
+    assert_eq!(
+        brain.holds.pending.as_ref().map(|hold| hold.key.gesture),
+        Some(fresh)
+    );
+    assert_eq!(brain.coordinator.working_task(), Some(working));
+    brain.close().await;
+}
+
+#[tokio::test]
 async fn queued_and_in_flight_hold_to_talk_off_block_before_the_save_commits() {
     use crate::runtime::settings::{Change, Gate, Queued};
     for [first, second] in [[false, true], [true, false]] {
@@ -306,12 +357,13 @@ async fn admission_boundaries(stage: AdmissionStage) {
                 assert_eq!(queue.borrow().bytes(), DATA_CAP);
             }
             1 => {
+                let thread = brain.config.view().main_thread;
                 for turn in 1..=u32::try_from(MAX_ENDING + 1).unwrap() {
                     brain
                         .coordinator
                         .handle(Input::Turn {
                             turn,
-                            thread: None,
+                            thread: Some(thread),
                             text: "held writes".into(),
                         })
                         .unwrap();
@@ -1732,7 +1784,8 @@ enum Closer {
     Control(ControlToBrain),
     Fence(Box<Input>),
     Event(Event),
-    /// The serve loop's queued turn and the settings queue's model change both invalidate.
+    AdmittedTurn,
+    /// The settings queue's model change invalidates before its store answer.
     Invalidate(HoldStatus),
     Lost,
 }
@@ -1761,6 +1814,7 @@ async fn every_closer_of_a_waiting_screen_part_retires_its_frame_once() {
             }
             Closer::Fence(input) => brain.hold_fence(&input),
             Closer::Event(event) => brain.hold_event(event, &mut link).unwrap(),
+            Closer::AdmittedTurn => brain.hold_end(HoldStatus::Cancelled, &mut link).unwrap(),
             Closer::Invalidate(status) => brain.holds.invalidate(status),
             Closer::Lost => brain.holds.lost(),
         }
@@ -2001,16 +2055,7 @@ fn closers(thread: ThreadId) -> Vec<Closer> {
             choice: None,
         })),
         fence(Input::ShellLost),
-        fence(Input::Turn {
-            turn: 1,
-            thread: None,
-            text: "typed".into(),
-        }),
-        fence(Input::Ask {
-            turn: 1,
-            scene: kumochi_protocol::message::SceneId(1),
-            element: kumochi_scene::Handle::new(1, 0).unwrap(),
-        }),
+        Closer::AdmittedTurn,
         fence(Input::Delete {
             thread,
             after_turns: 0,
@@ -2024,7 +2069,6 @@ fn closers(thread: ThreadId) -> Vec<Closer> {
             }),
         )),
         Closer::Event(Event::Deadline),
-        Closer::Invalidate(HoldStatus::Cancelled),
         Closer::Invalidate(HoldStatus::Failed(HoldFailure::ChoiceChanged)),
         Closer::Lost,
     ]

@@ -244,6 +244,13 @@ pub enum ThreadOp {
         /// The model and effort, or `None` to inherit the global default.
         choice: Option<ModelChoice>,
     },
+    /// Clear a Done mark only if the opened task still has this latest completed run.
+    AcknowledgeDone {
+        /// The task the user opened.
+        thread: ThreadId,
+        /// The Done mark the user saw.
+        run: super::RunId,
+    },
 }
 
 /// Advanced by each committed Set or Clear of one thread. 0 means no revisioned write yet, which

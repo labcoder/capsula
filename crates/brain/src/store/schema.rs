@@ -6,7 +6,7 @@ use super::StoreError;
 
 /// Each entry moves the schema up one version; append, never edit.
 pub(super) const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17,
 ];
 const ORDINARY_VERSION: usize = MIGRATIONS.len();
 /// The newest version a build from before the profile's writer lock knows.
@@ -235,6 +235,73 @@ ALTER TABLE threads ADD COLUMN local_tag BLOB
 
 /// No schema change. Older builds refuse stores that can contain repair notes.
 const V16: &str = "";
+
+/// An exact Done acknowledgement and a sparse index over the saved facts that can reach the bar.
+const V17: &str = "
+ALTER TABLE threads ADD COLUMN opened_done_run INTEGER CHECK (opened_done_run > 0);
+
+CREATE INDEX actions_filing_review ON actions (thread)
+    WHERE approval IS NOT NULL AND json_extract(stage, '$.kind') IN ('draft', 'failed');
+
+CREATE VIEW task_facts AS
+    SELECT t.id AS thread, t.title, t.updated_ms, t.kind, t.model, t.effort, t.connection,
+           r.id AS run, r.state AS outcome,
+           max(t.updated_ms, coalesce(r.started_ms, t.updated_ms),
+               coalesce(CASE WHEN r.reason IS NOT 'crash' THEN r.ended_ms END, t.updated_ms))
+               AS activity_ms,
+           CASE
+               WHEN r.state IN ('failed', 'interrupted') OR EXISTS (
+                   SELECT 1 FROM actions INDEXED BY actions_filing_review WHERE thread = t.id
+                   AND approval IS NOT NULL AND json_extract(stage, '$.kind') IN ('draft', 'failed')
+               ) THEN 2
+               WHEN r.state = 'done' AND r.id IS NOT t.opened_done_run THEN 1
+               ELSE 0
+           END AS priority
+    FROM threads AS t LEFT JOIN runs AS r ON r.id = (
+        SELECT id FROM runs WHERE thread = t.id ORDER BY id DESC LIMIT 1
+    )
+    WHERE t.kind = 'thread' AND t.state = 'live';
+
+CREATE TABLE task_attention (
+    thread INTEGER PRIMARY KEY REFERENCES threads (id),
+    priority INTEGER NOT NULL CHECK (priority IN (1, 2)),
+    activity_ms INTEGER NOT NULL
+) STRICT;
+CREATE INDEX task_attention_order ON task_attention (priority, activity_ms DESC, thread DESC);
+INSERT INTO task_attention (thread, priority, activity_ms)
+    SELECT thread, priority, activity_ms FROM task_facts WHERE priority > 0;
+
+CREATE VIEW refresh_task_attention AS SELECT thread FROM task_attention;
+CREATE TRIGGER refresh_task_attention_insert INSTEAD OF INSERT ON refresh_task_attention BEGIN
+    DELETE FROM task_attention WHERE thread = new.thread;
+    INSERT INTO task_attention (thread, priority, activity_ms)
+        SELECT thread, priority, activity_ms FROM task_facts
+        WHERE thread = new.thread AND priority > 0;
+END;
+CREATE TRIGGER threads_task_attention AFTER UPDATE OF state, kind, opened_done_run
+    ON threads BEGIN
+    INSERT INTO refresh_task_attention (thread) VALUES (new.id);
+END;
+CREATE TRIGGER threads_task_attention_activity AFTER UPDATE OF updated_ms ON threads
+    WHEN new.kind = 'thread' AND new.state = 'live' AND new.updated_ms IS NOT old.updated_ms BEGIN
+    UPDATE task_attention SET activity_ms = (
+        SELECT activity_ms FROM task_facts WHERE thread = new.id
+    ) WHERE thread = new.id;
+END;
+CREATE TRIGGER runs_task_attention_insert AFTER INSERT ON runs BEGIN
+    INSERT INTO refresh_task_attention (thread) VALUES (new.thread);
+END;
+CREATE TRIGGER runs_task_attention_update AFTER UPDATE OF state, started_ms, ended_ms, reason
+    ON runs BEGIN
+    INSERT INTO refresh_task_attention (thread) VALUES (new.thread);
+END;
+CREATE TRIGGER actions_task_attention_insert AFTER INSERT ON actions BEGIN
+    INSERT INTO refresh_task_attention (thread) VALUES (new.thread);
+END;
+CREATE TRIGGER actions_task_attention_update AFTER UPDATE OF stage, approval ON actions BEGIN
+    INSERT INTO refresh_task_attention (thread) VALUES (new.thread);
+END;
+";
 
 /// Brings the schema up to date.
 pub(super) fn migrate(conn: &mut Connection) -> Result<(), StoreError> {

@@ -14,6 +14,7 @@ mod neck;
 mod pull;
 mod raster;
 mod shape;
+pub mod task;
 
 pub use coverage::{Placement as Quad, Span, device_spans, row_hulls};
 pub use expression::{Animator, Mood, Motion};
@@ -53,6 +54,7 @@ pub struct Facts {
 }
 
 const DONE: Duration = Duration::from_millis(1500);
+const NEEDS_YOU: Duration = Duration::from_secs(4);
 
 impl Facts {
     pub const READY: Self = Self {
@@ -144,7 +146,7 @@ impl Animator {
         };
         let age = now.saturating_duration_since(since);
         let settled = match state {
-            Mood::NeedsYou => age >= Duration::from_secs(4),
+            Mood::NeedsYou => age >= NEEDS_YOU,
             Mood::Failed => age >= Duration::from_secs(5),
             Mood::Quiet | Mood::Offline => true,
             _ => false,

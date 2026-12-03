@@ -3,7 +3,7 @@ use std::cell::Cell;
 use kumochi_protocol::frame::Pipe;
 use kumochi_protocol::message::{
     AudioSession, ControlToBrain, ControlToShell, MAX_VISIBLE_SCENES, Narration, OutputGeneration,
-    SettingsOp, check_rate,
+    SettingsOp, ThreadOp, check_rate,
 };
 use kumochi_protocol::tap::{Direction, Tapped};
 use tokio::io::AsyncRead;
@@ -53,6 +53,7 @@ impl Registration {
             }
             ControlToBrain::KeyDown { .. }
             | ControlToBrain::VoiceHoldRecognized { .. }
+            | ControlToBrain::TaskHoldRecognized { .. }
             | ControlToBrain::ScreenHoldRecognized { .. }
                 if self == Self::Awaiting =>
             {
@@ -189,6 +190,7 @@ pub(super) fn control_input(message: ControlToBrain) -> Result<Option<Input>, En
         // shortcut: B2a admits holds and consumes focus hints and exclusion lease changes.
         message @ (ControlToBrain::HoldRecognized { .. }
         | ControlToBrain::VoiceHoldRecognized { .. }
+        | ControlToBrain::TaskHoldRecognized { .. }
         | ControlToBrain::VoiceHoldStopped { .. }
         | ControlToBrain::KeyDown { .. }
         | ControlToBrain::KeyUp { .. }
@@ -293,8 +295,12 @@ impl Brain {
             }
             return;
         }
-        if matches!(message, ControlToBrain::ReadModel { .. }) {
-            // Nobody is left to answer, and an admitted read would hold a slot for the next pair.
+        if matches!(
+            message,
+            ControlToBrain::ReadModel { .. }
+                | ControlToBrain::ThreadOp(ThreadOp::AcknowledgeDone { .. })
+        ) {
+            // The disconnected shell cannot start a read or mark a task opened.
             return;
         }
         if let ControlToBrain::AccountOp(op) = message {

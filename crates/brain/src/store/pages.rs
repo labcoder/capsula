@@ -1,16 +1,25 @@
 use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
-    DataToShell, DeliveryProof, EventId, HeldScreen, MAX_PAGE_BYTES, MAX_PAGE_ROWS, PageEvent,
-    PageEventKind, PageOf, RunId, SceneId, TaskFact, TaskRun, TaskRunOutcome, TaskState,
-    ThreadCursor, ThreadId, ThreadKind, ThreadRow,
+    DataToShell, DeliveryProof, EventId, HeldScreen, MAX_PAGE_BYTES, MAX_PAGE_ROWS,
+    MAX_TITLE_CHARS, PageEvent, PageEventKind, PageOf, RunId, SceneId, TaskFact, TaskRun,
+    TaskRunOutcome, TaskState, ThreadCursor, ThreadId, ThreadKind, ThreadRow,
 };
-use rusqlite::{Connection, Row, params};
+use rusqlite::{Connection, OptionalExtension as _, Row, params};
 
 use super::drawing::MAX_BODY_BYTES;
 use super::threads::{choice_of, kind_of};
 use super::{StoreError, now_ms, row_id};
 
-const TASK_QUIET_MS: i64 = 5 * 24 * 60 * 60 * 1_000;
+const TASK_ATTENTION_ROW: &str = "
+    SELECT thread, substr(title, 1, ?2), updated_ms, kind, model, effort, connection,
+           run, outcome, activity_ms, priority
+    FROM task_facts WHERE thread = coalesce(
+        ?3,
+        (SELECT thread FROM task_attention WHERE priority = 2 AND activity_ms >= ?1
+         ORDER BY activity_ms DESC, thread DESC LIMIT 1),
+        (SELECT thread FROM task_attention WHERE priority = 1 AND activity_ms >= ?1
+         ORDER BY activity_ms DESC, thread DESC LIMIT 1)
+    ) AND (?4 IS NULL OR (run = ?4 AND priority = 1 AND activity_ms >= ?1))";
 
 fn issue_draft(body: Option<&[u8]>) -> Result<kumochi_protocol::message::DraftId, rusqlite::Error> {
     #[derive(serde::Deserialize)]
@@ -29,6 +38,8 @@ fn issue_draft(body: Option<&[u8]>) -> Result<kumochi_protocol::message::DraftId
     Ok(kumochi_protocol::message::DraftId(metadata.draft))
 }
 
+#[cfg(test)]
+mod task_tests;
 #[cfg(test)]
 mod tests;
 
@@ -61,6 +72,92 @@ impl EventPage {
 impl super::context::Snapshot<'_> {
     pub(crate) fn page(&self, request: u32, page: PageOf) -> Result<DataToShell, StoreError> {
         Pages(&self.0).read_page(request, page)
+    }
+}
+
+impl super::Store {
+    /// Acknowledges only the exact latest Done run of a live task; stale and duplicate acks
+    /// change nothing, including the task's quiet clock.
+    ///
+    /// # Errors
+    /// Fails when SQLite fails.
+    pub(crate) fn acknowledge_task_done(
+        &self,
+        thread: ThreadId,
+        run: RunId,
+    ) -> Result<bool, StoreError> {
+        let (Ok(thread), Ok(run)) = (i64::try_from(thread.0), i64::try_from(run.0)) else {
+            return Ok(false);
+        };
+        Ok(self.conn.execute(
+            "UPDATE threads SET opened_done_run = ?2
+             WHERE id = ?1 AND opened_done_run IS NOT ?2
+             AND EXISTS (SELECT 1 FROM task_facts
+                         WHERE thread = ?1 AND run = ?2 AND outcome = 'done')",
+            params![thread, run],
+        )? == 1)
+    }
+
+    /// Returns the highest-priority awake saved task, with a control-sized title, or no mark.
+    ///
+    /// # Errors
+    /// Fails when SQLite cannot read or decode the saved facts.
+    #[cfg(test)]
+    pub(crate) fn task_attention(&self) -> Result<Option<ThreadRow>, StoreError> {
+        self.task_attention_at(now_ms())
+    }
+
+    /// Reads the saved candidate at the same wall time used to age the previous mark.
+    ///
+    /// # Errors
+    /// Fails when the saved facts cannot be read.
+    pub(crate) fn task_attention_at(&self, now: i64) -> Result<Option<ThreadRow>, StoreError> {
+        self.task_attention_row(now, None)
+    }
+
+    /// Reads this exact completion, only while it is still the latest awake Done of a live task.
+    ///
+    /// # Errors
+    /// Fails when the saved facts cannot be read.
+    pub(crate) fn completed_task(
+        &self,
+        thread: ThreadId,
+        run: RunId,
+    ) -> Result<Option<ThreadRow>, StoreError> {
+        self.task_attention_row(now_ms(), Some((thread, run)))
+    }
+
+    fn task_attention_row(
+        &self,
+        now: i64,
+        exact: Option<(ThreadId, RunId)>,
+    ) -> Result<Option<ThreadRow>, StoreError> {
+        let exact = if let Some((thread, run)) = exact {
+            let (Ok(thread), Ok(run)) = (i64::try_from(thread.0), i64::try_from(run.0)) else {
+                return Ok(None);
+            };
+            Some((thread, run))
+        } else {
+            None
+        };
+        let (thread, run) = exact.unzip();
+        self.conn
+            .query_row(
+                TASK_ATTENTION_ROW,
+                params![
+                    task_awake_since(now),
+                    i64::try_from(MAX_TITLE_CHARS).expect("the title limit fits in SQLite"),
+                    thread,
+                    run,
+                ],
+                |row| {
+                    let mut thread = thread_row(row)?;
+                    thread.task = Some(task_fact(row, 7, now)?);
+                    Ok(thread)
+                },
+            )
+            .optional()
+            .map_err(|_| StoreError::Read)
     }
 }
 
@@ -178,47 +275,14 @@ impl Pages<'_> {
     fn attach_task_facts(&self, threads: &mut [ThreadRow], now: i64) -> Result<(), StoreError> {
         let mut query = self
             .0
-            .prepare(
-                "SELECT r.id, r.state, r.started_ms,
-                        CASE WHEN r.reason IS NOT 'crash' THEN r.ended_ms END
-                 FROM threads AS t
-                 LEFT JOIN runs AS r ON r.id = (SELECT max(id) FROM runs WHERE thread = t.id)
-                 WHERE t.id = ?1",
-            )
+            .prepare("SELECT run, outcome, activity_ms, priority FROM task_facts WHERE thread = ?1")
             .map_err(|_| StoreError::Read)?;
         for thread in threads
             .iter_mut()
             .filter(|row| row.kind == ThreadKind::Thread)
         {
             let fact = query
-                .query_row([bounded_id(thread.id.0)], |row| {
-                    let latest_run = if let Some(id) = row.get::<_, Option<i64>>(0)? {
-                        let outcome = match row.get_ref(1)?.as_str()? {
-                            "active" => TaskRunOutcome::Active,
-                            "done" => TaskRunOutcome::Done,
-                            "interrupted" => TaskRunOutcome::Interrupted,
-                            "failed" => TaskRunOutcome::Failed,
-                            _ => return Err(rusqlite::Error::InvalidQuery),
-                        };
-                        Some(TaskRun {
-                            id: RunId(row_id(id)),
-                            outcome,
-                        })
-                    } else {
-                        None
-                    };
-                    let started_ms: Option<i64> = row.get(2)?;
-                    let ended_ms: Option<i64> = row.get(3)?;
-                    let last_activity_ms = started_ms
-                        .into_iter()
-                        .chain(ended_ms)
-                        .fold(thread.updated_ms, i64::max);
-                    Ok(TaskFact {
-                        latest_run,
-                        last_activity_ms,
-                        state: task_state(now, last_activity_ms, latest_run.map(|run| run.outcome)),
-                    })
-                })
+                .query_row([bounded_id(thread.id.0)], |row| task_fact(row, 0, now))
                 .map_err(|_| StoreError::Read)?;
             thread.task = Some(fact);
         }
@@ -566,15 +630,46 @@ fn bounded_id(id: u64) -> i64 {
     i64::try_from(id).unwrap_or(i64::MAX)
 }
 
-fn task_state(now: i64, activity: i64, outcome: Option<TaskRunOutcome>) -> TaskState {
-    if now.saturating_sub(activity) > TASK_QUIET_MS {
-        return TaskState::Sleeping;
+fn task_awake_since(now: i64) -> i64 {
+    now.saturating_sub(TaskFact::QUIET_MS)
+}
+
+fn task_state(now: i64, activity: i64, awake: TaskState) -> TaskState {
+    if activity < task_awake_since(now) {
+        TaskState::Sleeping
+    } else {
+        awake
     }
-    match outcome {
-        Some(TaskRunOutcome::Failed | TaskRunOutcome::Interrupted) => TaskState::NeedsYou,
-        Some(TaskRunOutcome::Done) => TaskState::Done,
-        Some(TaskRunOutcome::Active) | None => TaskState::Earlier,
-    }
+}
+
+fn task_fact(row: &Row<'_>, start: usize, now: i64) -> rusqlite::Result<TaskFact> {
+    let latest_run = if let Some(id) = row.get::<_, Option<i64>>(start)? {
+        let outcome = match row.get_ref(start + 1)?.as_str()? {
+            "active" => TaskRunOutcome::Active,
+            "done" => TaskRunOutcome::Done,
+            "interrupted" => TaskRunOutcome::Interrupted,
+            "failed" => TaskRunOutcome::Failed,
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        };
+        Some(TaskRun {
+            id: RunId(row_id(id)),
+            outcome,
+        })
+    } else {
+        None
+    };
+    let last_activity_ms = row.get(start + 2)?;
+    let awake = match row.get::<_, i64>(start + 3)? {
+        0 => TaskState::Earlier,
+        1 => TaskState::Done,
+        2 => TaskState::NeedsYou,
+        _ => return Err(rusqlite::Error::InvalidQuery),
+    };
+    Ok(TaskFact {
+        latest_run,
+        last_activity_ms,
+        state: task_state(now, last_activity_ms, awake),
+    })
 }
 
 /// A row of `id, title, updated_ms, kind, model, effort`.

@@ -933,7 +933,7 @@ async fn a_stop_that_kept_nothing_while_a_finished_runs_steps_drain_clears_its_s
 
 /// Submits a turn and reads data up to its first step, so every store write queued before its
 /// turn has been answered.
-async fn through_the_store<S: AsyncRead + AsyncWrite>(shell: &mut Shell<S>) {
+async fn through_the_store<S: AsyncRead + AsyncWrite>(shell: &mut Shell<S>) -> RunId {
     shell.submit("flush").await;
     let run = loop {
         if let (run, Phase::Thinking) = shell.state().await {
@@ -942,7 +942,7 @@ async fn through_the_store<S: AsyncRead + AsyncWrite>(shell: &mut Shell<S>) {
     };
     loop {
         match shell.data().await {
-            DataToShell::StepCommit { run: of, .. } if of == run => return,
+            DataToShell::StepCommit { run: of, .. } if of == run => return run,
             DataToShell::StepCommit { .. }
             | DataToShell::AssistantText { .. }
             | DataToShell::SceneSnapshot { .. }
@@ -975,7 +975,8 @@ async fn stopped_after_done(scratch: &Scratch, stops: &[Vec<u32>]) -> (SceneId, 
             if scene.is_none() {
                 scene = Some(steps(&mut shell, 3).await);
             }
-            through_the_store(&mut shell).await;
+            let flush = through_the_store(&mut shell).await;
+            while shell.state().await != (flush, Phase::Done) {}
         }
         drop(shell);
         scene.expect("a stop")
@@ -1047,16 +1048,27 @@ async fn stopped_while_ending(
         }
         let lock = hold(scratch);
         release.send(()).expect("step b waits at the gate");
-        if replace {
-            shell.submit("next").await;
+        let replacement = if replace {
+            shell.replace_task(2, run, "next").await;
             while shell.state().await != (run, Phase::Interrupted) {}
             // The new run's own state, so the settling turn's isn't read in its place.
-            while shell.state().await.0 == run {}
+            loop {
+                let (next, _) = shell.state().await;
+                if next != run {
+                    break Some(next);
+                }
+            }
         } else {
             while shell.state().await != (run, Phase::Failed) {}
-        }
+            None
+        };
         shell.send(&ControlToBrain::Stop { run, revealed }).await;
-        settle(&mut shell).await;
+        if let Some(next) = replacement {
+            shell.replace_task(3, next, "settle").await;
+            shell.state().await;
+        } else {
+            settle(&mut shell).await;
+        }
         lock.execute_batch("ROLLBACK").expect("unlocked");
         drop(shell);
         scene
@@ -1522,6 +1534,17 @@ async fn an_idle_connection_with_nothing_owed_pings_and_writes_nothing() {
             shell.next_wire_control().await.unwrap(),
             Some(ControlToShell::HistoryCleanupPending(false))
         );
+        let opening = timeout(PATIENCE, shell.next_wire_control())
+            .await
+            .expect("in time")
+            .expect("readable");
+        assert_eq!(
+            opening,
+            Some(ControlToShell::TaskAttention {
+                task: None,
+                completed: None,
+            })
+        );
         // A deadline to outlast: two ping intervals and the first retry wait.
         let read = crate::ipc::read::<ControlToShell>(&mut shell.control_in, Pipe::Control);
         let read = timeout(Duration::from_millis(1200), read).await;
@@ -1531,7 +1554,8 @@ async fn an_idle_connection_with_nothing_owed_pings_and_writes_nothing() {
     let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
-    let ops = std::iter::from_fn(|| observed.try_recv().ok())
-        .filter(|seen| matches!(seen, Seen::StoreOpQueued(_) | Seen::StoreOpStarted(_)));
-    assert_eq!(ops.count(), 0, "no store op");
+    let writes = std::iter::from_fn(|| observed.try_recv().ok()).filter(|seen| {
+        matches!(seen, Seen::StoreOpQueued(op) if !matches!(op, StoreOp::WatchTaskAttention { .. }))
+    });
+    assert_eq!(writes.count(), 0, "no write");
 }
