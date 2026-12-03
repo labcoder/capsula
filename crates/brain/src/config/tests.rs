@@ -1201,8 +1201,7 @@ fn along_edge_dock_positions_persist_as_an_edge_and_integer() {
             edge: DockEdge::Right,
             permille: 1001,
         }))
-        .err()
-        .expect("position past the end is refused");
+        .expect_err("position past the end is refused");
     assert!(matches!(refusal, ConfigError::InvalidDockPosition));
     assert_eq!(refusal.key(), ErrorKey::SettingsRefused);
     assert_eq!(
