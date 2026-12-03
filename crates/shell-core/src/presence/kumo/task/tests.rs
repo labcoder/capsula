@@ -374,7 +374,11 @@ fn completion_names_its_task_until_the_standing_blocker_returns_at_the_deadline(
             now + Duration::from_millis(500),
             AT,
         );
-        let last = view(&attention, deadline - Duration::from_nanos(1), AT + 1499);
+        let last = view(
+            &attention,
+            deadline.checked_sub(Duration::from_nanos(1)).unwrap(),
+            AT + 1499,
+        );
         assert_eq!(last.notice.map(|row| row.title.as_str()), Some("Task B"));
         assert_eq!(last.facts.run, Run::Done(now));
         assert_eq!(last.hop_ends, Some(deadline));
