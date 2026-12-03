@@ -374,8 +374,9 @@ flowchart LR
 - **Mounted tests.** `ui/kumo/mounted_tests.rs` mounts the peek on NativeShell's `Core` with
   no window and no GPU, on a clock that moves a display frame at a time. It shows one new layer
   for the renderer a step while Kumo moves, the warm-up's point from 500 ms for one second, no
-  frame and no timer left once Kumo settles or the peek closes, and a step's allocations,
-  through the test build's counting allocator (`platform/counting.rs`).
+  frame and no timer left once Kumo settles or the peek closes, and that a moving step stays
+  within its allocation budget and a settled Kumo allocates nothing, through the test build's
+  counting allocator (`platform/counting.rs`).
 - **Presets.** A Gate build takes `--kumo-preset=<state>[:<option>]...`, which holds the peek
   open on that state in place of the live facts. The states are `ready`, `listening`,
   `speaking`, `thinking`, `working`, `done`, `needs-you`, `failed`, `offline` and `quiet`;

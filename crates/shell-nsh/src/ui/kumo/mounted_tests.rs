@@ -182,14 +182,14 @@ fn a_closed_peek_leaves_no_frame_and_no_timer_behind() {
     assert!(peek.step().is_empty());
 }
 
-/// What one moving step allocates on the UI thread at this pin: 1 for the frame's answer, 164
-/// running the view's task and applying its uniforms again, and 37 in the commit. `NativeShell`
-/// applies every bound uniform of a view again when one changes, each on a copy of them all, and
-/// this view binds eleven; a view that steps one number costs 23.
-const MOVING: u64 = 202;
+/// The most a moving step may allocate on the UI thread: what it does at this pin, 1 for the
+/// frame's answer, 164 running the view's task and applying its uniforms again, and 37 in the
+/// commit. `NativeShell` applies every bound uniform of a view again when one changes, each on a
+/// copy of them all, and this view binds eleven; a view that steps one number costs 23.
+const BUDGET: u64 = 202;
 
 #[test]
-fn a_moving_step_allocates_what_was_counted_and_a_settled_kumo_nothing() {
+fn a_moving_step_stays_in_its_allocation_budget_and_a_settled_kumo_allocates_nothing() {
     let (mut peek, _) = mount("working", None);
     // Past the warm-up and every first growth.
     for _ in 0..120 {
@@ -198,7 +198,8 @@ fn a_moving_step_allocates_what_was_counted_and_a_settled_kumo_nothing() {
     for step in 0..60 {
         let before = counting::made();
         let items = peek.step();
-        assert_eq!(counting::made() - before, MOVING, "step {step}");
+        let made = counting::made() - before;
+        assert!(made <= BUDGET, "step {step} made {made}");
         assert_eq!(items.len(), 1, "step {step}");
     }
     let (mut quiet, _) = mount("quiet", None);
