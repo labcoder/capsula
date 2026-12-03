@@ -193,17 +193,20 @@ pub(crate) fn run<S: CredentialStore>(
     if forget_container().is_err() {
         remaining.add(Category::Logs);
     }
-    // Holding Claude Code's own lock, opened without following a link, keeps any lane out while
-    // its folder goes. With no lock file, no lane has one to take. The lock file itself holds no
-    // data: it stays, like the profile's lock, and is never reported.
-    let claude_lock = platform::hold_plain(&local.join(CLAUDE_CODE_LOCK));
+    // Holding Claude Code's own lock, opened or made without following a link, keeps any lane
+    // and any other brain out while its folder goes. An empty lock file holds no data: it stays,
+    // like the profile's lock, and is never reported. One with something in it is Claude's data.
+    let claude_lock = platform::hold_or_create_plain(&local.join(CLAUDE_CODE_LOCK));
+    let claude = claude_lock
+        .as_ref()
+        .is_ok_and(|lock| lock.try_lock().is_ok());
     let rules = Rules {
         proved,
-        claude: match &claude_lock {
-            Ok(None) => true,
-            Ok(Some(lock)) => lock.try_lock().is_ok(),
-            Err(_) => false,
-        },
+        claude,
+        empty_claude_lock: claude
+            && claude_lock
+                .as_ref()
+                .is_ok_and(|lock| lock.metadata().is_ok_and(|metadata| metadata.len() == 0)),
         kept: kept.as_deref(),
     };
     let pass = settle(Instant::now() + SETTLE, || {
@@ -285,6 +288,8 @@ struct Rules<'a> {
     proved: bool,
     /// This erase holds Claude Code's lock.
     claude: bool,
+    /// The lock it holds is empty, so its file may stay.
+    empty_claude_lock: bool,
     /// None: the models can't be told apart, so they stay.
     kept: Option<&'a [VoicePart]>,
 }
@@ -327,7 +332,7 @@ fn sweep_local(local: &Path, rules: &Rules<'_>, pass: &mut Pass) {
         let path = local.join(&name);
         if is(&name, SESSION_LOCK)
             || MARKERS.iter().any(|marker| is(&name, marker))
-            || (rules.claude && is(&name, CLAUDE_CODE_LOCK))
+            || (rules.empty_claude_lock && is(&name, CLAUDE_CODE_LOCK))
             || held_shell_lock(&path, &name)
         {
             continue;

@@ -617,10 +617,10 @@ Each category goes through the code that already owns its deletion: the store's 
 checked delete, logs and models through the model storage's unlink (a file another process still
 has open loses its name at once), credentials through `Vault::erase`. Once the credentials are
 proved gone, `erase-<choice>.proved` is made before their authority is deleted; a resume that
-finds it never asks the credential store again. Claude Code's own lock, opened without following a
-link, is held while its folder goes, so no lane starts inside it; with no lock file, no lane has
-one to take. The lock file holds no data, so it stays, like the profile lock, and is never
-reported: the erase reports Claude Code only when something of its folder survives. The voice worker's container is outside these folders and is
+finds it never asks the credential store again. Claude Code's own lock, opened or made without following a
+link, is held while its folder goes, so no lane or other brain starts inside it. An empty lock
+file holds no data, so it stays, like the profile lock, and is never reported; one with anything
+in it is Claude Code's data and is reported until it's gone. The voice worker's container is outside these folders and is
 deleted by the start that runs the erase.
 
 When models are kept, the old `config.toml` is first replaced with one holding only
@@ -634,7 +634,7 @@ are checked again once SQLite holds them, which covers a side file it made or fo
 inside the local one, or the reverse, is refused before anything goes.
 
 A complete erase leaves only the profile lock and a running shell's instance lock, both empty and
-held, Claude Code's lock file if a lane ever made one, and, when the models are kept, the kept
+held, Claude Code's empty lock file, and, when the models are kept, the kept
 parts' manifest files with that one-key `config.toml`. Passes repeat until one finds nothing to
 delete, for a bounded settle (2 s) after which no pass starts; what
 won't go is reported by category (`Remaining`), and the markers stay for the next start.

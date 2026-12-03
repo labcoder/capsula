@@ -158,7 +158,14 @@ fn a_complete_erase_leaves_only_the_held_locks() {
 
     assert_eq!(erase(&fixture), Remaining::default());
 
-    assert_eq!(names(&fixture.local), [shell_lock, SESSION_LOCK.to_owned()]);
+    assert_eq!(
+        names(&fixture.local),
+        [
+            CLAUDE_CODE_LOCK.to_owned(),
+            shell_lock,
+            SESSION_LOCK.to_owned()
+        ]
+    );
     assert!(
         !fixture.profile.roaming.exists(),
         "the settings folder goes too"
@@ -182,7 +189,13 @@ fn a_file_held_without_delete_sharing_remains_and_the_erase_stays_owed() {
 
     assert_eq!(
         names(&fixture.local),
-        [REMOVE_PENDING, REMOVE_PROVED, STORE_FILE, SESSION_LOCK]
+        [
+            CLAUDE_CODE_LOCK,
+            REMOVE_PENDING,
+            REMOVE_PROVED,
+            STORE_FILE,
+            SESSION_LOCK
+        ]
     );
     assert_eq!(
         owed(&fixture.local),
@@ -193,7 +206,7 @@ fn a_file_held_without_delete_sharing_remains_and_the_erase_stays_owed() {
     );
     drop(held);
     assert_eq!(erase(&fixture), Remaining::default());
-    assert_eq!(names(&fixture.local), [SESSION_LOCK]);
+    assert_eq!(names(&fixture.local), [CLAUDE_CODE_LOCK, SESSION_LOCK]);
 }
 
 #[test]
@@ -220,7 +233,7 @@ fn a_crash_mid_erase_resumes_at_the_next_start() {
         "its record outlives the crash"
     );
     assert_eq!(erase(&fixture), Remaining::default());
-    assert_eq!(names(&fixture.local), [SESSION_LOCK]);
+    assert_eq!(names(&fixture.local), [CLAUDE_CODE_LOCK, SESSION_LOCK]);
     assert_eq!(credentials(&fixture.store), 0);
 }
 
@@ -240,7 +253,7 @@ fn a_crash_after_the_proof_finishes_without_judging_other_names() {
         before,
         "a proved erase never asks the store again"
     );
-    assert_eq!(names(&fixture.local), [SESSION_LOCK]);
+    assert_eq!(names(&fixture.local), [CLAUDE_CODE_LOCK, SESSION_LOCK]);
 }
 
 #[test]
@@ -308,7 +321,7 @@ fn keeping_models_with_no_settings_file_lists_nothing_and_finishes() {
     assert_eq!(erase(&fixture), Remaining::default());
     assert_eq!(
         names(&fixture.local),
-        [SESSION_LOCK],
+        [CLAUDE_CODE_LOCK, SESSION_LOCK],
         "nothing listed, nothing kept"
     );
 }
@@ -353,7 +366,10 @@ fn kept_models_keep_their_files_and_their_listing_alone() {
 
     assert_eq!(erase(&fixture), Remaining::default());
 
-    assert_eq!(names(&fixture.local), [MODELS_DIR, SESSION_LOCK]);
+    assert_eq!(
+        names(&fixture.local),
+        [CLAUDE_CODE_LOCK, MODELS_DIR, SESSION_LOCK]
+    );
     assert_eq!(names(&models), [part.dir()]);
     let mut manifest: Vec<String> = part
         .files()
@@ -479,4 +495,36 @@ fn no_pass_starts_once_the_settle_deadline_has_passed() {
 
     assert!(!starts.is_empty());
     assert!(starts.iter().all(|start| *start < deadline));
+}
+
+#[test]
+fn a_claude_lock_with_something_in_it_is_claudes_data() {
+    let fixture = profile_in_use("erase-claude-lock-data");
+    let lock = fixture.local.join(CLAUDE_CODE_LOCK);
+    fs::write(&lock, b"x").expect("a lock file with data");
+    mark(&fixture.local, Models::Remove).expect("owed");
+
+    assert_eq!(erase(&fixture), only(&[Category::ClaudeSignIn]));
+    assert_eq!(fs::read(&lock).expect("still there"), b"x");
+}
+
+#[test]
+fn with_no_lock_file_the_erase_makes_one_and_holds_it_while_claudes_folder_goes() {
+    let fixture = profile_in_use("erase-claude-lock-made");
+    let lock = fixture.local.join(CLAUDE_CODE_LOCK);
+    let (taken, attempts) = std::sync::mpsc::channel();
+    let probe = lock.clone();
+    platform::pause_after_check(
+        fixture.local.join(CLAUDE_CODE_DIR),
+        Box::new(move || {
+            let attempt = SessionLock::try_acquire(&probe).map(drop);
+            taken.send(attempt.is_ok()).expect("the test waits");
+        }),
+    );
+    mark(&fixture.local, Models::Remove).expect("owed");
+
+    assert_eq!(erase(&fixture), Remaining::default());
+
+    assert_eq!(attempts.try_recv(), Ok(false), "nothing else could take it");
+    assert_eq!(fs::read(&lock).expect("made"), b"");
 }
