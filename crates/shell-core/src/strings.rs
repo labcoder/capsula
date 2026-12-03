@@ -2,7 +2,7 @@
 
 use fluent_bundle::{FluentArgs, FluentBundle, FluentResource};
 use kumochi_protocol::message::{
-    ConnectionKind, ErrorArg, ErrorKey, HeldScreen, ScreenClass, ScreenHolds, UserError,
+    ConnectionKind, DockPosition, ErrorArg, ErrorKey, HeldScreen, ScreenClass, ScreenHolds, UserError,
 };
 use unic_langid::LanguageIdentifier;
 
@@ -427,7 +427,8 @@ texts! {
 }
 
 impl Text {
-    pub const POSITIONS: [Self; 9] = [
+    /// Captions for named positions only. An along-edge place checks its nearest named position.
+    pub const POSITIONS: [Self; DockPosition::ALL.len()] = [
         Self::TopLeft,
         Self::TopCenter,
         Self::TopRight,
