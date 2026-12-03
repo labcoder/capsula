@@ -3,7 +3,7 @@
 
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use kumochi_shell_core::presence::kumo::Wake;
 use kumochi_shell_core::strings::Strings;
@@ -15,6 +15,7 @@ use nsh_core::element::{
     signal, spawn, text, timer, timer_until, untracked, view, when,
 };
 use nsh_core::shader::{Shader, UniformValue};
+use nsh_core::time::now;
 
 use super::{Input, Place, Preset, Shown, Stage, Words};
 use crate::platform::shell::{DockGeometry, Told};
@@ -137,7 +138,7 @@ fn mounted(
     preset: Option<Preset>,
     program: Option<Shader>,
 ) -> [AnyElement; 2] {
-    let start = Instant::now();
+    let start = now();
     let preset = preset.map(|preset| (preset, preset.facts(start)));
     let compiles = program.is_some();
     // A memo, so a place that moves and still holds the cloud doesn't step the presenter.
@@ -167,7 +168,7 @@ fn mounted(
     };
     effect(move || {
         let (input, refresh) = (read(), refresh());
-        let mut wake = show(stage.borrow_mut().step(input, Instant::now()));
+        let mut wake = show(stage.borrow_mut().step(input, now()));
         let stage = Rc::clone(&stage);
         // This run's task ends at the effect's next run and when the peek closes, so at most one
         // wake is ever pending and a closed peek leaves none.
@@ -182,7 +183,7 @@ fn mounted(
                     },
                     Wake::At(at) => {
                         timer_until(at).await;
-                        Instant::now()
+                        now()
                     }
                     Wake::None => return,
                 };
