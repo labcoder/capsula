@@ -150,6 +150,13 @@ impl Dock {
         self.shown
     }
 
+    /// A display refresh outside a requested move. A pending request still owns its answer.
+    pub fn refreshed(&mut self, shown: Shown) {
+        if !self.stopped && self.out.is_none() {
+            self.shown = shown;
+        }
+    }
+
     /// The newest want, unless a request is out or the dock is already there; one the binding
     /// can't ask yet waits for the bind's answer.
     fn send(&mut self, binding: &mut Binding, now: Instant) -> Option<Request> {
