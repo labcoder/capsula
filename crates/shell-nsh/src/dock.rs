@@ -1,14 +1,20 @@
-//! The pill and bare peek share the overlay and its confirmed placement.
+//! The pill, the bare peek and Kumo on it share the overlay and its confirmed placement.
 
 use kumochi_shell_core::presence::geometry::peek::{RoundedRect, Visibility};
 use nsh_base::theme;
 use nsh_core::element::{NativeView, ParentElement, Signal, Styled, View, px, view};
 
-use crate::platform::shell::DockGeometry;
+use crate::platform::shell::{DockGeometry, Told};
 use crate::ui::card;
+use crate::ui::kumo::{self, Preset};
 use crate::ui::theme::Tone;
 
-pub(super) fn content(marker: NativeView, geometry: Signal<Option<DockGeometry>>) -> View {
+pub(super) fn content(
+    marker: NativeView,
+    geometry: Signal<Option<DockGeometry>>,
+    facts: Signal<Told>,
+    preset: Option<Preset>,
+) -> View {
     let placed = |surface: View, select: fn(DockGeometry) -> Option<RoundedRect>| {
         surface.absolute().style_with(move |s| {
             let bounds = geometry
@@ -36,4 +42,5 @@ pub(super) fn content(marker: NativeView, geometry: Signal<Option<DockGeometry>>
                 (g.visibility == Some(Visibility::Open)).then(|| g.shapes.card())
             }),
         ])
+        .children(kumo::view::on_peek(facts, geometry, preset))
 }

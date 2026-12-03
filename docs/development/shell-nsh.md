@@ -141,8 +141,9 @@ leaving something out, when a value in the file isn't text, when the file and th
 list the same names, or when Dusk and Day don't define the same names. They check a sample of
 values against the design, not every one.
 
-The dock uses Mark for its pill and the opaque `background` for the Solid card. It follows the
-system appearance. A saved look, backdrop choice, and animated Kumo are not yet wired.
+The dock uses Mark for its pill and the opaque `background` for the Solid card, and Kumo's five
+tones for the cloud on the peek. It follows the system appearance. A saved look and a backdrop
+choice are not yet wired.
 
 ## The link and the pump
 
@@ -316,7 +317,9 @@ The dock keeps its overlay attributes: no frame, never focusable or activated, `
 movable, minimizable nor maximizable. `closable` keeps its default: the quit's close route doesn't
 read it. The settled 64 × 6 pill and 340 × 92 Solid card share one overlay. Both are drawn
 from the same physical `Position::peek_shapes` that classifies input. The dock envelope
-contains the corridor and card, with 32 logical pixels of room clipped to the work area.
+contains the corridor and card, with 32 logical pixels of room, and 78 above the card for Kumo
+and its light, clipped to the work area. Only the window grows for Kumo: the card, the band and
+every hit row stay where they were.
 It stays the same size through hover and hold. The view receives only confirmed geometry;
 it subtracts the envelope origin before converting rectangles and radii to local points.
 
@@ -383,6 +386,17 @@ its proxy's window goes, and the dock hides unless its marker went. A turn that 
 drops the dock the same way, so a proxy that could be neither hidden nor emptied doesn't keep its
 band. The proxy ignores a `WM_CLOSE` from anywhere, as the marker does. Stack order beyond "both topmost, the proxy last" and the
 panel's anchor come with the first panel.
+
+### Kumo on the peek
+
+While the peek is open, Kumo sits on the card's top edge with its state's word in the card under
+it, drawn by a shader in the same overlay ([kumo.md](kumo.md#the-shader-kumo)). Neither takes
+input: the proxy's rows are the card's and the corridor's, as before. The pump tells the root
+Kumo's facts as `Next::Kumo`, once per change: the link's state, a task at work, a completion's
+hop with what follows it, and the standing notice. Before the first `Connected` the root holds
+`Told::UNLINKED`, which shows Offline. The view mounts with the open peek and goes with it, so a
+closed peek keeps no presenter, clock or shader view, but for the one-second warm-up after the
+dock's placement.
 
 ### The tray
 
@@ -741,6 +755,10 @@ kept. The pin is written in three `[workspace.dependencies]` entries in the root
 `nsh-core`, the Windows backend `nsh-platform-windows` and `nsh-base`, for the theme, with the
 same revision; the backend's and `nsh-base`'s default features are off, and the update and
 network features are banned (above). `deny.toml` allows that one git source.
+
+The backend has one feature on, `shader`, for Kumo. It brings NativeShell's `nsh-gpu` and the
+wgpu 29 stack the renderer crate already builds (the same vendored `wgpu-core`), with
+`pollster`; the lock gains seven packages and no new licence.
 
 Move all three together in a dedicated change. This app embeds NativeShell directly; it
 doesn't launch through the `nsh` CLI, which checks a Rust app's pin against its own revision.

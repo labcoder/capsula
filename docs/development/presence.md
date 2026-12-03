@@ -484,7 +484,8 @@ flowchart LR
 ```
 
 Two envelopes size the overlay. The Dock envelope bounds the corridor and card, pads them by 32
-for shadow, squash and overshoot, clips to the work area and stays fixed as the peek opens. The
+for shadow, squash and overshoot, keeps 78 above the card for Kumo and its light, clips to the
+work area and stays fixed as the peek opens. The
 proxy's mask bitmap is sized from it too. The Panel envelope grows the Dock envelope out to the
 panel, padded the same way. The bounding rectangle only sizes things; it never fills gaps in the
 rows. The [NativeShell adapter](shell-nsh.md#the-dock) owns applying those rows and requesting
