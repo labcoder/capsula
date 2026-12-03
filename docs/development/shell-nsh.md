@@ -500,6 +500,10 @@ notifying the pump. Reading these bits never clears them: a queued wake or late 
 can't hide a change. Revocation stops the sources and restores the covered windows. A ready
 watch alone neither authorizes a hold nor sends a release.
 
+The worker creates its message window asynchronously. Until the hold owner exists, no
+production path even prepares it. When wiring screen admission, prepare it at recognition:
+if the window isn't ready by release, the synchronous start refuses instead of waiting.
+
 ## The dock's keys
 
 The dock's proxy also carries the hold keys (`Role::Keys`) through core's dispatcher

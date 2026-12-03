@@ -329,7 +329,7 @@ fn ask_quit(owner: &Quit, root: Owner, natives: &Sender<NativeEvent>) {
 
 /// Retires the binding on the UI thread while it still pumps, before the framework quits: the
 /// pump asks the retire and drops `told` once nothing is owed, or asked it as it ended; then a
-/// no-op runs on the UI thread, after the retire. Both waits end by `ANSWER` from here, and quit
+/// barrier drops the watch sources on the UI thread, after the retire. Both waits end by `ANSWER`, and quit
 /// goes on however they ended.
 async fn retire(natives: &Sender<NativeEvent>) {
     let (told, settled) = async_channel::bounded::<()>(1);

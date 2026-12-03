@@ -168,7 +168,7 @@ enum Admission {
     NoVoiceOwner,
     /// Only the tests admit one until this shell has a voice owner.
     #[cfg_attr(
-        not(test),
+        all(windows, not(test)),
         expect(dead_code, reason = "no voice owner admits a screen hold yet")
     )]
     Screen(TalkHeld),
@@ -185,6 +185,7 @@ enum WatchPhase {
 struct ReleaseWatch {
     lease: LeaseGeneration,
     input: CaptureFor,
+    display: Changed,
     changed: Changed,
     phase: WatchPhase,
 }
@@ -662,10 +663,10 @@ impl Shell {
         if matches!(self.panel, Panel::Asked(_)) {
             return Err(Refusal::TypingAsked);
         }
-        if self.watch_failed
-            || self.keys.failed
-            || self.display.as_ref().is_none_or(Changed::is_set)
-        {
+        let Some(display) = self.display.as_ref().filter(|d| !d.is_set()) else {
+            return Err(Refusal::NoWatch);
+        };
+        if self.watch_failed || self.keys.failed {
             return Err(Refusal::NoWatch);
         }
         let session = self
@@ -677,6 +678,7 @@ impl Shell {
         self.watch = Some(ReleaseWatch {
             lease,
             input,
+            display: display.clone(),
             changed: Changed::default(),
             phase: WatchPhase::Covering(held),
         });
@@ -688,10 +690,7 @@ impl Shell {
         !self.quit
             && !self.watch_failed
             && !self.keys.failed
-            && self
-                .display
-                .as_ref()
-                .is_some_and(|display| !display.is_set())
+            && !watch.display.is_set()
             && !watch.changed.is_set()
             && self.session.as_ref().is_some_and(|s| {
                 s.open()

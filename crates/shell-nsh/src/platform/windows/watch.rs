@@ -99,9 +99,8 @@ mod tests {
             listening: bool,
         }
         impl Sources for Source {
-            fn start(&mut self, bit: Changed, _: TalkHeld) -> bool {
+            fn start(&mut self, _: Changed, _: TalkHeld) -> bool {
                 self.listening = self.grant;
-                bit.set();
                 self.grant
             }
             fn stop(&mut self) {
@@ -110,15 +109,22 @@ mod tests {
         }
         let (route, events) = async_channel::unbounded();
         let lease = LeaseGeneration(7);
-        for grant in [false, true] {
+        for (grant, cancelled, expected) in [
+            (false, false, false),
+            (true, false, true),
+            (true, true, false),
+        ] {
             let mut source = Source {
                 grant,
                 listening: false,
             };
             let changed = Changed::default();
+            if cancelled {
+                changed.set();
+            }
             let start = WatchAsk::Start {
                 lease,
-                changed: changed.clone(),
+                changed,
                 held: TalkHeld::default(),
             };
             answer(start, Some(&mut source), &route);
@@ -129,7 +135,10 @@ mod tests {
             else {
                 panic!("expected the start result")
             };
-            assert_eq!((ack, started, changed.is_set()), (lease, grant, true));
+            assert_eq!(
+                (ack, started, source.listening),
+                (lease, expected, expected)
+            );
             answer(WatchAsk::Stop, Some(&mut source), &route);
             assert!(!source.listening);
         }

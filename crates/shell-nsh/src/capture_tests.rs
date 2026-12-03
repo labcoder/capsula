@@ -163,6 +163,10 @@ fn a_revoked_start_cannot_acknowledge_a_later_lease() {
         old_bit.is_set(),
         "a start still in the UI queue is cancelled"
     );
+    assert!(matches!(
+        shell.owed.first(),
+        Some(Owed::Next(Next::Watch(WatchAsk::Stop)))
+    ));
     let restore = asks(&mut shell);
     land(&mut shell, restore, now);
     let (new, _) = starting(&mut shell, 10, now);
@@ -225,6 +229,29 @@ fn a_screen_or_display_change_during_start_refuses_even_before_its_wake() {
         assert_eq!(ops(&asks(&mut shell)), each(Op::Restore, &COVERED));
         assert!(sent(&heard).is_empty());
     }
+}
+
+#[test]
+fn a_new_display_stops_a_listening_watch_before_restoring_its_surfaces() {
+    let now = Instant::now();
+    let (mut shell, heard) = connected(now);
+    let (lease, _) = starting(&mut shell, 0, now);
+    shell.native(
+        NativeEvent::WatchStarted {
+            lease,
+            started: true,
+        },
+        now,
+    );
+    assert!(shell.ready_to_release(lease, now));
+    shell.native(NativeEvent::Display(Changed::default()), now);
+    assert!(!shell.ready_to_release(lease, now));
+    assert!(matches!(
+        shell.owed.first(),
+        Some(Owed::Next(Next::Watch(WatchAsk::Stop)))
+    ));
+    assert_eq!(ops(&asks(&mut shell)), each(Op::Restore, &COVERED));
+    assert!(sent(&heard).is_empty());
 }
 
 /// What the shell sent; a `ScreenRelease` among it fails the test.
