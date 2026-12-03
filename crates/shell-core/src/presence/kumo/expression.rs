@@ -4,6 +4,7 @@
 //! reduced motion nothing moves at all.
 
 use std::f32::consts::TAU;
+use std::time::Instant;
 
 use super::frame::{Eye, FrameState};
 use super::math::{Rgb, Vec2, hash, hex, mix, v2};
@@ -11,7 +12,7 @@ use super::math::{Rgb, Vec2, hash, hex, mix, v2};
 /// What Kumo is doing, as far as its face shows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mood {
-    Idle,
+    Ready,
     /// Attentive while the user talks: wide eyes, a head tilt, opening further as their voice
     /// rises.
     Listening,
@@ -19,6 +20,12 @@ pub enum Mood {
     Thinking,
     /// Talking: soft eyes that squeeze on each syllable of Kumo's own voice.
     Speaking,
+    Working,
+    Done,
+    NeedsYou,
+    Failed,
+    Offline,
+    Quiet,
 }
 
 impl Mood {
@@ -30,7 +37,7 @@ impl Mood {
     fn pose(self) -> Pose {
         let idle = Pose::IDLE;
         match self {
-            Self::Idle => idle,
+            Self::Ready => idle,
             Self::Listening => Pose {
                 eye_w: 0.060,
                 eye_h: 0.118,
@@ -68,6 +75,32 @@ impl Mood {
                 level_squash: 0.035,
                 level_eyes: 0.018,
                 orbit_r: 0.08,
+                ..idle
+            },
+            Self::Working => Pose {
+                eye_h: 0.09,
+                lid: 0.5,
+                gaze: v2(0.0, -0.04),
+                glow: hex(0x9F_CB_FF),
+                ..idle
+            },
+            Self::Done | Self::NeedsYou => Pose {
+                eye_h: if self == Self::Done { 0.06 } else { 0.13 },
+                glow: hex(0xFF_C2_A6),
+                glow_k: 1.0,
+                ..idle
+            },
+            Self::Failed => Pose {
+                lid: 0.55,
+                gaze: v2(0.0, -0.035),
+                glow: hex(0xEC_91_A6),
+                glow_k: 0.35,
+                ..idle
+            },
+            Self::Offline | Self::Quiet => Pose {
+                eye_w: 0.065,
+                eye_h: if self == Self::Quiet { 0.01 } else { 0.02 },
+                glow_k: 0.0,
                 ..idle
             },
         }
@@ -191,6 +224,8 @@ const BREATHE_HZ: f32 = 0.28;
 /// asks for a frame only while [`Self::is_animating`] is true, and that frame is always drawn.
 #[derive(Clone, Debug)]
 pub struct Animator {
+    pub(super) sampled_at: Option<Instant>,
+    pub(super) blink_at: Option<Instant>,
     mood: Mood,
     pose: Pose,
     reduced: bool,
@@ -210,6 +245,8 @@ pub struct Animator {
 impl Animator {
     pub fn new(mood: Mood, seed: u32) -> Self {
         Self {
+            sampled_at: None,
+            blink_at: None,
             mood,
             pose: mood.pose(),
             reduced: false,
@@ -302,6 +339,19 @@ impl Animator {
         frame(&self.pose, self.t, open, self.level * moving, moving)
     }
 
+    pub(super) fn task_motion(&self, mood: Mood, pose: &mut FrameState) {
+        let wave = turn(self.t, 0.5).sin();
+        if mood == Mood::Working {
+            pose.body_lift = 0.02 * wave;
+        } else {
+            for eye in &mut pose.eyes {
+                eye.center.x += 0.035 * wave;
+            }
+            pose.glow_k *= 1.0 + 0.08 * wave;
+        }
+        pose.time = turn(self.t, 0.5) / std::f32::consts::PI;
+    }
+
     /// How open the eyes are during a blink, ending the blink once it's over.
     fn blink_open(&mut self) -> f32 {
         let Some(age) = self.blink else {
@@ -392,6 +442,7 @@ fn frame(p: &Pose, t: f64, open: f32, level: f32, moving: f32) -> FrameState {
         // shortcut: the surface drift jumps once per wrap of continuous voice, unseen so far;
         // wrap each noise octave on its own if it ever shows.
         time: (t % DRIFT_WRAP) as f32 * moving,
+        ..FrameState::IDLE
     }
 }
 
@@ -490,7 +541,7 @@ mod tests {
         // half height and lid, from the approved spike's pose table.
         let table = [
             (
-                Mood::Idle,
+                Mood::Ready,
                 0xB7_A4_FF,
                 0.7,
                 [0.07, 0.02],
@@ -550,7 +601,7 @@ mod tests {
 
     #[test]
     fn an_idle_kumo_shows_the_still_pose_and_asks_for_nothing() {
-        let mut a = Animator::new(Mood::Idle, 7);
+        let mut a = Animator::new(Mood::Ready, 7);
         assert!(!a.is_animating(), "nothing to draw before anything happens");
         for _ in 0..60 {
             let f = a.tick(1.0, 0.0);
@@ -561,7 +612,7 @@ mod tests {
 
     #[test]
     fn engaging_blinks_exactly_once_then_stops() {
-        let mut a = Animator::new(Mood::Idle, 7);
+        let mut a = Animator::new(Mood::Ready, 7);
         a.engage();
         assert!(a.is_animating());
         let (last, frames) = drive(&mut a, FrameState::IDLE, 72);
@@ -578,7 +629,7 @@ mod tests {
 
     #[test]
     fn disengaging_mid_blink_still_draws_the_open_eyes() {
-        let mut a = Animator::new(Mood::Idle, 7);
+        let mut a = Animator::new(Mood::Ready, 7);
         a.engage();
         let mut last = FrameState::IDLE;
         for _ in 0..4 {
@@ -593,7 +644,7 @@ mod tests {
 
     #[test]
     fn quick_disengage_and_reengage_blinks_once_from_the_start() {
-        let mut a = Animator::new(Mood::Idle, 7);
+        let mut a = Animator::new(Mood::Ready, 7);
         a.engage();
         a.tick(2.0 * FRAME, 0.0);
         a.disengage();
@@ -605,7 +656,7 @@ mod tests {
 
     #[test]
     fn turning_reduced_motion_on_mid_blink_draws_the_still_pose() {
-        let mut a = Animator::new(Mood::Idle, 7);
+        let mut a = Animator::new(Mood::Ready, 7);
         a.engage();
         let last = a.tick(4.0 * FRAME, 0.0);
         a.set_motion(Motion::Reduced);
@@ -624,7 +675,7 @@ mod tests {
 
     #[test]
     fn a_mood_change_under_reduced_motion_draws_the_new_pose_once() {
-        let mut a = Animator::new(Mood::Idle, 7);
+        let mut a = Animator::new(Mood::Ready, 7);
         a.set_motion(Motion::Reduced);
         a.set_mood(Mood::Thinking);
         let (last, frames) = drive(&mut a, FrameState::IDLE, 2);
@@ -634,7 +685,7 @@ mod tests {
 
     #[test]
     fn a_voice_mood_moves_its_body_and_light_and_blinks() {
-        let mut a = Animator::new(Mood::Idle, 7);
+        let mut a = Animator::new(Mood::Ready, 7);
         a.set_mood(Mood::Speaking);
         let first = a.tick(FRAME, 0.5);
         assert!(a.is_animating());
@@ -654,7 +705,7 @@ mod tests {
     fn switching_voice_moods_late_waits_a_whole_gap() {
         // Without a blink under way: well past every possible gap, so a deadline stored as a
         // bare gap would already have passed.
-        let mut a = Animator::new(Mood::Idle, 7);
+        let mut a = Animator::new(Mood::Ready, 7);
         a.set_mood(Mood::Speaking);
         a.tick(10.0, 0.0);
         a.tick(BLINK_SECS, 0.0);
@@ -679,7 +730,7 @@ mod tests {
 
     #[test]
     fn a_mood_change_eases_then_settles_on_its_pose() {
-        let mut a = Animator::new(Mood::Idle, 7);
+        let mut a = Animator::new(Mood::Ready, 7);
         a.set_mood(Mood::Thinking);
         let f = a.tick(0.1, 0.0);
         assert!(
@@ -702,7 +753,7 @@ mod tests {
 
     #[test]
     fn a_mood_change_mid_blink_finishes_the_blink() {
-        let mut a = Animator::new(Mood::Idle, 7);
+        let mut a = Animator::new(Mood::Ready, 7);
         a.engage();
         let f = a.tick(4.0 * FRAME, 0.0);
         a.set_mood(Mood::Thinking);
@@ -715,7 +766,7 @@ mod tests {
 
     #[test]
     fn odd_time_steps_never_leave_it_stuck() {
-        let mut a = Animator::new(Mood::Idle, 7);
+        let mut a = Animator::new(Mood::Ready, 7);
         let f = a.tick(524_288.0, 0.0);
         assert!(close(&f, &FrameState::IDLE));
         a.engage();

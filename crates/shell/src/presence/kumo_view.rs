@@ -82,7 +82,7 @@ impl KumoView {
             size: 0,
             renderer: None,
             bake: None,
-            animator: Animator::new(Mood::Idle, 1),
+            animator: Animator::new(Mood::Ready, 1),
             image: None,
             retired: None,
             shown: false,
@@ -574,7 +574,7 @@ mod tests {
         );
         cx.update(|cx| cx.set_reduce_motion(true));
         let motion = cx.update(super::motion);
-        view.update(cx, |view, cx| view.set_mood(Mood::Idle, motion, cx));
+        view.update(cx, |view, cx| view.set_mood(Mood::Ready, motion, cx));
         assert_eq!(
             settle(cx, &view),
             1,

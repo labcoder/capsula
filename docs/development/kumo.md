@@ -240,11 +240,27 @@ Tests cover stamps that never repeat across presses, losses and cancel modes, a 
 
 ## Expressions
 
-`expression.rs`'s `Animator` turns a `Mood` (idle, listening, thinking, speaking) into frames.
+`Animator::present` takes the surface's current facts, monotonic time, motion preference and voice
+level. It returns a mood, its localized word, a renderer-independent `FrameState`, and either
+a request for a paced frame, a single absolute wake deadline, or no wake until the facts change.
+Renderers can read the body, eyes, light (sRGB), opacity, saturation, mouth and rain directly;
+they don't have to infer a state from a color or sample a rendered image.
+
+Only a connected link can show activity. Confirmed listening wins over speaking; speaking wins
+over the current run or notice (Thinking, Working, Done, Needs you, Something failed). Voice off
+shows Quiet only when there's nothing else to show; otherwise the fallback is Ready. Done lasts
+1.5 seconds from completion. Needs you and Something failed remain until cleared, but stop moving
+after four and five seconds respectively. These intervals start with the event, not when the
+surface first draws it, so a hold can't restart them. Reduced motion still wakes once to retire
+Done. With full motion a Ready presenter sleeps between short blinks.
+
+GPUI feeds only its existing confirmed-listening edge into the same mood selection. It keeps its
+existing engagement and frame pacing: no periodic idle blink, new notice or change to its shading.
+Its `Animator::tick` and the ten-state projection share the pose table and frame math.
 Each mood is a target pose, a set of eye, lid, gaze and inner-light numbers, and a mood change
 eases every number toward it, so any mood can follow any other.
 
-Kumo is still unless something engages it. `engage` (hover, listening or speaking beginning)
+In GPUI, Kumo is still unless something engages it. `engage` (hover, listening or speaking beginning)
 starts one blink, and `disengage` cuts a blink under way. Listening and speaking move
 continuously while they last: the body breathes and squashes with the voice level, the light
 orbits, and blinks recur on a seeded schedule. Idle and thinking hold their pose. There's no
