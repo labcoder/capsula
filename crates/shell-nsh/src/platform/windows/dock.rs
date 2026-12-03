@@ -185,7 +185,6 @@ fn place_in(window: HWND, surface: SurfaceId, position: Position) -> Outcome {
                 && let Some(keys) = &ui.keys
             {
                 keys.arm(ui.proxy.hwnd());
-                ui.display.placed();
             }
         }
         let Some(ui) = held.as_mut() else {
@@ -337,6 +336,9 @@ fn with_dock(
     TURN.set(Turn::Open);
     let mut held = DOCK.take();
     let before = held.as_ref().and_then(|ui| ui.confirmed);
+    if let Some(ui) = &held {
+        ui.display.end();
+    }
     let mut outcome = run(&mut held);
     while DISPLAY_CHANGED.replace(false) && TURN.get() == Turn::Open && outcome == Outcome::Done {
         outcome = refresh(&mut held, window);
@@ -346,7 +348,11 @@ fn with_dock(
         && outcome != Outcome::Failed(Failure::Refused)
         && binding::window(surface).is_some()
     {
-        let after = held.as_ref().and_then(|ui| ui.confirmed);
+        let after = held.as_ref().and_then(|ui| {
+            let geometry = ui.confirmed?;
+            ui.display.placed();
+            Some(geometry)
+        });
         if after != before {
             binding::tell(NativeEvent::DockPlaced(after));
         }

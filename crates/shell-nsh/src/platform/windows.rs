@@ -126,7 +126,9 @@ impl Component for EmptyApp {
                 natives.try_send(NativeEvent::OpenTyping).ok();
             });
         }
-        let failed = link.is_none();
+        if link.is_none() {
+            drop(blocking(|| tracing::error!("can't start the link")));
+        }
         let poster = natives.clone();
         let marker = element_ref();
         let geometry = signal(None);
@@ -182,9 +184,6 @@ impl Component for EmptyApp {
                 })),
             },
         ));
-        if failed {
-            drop(blocking(|| tracing::error!("can't start the link")));
-        }
         window()
             .id("main")
             .attributes(dock_window_attributes())
