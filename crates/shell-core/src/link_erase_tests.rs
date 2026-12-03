@@ -37,15 +37,14 @@ fn read(control: &crate::platform::PipeClient) -> ControlToBrain {
 }
 
 fn erased(event: LinkEvent) -> (u64, Option<u32>, EraseState) {
-    let LinkEvent::ProfileErase {
-        generation,
-        request,
-        state,
-    } = event
-    else {
-        panic!("an erase report, got {event:?}");
-    };
-    (generation, request, state)
+    match event {
+        LinkEvent::ProfileErase {
+            generation,
+            request,
+            state,
+        } => (generation, request, state),
+        other => panic!("an erase report, got {other:?}"),
+    }
 }
 
 #[test]

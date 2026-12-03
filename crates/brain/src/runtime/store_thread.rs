@@ -758,6 +758,7 @@ fn serve_op(
             };
             answer(acks, Input::EraseChecked { key, admitted });
             purger.op_arrived(store);
+            false
         }
         StoreOp::SetTitle {
             thread,

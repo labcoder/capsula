@@ -74,7 +74,7 @@ impl Runs {
         paste: &KeyPaste,
         send: impl FnOnce(ControlToBrain) -> bool,
     ) -> Result<(), Refused> {
-        if !self.connected {
+        if self.connection.is_none() {
             return Err(Refused::Offline);
         }
         if paste.writing() || self.erase.spent || self.erase.pending.is_some() {
