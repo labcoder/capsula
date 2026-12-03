@@ -42,6 +42,38 @@ fn hertz(refresh: Option<Duration>) -> Option<f64> {
         .filter(|hz| hz.is_finite() && *hz >= 1.0)
 }
 
+/// How fast Kumo may draw in the new shell (design spec 2.3). The caps are ceilings fitted to
+/// the display like any other, so on a 144 Hz screen they land on 48 and 28.8.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KumoRate {
+    /// 60 frames a second while Kumo has the person's attention, 30 otherwise.
+    #[default]
+    Balanced,
+    /// Every refresh of the display.
+    Uncapped,
+}
+
+/// Whether Kumo is what the person is looking at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Focus {
+    /// The peek, onboarding and About.
+    Main,
+    /// Small beside other content, as in a header.
+    Ambient,
+}
+
+impl KumoRate {
+    /// The cap a frame loop paces Kumo with, or `None` to draw at every callback.
+    pub fn cap(self, focus: Focus) -> Option<MaxFrameRate> {
+        let fps = match (self, focus) {
+            (Self::Uncapped, _) => return None,
+            (Self::Balanced, Focus::Main) => 60,
+            (Self::Balanced, Focus::Ambient) => 30,
+        };
+        Some(MaxFrameRate::cap(fps).expect("60 and 30 are frame rate caps"))
+    }
+}
+
 /// Presence's one source of animation frames: the pacer, and whether a frame callback is armed.
 /// Clients ask for frames; nothing else sets a timer.
 #[derive(Debug, Default)]
@@ -127,7 +159,7 @@ mod tests {
 
     use kumochi_protocol::message::MaxFrameRate;
 
-    use super::{Pacer, effective, min_gap};
+    use super::{Focus, KumoRate, Pacer, effective, min_gap};
 
     fn hz(hz: f64) -> Duration {
         Duration::from_secs_f64(1.0 / hz)
@@ -224,6 +256,21 @@ mod tests {
         assert_eq!(drawn_in_two_seconds(cap(60), None), 96);
         assert_eq!(drawn_in_two_seconds(cap(120), None), 144);
         assert_eq!(drawn_in_two_seconds(cap(30), Some(hz(144.0))), 58);
+    }
+
+    #[test]
+    fn kumo_draws_at_sixty_in_focus_thirty_ambient_and_every_refresh_uncapped() {
+        let refresh = Some(hz(144.0));
+        let drawn = |rate: KumoRate, focus| {
+            rate.cap(focus)
+                .map_or(288, |cap| drawn_in_two_seconds(cap, refresh))
+        };
+        assert_eq!(KumoRate::default(), KumoRate::Balanced);
+        // The caps land on 48 and 28.8 a second at 144 Hz.
+        assert_eq!(drawn(KumoRate::Balanced, Focus::Main), 96);
+        assert_eq!(drawn(KumoRate::Balanced, Focus::Ambient), 58);
+        assert_eq!(KumoRate::Uncapped.cap(Focus::Main), None);
+        assert_eq!(KumoRate::Uncapped.cap(Focus::Ambient), None);
     }
 
     #[test]
