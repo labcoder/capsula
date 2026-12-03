@@ -21,10 +21,12 @@ use windows::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_NCDESTROY};
 use super::binding;
 use super::keys::KeysUi;
 use super::tray::TrayState;
+use super::watch::Display;
 use crate::platform::shell::NativeEvent;
 
 /// The dock's native half for one bound surface, made at its first placement.
 struct DockUi {
+    display: Rc<Display>,
     surface: SurfaceId,
     /// Made before the proxy, whose messages they read first.
     keys: Option<Rc<KeysUi>>,
@@ -64,9 +66,12 @@ impl DockUi {
         let destroyed = Rc::new(Cell::new(false));
         let tray = Rc::new(TrayState::new());
         let keys = KeysUi::new().map(Rc::new);
+        let display = Rc::new(Display::default());
         let messages: presence::Messages = {
+            let display = Rc::clone(&display);
             let (tray, destroyed, keys) = (Rc::clone(&tray), Rc::clone(&destroyed), keys.clone());
             Box::new(move |hwnd, message, wparam, lparam| {
+                display.message(message);
                 if keys
                     .as_ref()
                     .is_some_and(|keys| keys.on_message(hwnd, message, wparam, lparam))
@@ -86,6 +91,7 @@ impl DockUi {
         tray.install(proxy.hwnd());
         PROXY.set(Some((proxy.hwnd(), Rc::clone(&destroyed))));
         Ok(Self {
+            display,
             surface,
             keys,
             proxy,
@@ -99,6 +105,7 @@ impl DockUi {
 impl Drop for DockUi {
     /// The keys stop first, then the icon goes, while the proxy's window they name still lives.
     fn drop(&mut self) {
+        self.display.end();
         if let Some(keys) = &self.keys {
             keys.disarm(self.proxy.hwnd());
         }
@@ -165,6 +172,7 @@ fn place_in(window: HWND, surface: SurfaceId, position: Position) -> Outcome {
                 && let Some(keys) = &ui.keys
             {
                 keys.arm(ui.proxy.hwnd());
+                ui.display.placed();
             }
         }
         let Some(ui) = held.as_mut() else {

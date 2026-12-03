@@ -35,6 +35,7 @@ mod tray;
 mod typing;
 #[path = "../typing.rs"]
 mod typing_view;
+mod watch;
 
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -60,14 +61,15 @@ use nsh_core::element::{
 use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, Components, Root, run_app};
 
 use super::backstop::{Backstop, Order};
-use super::capture::{Answer, Ask, Held, Reply};
+use super::capture::{Answer, Ask, Held, Op, Reply};
 use super::shell::{self, ANSWER, Act, Begun, NativeEvent, Next, Post, Quit, Verdict, before};
 use crate::launch::{Launch, LaunchError};
 use crate::ui::theme::{self, Look};
+use kumochi_shell_core::presence::exclusion::machine::Slot;
 
 /// The roles this shell has a backend for, fixed before the app runs: the binding of its own
-/// windows, and the dock's keys. Every other role reports that it has none, and refuses.
-const REPORT: Report = Report::wired(&[Role::Surfaces, Role::Keys]);
+/// windows, the dock's keys and the pointer's screen watch.
+const REPORT: Report = Report::wired(&[Role::Surfaces, Role::Keys, Role::Pointer]);
 
 /// The backstop's handle for the root, since props take only values the engine can decode.
 static BACKSTOP: OnceLock<Backstop> = OnceLock::new();
@@ -160,6 +162,10 @@ impl Component for EmptyApp {
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
                 Next::Exclusion(ask, held) => exclude(ask, held, &poster, root),
+                Next::Watch(ask) => {
+                    let route = poster.clone();
+                    drop(run_on_main_thread(move || watch::run(ask, &route)));
+                }
                 Next::Wake(at) => wake(at, &poster, root),
                 Next::Note(note) => drop(blocking(move || tracing::warn!("{note}"))),
                 // From the blocking pool, since this crate writes no log on the engine thread.
@@ -249,8 +255,14 @@ fn post(next: &Post, natives: &Sender<NativeEvent>, root: Owner, marker: Element
 /// `Lost` if it never comes back.
 fn exclude(asked: Ask, held: Option<Held>, natives: &Sender<NativeEvent>, root: Owner) {
     let natives = natives.clone();
+    let route = natives.clone();
     ask(
-        move || Some(capture::answer(asked.slot, asked.op, held)),
+        move || {
+            if asked.slot == Slot::Dock && asked.op == Op::Snapshot {
+                watch::prepare(&route);
+            }
+            Some(capture::answer(asked.slot, asked.op, held))
+        },
         None,
         root,
         move |answered| {
@@ -317,14 +329,14 @@ fn ask_quit(owner: &Quit, root: Owner, natives: &Sender<NativeEvent>) {
 
 /// Retires the binding on the UI thread while it still pumps, before the framework quits: the
 /// pump asks the retire and drops `told` once nothing is owed, or asked it as it ended; then a
-/// no-op runs on the UI thread, after the retire. Both waits end by `ANSWER` from here, and quit
+/// barrier drops the watch sources on the UI thread, after the retire. Both waits end by `ANSWER`, and quit
 /// goes on however they ended.
 async fn retire(natives: &Sender<NativeEvent>) {
     let (told, settled) = async_channel::bounded::<()>(1);
     let asked = natives.try_send(NativeEvent::Quitting(told)).is_ok();
     shell::retired(
         asked.then_some(async move { settled.recv().await }),
-        || run_on_main_thread(|| ()),
+        || run_on_main_thread(watch::shutdown),
         timer_until(Instant::now() + ANSWER),
     )
     .await;
