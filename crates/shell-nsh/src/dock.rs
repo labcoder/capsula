@@ -1,39 +1,19 @@
-//! The dock's line, the smallest stand-in for the dock's view: the window is the line's slot, so
-//! the line covers the slot's own device pixels at the window's scale, the ones the core cut the
-//! hit band from.
+//! The dock's physical line in window-local points, empty until Windows confirms its placement.
 
-use kumochi_shell_core::presence::line::machine::{LineFrame, slot};
 use nsh_base::theme;
-use nsh_core::element::{
-    Component, IntoElement, NoEvent, Props, Scope, Styled, pixel_ratio, px, view,
-};
+use nsh_core::element::{IntoElement, Signal, Styled, px, view};
 
+use crate::platform::shell::DockGeometry;
 use crate::ui::theme::Tone;
 
-#[derive(Clone, PartialEq, Props)]
-pub(crate) struct DockLineProps {}
-
-/// The line, in the window's points: its device pixels over the scale the window had when the
-/// root mounted, which the band is cut at too.
-pub(crate) struct DockLine;
-
-impl Component for DockLine {
-    type Props = DockLineProps;
-    type Event = NoEvent;
-
-    fn view(_: DockLineProps, _: Scope<NoEvent>) -> impl IntoElement {
-        let scale = pixel_ratio();
-        let [width, height] = slot(scale);
-        let [x, y, w, h] = LineFrame::in_slot([0, 0, width, height], scale)
-            .paint
-            .map(|pixels| px(f32::from(i16::try_from(pixels).unwrap_or_default()) / scale));
-        let theme = theme();
-        view()
-            .absolute()
-            .left(x)
-            .top(y)
-            .w(w)
-            .h(h)
-            .bg(theme.color(Tone::Mark.token()).unwrap_or(theme.primary))
-    }
+pub(super) fn line(geometry: Signal<Option<DockGeometry>>) -> impl IntoElement {
+    let edge = move |i: usize| px(geometry.get().map_or(0.0, |g| g.local_paint()[i]));
+    let theme = theme();
+    view()
+        .absolute()
+        .left(move || edge(0))
+        .top(move || edge(1))
+        .w(move || edge(2))
+        .h(move || edge(3))
+        .bg(theme.color(Tone::Mark.token()).unwrap_or(theme.primary))
 }
