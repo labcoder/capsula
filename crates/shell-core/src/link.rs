@@ -2127,7 +2127,7 @@ impl Link {
                     return;
                 }
                 Err(platform::Failed { error, .. }) => {
-                    tracing::error!(%error, "can't reach the brain");
+                    error.log_unreachable();
                     if self.relaunch == Relaunch::Never {
                         self.refuse(events, error.refusal());
                         return;
