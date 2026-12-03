@@ -102,7 +102,7 @@ impl Harness {
         self.streams.lock().expect("unpoisoned").push_back(stream);
         let _runtime = self.runtime.enter();
         self.pump
-            .speak(RunId(run), SegmentId(segment), 24_000, "hello".into());
+            .speak(RunId(run), SegmentId(segment), 24_000, "hello".into(), None);
         frames
     }
 
@@ -374,6 +374,7 @@ fn a_busy_owner_does_not_arm_first_pcm_for_the_rejected_speak() {
             rate: 24_000,
             text: "waiting segment".into(),
             out,
+            gpu: None,
         }),
         Ok(())
     );

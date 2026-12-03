@@ -1101,6 +1101,31 @@ fn a_cancelled_load_goes_back_and_its_late_success_is_dropped() {
 }
 
 #[test]
+fn a_gpu_reinstall_waits_for_the_cancelled_workers_exit() {
+    let gpu = VoicePart::SpokenRepliesGpu;
+    let (mut installer, startup) = Installer::start(
+        [Durable::Absent; VoicePart::COUNT],
+        [Ok(false); VoicePart::COUNT],
+        [true; VoicePart::COUNT],
+        &[],
+        true,
+    );
+    assert_eq!(startup, []);
+    assert_eq!(installer.install(gpu), [fetch(gpu, 4)]);
+    assert_eq!(
+        installer.fetched(gpu, 4, Ok(())),
+        [Effect::Load { part: gpu, ask: 4 }]
+    );
+    assert_eq!(installer.cancel(), [Effect::Unload { part: gpu, ask: 4 }]);
+    assert_eq!(installer.install(gpu), []);
+    assert_eq!(installer.reported(gpu, report(4, LoadEvent::Loaded)), []);
+    assert_eq!(
+        installer.reported(gpu, report(4, LoadEvent::Unloaded)),
+        [fetch(gpu, 6)]
+    );
+}
+
+#[test]
 fn cancel_sends_every_install_back_to_where_it_was() {
     let mut installer = fresh();
     installer.install(SpeechInput);

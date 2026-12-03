@@ -2,6 +2,7 @@
 //! replies.
 
 pub(crate) mod download;
+pub(crate) mod gpu;
 pub(crate) mod installer;
 pub(crate) mod pump;
 pub(crate) mod reply;

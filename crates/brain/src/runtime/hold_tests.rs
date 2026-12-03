@@ -138,7 +138,7 @@ fn install_input(
     brain.attach_voice(
         scratch.dir().join("models"),
         &[],
-        (Some(stt), None),
+        (Some(stt), None, None),
         [heard, tts, Reports::new().1],
         Arc::<super::voice::HeldFetch>::clone(&fetch),
     );

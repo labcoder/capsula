@@ -20,6 +20,7 @@ use super::{Brain, Full, Input, Link};
 use crate::platform::{self, Untrusted};
 use crate::voice::LoadReport;
 use crate::voice::download::{DownloadError, Fetch, FetchPhase, Progress};
+use crate::voice::gpu::{Gpu, Resident};
 use crate::voice::installer::Durable;
 use crate::voice::installer::{self, Effect, Folder, Installer, RemoveAnswer};
 use crate::voice::pump::Pump;
@@ -33,6 +34,7 @@ pub(crate) struct Voice {
     installer: Installer,
     models: PathBuf,
     stt: Option<SttHandle>,
+    gpu: Option<Gpu>,
     /// Each part's reports, in `VoicePart::ALL` order.
     reports: [UnboundedReceiver<LoadReport>; VoicePart::COUNT],
     fetcher: Arc<dyn Fetch>,
@@ -115,6 +117,13 @@ pub(super) enum Event {
 }
 
 impl Voice {
+    pub(super) fn gpu_ready(&self) -> Option<Arc<Resident>> {
+        self.gpu
+            .as_ref()
+            .filter(|_| self.installer.ready(VoicePart::SpokenRepliesGpu))?
+            .ready()
+    }
+
     #[cfg(test)]
     pub(super) fn diagnostics(&self) -> Diagnostic<'_> {
         Diagnostic(self)
@@ -292,7 +301,7 @@ impl Brain {
         &mut self,
         models: PathBuf,
         stuck: &[(VoicePart, Folder)],
-        (stt, tts): (Option<SttHandle>, Option<TtsHandle>),
+        (stt, tts, gpu): (Option<SttHandle>, Option<TtsHandle>, Option<Gpu>),
         reports: [UnboundedReceiver<LoadReport>; VoicePart::COUNT],
         fetcher: Arc<dyn Fetch>,
     ) {
@@ -311,7 +320,7 @@ impl Brain {
         let (installer, effects) = Installer::start(
             durable,
             whole,
-            [stt.is_some(), tts.is_some(), false],
+            [stt.is_some(), tts.is_some(), gpu.is_some() && tts.is_some()],
             stuck,
             self.config.view().hold_to_talk,
         );
@@ -320,6 +329,7 @@ impl Brain {
             installer,
             models,
             stt,
+            gpu,
             reports,
             fetcher,
             fetch: None,
@@ -375,8 +385,11 @@ impl Brain {
                                 pump.tts().load(dir, ask);
                             }
                         }
-                        // PR 5's GPU worker owns this; until then the part is never available.
-                        VoicePart::SpokenRepliesGpu => {}
+                        VoicePart::SpokenRepliesGpu => {
+                            if let Some(gpu) = &voice.gpu {
+                                gpu.load(dir, ask);
+                            }
+                        }
                     }
                 }
                 Effect::Unload { part, ask } => match part {
@@ -390,8 +403,11 @@ impl Brain {
                             pump.tts().unload(ask);
                         }
                     }
-                    // PR 5's GPU worker owns this; until then the part is never available.
-                    VoicePart::SpokenRepliesGpu => {}
+                    VoicePart::SpokenRepliesGpu => {
+                        if let Some(gpu) = &voice.gpu {
+                            gpu.unload(ask);
+                        }
+                    }
                 },
                 Effect::Activate { part, token } => self.settings_ops.push_back(Queued {
                     change: Change::Voice(VoiceWrite::Activate { part, token }),

@@ -567,8 +567,8 @@ stateDiagram-v2
 The brain sends `ControlToShell::Voice` with the CPU parts' `PartState` once per connection, after
 `Account` and before `Scenes`, and again on each change. Reports that came while no shell was
 connected are applied first, so the view is current. Settings → Voice shows both CPU parts' states
-and routes explicit Install or Retry requests to this installer. The GPU part is dormant: the view
-leaves it out, Settings has no row for it, and nothing loads it.
+and routes explicit Install or Retry requests to this installer. The GPU part stays behind the
+disabled `GPU_VOICE_ENABLED` switch. The view leaves it out and Settings has no row for it.
 
 ### Model files on macOS
 
@@ -686,8 +686,16 @@ graph. Keep test artifacts in a separate target directory.
 ## The GPU voice worker
 
 LFM3-Audio runs only in `kumochid --voice`, a third worker kind under the shared supervisor (see
-[processes.md](processes.md)). Nothing starts it yet: spoken replies still use the CPU voice. It
-runs on Windows x64 only. Elsewhere its entry refuses before dispatching, and on Windows for
+[processes.md](processes.md)). Spoken replies still use Phonon by default. With the dormant
+switch enabled on Windows x64, the installer can load the separately installed GPU part while
+replies continue on the CPU. The speech pump chooses at a reply's first Speak: GPU only if its
+install is committed and the worker is ready; otherwise CPU. That choice lasts for the reply,
+even if the GPU becomes ready between sentences. If a chosen GPU worker is lost, the reply's
+speech fails rather than changing voices. A later reply can take the CPU route, or use a new
+GPU worker after the installer's bounded reload. A memory refusal leaves the GPU unavailable
+until a later load; ordinary replies never retry the load. Removing or repairing the part waits
+for the owning job to confirm the worker has exited. Elsewhere the worker entry refuses before
+dispatching, and on Windows for
 another processor a load gets `Unsupported`. The worker and the brain share the request, reply
 and content-free error types in `platform::voice_wire`.
 
@@ -822,9 +830,10 @@ flowchart LR
   spell-out rules one digit at a time. It handles localized decimal and grouping marks,
   percentages and 24-hour clock notation. It leaves alphanumeric identifiers, ISO dates,
   and dotted tokens that don't fit the selected locale's number notation unchanged.
-  The worker still only accepts English. One Speak
-  must fit the same escaped limit both before and after spelling; the GPU reply route must
-  handle expanded-text splitting before it connects the dormant worker to replies.
+  The worker still only accepts English. The reply route spells once, then splits its spoken copy
+  at clause or word boundaries when possible, or on a character boundary for a long token.
+  Each request fits the escaped byte limit. The original segment still has one sample count
+  and one 30-second output cap; the resampler spans all of its chunks.
 
   A Speak whose `seq` isn't above every earlier one gets `Refused(Stale)`, and one that arrives
   while another speaks leaves that one speaking; one with no voice

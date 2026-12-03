@@ -10,6 +10,7 @@
 pub(crate) mod memory;
 mod numbers;
 pub(crate) mod supervisor;
+pub(crate) mod text;
 
 use std::io;
 

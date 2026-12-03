@@ -60,7 +60,7 @@ pub(super) async fn released_input(
     brain.attach_voice(
         scratch.dir().join("models"),
         &[],
-        (Some(stt), None),
+        (Some(stt), None, None),
         [heard, tts, Reports::new().1],
         Arc::<HeldFetch>::clone(&fetch),
     );
@@ -411,7 +411,7 @@ async fn idle_policy_reaches_the_owner_only_after_settings_commit_and_installer_
     brain.attach_voice(
         scratch.dir().join("models"),
         &[],
-        (Some(stt), None),
+        (Some(stt), None, None),
         [heard, tts, Reports::new().1],
         Arc::<HeldFetch>::clone(&fetch),
     );
@@ -586,7 +586,7 @@ pub(super) fn attach_policy_voice(
     brain.attach_voice(
         PathBuf::new(),
         &[],
-        (stt, tts),
+        (stt, tts, None),
         [stt_reports, tts_reports, Reports::new().1],
         fetcher,
     );
@@ -657,7 +657,7 @@ pub(super) fn attach_tts(
     let (_, stt_heard) = Reports::new();
     if let Some(models) = models {
         let reports = [stt_heard, tts_heard, Reports::new().1];
-        brain.attach_voice(models, &[], (None, Some(tts)), reports, fetcher);
+        brain.attach_voice(models, &[], (None, Some(tts), None), reports, fetcher);
     } else {
         let reports = [stt_heard, tts_heard];
         attach_policy_voice(brain, [false, true], (None, Some(tts)), reports, fetcher);
@@ -1207,7 +1207,7 @@ async fn a_refused_removal_clear_keeps_the_unavailable_owner_and_fetches_nothing
     brain.attach_voice(
         models,
         &stuck,
-        (None, None),
+        (None, None, None),
         [stt_heard, tts_heard, Reports::new().1],
         shared,
     );
@@ -1408,7 +1408,7 @@ async fn finishing_onboarding_without_voice_consent_does_not_fetch_even_after_re
             brain.attach_voice(
                 models.clone(),
                 &stuck,
-                (Some(stt), Some(tts)),
+                (Some(stt), Some(tts), None),
                 [stt_heard, tts_heard, Reports::new().1],
                 Arc::<HeldFetch>::clone(&fetch),
             );
@@ -2240,7 +2240,7 @@ async fn unsupported_removal_preserves_the_pending_intent_and_refuses_new_work()
     brain.attach_voice(
         models,
         &stuck,
-        (None, None),
+        (None, None, None),
         [stt, tts, Reports::new().1],
         Arc::<HeldFetch>::clone(&fetch),
     );

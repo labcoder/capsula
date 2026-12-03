@@ -1,4 +1,4 @@
-//! Spoken replies: one owner thread, `voice-tts`, turns text into PCM with Phonon at 24 kHz,
+//! Spoken replies: one owner thread, `voice-tts`, turns text into PCM with the reply's voice,
 //! frame by frame, resamples it to the output's rate, and stops promptly when the generation
 //! moves.
 //!
@@ -6,6 +6,7 @@
 //! (`LoadReport`) the same way speech input does: a load that finishes after its unload or a
 //! newer ask is freed here and reported `Discarded`, and `unload` only touches its own ask.
 
+mod gpu;
 mod phonon;
 #[cfg(test)]
 mod tests;
@@ -19,6 +20,7 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::sync::watch;
 
+use super::gpu::Resident;
 use super::{LoadEvent, Reports};
 use kumochi_audio::Resampler;
 use kumochi_protocol::message::MAX_SEGMENT_SECONDS;
@@ -57,7 +59,7 @@ pub(crate) struct TtsBusy;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum TtsEvent {
-    /// Mono at the Speak's rate: one Phonon frame, resampled.
+    /// Mono at the Speak's rate: one engine frame, resampled.
     Pcm {
         segment: u32,
         samples: Vec<i16>,
@@ -82,6 +84,7 @@ pub(crate) struct Speak {
     pub rate: u32,
     pub text: String,
     pub out: mpsc::Sender<TtsEvent>,
+    pub gpu: Option<Arc<Resident>>,
 }
 
 impl Speak {
@@ -101,6 +104,10 @@ impl Speak {
 pub(crate) trait Engine {
     type Stream: Iterator<Item = Result<Vec<f32>, TtsError>>;
     fn stream(&self, text: &str) -> Result<Self::Stream, TtsError>;
+
+    fn format(&self) -> (u32, f32) {
+        (SAMPLE_RATE, GAIN)
+    }
 }
 
 struct State {
@@ -366,37 +373,50 @@ impl Owner {
 
     /// Returning drops the stream, which stops and joins Phonon's workers on this thread.
     fn speak<E: Engine>(&mut self, engine: &E, speak: Speak) {
+        let mine = speak.generation;
+        if self.moved(mine) {
+            return;
+        }
+        if speak.text.is_empty() || speak.text.len() > MAX_SAY_BYTES || speak.text.contains('\0') {
+            self.deliver(&speak.out, mine, failed(speak.segment, TtsError::Text));
+        } else if let Some(voice) = &speak.gpu {
+            let text = crate::voice_gpu::text::english(&speak.text);
+            let runtime = self.runtime.clone();
+            let _entered = runtime.enter();
+            let stream = gpu::frames(
+                voice,
+                &text,
+                &speak,
+                runtime.clone(),
+                self.generation.clone(),
+            );
+            self.synthesize(&speak, (voice.rate, 1.0), stream);
+        } else {
+            match engine.stream(&speak.text) {
+                Ok(stream) => self.synthesize(&speak, engine.format(), stream),
+                Err(error) => {
+                    self.deliver(&speak.out, mine, failed(speak.segment, error));
+                }
+            }
+        }
+    }
+
+    fn synthesize(
+        &mut self,
+        speak: &Speak,
+        (source_rate, gain): (u32, f32),
+        mut stream: impl Iterator<Item = Result<Vec<f32>, TtsError>>,
+    ) {
         let Speak {
             segment,
             generation: mine,
             rate,
-            text,
-            out,
-        } = speak;
-        if self.moved(mine) {
-            return;
-        }
-        if text.is_empty() || text.len() > MAX_SAY_BYTES || text.contains('\0') {
-            self.deliver(
-                &out,
-                mine,
-                TtsEvent::Failed {
-                    segment,
-                    error: TtsError::Text,
-                },
-            );
-            return;
-        }
-        let mut stream = match engine.stream(&text) {
-            Ok(stream) => stream,
-            Err(error) => {
-                self.deliver(&out, mine, TtsEvent::Failed { segment, error });
-                return;
-            }
-        };
+            ref out,
+            ..
+        } = *speak;
         let most = usize::try_from(rate * MAX_SEGMENT_SECONDS).unwrap_or(usize::MAX);
         let mut resampler =
-            Resampler::new(SAMPLE_RATE, rate).expect("TTS and output rates are checked");
+            Resampler::new(source_rate, rate).expect("TTS and output rates are checked");
         let (mut total, mut audio) = (0usize, Vec::new());
         loop {
             if self.moved(mine) || out.is_closed() {
@@ -417,27 +437,27 @@ impl Owner {
                     false
                 }
                 Some(Ok(_)) => {
-                    self.deliver(&out, mine, failed(segment, TtsError::NonFinite));
+                    self.deliver(out, mine, failed(segment, TtsError::NonFinite));
                     return;
                 }
                 Some(Err(error)) => {
-                    self.deliver(&out, mine, failed(segment, error));
+                    self.deliver(out, mine, failed(segment, error));
                     return;
                 }
             };
             total += audio.len();
-            let pcm = to_pcm(&audio);
+            let pcm = to_pcm(&audio, gain);
             let failure = match &pcm {
                 _ if total > most => Some(TtsError::TooLong),
                 None => Some(TtsError::NonFinite),
                 Some(_) => None,
             };
             if let Some(error) = failure {
-                self.deliver(&out, mine, failed(segment, error));
+                self.deliver(out, mine, failed(segment, error));
                 return;
             }
             if let Some(samples) = pcm.filter(|samples| !samples.is_empty())
-                && !self.deliver(&out, mine, TtsEvent::Pcm { segment, samples })
+                && !self.deliver(out, mine, TtsEvent::Pcm { segment, samples })
             {
                 return;
             }
@@ -447,7 +467,7 @@ impl Owner {
         }
         if !self.moved(mine) {
             let total = u32::try_from(total).unwrap_or(u32::MAX);
-            self.deliver(&out, mine, TtsEvent::Done { segment, total });
+            self.deliver(out, mine, TtsEvent::Done { segment, total });
         }
     }
 
@@ -504,7 +524,7 @@ impl fmt::Debug for TtsEvent {
 }
 
 /// Applies the gain, clips and converts; `None` if any sample is NaN or infinite.
-fn to_pcm(frame: &[f32]) -> Option<Vec<i16>> {
+fn to_pcm(frame: &[f32], gain: f32) -> Option<Vec<i16>> {
     frame
         .iter()
         .map(|&sample| {
@@ -513,7 +533,7 @@ fn to_pcm(frame: &[f32]) -> Option<Vec<i16>> {
                 clippy::cast_possible_truncation,
                 reason = "clamped to ±i16::MAX and rounded first"
             )]
-            let pcm = ((sample * GAIN).clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16;
+            let pcm = ((sample * gain).clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16;
             sample.is_finite().then_some(pcm)
         })
         .collect()
