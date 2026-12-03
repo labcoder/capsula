@@ -481,6 +481,11 @@ impl Config {
         self.listed(REMOVING)
     }
 
+    /// Whether the settings were read, so what they list can be believed.
+    pub(crate) fn readable(&self) -> bool {
+        self.table.is_ok()
+    }
+
     /// The parts `[voice] installed` names and `removing` doesn't: a removal wins.
     pub(crate) fn installed(&self) -> Vec<VoicePart> {
         let removing = self.removing();

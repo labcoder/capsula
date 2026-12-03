@@ -1,14 +1,15 @@
 //! Delete everything (OSC-917): the maintenance start that erases a profile.
 //!
 //! The running brain records the erase as owed with a marker in the local product folder. Every
-//! start reads it under the profile lock before anything opens, and while it stands the start
+//! start reads it under the profile lock before anything opens, and while one stands the start
 //! erases: credentials through their authority, then every other file in the local and roaming
-//! product folders. The marker goes last, only once a fresh listing finds nothing but the locks
-//! the running processes hold and, when kept, the speech models. Each owner's own deletion is
-//! used: the vault's sweep, the checked delete through handles, the model storage's unlink.
+//! product folders. The markers go last, only once a fresh listing finds nothing but the locks
+//! the running processes hold and, when kept, the speech models and their listing. Each owner's
+//! own deletion is used: the vault's sweep, the checked delete through handles, the model
+//! storage's unlink.
 
-use std::fs::File;
-use std::path::{Path, PathBuf};
+use std::fs::{File, TryLockError};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -25,13 +26,16 @@ use crate::connections::vault::erase::Erased;
 use crate::platform::credential::CredentialStore;
 use crate::platform::{self, SessionLock, Untrusted};
 
-/// An owed erase that keeps the speech models, or removes them; one name each, so the choice
-/// survives a crash.
-const KEEP_MODELS: &str = "erase-keep-models.pending";
-const REMOVE_MODELS: &str = "erase-remove-models.pending";
-/// Made once the credentials are proved gone, before their authority is deleted.
-const CONNECTIONS_PROVED: &str = "erase-connections.proved";
-/// How long a file another process still holds may take to lose its name [guess].
+/// Pending: the erase is owed. Proved: it's owed and its credentials are proved gone. One name
+/// per model choice, so the choice survives a crash; both of one choice may stand after a crash
+/// between making the proof and removing the last marker.
+const KEEP_PENDING: &str = "erase-keep-models.pending";
+const REMOVE_PENDING: &str = "erase-remove-models.pending";
+const KEEP_PROVED: &str = "erase-keep-models.proved";
+const REMOVE_PROVED: &str = "erase-remove-models.proved";
+const MARKERS: [&str; 4] = [KEEP_PENDING, REMOVE_PENDING, KEEP_PROVED, REMOVE_PROVED];
+/// How long a file another process still holds may take to lose its name [guess]. It bounds
+/// when another pass starts, not one slow call.
 const SETTLE: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(100);
 
@@ -42,79 +46,65 @@ pub(crate) enum Models {
     Remove,
 }
 
-/// What the user is told is still on this computer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Category {
-    History,
-    Connections,
-    ClaudeSignIn,
-    Settings,
-    Logs,
-    Models,
-    /// A file no category names, or the erase's own marker.
-    Other,
-}
-
-impl Category {
-    const fn bit(self) -> u8 {
+impl Models {
+    const fn pending(self) -> &'static str {
         match self {
-            Self::History => 1,
-            Self::Connections => 1 << 1,
-            Self::ClaudeSignIn => 1 << 2,
-            Self::Settings => 1 << 3,
-            Self::Logs => 1 << 4,
-            Self::Models => 1 << 5,
-            Self::Other => 1 << 6,
+            Self::Keep => KEEP_PENDING,
+            Self::Remove => REMOVE_PENDING,
+        }
+    }
+
+    const fn proved(self) -> &'static str {
+        match self {
+            Self::Keep => KEEP_PROVED,
+            Self::Remove => REMOVE_PROVED,
         }
     }
 }
 
-/// The categories an erase couldn't finish.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Remaining(u8);
-
-impl Remaining {
-    pub(crate) fn contains(self, category: Category) -> bool {
-        self.0 & category.bit() != 0
-    }
-
-    pub(crate) fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
-    fn add(&mut self, category: Category) {
-        self.0 |= category.bit();
-    }
+/// An erase the markers say is owed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Owed {
+    pub(crate) models: Models,
+    /// The credentials are proved gone; only their authority's files may be left.
+    proved: bool,
 }
 
-/// The product folders an erase empties.
+/// The folders an erase empties besides the local product folder, which is the profile lock's.
 #[derive(Debug)]
 pub(crate) struct Profile {
-    /// The local product folder: the profile lock, the store, the authority, logs, models and
-    /// Claude Code's folder.
-    pub(crate) local: PathBuf,
-    /// The roaming product folder, which holds the settings; none when there's no roaming root.
-    pub(crate) roaming: Option<PathBuf>,
+    /// The roaming product folder, which holds the settings.
+    pub(crate) roaming: PathBuf,
+    /// The folder Claude Code's sign-in folder is made in. Erasing refuses unless it's the local
+    /// product folder, so nothing outside the profile is reached through it.
+    pub(crate) claude: PathBuf,
 }
 
-/// The erase owed in `local`, if any. A marker that can't be read or trusted, or both choices at
-/// once, is an error: never "nothing owed".
+/// The erase owed in `local`, if any. A marker that can't be read or trusted, or markers for both
+/// choices, is an error: never "nothing owed".
 ///
 /// # Errors
-/// The marker's refusal.
-pub(crate) fn owed(local: &Path) -> Result<Option<Models>, Untrusted> {
+/// The markers' refusal.
+pub(crate) fn owed(local: &Path) -> Result<Option<Owed>, Untrusted> {
     let _held = match platform::hold_chain(local) {
         Err(Untrusted::Missing) => return Ok(None),
         held => held?,
     };
-    let keep = platform::marker(&local.join(KEEP_MODELS))?.is_some();
-    let remove = platform::marker(&local.join(REMOVE_MODELS))?.is_some();
-    match (keep, remove) {
-        (true, true) => Err(Untrusted::Unsafe),
-        (true, false) => Ok(Some(Models::Keep)),
-        (false, true) => Ok(Some(Models::Remove)),
-        (false, false) => Ok(None),
+    let mut found = [false; MARKERS.len()];
+    for (found, name) in found.iter_mut().zip(MARKERS) {
+        *found = platform::marker(&local.join(name))?.is_some();
     }
+    let [keep, remove, keep_proved, remove_proved] = found;
+    let models = match (keep || keep_proved, remove || remove_proved) {
+        (true, true) => return Err(Untrusted::Unsafe),
+        (true, false) => Models::Keep,
+        (false, true) => Models::Remove,
+        (false, false) => return Ok(None),
+    };
+    Ok(Some(Owed {
+        models,
+        proved: keep_proved || remove_proved,
+    }))
 }
 
 /// Records an erase as owed, made and flushed before the brain answers that it will happen.
@@ -123,69 +113,92 @@ pub(crate) fn owed(local: &Path) -> Result<Option<Models>, Untrusted> {
 /// The marker's refusal: then the erase isn't owed, or may be, and the caller fails closed.
 pub(crate) fn mark(local: &Path, models: Models) -> Result<(), Untrusted> {
     let _held = platform::hold_chain(local)?;
-    platform::mark(&local.join(marker_name(models)))
+    platform::mark(&local.join(models.pending()))
 }
 
-fn marker_name(models: Models) -> &'static str {
-    match models {
-        Models::Keep => KEEP_MODELS,
-        Models::Remove => REMOVE_MODELS,
-    }
-}
-
-/// Erases the profile under `lock`, which the caller holds, and removes the marker once nothing
-/// is left. It blocks; it runs at start, before logging, the store or the vault open.
+/// Erases the profile `lock` holds, which must owe an erase, and removes its markers once
+/// nothing is left. It blocks; it runs at start, before logging, the store or the vault open.
+/// The voice worker's container is its caller's to delete, as it's outside these folders.
 pub(crate) fn run<S: CredentialStore>(
-    profile: &Profile,
-    models: Models,
     lock: &Arc<SessionLock>,
+    profile: &Profile,
     credentials: S,
     service: &str,
 ) -> Remaining {
-    let Ok(_held) = platform::hold_chain(&profile.local) else {
-        let mut remaining = Remaining::default();
-        remaining.add(Category::Other);
-        return remaining;
+    let mut refused = Remaining::default();
+    refused.add(Category::Other);
+    let local = lock.data_dir();
+    let Ok(_held) = platform::hold_chain(local) else {
+        return refused;
     };
-    let kept = match models {
-        Models::Keep => kept_parts(profile),
-        Models::Remove => Vec::new(),
+    let Ok(Some(owed)) = owed(local) else {
+        return refused;
     };
-    let proof = profile.local.join(CONNECTIONS_PROVED);
-    let proved = platform::marker(&proof).is_ok_and(|found| found.is_some())
+    if !same(&profile.claude, local)
+        || within(&profile.roaming, local)
+        || within(local, &profile.roaming)
+    {
+        return refused;
+    }
+    let mut remaining = Remaining::default();
+    // Written over the old settings before anything goes, so a retry after a crash still knows
+    // what to keep. None: what's kept can't be told, so the models and their settings stay.
+    let kept = match owed.models {
+        Models::Remove => Some(Vec::new()),
+        Models::Keep => kept_parts(local, &profile.roaming).filter(|kept| {
+            kept.is_empty()
+                || platform::write_settings(
+                    &profile.roaming.join(CONFIG_FILE),
+                    listing(kept).as_bytes(),
+                )
+                .is_ok()
+        }),
+    };
+    if kept.is_none() {
+        remaining.add(Category::Models);
+    }
+    let proved = owed.proved
         || (matches!(
             Vault::erase(credentials, service, Arc::clone(lock)),
             Erased::Clean { .. }
-        ) && platform::mark(&proof).is_ok());
+        ) && platform::mark(&local.join(owed.models.proved())).is_ok());
     // Holding Claude Code's own lock keeps any lane out while its folder goes.
-    let claude = SessionLock::try_acquire(&profile.local.join(CLAUDE_CODE_LOCK)).ok();
-    let skip = |name: &str| {
-        (!proved && name.starts_with(AUTHORITY_FILE))
-            || (claude.is_none() && name.starts_with(CLAUDE_CODE_DIR))
+    let claude = SessionLock::try_acquire(&local.join(CLAUDE_CODE_LOCK)).ok();
+    let rules = Rules {
+        proved,
+        claude: claude.is_some(),
+        kept: kept.as_deref(),
     };
     let deadline = Instant::now() + SETTLE;
-    let mut remaining = loop {
-        let mut remaining = Remaining::default();
-        sweep_local(&profile.local, &kept, &skip, &mut remaining);
-        sweep_roaming(profile.roaming.as_deref(), &kept, &mut remaining);
-        if !proved {
-            remaining.add(Category::Connections);
-        }
-        if remaining.is_empty() || Instant::now() >= deadline {
-            break remaining;
+    let pass = loop {
+        let mut pass = Pass::default();
+        sweep_local(local, &rules, &mut pass);
+        sweep_roaming(&profile.roaming, rules.kept, &mut pass);
+        if !pass.attempted || Instant::now() >= deadline {
+            break pass;
         }
         std::thread::sleep(POLL);
     };
+    for category in Category::ALL {
+        if pass.remaining.contains(category) {
+            remaining.add(category);
+        }
+    }
+    if pass.attempted && pass.remaining.is_empty() {
+        // Nothing was left to see, but no pass found nothing to do.
+        remaining.add(Category::Other);
+    }
     if let Some(claude) = claude {
         drop(claude);
-        if platform::remove_tree(&profile.local.join(CLAUDE_CODE_LOCK)).is_err() {
+        let path = local.join(CLAUDE_CODE_LOCK);
+        if remaining.is_empty() && (platform::remove_tree(&path).is_err() || !absent(&path)) {
             remaining.add(Category::ClaudeSignIn);
         }
     }
     if remaining.is_empty() {
-        let unmarked = [CONNECTIONS_PROVED, marker_name(models)]
+        let unmarked = [owed.models.pending(), owed.models.proved()]
             .into_iter()
-            .all(|name| match platform::marker(&profile.local.join(name)) {
+            .all(|name| match platform::marker(&local.join(name)) {
                 Ok(Some(marker)) => platform::unmark(marker).is_ok(),
                 Ok(None) => true,
                 Err(_) => false,
@@ -198,86 +211,126 @@ pub(crate) fn run<S: CredentialStore>(
 }
 
 /// The speech parts to keep: those the settings list as installed, which were verified when they
-/// were, and whose files are all still there. Nothing unlisted is adopted.
-fn kept_parts(profile: &Profile) -> Vec<VoicePart> {
-    let models = profile.local.join(MODELS_DIR);
-    Config::load(profile.roaming.clone(), ThreadId(0))
-        .installed()
-        .into_iter()
-        .filter(|&part| matches!(crate::runtime::voice::whole(&models, part), Ok(true)))
-        .collect()
+/// were, and whose files are all still there. Nothing unlisted is adopted. None when the
+/// settings or a part can't be read.
+fn kept_parts(local: &Path, roaming: &Path) -> Option<Vec<VoicePart>> {
+    let _held = match platform::hold_chain(roaming) {
+        Err(Untrusted::Missing) => return Some(Vec::new()),
+        held => held.ok()?,
+    };
+    // The settings must be a plain file of their own before what they list is believed.
+    platform::marker(&roaming.join(CONFIG_FILE)).ok()??;
+    let config = Config::load(Some(roaming.to_owned()), ThreadId(0));
+    if !config.readable() {
+        return None;
+    }
+    let models = local.join(MODELS_DIR);
+    let mut kept = Vec::new();
+    for part in config.installed() {
+        if crate::runtime::voice::whole(&models, part).ok()? {
+            kept.push(part);
+        }
+    }
+    Some(kept)
 }
 
-/// Deletes everything in the local folder but the held locks, the markers, what `skip` names and
-/// the kept models, then notes what's still there.
-fn sweep_local(
-    local: &Path,
-    kept: &[VoicePart],
-    skip: &dyn Fn(&str) -> bool,
-    remaining: &mut Remaining,
-) {
-    let Ok(entries) = std::fs::read_dir(local) else {
-        remaining.add(Category::Other);
-        return;
-    };
-    for entry in entries {
-        let Ok(name) = entry.map(|entry| entry.file_name()) else {
-            remaining.add(Category::Other);
-            continue;
-        };
-        let Some(name) = name.to_str() else {
-            remaining.add(Category::Other);
-            continue;
-        };
-        if [
-            SESSION_LOCK,
-            KEEP_MODELS,
-            REMOVE_MODELS,
-            CONNECTIONS_PROVED,
-            CLAUDE_CODE_LOCK,
-        ]
-        .contains(&name)
-            || held_shell_lock(local, name)
-        {
-            continue;
-        }
-        let path = local.join(name);
-        let gone = if skip(name) {
-            false
-        } else if name == MODELS_DIR && !kept.is_empty() {
-            keep_only(&path, kept)
-        } else if name == LOGS_DIR || name == MODELS_DIR {
-            // A log another process still writes loses its name at once, as a model does.
-            platform::remove_model_tree(&path).is_ok() && !exists(&path)
-        } else {
-            platform::remove_tree(&path).is_ok() && !exists(&path)
-        };
-        if !gone {
-            remaining.add(category(name));
+/// What a sweep may leave and must not touch.
+struct Rules<'a> {
+    proved: bool,
+    /// This erase holds Claude Code's lock.
+    claude: bool,
+    /// None: the models can't be told apart, so they stay.
+    kept: Option<&'a [VoicePart]>,
+}
+
+/// How an entry is deleted: through checked handles, or unlinked at once even while another
+/// process holds it open, as the model storage does.
+type Remover = fn(&Path) -> Result<(), Untrusted>;
+
+/// One pass over the folders: what it found left, and whether it tried to delete anything.
+#[derive(Default)]
+struct Pass {
+    remaining: Remaining,
+    attempted: bool,
+}
+
+impl Pass {
+    fn remove(&mut self, path: &Path, category: Category, remove: Remover) {
+        self.attempted = true;
+        if remove(path).is_err() || !absent(path) {
+            self.remaining.add(category);
         }
     }
 }
 
-/// Deletes every entry under `models` that isn't a kept part's manifest file. True when that's
-/// all that's left.
-fn keep_only(models: &Path, kept: &[VoicePart]) -> bool {
+/// Deletes everything in the local folder but the held locks, the markers and what the rules
+/// keep.
+fn sweep_local(local: &Path, rules: &Rules<'_>, pass: &mut Pass) {
+    let Ok(entries) = std::fs::read_dir(local) else {
+        pass.remaining.add(Category::Other);
+        return;
+    };
+    for entry in entries {
+        let Some(name) = entry
+            .ok()
+            .and_then(|entry| entry.file_name().into_string().ok())
+        else {
+            pass.remaining.add(Category::Other);
+            continue;
+        };
+        let path = local.join(&name);
+        if is(&name, SESSION_LOCK)
+            || MARKERS.iter().any(|marker| is(&name, marker))
+            || (rules.claude && is(&name, CLAUDE_CODE_LOCK))
+            || held_shell_lock(&path, &name)
+        {
+            continue;
+        }
+        let category = category(&name);
+        if (category == Category::Connections && !rules.proved)
+            || (category == Category::ClaudeSignIn && !rules.claude)
+        {
+            pass.remaining.add(category);
+        } else if is(&name, MODELS_DIR) {
+            match rules.kept {
+                None => {}
+                Some([]) => pass.remove(&path, category, platform::remove_model_tree),
+                Some(kept) => keep_only(&path, kept, pass),
+            }
+        } else {
+            // A log another process still writes loses its name at once, as a model does.
+            let remove: Remover = if is(&name, LOGS_DIR) {
+                platform::remove_model_tree
+            } else {
+                platform::remove_tree
+            };
+            pass.remove(&path, category, remove);
+        }
+    }
+}
+
+/// Deletes every entry under `models` that isn't a kept part's manifest file.
+fn keep_only(models: &Path, kept: &[VoicePart], pass: &mut Pass) {
     let Ok(_held) = platform::hold_model_chain(models) else {
-        return false;
+        pass.remaining.add(Category::Models);
+        return;
     };
     let Ok(parts) = std::fs::read_dir(models) else {
-        return false;
+        pass.remaining.add(Category::Models);
+        return;
     };
-    let mut clean = true;
     for part in parts {
         let Ok(part) = part else {
-            return false;
+            pass.remaining.add(Category::Models);
+            continue;
         };
         let path = part.path();
+        let name = part.file_name();
         let Some(kept) = kept
             .iter()
-            .find(|kept| part.file_name().to_str() == Some(kept.dir()))
+            .find(|kept| name.to_str().is_some_and(|name| is(name, kept.dir())))
         else {
-            clean &= platform::remove_model_tree(&path).is_ok() && !exists(&path);
+            pass.remove(&path, Category::Models, platform::remove_model_tree);
             continue;
         };
         let manifest: Vec<&str> = kept
@@ -285,63 +338,71 @@ fn keep_only(models: &Path, kept: &[VoicePart]) -> bool {
             .map(|file| file.name)
             .chain(kept.natives().iter().map(|file| file.name))
             .collect();
-        let Ok(files) = std::fs::read_dir(&path) else {
-            return false;
+        let (Ok(_part), Ok(files)) = (platform::hold_model_chain(&path), std::fs::read_dir(&path))
+        else {
+            pass.remaining.add(Category::Models);
+            continue;
         };
         for file in files {
             let Ok(file) = file else {
-                return false;
+                pass.remaining.add(Category::Models);
+                continue;
             };
-            if file
+            if !file
                 .file_name()
                 .to_str()
                 .is_some_and(|name| manifest.contains(&name))
             {
-                continue;
+                pass.remove(&file.path(), Category::Models, platform::remove_model_tree);
             }
-            let path = file.path();
-            clean &= platform::remove_model_tree(&path).is_ok() && !exists(&path);
         }
     }
-    clean
 }
 
-/// Empties the roaming folder; when models are kept, leaves only their listing in a fresh
-/// `config.toml`, so the next start loads them. Removes the folder when nothing is kept.
-fn sweep_roaming(roaming: Option<&Path>, kept: &[VoicePart], remaining: &mut Remaining) {
-    let Some(roaming) = roaming else {
+/// Empties the roaming folder but for the kept models' listing, and removes it when nothing is
+/// kept. Settings whose models can't be told apart stay with them.
+fn sweep_roaming(roaming: &Path, kept: Option<&[VoicePart]>, pass: &mut Pass) {
+    let Some(kept) = kept else {
+        pass.remaining.add(Category::Settings);
         return;
     };
-    let mut clean = match platform::hold_chain(roaming) {
-        Err(Untrusted::Missing) if kept.is_empty() => return,
-        Err(Untrusted::Missing) => true,
-        Err(_) => false,
-        Ok(_held) => std::fs::read_dir(roaming).is_ok_and(|entries| {
-            entries.fold(true, |clean, entry| {
-                let Ok(entry) = entry else {
-                    return false;
-                };
-                let path = entry.path();
-                let listed = !kept.is_empty()
-                    && entry.file_name() == CONFIG_FILE
-                    && only_listing(&path, kept);
-                let gone = listed || (platform::remove_tree(&path).is_ok() && !exists(&path));
-                clean && gone
-            })
-        }),
+    let _held = match platform::hold_chain(roaming) {
+        Err(Untrusted::Missing) => return,
+        Err(_) => {
+            pass.remaining.add(Category::Settings);
+            return;
+        }
+        Ok(held) => held,
     };
-    if clean && !kept.is_empty() && !only_listing(&roaming.join(CONFIG_FILE), kept) {
-        clean =
-            platform::write_settings(&roaming.join(CONFIG_FILE), listing(kept).as_bytes()).is_ok();
-    } else if clean && kept.is_empty() {
-        clean = roaming
+    let Ok(entries) = std::fs::read_dir(roaming) else {
+        pass.remaining.add(Category::Settings);
+        return;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            pass.remaining.add(Category::Settings);
+            continue;
+        };
+        let path = entry.path();
+        let config = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| is(name, CONFIG_FILE));
+        if config && !kept.is_empty() {
+            // Its listing is all that says what's kept, so one that differs stays, reported.
+            if !only_listing(&path, kept) {
+                pass.remaining.add(Category::Settings);
+            }
+            continue;
+        }
+        pass.remove(&path, Category::Settings, platform::remove_tree);
+    }
+    if kept.is_empty()
+        && roaming
             .parent()
             .is_some_and(|parent| platform::hold_chain(parent).is_ok())
-            && platform::remove_tree(roaming).is_ok()
-            && !exists(roaming);
-    }
-    if !clean {
-        remaining.add(Category::Settings);
+    {
+        pass.remove(roaming, Category::Settings, platform::remove_tree);
     }
 }
 
@@ -355,37 +416,78 @@ fn listing(kept: &[VoicePart]) -> String {
 }
 
 fn only_listing(path: &Path, kept: &[VoicePart]) -> bool {
-    std::fs::read_to_string(path).is_ok_and(|text| text == listing(kept))
+    matches!(platform::marker(path), Ok(Some(_)))
+        && std::fs::read_to_string(path).is_ok_and(|text| text == listing(kept))
 }
 
-/// Whether `name` is a shell's instance lock that a running shell holds: an empty file it
-/// needs for its whole life. One nobody holds is deleted like anything else.
-fn held_shell_lock(local: &Path, name: &str) -> bool {
-    name.starts_with(SHELL_LOCK)
-        && Path::new(name)
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("lock"))
-        && File::open(local.join(name)).is_ok_and(|file| file.try_lock().is_err())
+/// Whether `name` is a shell's instance lock that a running shell holds: an empty file it needs
+/// for its whole life. One nobody holds is deleted like anything else.
+fn held_shell_lock(path: &Path, name: &str) -> bool {
+    let Some(rest) = name
+        .get(..SHELL_LOCK.len())
+        .filter(|head| head.eq_ignore_ascii_case(SHELL_LOCK))
+        .and_then(|_| name.get(SHELL_LOCK.len()..))
+    else {
+        return false;
+    };
+    let session = rest
+        .strip_suffix(".lock")
+        .or_else(|| rest.strip_suffix(".LOCK"));
+    let named = session.is_some_and(|session| {
+        session.is_empty()
+            || session
+                .strip_prefix('-')
+                .is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
+    });
+    named
+        && matches!(platform::marker(path), Ok(Some(_)))
+        && File::open(path)
+            .is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
 }
 
-fn exists(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok()
+/// Only a definite "not found" counts as gone.
+fn absent(path: &Path) -> bool {
+    matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Product names compare as the file system does: without case.
+fn is(name: &str, product: &str) -> bool {
+    name.eq_ignore_ascii_case(product)
+}
+
+fn starts(name: &str, product: &str) -> bool {
+    name.get(..product.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(product))
 }
 
 fn category(name: &str) -> Category {
-    if name.starts_with(STORE_FILE) {
+    if starts(name, STORE_FILE) {
         Category::History
-    } else if name.starts_with(AUTHORITY_FILE) {
+    } else if starts(name, AUTHORITY_FILE) {
         Category::Connections
-    } else if name.starts_with(CLAUDE_CODE_DIR) {
+    } else if starts(name, CLAUDE_CODE_DIR) {
         Category::ClaudeSignIn
-    } else if name == LOGS_DIR {
+    } else if is(name, LOGS_DIR) {
         Category::Logs
-    } else if name == MODELS_DIR {
+    } else if is(name, MODELS_DIR) {
         Category::Models
     } else {
         Category::Other
     }
+}
+
+fn same(a: &Path, b: &Path) -> bool {
+    within(a, b) && within(b, a)
+}
+
+/// Whether `inner` is `outer` or inside it, comparing names without case.
+fn within(inner: &Path, outer: &Path) -> bool {
+    let name = |component: Component<'_>| component.as_os_str().to_string_lossy().to_lowercase();
+    let mut inner = inner.components().map(name);
+    outer
+        .components()
+        .map(name)
+        .all(|part| inner.next() == Some(part))
 }
 
 #[cfg(all(test, windows))]
