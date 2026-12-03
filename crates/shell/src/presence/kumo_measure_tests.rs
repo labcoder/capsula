@@ -22,7 +22,7 @@ const CARRY: u16 = 84;
 
 /// An animator that keeps moving: listening, with the blink that engaging starts.
 fn animator() -> Animator {
-    let mut animator = Animator::new(Mood::Idle, 1);
+    let mut animator = Animator::new(Mood::Ready, 1);
     animator.set_mood(Mood::Listening);
     animator.engage();
     animator

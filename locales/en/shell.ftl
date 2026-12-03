@@ -27,6 +27,16 @@ position-bottom-center = Bottom center
 position-bottom-right = Bottom right
 dock-error = Check settings
 dock-brain-error = Needs attention
+kumo-ready = Ready
+kumo-listening = Listening
+kumo-speaking = Speaking
+kumo-thinking = Thinking
+kumo-working = Working
+kumo-done = Done
+kumo-needs-you = Needs you
+kumo-failed = Something failed
+kumo-offline = Offline
+kumo-quiet = Quiet
 carry-perch-on = Drop on { $app }
 carry-perch-untitled = Drop on this app
 
