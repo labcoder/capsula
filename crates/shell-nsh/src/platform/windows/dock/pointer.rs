@@ -43,7 +43,9 @@ impl Pointer {
         reason = "the pointer is either inside or outside the owned rows"
     )]
     fn hover(&self, inside: bool) {
-        if self.hovered.replace(inside) != inside {
+        // A Gate preset holds its peek open, so a pointer that leaves it tells nothing.
+        let held = !inside && super::super::KUMO.get().is_some();
+        if self.hovered.replace(inside) != inside && !held {
             binding::tell(NativeEvent::Pointer(if inside {
                 PeekEvent::HoverEntered
             } else {

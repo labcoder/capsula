@@ -48,6 +48,7 @@ use kumochi_shell_core::instance::InstanceLock;
 use kumochi_shell_core::logging;
 use kumochi_shell_core::presence::role::{Report, Role};
 use kumochi_shell_core::presence::surface::{Failure, Outcome};
+use kumochi_shell_core::presence::wanted::PeekEvent;
 use kumochi_shell_core::startup::{self, Refused};
 use nsh_core::access::{Capabilities, WindowsGrant};
 use nsh_core::desktop::{
@@ -62,9 +63,12 @@ use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, Components, Root
 
 use super::backstop::{Backstop, Order};
 use super::capture::{Answer, Ask, Held, Op, Reply};
-use super::shell::{self, ANSWER, Act, Begun, NativeEvent, Next, Post, Quit, Verdict, before};
+use super::shell::{
+    self, ANSWER, Act, Begun, DockGeometry, NativeEvent, Next, Post, Quit, Verdict, before,
+};
 use crate::launch::{Launch, LaunchError};
-use crate::ui::theme::{self, Look};
+use crate::ui::kumo::Preset;
+use crate::ui::theme;
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 
 /// The roles this shell has a backend for, fixed before the app runs: the binding of its own
@@ -76,6 +80,9 @@ static BACKSTOP: OnceLock<Backstop> = OnceLock::new();
 
 /// When a Gate build's launch asked the typing panel to open, from the root's mount.
 static OPEN_TYPING: OnceLock<Duration> = OnceLock::new();
+
+/// The Kumo a Gate build's launch asked the peek to show.
+static KUMO: OnceLock<Preset> = OnceLock::new();
 
 /// The root's one prop: the milliseconds left of the deadline, if there is one, when the engine
 /// mounts the root, since props take numbers, not an `Instant`. The view's timer starts one
@@ -131,6 +138,8 @@ impl Component for EmptyApp {
         let poster = natives.clone();
         let marker = element_ref();
         let geometry = signal(None);
+        let kumo = signal(shell::Told::UNLINKED);
+        let preset = KUMO.get().copied();
         let panel = typing::Panel::new(natives.clone(), root);
         // Queued before the pump's first request, so the marker's end is told from the bind on, and
         // the dock's keys have their link and route before its first placement makes them.
@@ -161,7 +170,11 @@ impl Component for EmptyApp {
             REPORT,
             acts,
             move |next| match next {
-                Next::DockPlaced(placed) => geometry.set(placed),
+                Next::DockPlaced(placed) => {
+                    geometry.set(placed);
+                    hold_peek(placed, &poster);
+                }
+                Next::Kumo(facts) => kumo.set(facts),
                 Next::Peek(want) => drop(run_on_main_thread(move || dock::peek(want))),
                 Next::Post(next) => post(&next, &poster, root, marker),
                 Next::Offer(id) => offer(id, &poster, root),
@@ -190,7 +203,8 @@ impl Component for EmptyApp {
             .on_close_press(move |_| close())
             .content(move || {
                 current_window().hide();
-                dock_view::content(native(binding::MARKER).element_ref(&marker), geometry)
+                let marker = native(binding::MARKER).element_ref(&marker);
+                dock_view::content(marker, geometry, kumo, preset)
             })
     }
 }
@@ -272,6 +286,15 @@ fn exclude(asked: Ask, held: Option<Held>, natives: &Sender<NativeEvent>, root: 
     );
 }
 
+/// A preset's peek stays open: each placement tells the pump of a hover again.
+fn hold_peek(placed: Option<DockGeometry>, natives: &Sender<NativeEvent>) {
+    if KUMO.get().and(placed).is_some() {
+        natives
+            .try_send(NativeEvent::Pointer(PeekEvent::HoverEntered))
+            .ok();
+    }
+}
+
 /// Tells the pump `Tick` at `at`, from a task `root` owns.
 fn wake(at: Instant, natives: &Sender<NativeEvent>, root: Owner) {
     let natives = natives.clone();
@@ -347,6 +370,9 @@ pub(crate) fn start(
     if let Some(after) = launch.open_typing_after {
         OPEN_TYPING.set(after).ok();
     }
+    if let Some(preset) = launch.kumo {
+        KUMO.set(preset).ok();
+    }
     Ok((launch, lock))
 }
 
@@ -394,6 +420,10 @@ pub(crate) fn run(deadline: Option<Instant>, backstop: Backstop) -> ExitCode {
         .expect("the app runs once in a process");
     // The engine makes the props as it mounts the root, which can come late: only what's left then,
     // so the quit can trail the deadline by the one commit before the view's timer starts.
+    let look = KUMO
+        .get()
+        .and_then(|preset| preset.look)
+        .unwrap_or_default();
     let root = Root::new::<EmptyApp>(move || EmptyAppProps {
         quit_after_ms: deadline.map(|deadline| {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -402,7 +432,7 @@ pub(crate) fn run(deadline: Option<Instant>, backstop: Backstop) -> ExitCode {
     })
     .app_id(constants::SHELL_APP_ID)
     .capabilities(app_capabilities())
-    .appearance(Look::default().appearance());
+    .appearance(look.appearance());
     // Read here, on the main thread, since this crate never logs on the engine thread.
     let root = if let Ok(tokens) = theme::tokens() {
         root.tokens(tokens)

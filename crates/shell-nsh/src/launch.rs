@@ -1,11 +1,14 @@
 //! The shell's launch flags: `--quit-after-ms=<1..=120000>`, and in a Gate build
-//! `--open-typing-after-ms=<1..=120000>`, each at most once, and nothing else.
+//! `--open-typing-after-ms=<1..=120000>` and `--kumo-preset=<state>[:<option>]...`, each at most
+//! once, and nothing else.
 
 use std::ffi::OsString;
 use std::time::Duration;
 
 use kumochi_protocol::constants::GATE_IDENTITY;
 use kumochi_shell_core::startup::quit_after_ms;
+
+use crate::ui::kumo::Preset;
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -14,6 +17,8 @@ pub(crate) struct Launch {
     pub(crate) quit_after: Option<Duration>,
     /// When the shell opens its typing panel, the way a later explicit request will; Gate only.
     pub(crate) open_typing_after: Option<Duration>,
+    /// The Kumo the peek shows, held open, in place of the live one; Gate only.
+    pub(crate) kumo: Option<Preset>,
 }
 
 /// Why the flags were refused. Unit variants only, so no argument value is kept or shown.
@@ -27,6 +32,10 @@ pub(crate) enum LaunchError {
     OpenDelay,
     #[error("--open-typing-after-ms comes at most once")]
     OpenRepeated,
+    #[error("--kumo-preset names a state and its options")]
+    Kumo,
+    #[error("--kumo-preset comes at most once")]
+    KumoRepeated,
     #[error("unknown launch flag")]
     Unknown,
 }
@@ -37,18 +46,25 @@ impl Launch {
         Self::parse_in::<GATE_IDENTITY>(args)
     }
 
-    /// The flags in `args`, taking the typing opener only in a `GATE` build: any other build
-    /// refuses it as unknown.
+    /// The flags in `args`, taking the typing opener and Kumo's preset only in a `GATE` build: any
+    /// other build refuses them as unknown.
     fn parse_in<const GATE: bool>(
         args: impl Iterator<Item = OsString>,
     ) -> Result<Self, LaunchError> {
-        let (mut quit_after, mut open_typing_after) = (None, None);
+        let (mut quit_after, mut open_typing_after, mut kumo) = (None, None, None);
         for arg in args {
             let arg = arg.to_str().ok_or(LaunchError::Unknown)?;
             if GATE && let Some(value) = arg.strip_prefix("--open-typing-after-ms=") {
                 let delay = quit_after_ms(value).ok_or(LaunchError::OpenDelay)?;
                 if open_typing_after.replace(delay).is_some() {
                     return Err(LaunchError::OpenRepeated);
+                }
+                continue;
+            }
+            if GATE && let Some(value) = arg.strip_prefix("--kumo-preset=") {
+                let preset = Preset::parse(value).ok_or(LaunchError::Kumo)?;
+                if kumo.replace(preset).is_some() {
+                    return Err(LaunchError::KumoRepeated);
                 }
                 continue;
             }
@@ -63,6 +79,7 @@ impl Launch {
         Ok(Self {
             quit_after,
             open_typing_after,
+            kumo,
         })
     }
 }
@@ -79,6 +96,7 @@ mod tests {
         Launch {
             quit_after: Some(Duration::from_millis(millis)),
             open_typing_after: None,
+            kumo: None,
         }
     }
 
@@ -102,6 +120,7 @@ mod tests {
                 Ok(Launch {
                     quit_after: None,
                     open_typing_after: None,
+                    kumo: None,
                 }),
             ),
         ] {
@@ -145,6 +164,35 @@ mod tests {
         ] {
             assert_eq!(parse(args), Err(LaunchError::Unknown), "{args:?}");
         }
+    }
+
+    #[test]
+    fn only_a_gate_build_takes_kumos_preset() {
+        let gate = |args: &[&str]| Launch::parse_in::<true>(args.iter().map(OsString::from));
+        let preset = Preset::parse("working:48:day").expect("a state and two options");
+        for (args, expected) in [
+            (
+                &["--kumo-preset=working:48:day", "--quit-after-ms=500"][..],
+                Ok(Launch {
+                    kumo: Some(preset),
+                    ..after(500)
+                }),
+            ),
+            (&["--kumo-preset=sleepy"], Err(LaunchError::Kumo)),
+            (&["--kumo-preset="], Err(LaunchError::Kumo)),
+            (
+                &["--kumo-preset=ready", "--kumo-preset=done"],
+                Err(LaunchError::KumoRepeated),
+            ),
+            (&["--kumo-preset"], Err(LaunchError::Unknown)),
+        ] {
+            assert_eq!(gate(args), expected, "{args:?}");
+        }
+        assert_eq!(
+            parse(&["--kumo-preset=ready"]),
+            Err(LaunchError::Unknown),
+            "the tests build without the Gate identity"
+        );
     }
 
     #[test]

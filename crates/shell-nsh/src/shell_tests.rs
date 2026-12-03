@@ -1,15 +1,17 @@
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use kumochi_protocol::message::{
     AssistantName, DEFAULT_HOLD_TO_TALK, DEFAULT_SCREEN_HOLDS, DEFAULT_SHOW_SCREEN, DataToShell,
-    ErrorKey, Incarnation, MaxFrameRate, OnboardingStep, RunId, SceneDescriptor, SceneDescriptorV1,
-    SceneId, SettingsOp, SettingsView, ShortcutView, SttUnload, ThreadId,
+    ErrorKey, Incarnation, MaxFrameRate, OnboardingStep, Phase, RunId, SceneDescriptor,
+    SceneDescriptorV1, SceneId, SettingsOp, SettingsView, ShortcutView, SttUnload, TaskFact,
+    TaskRun, TaskRunOutcome, TaskState, ThreadId, ThreadKind, ThreadRow,
 };
 use kumochi_scene::deferred::Deferred;
 use kumochi_scene::text::Bounded;
 use kumochi_shell_core::presence::dock::Shown;
+use kumochi_shell_core::presence::kumo::Run;
 use kumochi_shell_core::presence::role::Role;
 use kumochi_shell_core::presenter::fixture::{commit_frame, header, rect};
 
@@ -632,11 +634,13 @@ fn placed(link: LinkHandle, now: Instant) -> (Shell, SurfaceId) {
     (shell, bind.request.surface)
 }
 
-/// What the events so far owed the root beyond their answers, in order.
+/// What the events so far owed the root beyond their answers, in order. Kumo's facts go beside
+/// these and have their own tests, which read them with [`told`].
 fn owed(shell: &mut Shell) -> Vec<String> {
     shell
         .owed
         .drain(..)
+        .filter(|owed| !matches!(owed, Owed::Next(Next::Kumo(_))))
         .map(|owed| match owed {
             Owed::Act(act) => name(Some(&act)).to_owned(),
             Owed::Next(Next::Offer(Some(id))) => format!("offer {id}"),
@@ -650,6 +654,7 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::DockPlaced(_)) => "placed".to_owned(),
             Owed::Next(Next::Peek(want)) => format!("peek {want:?}"),
             Owed::Next(Next::Watch(_)) => "watch".to_owned(),
+            Owed::Next(Next::Kumo(_)) => "kumo".to_owned(),
         })
         .collect()
 }
@@ -1169,4 +1174,170 @@ fn a_full_store_offers_retry_like_a_failure() {
 
     let mut unplaced = Shell::new(LinkHandle::detached());
     assert_eq!(name(unplaced.apply(full()).as_ref()), "quit");
+}
+
+/// Kumo's facts and the wakes the events so far owed the root, in order.
+fn told(shell: &mut Shell) -> (Vec<Told>, Vec<Instant>) {
+    let (mut facts, mut wakes) = (Vec::new(), Vec::new());
+    for owed in shell.owed.drain(..) {
+        match owed {
+            Owed::Next(Next::Kumo(told)) => facts.push(told),
+            Owed::Next(Next::Wake(at)) => wakes.push(at),
+            _ => {}
+        }
+    }
+    (facts, wakes)
+}
+
+/// A task's run on the current pair, beside Kumo's chat on thread 1.
+fn task_phase(phase: Phase) -> LinkEvent {
+    LinkEvent::RunState {
+        generation: 1,
+        run: RunId(7),
+        thread: ThreadId(2),
+        phase,
+        error: None,
+        origin: None,
+    }
+}
+
+#[test]
+fn kumo_hears_each_change_of_the_link_and_of_a_task_once() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    assert_eq!(told(&mut shell).0, [], "unlinked, as the root starts");
+    shell.apply(LinkEvent::Connected(session(1)));
+    assert_eq!(told(&mut shell).0, [Told::only(Facts::READY)]);
+    shell.apply(settings_at(1, DockPosition::Center));
+    assert_eq!(told(&mut shell).0, [], "nothing Kumo shows changed");
+    let working = Told::only(Facts {
+        run: Run::Working,
+        ..Facts::READY
+    });
+    shell.apply(task_phase(Phase::Thinking));
+    shell.apply(task_phase(Phase::Answering));
+    assert_eq!(told(&mut shell).0, [working], "one task, told once");
+    shell.apply(task_phase(Phase::Interrupted));
+    assert_eq!(told(&mut shell).0, [Told::only(Facts::READY)]);
+    let down = Told::only(Facts {
+        link: LinkState::Reconnecting,
+        ..Facts::READY
+    });
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    assert_eq!(told(&mut shell).0, [down], "one reconnect, told once");
+    shell.apply(LinkEvent::Connected(session(2)));
+    assert_eq!(told(&mut shell).0, [Told::only(Facts::READY)]);
+}
+
+#[test]
+fn a_standing_notice_is_told_once_with_nothing_after_it_and_no_wake() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(settings_at(1, DockPosition::Center));
+    told(&mut shell);
+    let wall = UNIX_EPOCH.elapsed().expect("after 1970").as_millis();
+    let ms = i64::try_from(wall).expect("this century");
+    let notice = || LinkEvent::TaskAttention {
+        generation: 1,
+        task: Some(Box::new(ThreadRow {
+            id: ThreadId(2),
+            title: "A task".into(),
+            updated_ms: ms,
+            kind: ThreadKind::Thread,
+            choice: None,
+            task: Some(TaskFact {
+                latest_run: Some(TaskRun {
+                    id: RunId(7),
+                    outcome: TaskRunOutcome::Failed,
+                }),
+                last_activity_ms: ms,
+                state: TaskState::NeedsYou,
+            }),
+        })),
+        completed: None,
+    };
+    shell.apply(notice());
+    let (facts, wakes) = told(&mut shell);
+    assert!(
+        matches!(
+            facts[..],
+            [Told {
+                facts: Facts {
+                    run: Run::NeedsYou(_),
+                    link: LinkState::Connected,
+                    ..
+                },
+                then: None,
+            }]
+        ),
+        "the notice is told once, with nothing after it: {facts:?}"
+    );
+    assert!(wakes.is_empty(), "{wakes:?}");
+    // Read again, it is the notice the root already shows.
+    shell.apply(notice());
+    assert_eq!(told(&mut shell), (vec![], vec![]));
+}
+
+#[test]
+fn a_completion_s_hop_is_told_once_with_what_follows_it_and_the_pump_arms_no_wake() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(settings_at(1, DockPosition::Center));
+    shell.apply(task_phase(Phase::Thinking));
+    shell.apply(task_phase(Phase::Done));
+    told(&mut shell);
+    let wall = UNIX_EPOCH.elapsed().expect("after 1970").as_millis();
+    let ms = i64::try_from(wall).expect("this century");
+    let row = Box::new(ThreadRow {
+        id: ThreadId(2),
+        title: "A task".into(),
+        updated_ms: ms,
+        kind: ThreadKind::Thread,
+        choice: None,
+        task: Some(TaskFact {
+            latest_run: Some(TaskRun {
+                id: RunId(7),
+                outcome: TaskRunOutcome::Done,
+            }),
+            last_activity_ms: ms,
+            state: TaskState::Done,
+        }),
+    });
+    shell.apply(LinkEvent::TaskAttention {
+        generation: 1,
+        task: Some(row.clone()),
+        completed: Some(row),
+    });
+    let (facts, wakes) = told(&mut shell);
+    let [
+        Told {
+            facts: Facts {
+                run: Run::Done(started),
+                ..
+            },
+            then,
+        },
+    ] = facts[..]
+    else {
+        panic!("the hop is told once: {facts:?}");
+    };
+    // The hop goes with what follows it and when, so the view keeps its end and the pump no wake.
+    let end = started + Duration::from_millis(1500);
+    assert_eq!((then, wakes), (Some((end, Facts::READY)), vec![]));
+    // An event before the end changes nothing the root holds.
+    shell.apply(settings_at(1, DockPosition::Center));
+    assert_eq!(told(&mut shell), (vec![], vec![]));
+    // Nor does one at the end: the root already shows what followed.
+    assert!(shell.native(NativeEvent::Tick, end).is_none());
+    assert_eq!(told(&mut shell), (vec![], vec![]));
+    // A later change is told as ever.
+    shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    let down = Told::only(Facts {
+        link: LinkState::Reconnecting,
+        ..Facts::READY
+    });
+    assert_eq!(told(&mut shell), (vec![down], vec![]));
 }

@@ -23,9 +23,9 @@ getrandom = { version = "0.3", features = ["std"] }
 gpui-kit = "0.8.1"
 keyring = { version = "3", features = ["windows-native", "apple-native"] }
 # NativeShell v0.8.0, the approved pin (docs/development/shell-nsh.md); moving it is its own change.
-# nsh-core has no default features; the Windows backend's are all off, since the shell uses none yet.
+# nsh-core has no default features; of the Windows backend's, only `shader` is on, for Kumo.
 nsh-core = { git = "https://github.com/longbridge/nsh", rev = "9a8afffa70042b74600217e0862ae7e364635e61" }
-nsh-platform-windows = { git = "https://github.com/longbridge/nsh", rev = "9a8afffa70042b74600217e0862ae7e364635e61", default-features = false }
+nsh-platform-windows = { git = "https://github.com/longbridge/nsh", rev = "9a8afffa70042b74600217e0862ae7e364635e61", default-features = false, features = ["shader"] }
 # nsh-base reads the shell's theme; its default features are all off, since the shell uses none yet.
 nsh-base = { git = "https://github.com/longbridge/nsh", rev = "9a8afffa70042b74600217e0862ae7e364635e61", default-features = false }
 serde = { version = "1", features = ["derive"] }

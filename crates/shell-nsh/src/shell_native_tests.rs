@@ -81,6 +81,7 @@ fn next_name(next: &Next) -> &'static str {
         Next::Wake(_) => "wake",
         Next::DockPlaced(_) => "placed",
         Next::Peek(_) => "peek",
+        Next::Kumo(_) => "kumo",
     }
 }
 
@@ -145,8 +146,9 @@ fn a_native_flood_cannot_starve_the_link_or_its_quit() {
     );
     assert_eq!(
         posts,
-        ["bind", "retire"],
-        "the bind at start, still out, and its retire as the pump ends"
+        ["bind", "kumo", "kumo", "retire"],
+        "the bind at start, still out, Kumo's facts as the link opens and fails, and the retire \
+         as the pump ends"
     );
 }
 
@@ -197,7 +199,8 @@ fn a_backlog_past_the_bound_lets_the_engine_in_and_resumes_in_order() {
     assert_eq!(
         heard.take(),
         once("bind")
-            .chain(reconnecting(256))
+            .chain(["reconnecting", "kumo"])
+            .chain(reconnecting(255))
             .chain(["done"])
             .collect::<Vec<_>>()
     );
@@ -237,7 +240,10 @@ fn a_backlog_under_the_bound_waits_without_a_wake() {
     assert_eq!(running.as_mut().poll(&mut cx), Poll::Pending);
     assert_eq!(
         heard.take(),
-        once("bind").chain(reconnecting(3)).collect::<Vec<_>>()
+        once("bind")
+            .chain(["reconnecting", "kumo"])
+            .chain(reconnecting(2))
+            .collect::<Vec<_>>()
     );
     assert_eq!(woken.0.load(Ordering::Relaxed), 0, "it waits, unwoken");
     links_in
