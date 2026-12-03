@@ -182,56 +182,61 @@ impl PaintWork {
     pub fn of(primitives: &[Prim], scale: f32) -> Self {
         primitives
             .iter()
-            .map(|primitive| match primitive {
-                Prim::Line {
-                    points,
-                    closed,
-                    dashed: true,
-                    ..
-                } => Self {
-                    dash_pieces: dash_pieces(
-                        points,
-                        if *closed {
-                            Contour::Closed
-                        } else {
-                            Contour::Open
-                        },
-                        MAX_GLOBAL_DASH_PIECES,
-                    ),
-                    ..Self::default()
-                },
-                Prim::Fill { points, .. } => Self::fills(fill_units(points, FILL_VERTEX_LIMIT)),
-                Prim::Rect {
-                    rect,
-                    radius,
-                    fill,
-                    border,
-                } => {
-                    let points = fallback_corner_segments(*radius, scale)
-                        .saturating_add(1)
-                        .saturating_mul(4)
-                        .saturating_add(1);
-                    let outline = usize::from(border.is_some()) * points;
-                    let body = match fill {
-                        Some(_) if points <= FILL_VERTEX_LIMIT => {
-                            let (radius, segments) = rect_corners(*rect, *radius, scale);
-                            u32::try_from(segments).map_or(usize::MAX, |segments| {
-                                let outline = rounded_outline(*rect, radius, segments);
-                                points.max(emitted(outline, FILL_VERTEX_LIMIT))
-                            })
-                        }
-                        Some(_) => points,
-                        None => 0,
-                    };
-                    Self {
-                        outline_points: outline,
-                        largest_outline: outline,
-                        ..Self::fills(body)
-                    }
-                }
-                Prim::Line { .. } | Prim::Text { .. } => Self::default(),
-            })
+            .map(|primitive| Self::one(primitive, scale, FILL_VERTEX_LIMIT))
             .fold(Self::default(), |sum, work| sum + work)
+    }
+    /// One primitive's work, its fill counted only up to `room` units: a count past it is
+    /// `room + 1`, or a rect's fallback points when those alone pass it.
+    fn one(primitive: &Prim, scale: f32, room: usize) -> Self {
+        match primitive {
+            Prim::Line {
+                points,
+                closed,
+                dashed: true,
+                ..
+            } => Self {
+                dash_pieces: dash_pieces(
+                    points,
+                    if *closed {
+                        Contour::Closed
+                    } else {
+                        Contour::Open
+                    },
+                    MAX_GLOBAL_DASH_PIECES,
+                ),
+                ..Self::default()
+            },
+            Prim::Fill { points, .. } => Self::fills(fill_units(points, room)),
+            Prim::Rect {
+                rect,
+                radius,
+                fill,
+                border,
+            } => {
+                let points = fallback_corner_segments(*radius, scale)
+                    .saturating_add(1)
+                    .saturating_mul(4)
+                    .saturating_add(1);
+                let outline = usize::from(border.is_some()) * points;
+                let body = match fill {
+                    Some(_) if points <= room => {
+                        let (radius, segments) = rect_corners(*rect, *radius, scale);
+                        u32::try_from(segments).map_or(usize::MAX, |segments| {
+                            let outline = rounded_outline(*rect, radius, segments);
+                            points.max(emitted(outline, room))
+                        })
+                    }
+                    Some(_) => points,
+                    None => 0,
+                };
+                Self {
+                    outline_points: outline,
+                    largest_outline: outline,
+                    ..Self::fills(body)
+                }
+            }
+            Prim::Line { .. } | Prim::Text { .. } => Self::default(),
+        }
     }
     fn fills(vertices: usize) -> Self {
         Self {
@@ -276,23 +281,19 @@ impl PaintWork {
             && self.largest_outline <= cap.largest_outline
     }
     /// The work of `primitives` on top of `spent`, or `None` once the sum doesn't fit `cap`.
-    /// Each fill's sweep stops one vertex past the room left in `cap`, so work that can never
-    /// fit stops after at most `cap.fill_vertices` counted fill vertices. Rects are charged at
-    /// `scale`, as in [`Self::of`].
+    /// Each fill's sweep, polygon or rect body, emits at most the room left in `cap` (or one
+    /// build, if less) before it stops, and a rect whose fallback points alone pass the room
+    /// isn't swept. Rects are charged at `scale`, as in [`Self::of`].
     pub(crate) fn within(primitives: &[Prim], spent: Self, cap: Self, scale: f32) -> Option<Self> {
         primitives
             .iter()
             .try_fold(Self::default(), |sum, primitive| {
-                let work = match primitive {
-                    Prim::Fill { points, .. } => {
-                        let room = cap
-                            .fill_vertices
-                            .checked_sub(spent.fill_vertices.saturating_add(sum.fill_vertices))?
-                            .min(cap.largest_fill);
-                        Self::fills(fill_units(points, room))
-                    }
-                    other => Self::of(std::slice::from_ref(other), scale),
-                };
+                let room = cap
+                    .fill_vertices
+                    .checked_sub(spent.fill_vertices.saturating_add(sum.fill_vertices))?
+                    .min(cap.largest_fill)
+                    .min(FILL_VERTEX_LIMIT);
+                let work = Self::one(primitive, scale, room);
                 let sum = sum + work;
                 (spent + sum).fits(cap).then_some(sum)
             })
@@ -435,8 +436,8 @@ pub fn rounded_point(rect: [f32; 4], radius: f32, segments: u32, at: usize) -> [
     ]
 }
 
-/// How every painter fills a polygon: lyon's nonzero fill of `points` in order, closed. The
-/// renderer's mesh and [`fill_units`] both run it, so a fill's charge counts what it builds.
+/// How the renderer fills a polygon or rect body: lyon's nonzero fill of `points` in order,
+/// closed. Its mesh and [`fill_units`] both run it, so a fill's charge counts what it builds.
 ///
 /// # Errors
 /// What lyon's fill or `output` refuses.
@@ -470,7 +471,7 @@ pub fn tessellate_fill(
 /// A polygon's fill units: its points, or what [`tessellate_fill`] emits for it when that is
 /// more, as vertices or half its triangles rounded up, so one unit holds a point, a vertex and
 /// two triangles. It stops at `cap + 1`: more points than `cap` charge that without a sweep,
-/// the sweep stops one vertex past it, and a non-finite point or a polygon lyon refuses
+/// the sweep stops at the vertex past it, and a non-finite point or a polygon lyon refuses
 /// charges it too.
 pub fn fill_units(points: &[Vec2], cap: usize) -> usize {
     if points.len() > cap
@@ -494,7 +495,8 @@ fn narrow(value: f64) -> f32 {
     value as f32
 }
 
-/// What [`tessellate_fill`] emits for finite `points`, in units, stopping at `cap + 1`.
+/// What [`tessellate_fill`] emits for finite `points`, in units, or `cap + 1` once it would
+/// emit more than `cap` vertices.
 fn emitted(points: impl Iterator<Item = [f32; 2]> + Clone, cap: usize) -> usize {
     let over = cap.saturating_add(1);
     let mut count = Count {
@@ -508,7 +510,7 @@ fn emitted(points: impl Iterator<Item = [f32; 2]> + Clone, cap: usize) -> usize 
     count.vertices.max(count.triangles.div_ceil(2)).min(over)
 }
 
-/// Counts what a fill emits, refusing the vertex after `cap + 1`.
+/// Counts what a fill emits, refusing the vertex past `cap`.
 struct Count {
     vertices: usize,
     triangles: usize,
@@ -523,7 +525,7 @@ impl GeometryBuilder for Count {
 
 impl FillGeometryBuilder for Count {
     fn add_fill_vertex(&mut self, _: FillVertex<'_>) -> Result<VertexId, GeometryBuilderError> {
-        if self.vertices > self.cap {
+        if self.vertices >= self.cap {
             return Err(GeometryBuilderError::TooManyVertices);
         }
         let id = u32::try_from(self.vertices).map_err(|_| GeometryBuilderError::TooManyVertices)?;
@@ -722,10 +724,11 @@ mod tests {
             .flat_map(|k| [[k, 0], [256 + k, 256]])
             .map(|[x, y]| Vec2::new(f32::from(x), f32::from(y)))
             .collect();
-        assert_eq!(
-            fill_units(&comb, 2_000),
-            512 + 509,
-            "the closing edge crosses 509"
+        let units = fill_units(&comb, 2_000);
+        assert!(
+            (512 + 255..=512 + 509).contains(&units),
+            "the closing edge crosses 509 edges; lyon merges crossings that share an f32 point, so \
+             it emits {units}"
         );
         assert_eq!(fill_units(&points(&[[0.0, 0.0], [1.0, 1.0]]), 100), 2);
         assert_eq!(fill_units(&[], 100), 0);
@@ -959,6 +962,13 @@ mod tests {
             "fills in one item share the room left"
         );
         assert_eq!(within(&[square, bowtie], 504), None);
+        let body = [rect(10.0, 0.0, Some(paint()), None)];
+        assert_eq!(
+            within(&body, 507),
+            Some(exact(5, 5)),
+            "a rect body's 5 points fit"
+        );
+        assert_eq!(within(&body, 508), None, "its points alone are one over");
     }
 
     #[test]

@@ -1096,10 +1096,12 @@ generated fill with more than 2,048 points, which cannot fit even without a cros
 (`PrepareInput::with_paint_cap`, and the `paint_cap` of `recover` and `recover_all`; the
 shell's worker and recovery pass `PaintWork::LIMITS`), it also keeps a running total of the
 scene's own paint work and refuses with `OverPaintWork` once that passes the cap, which no
-admission could accept. Each fill's sweep then stops one vertex past the fill budget left (or
-the single-build limit, if lower), so a refused scene's sweeps emit at most 2,049 vertices. It
-runs on a preparation worker under the 250 ms step deadline, never on the UI thread. Without a
-cap the charge stays exact.
+admission could accept. Each fill's sweep, a polygon's or a filled rect's, then emits at most
+the fill budget left (or the single-build limit, if lower) before it stops, and a rect whose
+fallback points alone pass that room isn't swept. That bounds the sweep's output, not the work
+lyon does ordering a fill's points before its first vertex, which the 2,048-point preflight
+bounds. It runs on a preparation worker under the 250 ms step deadline, never on the UI thread.
+Without a cap the charge stays exact. `measure_fill_charge` times the count (see Measuring).
 
 #### The brain's count
 
@@ -1145,8 +1147,12 @@ one, but it may name a label the shell keeps whole.
 
 Under those promises, greedy breaking ends each of the brain's lines no later than the shell's,
 so every label's lines, width (the narrower of the widest line and the max width, as GPUI
-reports it) and height are at least the shell's, and so is every node, chip and callout. Fill and
-outline are then at least what the shell charges. The scene crate's `wide_measure` tests check
+reports it) and height are at least the shell's, and so is every node, chip and callout. Outline points
+are then at least what the shell charges, and so are fills that lie where text doesn't move
+them. A fill lyon counts can differ, though: an anchored path's points take its anchor in f32,
+and a different anchor rounds them differently, which can change the vertices lyon emits either
+way. So, as for dashes, a fill near the cap can pass the brain's estimate and be refused by the
+shell, which charges its own prepared points, the ones the renderer fills. The scene crate's `wide_measure` tests check
 that against seeded shell measures on generated labels and scenes, and the shell's
 `the_brain_measure_bounds_the_shipped_font` checks it against the real font on a corpus of
 Latin, Cyrillic, Arabic, CJK and emoji labels and on a run of each printable ASCII character.
@@ -1473,7 +1479,7 @@ Use the same workload before and after and keep the sample logs with the report.
 
 | Target | Workload arguments |
 | --- | --- |
-| `scene-workloads` | `measure_mermaid_admission_and_prepare`, `measure_whole_scene_removal_admit` |
+| `scene-workloads` | `measure_fill_charge`, `measure_mermaid_admission_and_prepare`, `measure_whole_scene_removal_admit` |
 | `scene-counted-workloads` | `frame_four_views_max`, `activation_at_caps`, `measure_raster_and_tessellation`, `measure_admit`, `measure_pick`, `measure_frame_pose_cull_clip_project_shade`, `measure_tokenizer` |
 
 The targets keep the original allocator configurations separate. These workloads

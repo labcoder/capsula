@@ -1303,17 +1303,16 @@ fn fill(points: &[[f32; 2]]) -> Prim {
 }
 
 /// One object of `prims` built at scale 1: the mesh's vertices and triangles.
-fn emitted(prims: &[Prim]) -> (usize, usize) {
-    let (mut input, mut mesh) = (BuildInput::new(), Mesh::new());
-    build(&mut input, &mut mesh, &cache(0, 1, prims)).expect("it builds");
+fn emitted(prims: &[Prim], input: &mut BuildInput, mesh: &mut Mesh) -> (usize, usize) {
+    build(input, mesh, &cache(0, 1, prims)).expect("it builds");
     (mesh.vertices().len(), mesh.indices().len() / 3)
 }
 
 /// `prims`' fill charge at scale 1, checked to hold what the mesh receives: a unit per vertex
 /// and two triangles per unit.
-fn charged(prims: &[Prim]) -> usize {
+fn charged(prims: &[Prim], input: &mut BuildInput, mesh: &mut Mesh) -> usize {
     let units = PaintWork::of(prims, 1.0).fill_vertices;
-    let (vertices, triangles) = emitted(prims);
+    let (vertices, triangles) = emitted(prims, input, mesh);
     assert!(
         vertices <= units && triangles <= 2 * units,
         "{vertices} vertices and {triangles} triangles against {units} units"
@@ -1323,10 +1322,14 @@ fn charged(prims: &[Prim]) -> usize {
 
 #[test]
 fn a_fill_lyon_splits_past_its_crossings_is_charged_what_it_emits() {
+    let (mut input, mut mesh) = (BuildInput::new(), Mesh::new());
     for (points, vertices, triangles) in [(&SEVEN[..], 9, 4), (&ELEVEN[..], 14, 5)] {
         let prims = [fill(points)];
-        assert_eq!(emitted(&prims), (vertices, triangles));
-        assert_eq!(charged(&prims), vertices);
+        assert_eq!(
+            emitted(&prims, &mut input, &mut mesh),
+            (vertices, triangles)
+        );
+        assert_eq!(charged(&prims, &mut input, &mut mesh), vertices);
     }
 }
 
@@ -1335,6 +1338,7 @@ fn a_rect_body_is_charged_at_least_what_its_fill_emits() {
     // A radius just over 1 at x = 17,408, where the ulp is 1/512, rounds the top edge's ends
     // past each other, so the outline isn't convex.
     let radius = 1.0 + 11.0 / 8192.0;
+    let (mut input, mut mesh) = (BuildInput::new(), Mesh::new());
     for (origin, size, radius) in [
         ([0.0, 0.0], [40.0, 24.0], 4.0),
         ([0.0, 0.0], [40.0, 24.0], 30.0),
@@ -1352,7 +1356,7 @@ fn a_rect_body_is_charged_at_least_what_its_fill_emits() {
             fill: Some(paint()),
             border: None,
         };
-        charged(&[rect]);
+        charged(&[rect], &mut input, &mut mesh);
     }
 }
 
@@ -1375,6 +1379,7 @@ fn stream(mut seed: u64) -> impl FnMut(u64) -> u64 {
 #[test]
 fn generated_self_crossing_fills_at_the_cap_build_beside_every_stroke_and_border() {
     let mut next = stream(0x9e37_79b9_7f4a_7c15);
+    let (mut input, mut mesh) = (BuildInput::new(), Mesh::new());
     let mut fills = Vec::new();
     let mut units = 0;
     for round in 0..3_000_u64 {
@@ -1397,7 +1402,7 @@ fn generated_self_crossing_fills_at_the_cap_build_beside_every_stroke_and_border
             })
             .collect();
         let prims = [fill(&points)];
-        let each = charged(&prims);
+        let each = charged(&prims, &mut input, &mut mesh);
         if units + each <= MAX_GLOBAL_FILL_VERTICES {
             units += each;
             fills.extend(prims);
@@ -1443,7 +1448,6 @@ fn generated_self_crossing_fills_at_the_cap_build_beside_every_stroke_and_border
         .map(|(slot, prims)| (handle(slot), 1.0, Arc::<[Prim]>::from(prims)))
         .collect();
     let cache = RenderCache::of(0, sources);
-    let (mut input, mut mesh) = (BuildInput::new(), Mesh::new());
     build(&mut input, &mut mesh, &cache).expect("the view at every cap builds");
 }
 

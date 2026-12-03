@@ -62,40 +62,56 @@ pub(super) fn measure_fill_charge() {
             }
         }
     }
-    // Four {127/4} polygons: 4 × (127 + 381) = 2,032 units, under the cap.
+    // {127/4} polygons: 127 + 381 = 508 units each, so four fit the cap and five are refused.
+    // Rounded filled boxes each charge their fallback outline and sweep the outline drawn.
     let points: Vec<[f32; 2]> = star(127, 4)
         .into_iter()
         .map(|[x, y]| [x / 4.0 + 300.0, y / 4.0 + 300.0])
         .collect();
-    let put: Vec<_> = (0..4)
-        .map(|n| json!({"shape":{"id":format!("f{n}"),"kind":"polygon","fill":"blue","width":0,"points":points}}))
+    let polygons = |count: usize| {
+        let put: Vec<_> = (0..count)
+            .map(|n| json!({"shape":{"id":format!("f{n}"),"kind":"polygon","fill":"blue","width":0,"points":points}}))
+            .collect();
+        typed(&json!({"id":"fills","put":put}))
+    };
+    let boxes: Vec<_> = (0_u16..90)
+        .map(|n| json!({"shape":{"id":format!("b{n}"),"kind":"rect","box":[n % 10 * 50, n / 10 * 30, 40, 24],"radius":4,"fill":"blue","width":0}}))
         .collect();
-    let step = typed(&json!({"id":"fills","put":put}));
-    for sample in 0..46 {
-        let mut scene = scene();
-        let mut budget = GlobalBudget::default();
-        let before = LayoutState::new(&scene);
-        let Admission::New(candidate) = scene.admit(&step, &budget).expect("admitted step") else {
-            panic!("fresh step");
-        };
-        let committed = scene.commit(candidate, &mut budget).expect("commit");
-        let input = PrepareInput::new(
-            committed.preparation,
-            before,
-            SurfaceGeometry::default(),
-            Arc::new(Theme::default()),
-        )
-        .expect("input")
-        .with_paint_cap(Some(PaintWork::LIMITS));
-        let start = Instant::now();
-        let prepared = prepare(input, &mut Measure, &AtomicBool::new(false)).expect("prepared");
-        let ns = start.elapsed().as_nanos();
-        if sample >= 5 {
-            println!(
-                "FILL_CHARGE case=prepare_at_cap sample={} ns={ns} units={}",
-                sample - 5,
-                prepared.after.paint_work().fill_vertices
+    for (name, step) in [
+        ("prepare_at_cap", polygons(4)),
+        ("prepare_refused", polygons(5)),
+        ("prepare_rects", typed(&json!({"id":"boxes","put":boxes}))),
+    ] {
+        for sample in 0..46 {
+            let mut scene = scene();
+            let mut budget = GlobalBudget::default();
+            let before = LayoutState::new(&scene);
+            let Admission::New(candidate) = scene.admit(&step, &budget).expect("admitted step")
+            else {
+                panic!("fresh step");
+            };
+            let committed = scene.commit(candidate, &mut budget).expect("commit");
+            let input = PrepareInput::new(
+                committed.preparation,
+                before,
+                SurfaceGeometry::default(),
+                Arc::new(Theme::default()),
+            )
+            .expect("input")
+            .with_paint_cap(Some(PaintWork::LIMITS));
+            let start = Instant::now();
+            let prepared = prepare(input, &mut Measure, &AtomicBool::new(false));
+            let ns = start.elapsed().as_nanos();
+            let units = prepared.map_or_else(
+                |_| "refused".to_owned(),
+                |prepared| prepared.after.paint_work().fill_vertices.to_string(),
             );
+            if sample >= 5 {
+                println!(
+                    "FILL_CHARGE case={name} sample={} ns={ns} units={units}",
+                    sample - 5
+                );
+            }
         }
     }
 }
