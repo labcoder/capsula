@@ -373,10 +373,11 @@ flowchart LR
   itself.
 - **Mounted tests.** `ui/kumo/mounted_tests.rs` mounts the peek on NativeShell's `Core` with
   no window and no GPU, on a clock that moves a display frame at a time. It shows one new layer
-  for the renderer a step while Kumo moves, the warm-up's point from 500 ms for one second, no
-  frame and no timer left once Kumo settles or the peek closes, and that a moving step stays
-  within its allocation budget and a settled Kumo allocates nothing, through the test build's
-  counting allocator (`platform/counting.rs`).
+  for the renderer a step while Kumo moves, the warm-up's point from 500 ms for one second, a
+  still Done turning Ready on its timer, no frame and no timer left once Kumo settles or the
+  peek closes, and that a moving step of the core stays within its allocation budget and a
+  settled Kumo allocates nothing, through the test build's counting allocator
+  (`platform/counting.rs`).
 - **Presets.** A Gate build takes `--kumo-preset=<state>[:<option>]...`, which holds the peek
   open on that state in place of the live facts. The states are `ready`, `listening`,
   `speaking`, `thinking`, `working`, `done`, `needs-you`, `failed`, `offline` and `quiet`;
@@ -420,12 +421,11 @@ Known limits:
   puts that moment after the dock's first frame instead of at the first peek; it doesn't remove
   it. The pin has an opening that doesn't block (`Renderer::open`); its Windows backend doesn't
   use it yet.
-- A moving Kumo allocates 202 times a step on the UI thread, and a settled one not at all. The
-  mounted test counts it: 1 for the frame's answer, 164 running the view's task and 37 in the
-  commit. NativeShell applies every bound uniform of a view again when one changes, each on a
-  copy of them all, and Kumo's view binds eleven. On the same core a view that steps one number
-  costs 23 a step, and one that steps a single array of 18 words 80. The renderer's own copy on
-  the platform's side is outside this count.
+- A moving Kumo allocates up to 202 times in a step of NativeShell's core, counting the frame,
+  the view's tasks and the commit, and a settled one not at all. The mounted test holds both, on
+  the thread that steps the core. NativeShell applies every bound uniform of a view again when
+  one changes, each on a copy of them all, and Kumo's view binds eleven. What the platform does
+  with a commit, the renderer's own copy of the uniforms included, is outside this count.
 - Round 3's lean, Working's sweep, its variable halo and its moving puffs have no channel in the
   presenter, so the shader doesn't draw them; they wait for the presenter, not a second table.
 

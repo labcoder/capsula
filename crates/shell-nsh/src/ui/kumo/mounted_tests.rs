@@ -1,5 +1,5 @@
 //! Kumo's view mounted on `NativeShell`'s core with no window and no GPU: what it asks of the frame
-//! clock, what it sends the renderer, and what a step allocates on the UI thread.
+//! clock, what it sends the renderer, and what a step of the core allocates.
 
 use std::time::{Duration, SystemTime};
 
@@ -66,6 +66,9 @@ struct Mounted {
 /// Mounts the peek on a clock that moves only with `step`: the mount and what it committed.
 fn mount(preset: &str, close_after_ms: Option<u64>) -> (Mounted, Vec<MountItem>) {
     let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    // An hour ahead of the system's clock: a step that read that one would come an hour before
+    // the mount, and no deadline of Kumo's would ever be reached.
+    clock.advance_to(clock.now() + Duration::from_secs(3600));
     let time = clock.enter();
     let mut core = Core::new(ApproxTextEngine, Size::new(Points(404.0), Points(188.0)));
     core.set_tokens(theme::tokens().expect("the theme reads"));
@@ -182,10 +185,34 @@ fn a_closed_peek_leaves_no_frame_and_no_timer_behind() {
     assert!(peek.step().is_empty());
 }
 
-/// The most a moving step may allocate on the UI thread: what it does at this pin, 1 for the
-/// frame's answer, 164 running the view's task and applying its uniforms again, and 37 in the
-/// commit. `NativeShell` applies every bound uniform of a view again when one changes, each on a
-/// copy of them all, and this view binds eleven; a view that steps one number costs 23.
+#[test]
+fn a_still_done_turns_ready_at_its_deadline_and_a_peek_closed_before_it_drops_the_timer() {
+    let (mut peek, first) = mount("done:still", None);
+    assert_eq!(texts(&first), ["Done"]);
+    // Done lasts a second and a half from the mount, and the 90th frame is the first past it.
+    let ends = peek.at + Duration::from_millis(1500);
+    for step in 0..89 {
+        assert!(texts(&peek.step()).is_empty(), "step {step}");
+    }
+    assert_eq!(peek.core.next_task_timer(), Some(ends));
+    assert_eq!(texts(&peek.step()), ["Ready"]);
+    // A peek closed a second in, on its 61st step, takes Done's timer with it: the next one due
+    // is the warm-up's, later than Done's end, and nothing turns Ready.
+    let (mut peek, _) = mount("done:still", Some(1000));
+    let ends = peek.at + Duration::from_millis(1500);
+    for _ in 0..61 {
+        peek.step();
+    }
+    assert!(peek.core.next_task_timer().is_some_and(|due| due > ends));
+    for step in 61..95 {
+        assert!(texts(&peek.step()).is_empty(), "step {step}");
+    }
+    assert_eq!(peek.core.next_task_timer(), None);
+}
+
+/// The most a moving step of the core may allocate, frame, tasks and commit together: what it
+/// makes at this pin. `NativeShell` applies every bound uniform of a view again when one changes,
+/// each on a copy of them all, and this view binds eleven.
 const BUDGET: u64 = 202;
 
 #[test]
@@ -200,6 +227,8 @@ fn a_moving_step_stays_in_its_allocation_budget_and_a_settled_kumo_allocates_not
         let items = peek.step();
         let made = counting::made() - before;
         assert!(made <= BUDGET, "step {step} made {made}");
+        // The step that was counted is one that moved the cloud.
+        assert!(matches!(*layers(&items), [Some(_)]), "step {step}");
         assert_eq!(items.len(), 1, "step {step}");
     }
     let (mut quiet, _) = mount("quiet", None);
