@@ -13,12 +13,11 @@ mod scratch;
 mod test_args;
 
 #[test]
-fn only_the_first_flag_selects_a_route_and_only_parent_bound_rejects_a_tail() {
+fn only_the_first_flag_selects_a_route() {
     const LAUNCH: &str = "0123456789abcdef0123456789abcdef";
     let diagnostics = [
         ("--image-check", DevCheck::Image),
         ("--image-diagnostic", DevCheck::ImageDiagnostic),
-        ("--marks-check", DevCheck::Marks),
         ("--draw-check", DevCheck::Draw),
         ("--catalog-provenance", DevCheck::CatalogProvenance),
         ("--voice-fetch-check", DevCheck::VoiceFetch),
@@ -42,8 +41,8 @@ fn only_the_first_flag_selects_a_route_and_only_parent_bound_rejects_a_tail() {
             Route::Bridge(LAUNCH.to_owned()),
         ),
         (&["--parent-bound"], Route::ParentBound),
-        (&["--parent-bound", ""], Route::BadParentBound),
-        (&["--parent-bound", "--screen"], Route::BadParentBound),
+        (&["--parent-bound", ""], Route::BadArguments),
+        (&["--parent-bound", "--screen"], Route::BadArguments),
     ] {
         assert!(route(args.iter().map(Into::into)) == expected, "{args:?}");
     }
@@ -64,6 +63,33 @@ fn only_the_first_flag_selects_a_route_and_only_parent_bound_rejects_a_tail() {
 }
 
 #[test]
+fn marks_and_screen_focus_have_distinct_diagnostic_arguments() {
+    for (args, want) in [
+        (&["--marks-check"][..], Route::Diagnostic(DevCheck::Marks)),
+        (
+            &["--marks-check", "screen-focus", "0"],
+            Route::Diagnostic(DevCheck::ScreenFocus(0)),
+        ),
+        (
+            &["--marks-check", "screen-focus", "30"],
+            Route::Diagnostic(DevCheck::ScreenFocus(30)),
+        ),
+        (&["--marks-check", "screen-focus"], Route::BadArguments),
+        (
+            &["--marks-check", "screen-focus", "bad"],
+            Route::BadArguments,
+        ),
+        (
+            &["--marks-check", "screen-focus", "0", "tail"],
+            Route::BadArguments,
+        ),
+        (&["--marks-check", "--parent-bound"], Route::BadArguments),
+    ] {
+        assert!(route(args.iter().map(Into::into)) == want, "{args:?}");
+    }
+}
+
+#[test]
 fn non_unicode_arguments_follow_the_same_position_rules_without_panicking() {
     use test_args::non_unicode as invalid;
 
@@ -73,7 +99,7 @@ fn non_unicode_arguments_follow_the_same_position_rules_without_panicking() {
         (vec![invalid(), "--parent-bound".into()], Route::Detached),
         (
             vec!["--parent-bound".into(), invalid()],
-            Route::BadParentBound,
+            Route::BadArguments,
         ),
         (
             vec!["--mcp-bridge".into(), invalid(), launch.into()],

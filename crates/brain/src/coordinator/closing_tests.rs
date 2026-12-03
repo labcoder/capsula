@@ -188,6 +188,40 @@ fn clean_round(core: &mut Coordinator, store: &mut Store) -> SceneId {
 }
 
 #[test]
+fn repair_gate_distinguishes_a_draw_error_from_missing_confirmation_or_shell_refusal() {
+    for (draw, refused, held) in [
+        (EMPTY, false, false),
+        (OTHER, true, false),
+        (
+            r#"{"records":[{"begin":{"scene":"broken","surface":"overlay","alt":"broken"}},{"step":{"id":"bad","remove":["absent"]}},{"end":{}}]}"#,
+            false,
+            true,
+        ),
+    ] {
+        let scratch = Scratch::new("repair-draw-error");
+        let mut store = store(&scratch);
+        let mut core = offered(vec![T]);
+        let streamed = stream(&mut core, &mut store, (R, "first"), draw);
+        let scene = refused.then(|| committed_scene(&streamed));
+        let done = finish(&mut core, &mut store, R, streamed);
+        assert_eq!(written(&done).len(), 1);
+        if let Some(scene) = scene {
+            core.handle(Input::Drawing(DrawInput::SceneFailed { scene }))
+                .expect("shell refused its scene");
+        }
+        next_round(&mut core, R, 1);
+        let reply = on(&mut core, R, TurnEvent::TextDelta("The answer.".into()));
+        assert_eq!(reply.iter().any(|effect| matches!(
+            effect, Effect::Data(DataToShell::AssistantText { delta, .. }) if delta.as_str() == "The answer."
+        )), !held);
+        let end = on(&mut core, R, TurnEvent::Finished(Finish::Completed));
+        assert_eq!(end.iter().any(|effect| matches!(
+            effect, Effect::Data(DataToShell::AssistantText { delta, .. }) if delta.as_str() == "The answer."
+        )), held);
+    }
+}
+
+#[test]
 fn a_clean_draw_only_round_ends_without_a_closing_round() {
     let scratch = Scratch::new("closing-clean");
     let mut store = store(&scratch);

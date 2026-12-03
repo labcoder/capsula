@@ -372,10 +372,11 @@ impl Coordinator {
             }
         };
         if let Some(reason) = reason {
-            let current = self.current.as_ref().expect("the run is current");
+            let current = self.current.as_mut().expect("the run is current");
             let failure = if route.is_some_and(|route| route.kind == ConnectionKind::ChatGpt)
                 && super::history_failure::needs_chatgpt_sign_in(reason.key())
             {
+                current.retain_failed_reply(effects);
                 super::history_failure::from_evidence(
                     current,
                     HistoryFailureCause::ChatGptSignIn,
@@ -407,7 +408,7 @@ impl Coordinator {
         };
         let Some(current) = self
             .current
-            .as_ref()
+            .as_mut()
             .filter(|current| current.route == Some(refused))
         else {
             return;
@@ -421,6 +422,7 @@ impl Coordinator {
                         build.key() == key && build.admitted() && build.inline.is_none()
                     }) =>
             {
+                current.retain_failed_reply(effects);
                 super::history_failure::from_evidence(
                     current,
                     HistoryFailureCause::AnthropicKeyRejected,

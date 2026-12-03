@@ -76,7 +76,8 @@ fn assemble(
                         text: text.clone(),
                     }),
                 },
-                Body::Narration { .. }
+                Body::Note(_)
+                | Body::Narration { .. }
                 | Body::Call { .. }
                 | Body::History { .. }
                 | Body::Native { .. }

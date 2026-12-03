@@ -22,6 +22,7 @@ const TIME: &str = "Tuesday 4 November 2026, 09:30";
 mod image;
 mod key_rounds;
 mod local;
+mod notes;
 mod recall_results;
 
 struct World {
@@ -2458,7 +2459,6 @@ fn a_screen_picture_tells_the_model_what_it_is_and_where_the_line_lies() {
         input: vec![message(Role::User, "words")],
         tools: Vec::new(),
     };
-    let picture = "The image is a picture of the user's screen, 1280 by 720 pixels, taken when they let go of the talk keys, with their mouse pointer where it was then.";
     let ink = crate::screen::InkBounds {
         left: 9_871,
         top: 20,
@@ -2474,43 +2474,35 @@ fn a_screen_picture_tells_the_model_what_it_is_and_where_the_line_lies() {
         ),
         Ok(())
     );
-    assert_eq!(
-        pointed.input,
-        [
-            message(Role::User, "words"),
-            InputItem::Image(jpeg.clone()),
-            message(Role::Developer, picture),
-            message(
-                Role::Developer,
-                "While speaking, the user moved the mouse pointer, perhaps to show you something. The pink line on the image follows that movement. It was drawn on the image for you and is not on their screen. It lies inside the rectangle from (9871, 20) to (9890, 41), in image pixels, and its points gather most densely around (9884, 37). When they ask what they are pointing at, the thing there is the likeliest answer, not where the line starts or everything it crosses."
-            ),
-        ]
-    );
-    let screen = format!(
-        "{:?}",
-        Screen::Picture(jpeg.clone(), Some(ink), Geometry::FIXTURE)
-    );
+    let [
+        _,
+        InputItem::Image(_),
+        InputItem::Message {
+            role: Role::Developer,
+            ..
+        },
+        InputItem::Message {
+            role: Role::Developer,
+            text: path,
+        },
+    ] = pointed.input.as_slice()
+    else {
+        panic!("picture, purpose, then a pointer hint");
+    };
+    for fact in [
+        "(9871, 20)",
+        "(9890, 41)",
+        "(9884, 37)",
+        "the pointer is only a hint",
+    ] {
+        assert!(path.contains(fact), "missing {fact:?}");
+    }
+    let screen = format!("{:?}", Screen::Picture(jpeg, Some(ink), Geometry::FIXTURE));
     assert!(
         ["9871", "9890", "9884", "1280", "720", "2560", "1440"]
             .iter()
             .all(|number| !screen.contains(number)),
         "{screen}"
-    );
-    let mut alone = request();
-    assert_eq!(
-        alone.add_screen(
-            &Screen::Picture(jpeg.clone(), None, Geometry::FIXTURE),
-            true
-        ),
-        Ok(())
-    );
-    assert_eq!(
-        alone.input,
-        [
-            message(Role::User, "words"),
-            InputItem::Image(jpeg),
-            message(Role::Developer, picture),
-        ]
     );
     for (class, line) in [
         (
@@ -2539,6 +2531,98 @@ fn a_screen_picture_tells_the_model_what_it_is_and_where_the_line_lies() {
             closed.input,
             [message(Role::User, "words"), message(Role::Developer, line)],
             "{class:?}"
+        );
+    }
+}
+
+#[test]
+fn a_screenshot_arrives_before_its_purpose_on_each_route() {
+    use crate::engines::{anthropic, claude_code, responses};
+    use kumochi_protocol::{constants::DISPLAY_NAME, message::ConnectionKind};
+
+    let image = Jpeg::sealed(
+        Zeroizing::new(vec![0xFF, 0xD8, 0xFF, 0xD9]),
+        Geometry::FIXTURE.picture,
+        #[cfg(windows)]
+        None,
+    );
+    let screen = Screen::Picture(image, None, Geometry::FIXTURE);
+    for connection in [
+        ConnectionKind::ChatGpt,
+        ConnectionKind::AnthropicKey,
+        ConnectionKind::ClaudeCode,
+    ] {
+        let mut choice = snapshot(Origin::Kumo, None).choice.expect("choice");
+        choice.connection = connection;
+        let mut request = ModelRequest {
+            choice: Some(choice),
+            instructions: "instructions".into(),
+            input: vec![message(Role::User, "what does this say?")],
+            tools: Vec::new(),
+        };
+        request
+            .add_screen(&screen, true)
+            .expect("screenshot and purpose");
+        let (wire, image_kind, purpose_at, label) = match connection {
+            ConnectionKind::ChatGpt => {
+                let body = responses::body(&request).expect("Responses body");
+                (body["input"].clone(), "input_image", 2, "developer")
+            }
+            ConnectionKind::AnthropicKey => {
+                let (body, _) = anthropic::encode::body_under(
+                    &request,
+                    ConnectionTag(7),
+                    crate::coordinator::PictureRoutes::new(true, false),
+                )
+                .expect("pictured Messages body");
+                let body: Value = serde_json::from_slice(body.sent()).expect("Messages JSON");
+                assert_eq!(body["messages"][0]["role"], "user");
+                (
+                    body["messages"][0]["content"].clone(),
+                    "image",
+                    2,
+                    "Kumochi note:\n",
+                )
+            }
+            ConnectionKind::ClaudeCode => {
+                let seed = claude_code::seed::pictured_json(&request);
+                assert_eq!(seed["message"]["role"], "user");
+                (
+                    seed["message"]["content"].clone(),
+                    "image",
+                    3,
+                    "developer:\n",
+                )
+            }
+            ConnectionKind::LocalChat => unreachable!("no pictures on this route"),
+        };
+        assert_eq!(wire.as_array().expect("blocks").len(), purpose_at + 1);
+        let text = if connection == ConnectionKind::ChatGpt {
+            assert_eq!(wire[purpose_at - 1]["content"][0]["type"], image_kind);
+            assert_eq!(wire[purpose_at]["role"], label);
+            wire[purpose_at]["content"]
+                .as_str()
+                .expect("developer text")
+        } else {
+            assert_eq!(wire[purpose_at - 1]["type"], image_kind);
+            wire[purpose_at]["text"]
+                .as_str()
+                .expect("developer block")
+                .strip_prefix(label)
+                .expect("developer label")
+        };
+        for fact in [
+            "1280 by 720 pixels",
+            "attached automatically",
+            "Answer only what they asked",
+            "own windows are left out",
+            DISPLAY_NAME,
+        ] {
+            assert!(text.contains(fact), "{connection:?}: missing {fact:?}");
+        }
+        assert!(
+            !text.contains(['{', '}']),
+            "{connection:?}: unresolved argument"
         );
     }
 }

@@ -40,7 +40,7 @@ impl Budget {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, debug_assertions))]
     pub(crate) fn spent(&self) -> u32 {
         self.used.load(Ordering::SeqCst)
     }

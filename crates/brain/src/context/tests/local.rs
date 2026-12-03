@@ -88,10 +88,15 @@ fn a_local_task_sends_its_own_turns_and_answers_alone() {
 /// words.
 #[test]
 fn a_local_task_holding_more_than_plain_text_builds_nothing() {
-    for (row, body) in [
-        ("narration", r#"{"draw_call":"call_1"}"#),
-        ("malformed", "not json"),
-        ("empty", ""),
+    for (row, kind, body) in [
+        (
+            "narration",
+            EventKind::AssistantText,
+            Some(r#"{"draw_call":"call_1"}"#),
+        ),
+        ("malformed", EventKind::AssistantText, Some("not json")),
+        ("empty", EventKind::AssistantText, Some("")),
+        ("repair note", EventKind::Note, None),
     ] {
         let mut world = world("ctx-local-content");
         let (task, _) = world.run(None, "ask", None);
@@ -108,9 +113,9 @@ fn a_local_task_holding_more_than_plain_text_builds_nothing() {
                 task,
                 drawn,
                 &[NewEvent {
-                    kind: EventKind::AssistantText,
+                    kind,
                     text: Some("drawn"),
-                    body: Some(body),
+                    body,
                 }],
                 RunEnd::Done,
             )

@@ -6,7 +6,7 @@ use super::StoreError;
 
 /// Each entry moves the schema up one version; append, never edit.
 pub(super) const MIGRATIONS: &[&str] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16,
 ];
 const ORDINARY_VERSION: usize = MIGRATIONS.len();
 /// The newest version a build from before the profile's writer lock knows.
@@ -232,6 +232,9 @@ const V15: &str = "
 ALTER TABLE threads ADD COLUMN local_tag BLOB
     CHECK (local_tag IS NULL OR (length(local_tag) = 8 AND local_tag != zeroblob(8)));
 ";
+
+/// No schema change. Older builds refuse stores that can contain repair notes.
+const V16: &str = "";
 
 /// Brings the schema up to date.
 pub(super) fn migrate(conn: &mut Connection) -> Result<(), StoreError> {

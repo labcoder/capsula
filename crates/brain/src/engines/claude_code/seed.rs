@@ -8,6 +8,12 @@ use crate::context::{InputItem, ModelRequest, Role};
 
 pub(super) mod pictured;
 
+#[cfg(test)]
+pub(crate) fn pictured_json(request: &ModelRequest) -> Value {
+    let seed = pictured::attached(request).expect("sealed pictured seed");
+    serde_json::from_slice(seed.bytes()).expect("JSON seed")
+}
+
 /// The rule block 1 ends with: an MCP tool runs only when it's called, and a records envelope in
 /// the reply ends the answer (`stream.rs`). Tool-free launches carry it too, so block 1 still
 /// depends only on the instructions; they offer no `draw`, and the launch arms that end only for a
