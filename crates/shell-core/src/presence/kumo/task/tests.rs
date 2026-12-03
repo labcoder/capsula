@@ -1,6 +1,6 @@
 use super::*;
-use crate::link::Session;
-use crate::presence::kumo::Mood;
+use crate::link::{LinkState, Session};
+use crate::presence::kumo::Voice;
 use kumochi_protocol::message::{Incarnation, RunOrigin, TaskRun};
 
 const MAIN: ThreadId = ThreadId(41);
@@ -256,6 +256,14 @@ fn newer_run_blocks_older_mark_and_foreground_feedback_wins_over_a_committed_not
     assert_eq!(view(&attention, now, AT).notice, Some(&needs_you));
     assert_eq!(view(&attention, now, AT).facts.run, Run::NeedsYou(now));
     assert_eq!(attention.acknowledge_open(1, &needs_you, wall(AT)), None);
+    let foreground = Facts {
+        run: Run::Done(now),
+        ..Facts::READY
+    };
+    assert_eq!(attention.project(foreground, now, wall(AT)).notice, None);
+    let after_hop = attention.project(foreground, now + DONE, wall(AT + 1500));
+    assert_eq!(after_hop.notice, Some(&needs_you));
+    assert_eq!(after_hop.facts.mood(now + DONE), Mood::NeedsYou);
     for (facts, mood) in [
         (
             Facts {

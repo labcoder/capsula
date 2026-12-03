@@ -7,8 +7,8 @@ use kumochi_protocol::message::{
     ThreadRow, WorkingTask,
 };
 
-use super::{DONE, Facts, NEEDS_YOU, Run, Voice};
-use crate::link::{LinkEvent, LinkState};
+use super::{DONE, Facts, Mood, NEEDS_YOU, Run};
+use crate::link::LinkEvent;
 
 /// A task-list row's state: live work is an overlay, never a saved outcome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -264,11 +264,7 @@ impl Attention {
             notice: None,
             hop_ends: None,
         };
-        if facts.link != LinkState::Connected
-            || facts.listening
-            || facts.voice == Voice::Speaking
-            || facts.run != Run::None
-        {
+        if !matches!(facts.mood(now), Mood::Ready | Mood::Quiet) {
             return view;
         }
         if self.working().is_some() {

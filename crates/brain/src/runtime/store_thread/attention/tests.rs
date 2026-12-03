@@ -7,6 +7,111 @@ use super::super::{Schedule, StoreThread};
 use crate::config::DefaultIntent;
 
 #[test]
+fn an_open_before_the_attention_watch_acknowledges_the_exact_done_run() {
+    let scratch = Scratch::new("ack-before-watch");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let (thread, run, session) = (ThreadId(1), RunId(1), 1);
+    store
+        .begin_turn(thread, Some("Task"), run, "hi")
+        .expect("turn");
+    store.end_run(thread, run, &[], RunEnd::Done).expect("end");
+    let (acks, mut replies) = tokio::sync::mpsc::unbounded_channel();
+    let custody = custody(&store);
+    let store = StoreThread::spawn(store, custody, acks, Schedule::default()).expect("thread");
+    assert!(store.send(StoreOp::AcknowledgeTaskDone {
+        session,
+        thread,
+        run,
+    }));
+    assert!(store.send(StoreOp::WatchTaskAttention {
+        session: Some(session),
+    }));
+    store.close().blocking_recv().expect("closed");
+    assert_eq!(
+        replies.try_recv(),
+        Ok(Input::TaskDoneAcknowledged { session })
+    );
+    assert_eq!(
+        replies.try_recv(),
+        Ok(Input::TaskAttentionRead {
+            session,
+            task: None,
+            completed: None,
+        })
+    );
+}
+
+#[test]
+fn failed_attention_read_clears_once_and_retries_until_the_same_row_is_read() {
+    use tokio::sync::mpsc::error::TryRecvError;
+
+    let scratch = Scratch::new("attention-read-retry");
+    let mut store = Store::open(&scratch.db()).expect("store");
+    let (thread, run, session) = (ThreadId(1), RunId(1), 1);
+    store
+        .begin_turn(thread, Some("Task"), run, "hi")
+        .expect("turn");
+    store.end_run(thread, run, &[], RunEnd::Done).expect("end");
+    let mut attention = Attention::new();
+    let (acks, mut replies) = tokio::sync::mpsc::unbounded_channel();
+    let mut purger = Purger::new(Schedule::default(), &store);
+    let mut repairs = BTreeMap::new();
+    attention.serve(
+        &mut store,
+        &mut purger,
+        &acks,
+        &mut repairs,
+        StoreOp::WatchTaskAttention {
+            session: Some(session),
+        },
+    );
+    let first = replies.try_recv().expect("first snapshot");
+    assert!(matches!(
+        &first,
+        Input::TaskAttentionRead { task: Some(row), completed: None, .. } if row.id == thread
+    ));
+    let expiry = attention.refresh_at.expect("awake task expiry");
+    assert!(attention.take_refresh(expiry));
+    store
+        .conn_for_tests()
+        .execute_batch("ALTER TABLE task_attention RENAME TO attention_unreadable")
+        .expect("break the read");
+    let before = Instant::now();
+    attention.publish(&mut store, &acks, Some((thread, run)));
+    assert_eq!(
+        replies.try_recv(),
+        Ok(Input::TaskAttentionRead {
+            session,
+            task: None,
+            completed: None,
+        })
+    );
+    let retry = attention.refresh_at.expect("retry after the read error");
+    assert!(retry >= before + Duration::from_secs(1));
+    assert!(!attention.take_refresh(retry.checked_sub(Duration::from_millis(1)).unwrap()));
+    assert!(attention.take_refresh(retry));
+    attention.publish(&mut store, &acks, None);
+    assert_eq!(replies.try_recv(), Err(TryRecvError::Empty));
+
+    store
+        .conn_for_tests()
+        .execute_batch("ALTER TABLE attention_unreadable RENAME TO task_attention")
+        .expect("restore the read");
+    assert!(attention.take_refresh(attention.refresh_at.expect("retry remains armed")));
+    attention.publish(&mut store, &acks, None);
+    assert_eq!(replies.try_recv(), Ok(first));
+    attention.serve(
+        &mut store,
+        &mut purger,
+        &acks,
+        &mut repairs,
+        StoreOp::WatchTaskAttention { session: None },
+    );
+    assert_eq!(attention.refresh_at, None);
+    assert_eq!(replies.try_recv(), Err(TryRecvError::Empty));
+}
+
+#[test]
 fn attention_follows_committed_run_boundaries_and_disappears_at_delete() {
     let scratch = Scratch::new("run-attention");
     let mut store = Store::open(&scratch.db()).expect("store");
@@ -200,8 +305,8 @@ fn selected_attention_ages_out_one_tick_after_five_days_and_reveals_the_next_tas
     let (acks, mut replies) = tokio::sync::mpsc::unbounded_channel();
     let mut attention = Attention {
         session: Some(1),
-        published: Err(()),
-        expires: None,
+        published: Published::Unsent,
+        refresh_at: None,
     };
     let refresh = |attention: &mut Attention, ticks: u32| {
         let wall = wall + i64::from(ticks);
@@ -227,12 +332,12 @@ fn selected_attention_ages_out_one_tick_after_five_days_and_reveals_the_next_tas
 
     refresh(&mut attention, 0);
     assert_eq!(selected(), Some(needs_you));
-    assert!(!attention.take_expiry(base + Duration::from_millis(1)));
-    assert!(attention.take_expiry(base + Duration::from_millis(2)));
+    assert!(!attention.take_refresh(base + Duration::from_millis(1)));
+    assert!(attention.take_refresh(base + Duration::from_millis(2)));
     refresh(&mut attention, 2);
     assert_eq!(selected(), Some(done));
-    assert!(attention.take_expiry(base + Duration::from_millis(3)));
+    assert!(attention.take_refresh(base + Duration::from_millis(3)));
     refresh(&mut attention, 3);
     assert_eq!(selected(), None);
-    assert_eq!(attention.expires, None);
+    assert_eq!(attention.refresh_at, None);
 }
