@@ -122,7 +122,7 @@ impl Attention {
         {
             Ok(task) => task,
             Err(error) => {
-                self.read_failed(session, error, acks);
+                self.read_failed(session, &error, acks);
                 return;
             }
         };
@@ -135,7 +135,7 @@ impl Attention {
         self.snapshot(session, task, completed, clock, acks);
     }
 
-    fn read_failed(&mut self, session: u64, error: StoreError, acks: &UnboundedSender<Input>) {
+    fn read_failed(&mut self, session: u64, error: &StoreError, acks: &UnboundedSender<Input>) {
         self.refresh_at = Some(Instant::now() + READ_RETRY);
         if matches!(self.published, Published::Unavailable) {
             return;
