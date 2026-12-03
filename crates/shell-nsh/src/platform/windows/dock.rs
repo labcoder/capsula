@@ -560,7 +560,7 @@ pub(super) mod tests {
 
     #[test]
     fn the_hidden_proxy_routes_only_confirmed_idle_pointer_input() {
-        use kumochi_shell_core::presence::dock::PeekEvent::{BarTapped, HoverEntered, HoverLeft};
+        use kumochi_shell_core::presence::wanted::PeekEvent::{BarTapped, HoverEntered, HoverLeft};
         use windows::Win32::Foundation::{LPARAM, WPARAM};
         use windows::Win32::UI::Controls::WM_MOUSELEAVE;
         use windows::Win32::UI::WindowsAndMessaging::{
