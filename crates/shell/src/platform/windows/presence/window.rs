@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use async_channel::Sender;
 use gpui_kit::{Bounds, Pixels};
-use kumochi_shell_core::platform::presence::place;
+use kumochi_shell_core::platform::presence::{HoverBoundary, place};
 use kumochi_shell_core::platform::screen_watch;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -12,7 +12,6 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::Shell::{
     DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass,
 };
@@ -41,7 +40,7 @@ const HOVER_SUBCLASS_ID: usize = 0xca5;
 #[derive(Debug)]
 pub(super) struct Hover {
     pub(super) events: Sender<PresenceEvent>,
-    inside: Cell<bool>,
+    boundary: HoverBoundary,
     pub(super) destroyed: Rc<Cell<bool>>,
     pointer: bool,
 }
@@ -50,7 +49,7 @@ impl Hover {
     pub(super) fn new(events: Sender<PresenceEvent>) -> Self {
         Self {
             events,
-            inside: Cell::new(false),
+            boundary: HoverBoundary::default(),
             destroyed: Rc::new(Cell::new(false)),
             pointer: true,
         }
@@ -58,27 +57,13 @@ impl Hover {
 
     /// Handles `WM_MOUSEMOVE` and `WM_MOUSELEAVE`.
     pub(super) fn on_pointer(&self, hwnd: HWND, message: u32) {
-        let inside = message == WM_MOUSEMOVE;
-        if inside == self.inside.get() {
-            return;
+        let entered_qpc = (cfg!(any(test, feature = "gate-recorder"))
+            && message == WM_MOUSEMOVE
+            && !self.boundary.inside())
+        .then(performance_counter);
+        if self.boundary.on_pointer(hwnd, message).is_some() {
+            send(&self.events, PresenceEvent::PointerChanged { entered_qpc });
         }
-        let entered_qpc =
-            (cfg!(any(test, feature = "gate-recorder")) && inside).then(performance_counter);
-        if inside {
-            let mut track = TRACKMOUSEEVENT {
-                cbSize: struct_size::<TRACKMOUSEEVENT>(),
-                dwFlags: TME_LEAVE,
-                hwndTrack: hwnd,
-                dwHoverTime: 0,
-            };
-            // SAFETY: `track` is a valid, writable struct for the call.
-            if let Err(error) = unsafe { TrackMouseEvent(&raw mut track) } {
-                tracing::debug!(%error, "can't watch for the pointer leaving");
-                return;
-            }
-        }
-        self.inside.set(inside);
-        send(&self.events, PresenceEvent::PointerChanged { entered_qpc });
     }
 }
 

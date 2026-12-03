@@ -163,6 +163,7 @@ impl Component for EmptyApp {
             acts,
             move |next| match next {
                 Next::DockPlaced(placed) => geometry.set(placed),
+                Next::Peek(want) => drop(run_on_main_thread(move || dock::peek(want))),
                 Next::Post(next) => post(&next, &poster, root, marker),
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
@@ -198,7 +199,7 @@ impl Component for EmptyApp {
                             .w(px(0.0))
                             .h(px(0.0)),
                     )
-                    .child(dock_line::line(geometry))
+                    .children(dock_line::paint(geometry))
             })
     }
 }
