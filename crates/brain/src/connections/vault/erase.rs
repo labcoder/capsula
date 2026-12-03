@@ -54,12 +54,15 @@ impl<S: CredentialStore> Vault<S> {
         let own = session.authority_path().to_path_buf();
         // shortcut: SQLite reopens these by path after the check; hold them when the authority
         // opens through a held handle.
-        let mut files = std::iter::once(own.clone()).chain(SIDECARS.map(|suffix| {
+        let sidecar = |suffix: &str| {
             let mut name = own.clone().into_os_string();
             name.push(suffix);
-            name.into()
-        }));
-        if !files.all(|path: std::path::PathBuf| platform::marker(&path).is_ok()) {
+            std::path::PathBuf::from(name)
+        };
+        if !SIDECARS
+            .iter()
+            .all(|suffix| platform::marker(&sidecar(suffix)).is_ok())
+        {
             return Erased::Remains;
         }
         match platform::marker(&own) {
