@@ -414,7 +414,7 @@ fn a_held_runs_screen_goes_with_its_request_or_fails_the_run() {
         role: Role::Developer,
         text: text.to_owned(),
     };
-    let picture = "The image is a picture of the user's screen, 1280 by 720 pixels, taken when they let go of the talk keys, with their mouse pointer where it was then.";
+    let picture = crate::context::screen_picture_line(1280, 720).expect("bundled picture line");
     let not_ready = "The screen was not included: it wasn't ready in time.";
     let cant_see = "The screen was not included: this model can't be sent images.";
     let cases = [
@@ -428,7 +428,7 @@ fn a_held_runs_screen_goes_with_its_request_or_fails_the_run() {
             Some(vec![
                 user.clone(),
                 InputItem::Image(image.clone()),
-                line(picture),
+                line(&picture),
             ]),
         ),
         (
@@ -598,7 +598,7 @@ fn a_held_runs_image_stays_out_of_inline_compaction_and_follows_its_turn_after()
             InputItem::Image(image),
             message(
                 Role::Developer,
-                "The image is a picture of the user's screen, 1280 by 720 pixels, taken when they let go of the talk keys, with their mouse pointer where it was then."
+                &crate::context::screen_picture_line(1280, 720).expect("bundled picture line")
             ),
         ]]
     );

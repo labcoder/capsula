@@ -602,6 +602,10 @@ draw-only round ended the run (runs.md, "The tool loop").
 
 ## The Claude Code stream
 
+Claude Code's MCP replies and stdout are independent channels. The direct routes' repair-note
+rule isn't used here: its recorded fixtures don't show a failed Kumochi tool result's error flag
+in the same ordered stream as the subsequent model response. Claude Code text stays reply.
+
 Claude Code is driven through its public CLI with `--output-format stream-json --verbose
 --include-partial-messages`. `engines/claude_code/stream.rs` reads its stdout in two steps, both
 sync and one line at a time, so the launch can check `system:init` before it passes the next line
@@ -619,8 +623,8 @@ on:
 
 | Line | Maps to |
 |---|---|
-| `stream_event` `content_block_delta` with `text_delta` | `TextDelta`; text comes only from here, so without `--include-partial-messages` an answer is empty. No `TextClosed` is emitted, so a preamble before an MCP draw waits for a say, more text or the run's end. Text that opens a records envelope (`{"records"`, after an optional ```` ``` ```` or ```` ```json ```` fence) is never passed on: the same line yields the text before it and ends the question with `Claude(ClaudeCodeDrawAsText)` and no usage (`Last`, or `End` when nothing came before it). Only launches that offer tools check, so a tool-free job may quote records. While a delta's tail could still become an opener, at most `MAX_HELD_TEXT` (26 bytes) waits |
-| `stream_event` `content_block_stop` | the held tail of a text block that never opened an envelope |
+| `stream_event` `content_block_delta` with `text_delta` | `TextDelta`; text comes only from here, so without `--include-partial-messages` an answer is empty. Text that opens a records envelope (`{"records"`, after an optional ```` ``` ```` or ```` ```json ```` fence) is never passed on: the same line yields the text before it and ends the question with `Claude(ClaudeCodeDrawAsText)` and no usage (`Last`, or `End` when nothing came before it). Only launches that offer tools check, so a tool-free job may quote records. While a delta's tail could still become an opener, at most `MAX_HELD_TEXT` (26 bytes) waits |
+| `stream_event` `content_block_stop` | after a block that passed on or held text, the held tail of a text block that never opened an envelope, then `TextClosed`, as the Anthropic key's engine sends it. The coordinator turns the close into a paragraph break and speaks a spoken run's tail |
 | `assistant`, `user`, `system:status`, `system:api_retry` | ignored; `assistant` repeats streamed text. After a pictured seed, a structured `user` image echo fails the stream without returning its payload |
 | `stream_event` `message_start` | one native request; the first one's usage is kept for the prompt-cache decision. A 9th fails the question with `TurnCap` and marks the version's turn cap broken |
 | `result` | `Usage { whole, first_request }`, then `Completed`, `Failed(TurnCap)` for `error_max_turns` (the cap working, not broken), or `Failed(Provider)`; anything after it is ignored |

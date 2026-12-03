@@ -168,6 +168,14 @@ record semantically; either check can stop a call after earlier steps have commi
 After `drawn`, a result names the drawn steps holding a label the shell may cut to fit its label
 page, as `; labels cut to fit: [...]`, step ids only ([scene.md](scene.md#the-brains-count)).
 
+A call that drew every record ends with `; complete: drawn lists step ids, not object ids; every
+object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing,
+and still answer anything else the user asked`. `drawn` alone names steps, and a model read a
+sunset drawn as steps `sky` and `sea` as one missing its sun and cliff. The phrase claims the
+commit, not the paint: a release after the ready wait can come before the shell answers. Its
+last clause sits beside the moment the model writes again: the draw prompt's own rule against a
+recap, far back in the tool description, didn't stop multi-step drawings ending with one.
+
 A stopped result can end with a fixed phrase saying what follows, judged from the drawing's own
 run state. After a record or envelope error, while a corrected call can still draw, it adds
 `; drawn lists what this call added, and earlier steps stay as they were; correct this and call
@@ -192,7 +200,8 @@ That rests on the arguments' final bytes and call identity; the Responses mapper
 call item's own status. Arguments that go on after
 the closed array, such as an `end` object or a second `records` key placed after it, are the
 tokenizer's `AfterRecords`: the text is never read, applied or echoed, and the result is
-`drawn: [...]; text after the records array was ignored`, with no stop, phrase or repair round.
+`drawn: [...]; text after the records array was ignored`, then the complete phrase, with no stop
+or repair round.
 A malformed record inside the array, or an array that never closes, still stops the call.
 One malformed shape is read anyway, because Haiku sends it often: `records` as a JSON string
 holding the array followed by exactly one stray `}`. The complete path reads that string as the
@@ -448,6 +457,12 @@ fits under (see [Anthropic Messages](anthropic-messages.md#one-attempt)).
 The durable ledger stores a fixed-size digest of round and id without changing its schema; the typed round keeps the provider's id for replay.
 
 ## Results
+
+On ChatGPT and the Anthropic key, a typed tool error arms the next response before the stored
+result is rewritten for replay. A successful draw that couldn't be confirmed, or a later shell
+refusal, doesn't arm it. If that next response starts another call, its text is an unspoken
+repair note; if it ends without a call, its text is reply. See [Runs](runs.md) for the hold and its
+failure rules. This doesn't change what the tools return.
 
 `ToolOutput` stores tagged `text`, legacy `history` ranges, `recall` selectors or a fixed `error`.
 History results contain references only. The context builder re-reads live sources at every

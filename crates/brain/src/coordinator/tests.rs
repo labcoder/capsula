@@ -1,6 +1,5 @@
 use kumochi_protocol::message::{
-    Content, ControlToShell, DataToShell, MAX_STEP_LABEL, MAX_STEPS, Phase, RunId, SceneId, Step,
-    ThreadId,
+    ControlToShell, DataToShell, MAX_STEP_LABEL, MAX_STEPS, Phase, RunId, SceneId, Step, ThreadId,
 };
 
 use super::{
@@ -250,7 +249,7 @@ fn commit_in_scene(text: Option<&str>, index: u32, label: &str) -> Effect {
     Effect::Store(StoreOp::CommitStep {
         thread: T,
         run: R,
-        text: text.map(Content::from),
+        text: text.map(Into::into),
         scene: SceneTarget::Existing(S),
         index,
         step: step(label),
@@ -1406,4 +1405,42 @@ fn formatting_a_runs_carriers_shows_lengths_never_text() {
         assert!(!shown.contains(byte_list), "the bytes leaked");
         assert!(shown.contains(&length), "the length is missing");
     }
+}
+
+#[test]
+fn one_blank_line_parts_closed_items_counting_the_newlines_already_delivered() {
+    let mut paragraph = super::Paragraph::default();
+    paragraph.close();
+    assert_eq!(paragraph.before("a"), "", "nothing before the first text");
+    paragraph.close();
+    paragraph.close();
+    assert_eq!(
+        paragraph.before("b\n\n"),
+        "\n\n",
+        "one break however often it closed"
+    );
+    paragraph.close();
+    assert_eq!(
+        paragraph.before("c\n"),
+        "",
+        "the text before ended on a blank line"
+    );
+    assert_eq!(
+        paragraph.before("\n"),
+        "",
+        "a delta that starts with whitespace"
+    );
+    paragraph.close();
+    assert_eq!(
+        paragraph.before("d"),
+        "",
+        "a blank line split across deltas"
+    );
+    assert_eq!(paragraph.before("e\n"), "");
+    paragraph.close();
+    assert_eq!(
+        paragraph.before("f"),
+        "\n",
+        "one newline was already delivered"
+    );
 }

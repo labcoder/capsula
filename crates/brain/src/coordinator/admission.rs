@@ -555,6 +555,7 @@ impl Coordinator {
             return;
         };
         current.unstored = super::ReplyText::default();
+        current.gate.withdrawn();
         build.admitted = false;
         build.control.0.cancel();
         build.blocked = voided & pending;

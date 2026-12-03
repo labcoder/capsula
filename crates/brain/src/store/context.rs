@@ -213,7 +213,7 @@ impl Snapshot<'_> {
         let mut statement = self.0.prepare(
             "SELECT id, run, kind, coalesce(text, ''), coalesce(body, '') FROM events
              WHERE thread = ?1 AND id > ?2 AND run IS NOT NULL
-             AND kind IN ('user', 'assistant_text', 'output_item', 'tool_result')
+             AND kind IN ('user', 'assistant_text', 'note', 'output_item', 'tool_result')
              ORDER BY id DESC",
         )?;
         let mut rows = statement.query(params![thread, after])?;
@@ -234,6 +234,7 @@ impl Snapshot<'_> {
                     Some(call) => Body::Narration { text, call },
                     None => Body::Assistant(text),
                 },
+                "note" => Body::Note(text),
                 "output_item" => rounds::native(&stored)?,
                 _ => rounds::result(&stored)?,
             };
@@ -248,8 +249,8 @@ impl Snapshot<'_> {
     }
 
     /// A local task's newest runs within about `budget` bytes, oldest first, or `None` when any
-    /// of them holds more than plain text: a call, a result, a native item, or text with stored
-    /// metadata, however malformed or empty.
+    /// of them holds more than plain text: a repair note, call, result, native item, or text with
+    /// stored metadata, however malformed or empty.
     ///
     /// # Errors
     /// Fails when SQLite fails.
@@ -262,7 +263,7 @@ impl Snapshot<'_> {
         let mut statement = self.0.prepare(
             "SELECT id, run, kind, coalesce(text, ''), body IS NULL FROM events
              WHERE thread = ?1 AND run IS NOT NULL
-             AND kind IN ('user', 'assistant_text', 'output_item', 'tool_result')
+             AND kind IN ('user', 'assistant_text', 'note', 'output_item', 'tool_result')
              ORDER BY id DESC",
         )?;
         let mut rows = statement.query(params![thread])?;

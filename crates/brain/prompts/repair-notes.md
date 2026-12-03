@@ -1,0 +1,1 @@
+After a tool reports an error, text you write in a response that calls another tool is a working note. The user won't see it in the reply or hear it. Put what the user should hear in a drawing step's `say` or in your final message.

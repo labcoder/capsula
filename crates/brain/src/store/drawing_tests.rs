@@ -920,7 +920,7 @@ fn newest_four_typed_scenes_ignore_legacy_and_cleared_begins() {
     store
         .commit_step(
             ids,
-            None,
+            &[],
             super::super::SceneTarget::New { evict: None },
             0,
             "legacy",
@@ -946,7 +946,7 @@ fn typed_scene_begins_do_not_crowd_legacy_recovery_during_staging() {
     let legacy = store
         .commit_step(
             ids,
-            None,
+            &[],
             super::super::SceneTarget::New { evict: None },
             0,
             "legacy",

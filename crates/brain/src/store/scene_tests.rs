@@ -1,7 +1,7 @@
 use kumochi_protocol::message::{RunId, SceneId, ThreadId};
 use rusqlite::params;
 
-use super::super::{Recovered, RunEnd, Store, StoreError};
+use super::super::{EventKind, NewEvent, Recovered, RunEnd, Store, StoreError};
 use super::SceneTarget;
 use crate::test_support::{Captured, SENTINEL, Scratch};
 
@@ -19,11 +19,11 @@ fn begin(store: &mut Store) -> (ThreadId, RunId) {
 fn draw(store: &mut Store, labels: &[&str], evict: Option<SceneId>) -> (ThreadId, SceneId) {
     let ids = begin(store);
     let scene = store
-        .commit_step(ids, None, SceneTarget::New { evict }, 0, labels[0])
+        .commit_step(ids, &[], SceneTarget::New { evict }, 0, labels[0])
         .expect("first step");
     for (index, label) in (1..).zip(&labels[1..]) {
         store
-            .commit_step(ids, None, SceneTarget::Existing(scene), index, label)
+            .commit_step(ids, &[], SceneTarget::Existing(scene), index, label)
             .expect("step");
     }
     store
@@ -67,21 +67,28 @@ fn a_fifth_scene_and_its_eviction_commit_together_or_not_at_all() {
         .expect("trap");
     let ids = begin(&mut store);
     let evict = Some(four[0]);
+    let text = [NewEvent {
+        kind: EventKind::Note,
+        text: Some("repair"),
+        body: None,
+    }];
     assert!(matches!(
-        store.commit_step(ids, Some("text"), SceneTarget::New { evict }, 0, "fifth"),
+        store.commit_step(ids, &text, SceneTarget::New { evict }, 0, "fifth"),
         Err(StoreError::Sql(_))
     ));
     assert_eq!(recovered(&scratch), four, "the old four");
     assert_eq!(count(&store, "scene_begin"), 4, "no scene_begin is left");
     assert_eq!(count(&store, "scene_cleared"), 0);
+    assert_eq!(count(&store, "note"), 0);
     store
         .conn
         .execute_batch("DROP TRIGGER crash")
         .expect("untrapped");
     let fifth = store
-        .commit_step(ids, None, SceneTarget::New { evict }, 0, "fifth")
+        .commit_step(ids, &text, SceneTarget::New { evict }, 0, "fifth")
         .expect("committed");
     assert!(fifth > four[3], "a rolled-back id is never seen");
+    assert_eq!(count(&store, "note"), 1);
     assert_eq!(recovered(&scratch), [four[1], four[2], four[3], fifth]);
 }
 

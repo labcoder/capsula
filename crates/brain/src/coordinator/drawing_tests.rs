@@ -272,9 +272,21 @@ fn removal(core: &mut Coordinator, scene: SceneId, route: SceneRemoval) -> Vec<E
 
 /// Run R's draw of one silent step, its lookup written: the effects that issue the step's write.
 fn silent_step_pending(core: &mut Coordinator, store: &mut Store) -> Vec<Effect> {
+    step_pending(
+        core,
+        store,
+        &json!({"id":"s1","put":[{"shape":{"id":"a","kind":"rect","box":[0,0,10,10]}}]}),
+    )
+}
+
+fn step_pending(
+    core: &mut Coordinator,
+    store: &mut Store,
+    step: &serde_json::Value,
+) -> Vec<Effect> {
     let args = serde_json::to_vec(&json!({"records":[
         {"begin":{"v":1,"scene":"diagram","surface":"overlay","alt":"test diagram"}},
-        {"step":{"id":"s1","put":[{"shape":{"id":"a","kind":"rect","box":[0,0,10,10]}}]}},
+        {"step":step},
         {"end":{}}
     ]}))
     .expect("arguments");
@@ -387,9 +399,15 @@ fn a_held_text_close_releases_its_text_first_and_closes_only_its_own_item() {
     }
     assert_eq!(
         voiced(&commit(&mut core, &mut store, &step_write)),
-        ["text  a.", "queued 0", "speak 0  a.", "text b", "queued 1"]
+        [
+            "text  a.",
+            "queued 0",
+            "speak 0  a.",
+            "text \n\nb",
+            "queued 1"
+        ]
     );
-    assert_eq!(voiced(&tts_done(&mut core, 0)), ["speak 1 b"]);
+    assert_eq!(voiced(&tts_done(&mut core, 0)), ["speak 1 \n\nb"]);
 }
 
 #[test]
@@ -405,7 +423,7 @@ fn a_held_close_with_no_text_announces_no_answer() {
 }
 
 #[test]
-fn without_speech_a_text_close_keeps_held_text_in_one_frame() {
+fn without_speech_a_held_text_close_still_parts_the_next_text() {
     let scratch = Scratch::new("drawing-close-unspoken");
     let mut store = open(&scratch);
     let mut core = started();
@@ -417,9 +435,61 @@ fn without_speech_a_text_close_keeps_held_text_in_one_frame() {
     ] {
         sent(&mut core, event);
     }
+    let chat: String = voiced(&commit(&mut core, &mut store, &step_write))
+        .iter()
+        .filter_map(|line| line.strip_prefix("text "))
+        .collect();
+    assert_eq!(chat, "a\n\nb");
+    assert_eq!(&*core.current.as_ref().expect("the run").unstored, "a\n\nb");
+}
+
+#[test]
+fn an_unspoken_say_between_closed_text_and_a_held_reply_is_one_paragraph() {
+    let scratch = Scratch::new("drawing-say-paragraph");
+    let mut store = open(&scratch);
+    let mut core = started();
+    let mut out = say(&mut core, "I'll draw it.");
+    out.extend(sent(&mut core, TurnEvent::TextClosed));
+    let step_write = step_pending(
+        &mut core,
+        &mut store,
+        &json!({"id":"s1","say":"Look here.","put":[{"shape":{"id":"a","kind":"rect","box":[0,0,10,10]}}]}),
+    );
+    out.extend(say(&mut core, "Done."));
+    out.extend(commit(&mut core, &mut store, &step_write));
+    let chat: String = voiced(&out)
+        .iter()
+        .filter_map(|line| line.strip_prefix("text "))
+        .collect();
+    let stored = &*core.current.as_ref().expect("the run").unstored;
+    let one_blank_line_each = "I'll draw it.\n\nLook here.\n\nDone.";
     assert_eq!(
-        voiced(&commit(&mut core, &mut store, &step_write)),
-        ["text ab"]
+        (chat.as_str(), stored),
+        (one_blank_line_each, one_blank_line_each)
+    );
+}
+
+#[test]
+fn text_after_a_closed_item_starts_a_new_paragraph_in_chat_and_speech() {
+    let mut core = super::spoken();
+    let mut out = say(&mut core, "I'll draw a sunset.");
+    out.extend(sent(&mut core, TurnEvent::TextClosed));
+    out.extend(say(&mut core, "It's on screen."));
+    out.extend(sent(&mut core, TurnEvent::TextClosed));
+    out.extend(say(&mut core, " Anything else?"));
+    out.extend(tts_done(&mut core, 0));
+    assert_eq!(
+        voiced(&out),
+        [
+            "text I'll draw a sunset.",
+            "queued 0",
+            "speak 0 I'll draw a sunset.",
+            "text \n\nIt's on screen.",
+            "queued 1",
+            "text  Anything else?",
+            "speak 1 \n\nIt's on screen.",
+        ],
+        "an item that already starts with a space gets no paragraph"
     );
 }
 
@@ -780,7 +850,7 @@ fn a_synthesis_run_failure_settles_committed_and_in_flight_speech_without_ending
     );
     assert_eq!(
         say_text(&mut core, "The reply continues."),
-        [super::text("The reply continues.")]
+        [super::text("\n\nThe reply continues.")]
     );
     assert_eq!(heard(&mut core), prefix);
 }
@@ -918,7 +988,7 @@ fn a_legacy_ack_cannot_finish_a_run_whose_typed_prefix_is_still_being_stored() {
     let legacy = store
         .commit_step(
             (T, R),
-            None,
+            &[],
             crate::store::SceneTarget::New { evict: None },
             0,
             "legacy",

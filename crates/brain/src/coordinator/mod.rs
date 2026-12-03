@@ -16,6 +16,7 @@ mod calls;
 mod cards;
 mod delete;
 mod drawing;
+mod gate;
 mod history_failure;
 mod hold;
 mod inline;
@@ -681,6 +682,7 @@ struct Run {
     answering: bool,
     /// Streamed text not yet stored; it's stored with the next step or the outcome.
     unstored: ReplyText,
+    gate: gate::ReplyGate,
     progress: TurnProgress,
     /// Steps the run produced, and how many the store acknowledged, in order.
     steps: u32,
@@ -690,7 +692,7 @@ struct Run {
     /// The scene the first step's write evicts, until it's acknowledged.
     evict: Option<SceneId>,
     /// Steps after the first, with the text streamed before each, until the scene has its id.
-    waiting: VecDeque<(Option<Content>, u32, Step)>,
+    waiting: VecDeque<(Option<ReplyText>, u32, Step)>,
     /// One entry per pending step: the frames the engine produced after it, sent once it's
     /// acknowledged, so the shell sees the engine's order.
     held: VecDeque<Vec<DataToShell>>,
@@ -763,12 +765,60 @@ struct Run {
 #[derive(Debug, Default)]
 struct TurnProgress {
     text_bytes: usize,
+    wrote_reply: bool,
+    paragraph: Paragraph,
     /// The first grant that could have sent the user's turn, not an inline compaction.
     first_grant: Option<BuildKey>,
     /// A held picture waiting on its first transport authorization.
     screen_grant: Option<lease::PendingScreenGrant>,
     /// An omission to retain even if its earlier history update failed.
     unsent_screen: Option<UnsentScreen>,
+}
+
+/// Where the delivered answer stands, in the order the shell sees it. This one state decides
+/// every paragraph break, so text after a closed item or a narrated say gets exactly one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Paragraph {
+    /// Newlines ending the delivered text, at most two. A reply starts as if after a blank line.
+    newlines: usize,
+    /// The item delivered last closed, so the next text starts a new paragraph.
+    closed: bool,
+}
+
+impl Default for Paragraph {
+    fn default() -> Self {
+        Self {
+            newlines: 2,
+            closed: false,
+        }
+    }
+}
+
+impl Paragraph {
+    /// Takes `text` as the next delivered text and returns the break it needs before it.
+    fn before(&mut self, text: &str) -> &'static str {
+        if text.is_empty() {
+            return "";
+        }
+        let owed = if std::mem::take(&mut self.closed) && !text.starts_with(char::is_whitespace) {
+            &"\n\n"[self.newlines..]
+        } else {
+            ""
+        };
+        let ending = text.len() - text.trim_end_matches('\n').len();
+        let carried = if ending == text.len() {
+            self.newlines
+        } else {
+            0
+        };
+        self.newlines = (carried + ending).min(2);
+        owed
+    }
+
+    /// The item being delivered closed.
+    fn close(&mut self) {
+        self.closed = true;
+    }
 }
 
 /// How an ended run is being written.
@@ -1494,6 +1544,7 @@ impl Coordinator {
             begin: Some(begin),
             answering: false,
             unstored: ReplyText::default(),
+            gate: gate::ReplyGate::default(),
             progress: TurnProgress::default(),
             steps: 0,
             acked: 0,
@@ -1663,6 +1714,13 @@ impl Coordinator {
         notify: Notify,
         effects: &mut Vec<Effect>,
     ) {
+        if let RunEnd::Failed(failure) = outcome
+            && failure != Failure::Store
+        {
+            run.retain_failed_reply(effects);
+        } else {
+            run.gate = gate::ReplyGate::default();
+        }
         run.control.0.cancel();
         self.close_digest_grants(run.id);
         if let Some(lease) = run.progress.screen_grant.take() {
@@ -1847,11 +1905,6 @@ fn run_state(run: &Run, phase: Phase) -> Effect {
         error: run.error.clone().filter(|_| phase == Phase::Failed),
         origin: None,
     })
-}
-
-/// The text streamed since the last write, taken for the next one.
-fn unstored(run: &mut Run) -> Option<Content> {
-    run.unstored.take().map(ReplyText::into_plain)
 }
 
 /// A new thread's title: the first line of its first turn, cut to [`TITLE_CHARS`].

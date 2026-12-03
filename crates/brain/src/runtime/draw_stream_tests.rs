@@ -414,7 +414,14 @@ async fn staged_say(brain: &mut Brain, narration: [&str; 2], expected: &[&str], 
     let messages = all_frames(&queue);
     let paragraphs = expected
         .iter()
-        .map(|text| format!("\n\n{text}\n\n"))
+        .enumerate()
+        .map(|(at, text)| {
+            if at == 0 {
+                (*text).to_owned()
+            } else {
+                format!("\n\n{text}")
+            }
+        })
         .collect::<Vec<_>>();
     let live: Vec<_> = messages
         .iter()
@@ -584,7 +591,7 @@ async fn unspoken_crash_keeps_the_step_without_an_unsettled_reply() {
         let run = brain.coordinator.current_run().expect("unsettled run");
         assert_eq!(
             chat_text(&all_frames(&queue), run),
-            "Unflushed prefix.\n\nOne Chat line.\n\n"
+            "Unflushed prefix.\n\nOne Chat line."
         );
         std::fs::write(
             root.join("writing-marker"),
@@ -713,7 +720,7 @@ async fn unspoken_line_preserves_reply_order_while_the_drawing_write_is_held() {
     let prefix = "Before the drawing.";
     let between = "Between the steps.";
     let expected =
-        "Before the drawing.\n\nOne Chat line.\n\nBetween the steps.\n\nA second Chat line.\n\n";
+        "Before the drawing.\n\nOne Chat line.\n\nBetween the steps.\n\nA second Chat line.";
     apply(
         &mut brain,
         &mut link,
@@ -922,7 +929,7 @@ async fn unspoken_line_preserves_reply_order_while_the_drawing_write_is_held() {
         [
             provider_prefix,
             provider_call,
-            json!({"local":"\n\nOne Chat line.\n\n\n\nA second Chat line.\n\n"}),
+            json!({"local":"\n\nOne Chat line.\n\nA second Chat line."}),
             provider_between,
             json!({"result":"provider-draw"}),
         ]
@@ -1129,7 +1136,7 @@ async fn unspoken_invalidated_attempt_leaves_no_reply_in_rebuild_history_or_sear
     step_landed(&mut brain, &mut link).await;
     assert_eq!(
         chat_text(&all_frames(&queue), key.run),
-        format!("{PREFIX}\n\n{NARRATION}\n\n")
+        format!("{PREFIX}\n\n{NARRATION}")
     );
     apply(
         &mut brain,

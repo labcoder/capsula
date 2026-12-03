@@ -890,8 +890,11 @@ fn serve_op(
             index,
             step,
         } => write(store, purger, acks, run, "step", |store| {
+            let text = text
+                .as_ref()
+                .map_or_else(Vec::new, crate::coordinator::ReplyText::events);
             store
-                .commit_step((thread, run), text.as_deref(), scene, index, &step.label)
+                .commit_step((thread, run), &text, scene, index, &step.label)
                 .map(|scene| Input::StepStored {
                     run,
                     index,

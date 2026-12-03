@@ -2,20 +2,28 @@
 //! engine's order, and a round's end becomes the run's. The run's text counter and deadline
 //! belong to the run, not to a round.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use kumochi_protocol::message::{
     DataToShell, MAX_STEP_LABEL, MAX_STEPS, Phase, RunId, SceneId, Step,
 };
 
+use super::gate::Response;
 use super::speech::narration;
 use super::{
-    BuildKey, Coordinator, Effect, MAX_DELTA, MAX_TEXT, Notify, Run, Stale, StoreOp, admission,
-    run_state, unstored,
+    BuildKey, Coordinator, Effect, MAX_DELTA, MAX_TEXT, Notify, ReplyText, Run, Stale, StoreOp,
+    admission, run_state,
 };
 use crate::drawing::TextEnd;
 use crate::engines::{CallId, Finish, ToolName, TurnEvent};
 use crate::store::{Failure, Interruption, RunEnd, SceneTarget};
+
+#[derive(Clone, Copy)]
+enum TextPosition {
+    First,
+    Continuing,
+}
 
 /// The draw call a run's steps stream in, one step per closed line of its arguments.
 pub(super) struct DrawArgs {
@@ -86,6 +94,18 @@ impl Coordinator {
             && self.drawing.pending_for(run);
         let limit = self.tuning.calls;
         let current = self.current(run)?;
+        if matches!(event, TurnEvent::ToolCallStarted { .. })
+            && let Some(held) = current.gate.calls_tool()
+            && let Response::Notes(paragraph) = current.gate.response()
+        {
+            for (text, closed) in held.parts() {
+                current.unstored.note(paragraph.before(text));
+                current.unstored.note(text);
+                if closed {
+                    paragraph.close();
+                }
+            }
+        }
         match event {
             TurnEvent::TextDelta(delta) => self.text(key, &delta, effects)?,
             TurnEvent::TextClosed => self.text_closed(key, effects),
@@ -188,6 +208,7 @@ impl Coordinator {
             TurnEvent::Finished(Finish::Completed) => self.round_end(run, effects)?,
             // Only the coordinator interrupts a run, so an engine's interruption fails it too.
             TurnEvent::Finished(finish) => {
+                current.retain_failed_reply(effects);
                 let failure = super::history_failure::from_finish(key, current, &finish);
                 self.current(run)?.error = self.round_reason(key, finish);
                 self.fail(run, failure, effects)?;
@@ -196,42 +217,121 @@ impl Coordinator {
         Ok(())
     }
 
-    /// More of the answer: sent in frames that fit the data pipe, or held behind a pending step.
     fn text(&mut self, key: BuildKey, delta: &str, effects: &mut Vec<Effect>) -> Result<(), Stale> {
         let run = key.run;
-        let delayed = self.drawing.pending_for(run);
         let current = self.current(run)?;
         if current.progress.text_bytes + delta.len() > MAX_TEXT {
             return self.fail(run, Failure::Budget, effects);
         }
-        let first = current.progress.text_bytes == 0 && !delta.is_empty();
+        let position = if current.progress.text_bytes == 0 {
+            TextPosition::First
+        } else {
+            TextPosition::Continuing
+        };
         current.progress.text_bytes += delta.len();
+        match current.gate.response() {
+            Response::Reply => self.reply_delta(key, delta, position, effects),
+            Response::Held(held) => {
+                if held.text.is_empty() && !delta.is_empty() && current.reply.is_some() {
+                    tracing::info!(run = run.0, round = key.round, kind = "held", "narration");
+                }
+                held.text.push_str(delta);
+                Ok(())
+            }
+            Response::Notes(paragraph) => {
+                current.unstored.note(paragraph.before(delta));
+                current.unstored.note(delta);
+                Ok(())
+            }
+        }
+    }
+
+    /// More of the answer: sent in frames that fit the data pipe, or held behind a pending step.
+    fn reply_delta(
+        &mut self,
+        key: BuildKey,
+        delta: &str,
+        position: TextPosition,
+        effects: &mut Vec<Effect>,
+    ) -> Result<(), Stale> {
+        let run = key.run;
+        let delayed = self.drawing.pending_for(run);
+        let current = self.current(run)?;
         current.unstored.accept(delta);
         if delayed {
-            current.unstored.defer(delta.len());
             let output = self.drawing.hold_reply_text(key, delta);
             self.drawing_output(output, effects);
         } else {
-            if first {
+            if matches!(position, TextPosition::First) && !delta.is_empty() {
                 narration(current, "text", None);
             }
-            Self::carry_reply_text(current, delta, effects);
-            self.spoken_text(run, delta, effects);
+            let shown = Self::deliver_reply_text(current, delta, effects);
+            self.spoken_text(run, &shown, effects);
         }
         Ok(())
     }
 
-    /// The provider closed its text: a spoken run's tail is spoken now, unless text of the run
-    /// is still held.
     fn text_closed(&mut self, key: BuildKey, effects: &mut Vec<Effect>) {
-        let run = key.run;
-        match self.current(run) {
-            Ok(current) if current.reply.is_some() => narration(current, "closed", None),
-            _ => return,
+        if let Ok(current) = self.current(key.run) {
+            match current.gate.response() {
+                Response::Reply => self.reply_closed(key, effects),
+                Response::Held(held) => held.close(),
+                Response::Notes(paragraph) => paragraph.close(),
+            }
         }
-        if self.drawing.pending_for(run) {
+    }
+
+    pub(super) fn release_repair_reply(
+        &mut self,
+        key: BuildKey,
+        effects: &mut Vec<Effect>,
+    ) -> Result<(), Stale> {
+        let current = self.current(key.run)?;
+        if let Some(held) = current.gate.take_held() {
+            if !held.text.is_empty() && current.reply.is_some() {
+                tracing::info!(
+                    run = key.run.0,
+                    round = key.round,
+                    kind = "released",
+                    "narration"
+                );
+            }
+            let mut position = if current.progress.text_bytes == held.text.len() {
+                TextPosition::First
+            } else {
+                TextPosition::Continuing
+            };
+            for (text, closed) in held.parts() {
+                if !text.is_empty() {
+                    self.reply_delta(key, text, position, effects)?;
+                    position = TextPosition::Continuing;
+                }
+                if closed {
+                    self.reply_closed(key, effects);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The provider closed its text: the next text starts a new paragraph and a spoken run's
+    /// tail is spoken now, unless text of the run is still held, which closes when released.
+    fn reply_closed(&mut self, key: BuildKey, effects: &mut Vec<Effect>) {
+        let run = key.run;
+        let held = self.drawing.holds_reply_text(key);
+        let pending = self.drawing.pending_for(run);
+        let Ok(current) = self.current(run) else {
+            return;
+        };
+        let spoken = current.reply.is_some();
+        if spoken {
+            narration(current, "closed", None);
+        }
+        // Held text closes when released; a spoken run's tail waits for the step.
+        if held || (pending && spoken) {
             self.drawing.close_reply_text(key);
         } else {
+            current.progress.paragraph.close();
             self.spoken_text_closed(run, effects);
         }
     }
@@ -246,15 +346,37 @@ impl Coordinator {
         let Some(current) = self.current_attempt(key) else {
             return;
         };
-        if !delta.is_empty() {
+        let shown = (!delta.is_empty()).then(|| {
             narration(current, "text", None);
-            current.unstored.released(delta.len());
-            Self::carry_reply_text(current, delta, effects);
-            self.spoken_text(key.run, delta, effects);
+            Self::deliver_reply_text(current, delta, effects)
+        });
+        if end == TextEnd::Closed {
+            current.progress.paragraph.close();
+        }
+        if let Some(shown) = shown {
+            self.spoken_text(key.run, &shown, effects);
         }
         if end == TextEnd::Closed {
             self.spoken_text_closed(key.run, effects);
         }
+    }
+
+    /// Delivers the next accepted text to the stored reply and chat, after the paragraph break
+    /// the delivery order calls for, and returns it as shown for speech.
+    fn deliver_reply_text<'a>(
+        current: &mut Run,
+        delta: &'a str,
+        effects: &mut Vec<Effect>,
+    ) -> Cow<'a, str> {
+        let paragraph = current.progress.paragraph.before(delta);
+        current.unstored.release(paragraph, delta.len());
+        let shown = if paragraph.is_empty() {
+            Cow::Borrowed(delta)
+        } else {
+            Cow::Owned(format!("{paragraph}{delta}"))
+        };
+        Self::carry_reply_text(current, &shown, effects);
+        shown
     }
 
     pub(super) fn carry_reply_text(current: &mut Run, delta: &str, effects: &mut Vec<Effect>) {
@@ -403,7 +525,7 @@ impl Coordinator {
             None
         };
         let current = self.current(run)?;
-        let (text, index) = (unstored(current), current.steps);
+        let (text, index) = (current.unstored.take(), current.steps);
         current.steps += 1;
         current.held.push_back(Vec::new());
         let scene = match current.scene {
@@ -418,6 +540,7 @@ impl Coordinator {
                 return Ok(());
             }
         };
+        current.wrote_reply(text.as_ref());
         effects.push(Effect::Store(StoreOp::CommitStep {
             thread: current.thread,
             run,
@@ -478,6 +601,7 @@ impl Coordinator {
                 .map(Effect::Data),
         );
         for (text, index, step) in waiting {
+            found.wrote_reply(text.as_ref());
             effects.push(Effect::Store(StoreOp::CommitStep {
                 thread,
                 run,
@@ -495,6 +619,33 @@ impl Coordinator {
             self.round_end(run, effects)?;
         }
         Ok(())
+    }
+}
+
+impl Run {
+    pub(super) fn wrote_reply(&mut self, text: Option<&ReplyText>) {
+        self.progress.wrote_reply |= text.is_some_and(ReplyText::has_reply);
+    }
+
+    pub(super) fn retain_failed_reply(&mut self, effects: &mut Vec<Effect>) {
+        if let Some(held) = self.gate.take_held() {
+            if self
+                .build
+                .as_ref()
+                .is_some_and(|build| !build.voided(build.sources()).is_empty())
+            {
+                return;
+            }
+            for (text, closed) in held.parts() {
+                if !text.is_empty() {
+                    self.unstored.accept(text);
+                    drop(Coordinator::deliver_reply_text(self, text, effects));
+                }
+                if closed {
+                    self.progress.paragraph.close();
+                }
+            }
+        }
     }
 }
 

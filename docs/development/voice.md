@@ -394,8 +394,10 @@ sequenceDiagram
   not. A queued pair declares its narration when it registers. A Plain pair has no conductor, so
   a speech-start step's `say` is announced there as an ordinary `Plain` segment with no speech
   promise, and the step keeps its authored timing.
-- **Chat text isn't paced to speech.** Ordinary reply text goes to Chat as it streams; only text
-  a drawing step holds waits for that step. Sentence timing decides when each sentence is handed
+- **Chat text isn't paced to speech.** Ordinary reply text goes to Chat as it streams. Text
+  behind a drawing step waits for that step. A direct route's response after a reported tool
+  error waits for a tool call or the response's end. It bypasses speech if it becomes a repair
+  note or is retained after a failure. Sentence timing decides when each sentence is handed
   to speech, not when its text shows, so a short answer that streams in quickly shows whole
   just before its first sentence plays.
 - **The narration log line.** A spoken run logs one `narration` line at info for each mark, with

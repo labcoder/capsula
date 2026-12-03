@@ -498,7 +498,15 @@ impl Coordinator {
                 .take_if(|held| held.serial == serial && held.segment.is_none())
             && let Some(run) = self.current_attempt(held.key)
         {
-            let line = format!("\n\n{}\n\n", held.say.as_str());
+            // A say is its own item: a paragraph after earlier text and before the next.
+            let paragraph = &mut run.progress.paragraph;
+            paragraph.close();
+            let line = format!(
+                "{}{}",
+                paragraph.before(held.say.as_str()),
+                held.say.as_str()
+            );
+            paragraph.close();
             // shortcut: a crash before the reply settles loses this line with the unflushed text.
             run.unstored.narrate(&line, held.call.as_deref());
             Self::carry_reply_text(run, &line, effects);

@@ -14,19 +14,38 @@ use crate::store::{EventKind, NewEvent};
 pub struct ReplyText {
     text: String,
     delayed: usize,
-    narration: Vec<(std::ops::Range<usize>, String)>,
+    has_reply: bool,
+    rows: Vec<Row>,
+}
+
+#[derive(Clone, PartialEq)]
+enum Row {
+    Narration {
+        range: std::ops::Range<usize>,
+        body: String,
+    },
+    Note {
+        at: usize,
+        text: String,
+    },
 }
 
 impl ReplyText {
+    /// Accepted text waits behind what was delivered until [`Self::release`] delivers it.
     pub(super) fn accept(&mut self, text: &str) {
+        self.has_reply |= !text.is_empty();
         self.text.push_str(text);
+        self.delayed += text.len();
     }
 
-    pub(super) fn defer(&mut self, bytes: usize) {
-        self.delayed += bytes;
+    pub(super) fn has_reply(&self) -> bool {
+        self.has_reply
     }
 
-    pub(super) fn released(&mut self, bytes: usize) {
+    /// Delivers the next `bytes` of accepted text, after `paragraph`.
+    pub(super) fn release(&mut self, paragraph: &str, bytes: usize) {
+        self.text
+            .insert_str(self.text.len() - self.delayed, paragraph);
         self.delayed -= bytes;
     }
 
@@ -35,32 +54,63 @@ impl ReplyText {
         self.text.insert_str(at, line);
         if let Some(call) = call {
             let body = serde_json::json!({ "draw_call": call }).to_string();
-            self.narration.push((at..at + line.len(), body));
+            self.rows.push(Row::Narration {
+                range: at..at + line.len(),
+                body,
+            });
+        }
+    }
+
+    pub(super) fn note(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let at = self.text.len() - self.delayed;
+        if let Some(Row::Note {
+            at: previous,
+            text: note,
+        }) = self.rows.last_mut()
+            && *previous == at
+        {
+            note.push_str(text);
+        } else {
+            self.rows.push(Row::Note {
+                at,
+                text: text.to_owned(),
+            });
         }
     }
 
     pub(super) fn take(&mut self) -> Option<Self> {
         self.delayed = 0;
-        (!self.text.is_empty()).then(|| std::mem::take(self))
-    }
-
-    pub(super) fn into_plain(self) -> Content {
-        debug_assert!(
-            self.narration.is_empty(),
-            "legacy steps do not carry V1 narration"
-        );
-        self.text.into()
+        (!self.text.is_empty() || !self.rows.is_empty()).then(|| std::mem::take(self))
     }
 
     pub(crate) fn events(&self) -> Vec<NewEvent<'_>> {
         let mut events = Vec::new();
         let mut at = 0;
-        for (range, body) in &self.narration {
-            if at < range.start {
-                events.push(assistant(&self.text[at..range.start], None));
+        for row in &self.rows {
+            let (start, end, event) = match row {
+                Row::Narration { range, body } => (
+                    range.start,
+                    range.end,
+                    assistant(&self.text[range.clone()], Some(body)),
+                ),
+                Row::Note { at, text } => (
+                    *at,
+                    *at,
+                    NewEvent {
+                        kind: EventKind::Note,
+                        text: Some(text),
+                        body: None,
+                    },
+                ),
+            };
+            if at < start {
+                events.push(assistant(&self.text[at..start], None));
             }
-            events.push(assistant(&self.text[range.clone()], Some(body)));
-            at = range.end;
+            events.push(event);
+            at = end;
         }
         if at < self.text.len() {
             events.push(assistant(&self.text[at..], None));
@@ -94,6 +144,7 @@ impl From<&str> for ReplyText {
 impl From<String> for ReplyText {
     fn from(text: String) -> Self {
         Self {
+            has_reply: !text.is_empty(),
             text,
             ..Self::default()
         }
@@ -105,8 +156,8 @@ impl fmt::Debug for ReplyText {
         f.debug_struct("ReplyText")
             .field("bytes", &self.text.len())
             .field("delayed_bytes", &self.delayed)
-            .field("narration", &self.narration.len())
-            .finish()
+            .field("rows", &self.rows.len())
+            .finish_non_exhaustive()
     }
 }
 
@@ -120,6 +171,7 @@ fn unspoken_chat_debug_redacts_text_and_bytes() {
     };
     let mut reply = ReplyText::from(MARKER);
     reply.narrate(MARKER, Some(MARKER));
+    reply.note(MARKER);
     let printed = format!(
         "{:?}",
         [
@@ -211,7 +263,7 @@ pub enum StoreOp {
         /// The run.
         run: RunId,
         /// Text streamed before the step, if any.
-        text: Option<Content>,
+        text: Option<ReplyText>,
         /// A new scene for a run's first step, or the run's scene.
         scene: SceneTarget,
         /// Its index.

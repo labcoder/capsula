@@ -156,8 +156,7 @@ fn a_screen_scene_is_drawn_only_on_the_picture_the_request_attaches() {
         message(Role::User, "look again"),
         message(Role::Developer, "later note"),
     ];
-    let screen = "The image is a picture of the user's screen, 1280 by 720 pixels, taken when they \
-                  let go of the talk keys, with their mouse pointer where it was then.";
+    let screen = crate::context::screen_picture_line(1280, 720).expect("bundled picture line");
     for connection in [
         None,
         Some(ConnectionKind::ChatGpt),
@@ -178,7 +177,7 @@ fn a_screen_scene_is_drawn_only_on_the_picture_the_request_attaches() {
                         message(Role::Assistant, "earlier reply"),
                         message(Role::User, "look again"),
                         InputItem::Image(image.clone()),
-                        message(Role::Developer, screen),
+                        message(Role::Developer, &screen),
                         message(Role::Developer, "later note"),
                     ],
                     "{connection:?}"

@@ -188,6 +188,40 @@ fn clean_round(core: &mut Coordinator, store: &mut Store) -> SceneId {
 }
 
 #[test]
+fn repair_gate_distinguishes_a_draw_error_from_missing_confirmation_or_shell_refusal() {
+    for (draw, refused, held) in [
+        (EMPTY, false, false),
+        (OTHER, true, false),
+        (
+            r#"{"records":[{"begin":{"scene":"broken","surface":"overlay","alt":"broken"}},{"step":{"id":"bad","remove":["absent"]}},{"end":{}}]}"#,
+            false,
+            true,
+        ),
+    ] {
+        let scratch = Scratch::new("repair-draw-error");
+        let mut store = store(&scratch);
+        let mut core = offered(vec![T]);
+        let streamed = stream(&mut core, &mut store, (R, "first"), draw);
+        let scene = refused.then(|| committed_scene(&streamed));
+        let done = finish(&mut core, &mut store, R, streamed);
+        assert_eq!(written(&done).len(), 1);
+        if let Some(scene) = scene {
+            core.handle(Input::Drawing(DrawInput::SceneFailed { scene }))
+                .expect("shell refused its scene");
+        }
+        next_round(&mut core, R, 1);
+        let reply = on(&mut core, R, TurnEvent::TextDelta("The answer.".into()));
+        assert_eq!(reply.iter().any(|effect| matches!(
+            effect, Effect::Data(DataToShell::AssistantText { delta, .. }) if delta.as_str() == "The answer."
+        )), !held);
+        let end = on(&mut core, R, TurnEvent::Finished(Finish::Completed));
+        assert_eq!(end.iter().any(|effect| matches!(
+            effect, Effect::Data(DataToShell::AssistantText { delta, .. }) if delta.as_str() == "The answer."
+        )), held);
+    }
+}
+
+#[test]
 fn a_clean_draw_only_round_ends_without_a_closing_round() {
     let scratch = Scratch::new("closing-clean");
     let mut store = store(&scratch);
@@ -337,8 +371,8 @@ fn a_real_and_an_empty_draw_keep_the_closing_round() {
     assert_eq!(
         written(&stored)[0].calls,
         [
-            (id("d1"), ToolOutput::Text("drawn: [s1, s2]".into())),
-            (id("d2"), ToolOutput::Text("drawn: []".into())),
+            (id("d1"), ToolOutput::Text("drawn: [s1, s2]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".into())),
+            (id("d2"), ToolOutput::Text("drawn: []; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".into())),
         ]
     );
     assert_eq!(acked(&mut core, R, 1), closing());
@@ -355,8 +389,8 @@ fn two_real_draws_end_the_run() {
     assert_eq!(
         written(&stored)[0].calls,
         [
-            (id("d1"), ToolOutput::Text("drawn: [s1, s2]".into())),
-            (id("d2"), ToolOutput::Text("drawn: [t1]".into())),
+            (id("d1"), ToolOutput::Text("drawn: [s1, s2]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".into())),
+            (id("d2"), ToolOutput::Text("drawn: [t1]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".into())),
         ]
     );
     assert_eq!(acked(&mut core, R, 1), done());
@@ -377,7 +411,7 @@ fn a_draw_with_text_after_its_records_keeps_the_closing_round() {
         written(&stored)[0].calls,
         [(
             id("d1"),
-            ToolOutput::Text("drawn: [t1]; text after the records array was ignored".into())
+            ToolOutput::Text("drawn: [t1]; text after the records array was ignored; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".into())
         )]
     );
     assert_eq!(acked(&mut core, R, 1), closing());
@@ -409,7 +443,7 @@ fn an_unconfirmed_release_keeps_the_closing_round() {
     let stored = commit(&mut core, &mut store, &effects);
     assert_eq!(
         written(&stored)[0].calls,
-        [(id("d1"), ToolOutput::Text("drawn: [s1, s2]".into()))]
+        [(id("d1"), ToolOutput::Text("drawn: [s1, s2]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".into()))]
     );
     assert_eq!(acked(&mut core, R, 1), closing());
 }
@@ -498,7 +532,7 @@ fn continued(core: &mut Coordinator, store: &mut Store) -> (SceneId, RunId) {
     let stored = finish(core, store, next, streamed);
     assert_eq!(
         written(&stored)[0].calls,
-        [(id("d3"), ToolOutput::Text("drawn: [s3]".into()))]
+        [(id("d3"), ToolOutput::Text("drawn: [s3]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".into()))]
     );
     (scene, next)
 }
@@ -578,7 +612,7 @@ fn a_skipped_screen_scene_before_the_ack_builds_the_closing_round() {
         [(
             id("d1"),
             ToolOutput::Text(
-                "drawn: [s1]; the marks' positions are not kept after this turn".into()
+                "drawn: [s1]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked; the marks' positions are not kept after this turn".into()
             )
         )]
     );
@@ -653,7 +687,7 @@ fn a_draw_beside_another_tool_keeps_the_closing_round() {
     assert_eq!(
         written(&stored)[0].calls,
         [
-            (id("d1"), ToolOutput::Text("drawn: [s1, s2]".into())),
+            (id("d1"), ToolOutput::Text("drawn: [s1, s2]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".into())),
             (id("lookup"), ToolOutput::Error(ToolError::Unknown)),
         ]
     );
@@ -730,7 +764,7 @@ fn a_clean_draw_after_a_voided_typed_failure_keeps_the_closing_round() {
     let stored = finish(&mut core, &mut store, R, streamed);
     assert_eq!(
         written(&stored)[0].calls,
-        [(id("fresh"), ToolOutput::Text("drawn: [t1]".into()))]
+        [(id("fresh"), ToolOutput::Text("drawn: [t1]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked".into()))]
     );
     assert_eq!(acked(&mut core, R, 1), closing());
 }
