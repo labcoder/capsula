@@ -1,0 +1,126 @@
+//! OSC-917: Delete everything removes every name this profile wrote, proved in a later
+//! authority lifetime, and never a name another profile may own.
+
+use super::orphans::{plant, present};
+use super::*;
+use crate::connections::vault::erase::Erased;
+
+fn lock(path: &Path) -> Arc<SessionLock> {
+    Arc::new(SessionLock::try_acquire(path).expect("test lock"))
+}
+
+/// A signed-in profile: a host, a GitHub account and an Anthropic key, all stamped.
+fn signed_in(store: &FakeStore, service: &str, path: &Path) {
+    let mut vault = open(store, service, path);
+    vault.host_id().expect("host");
+    for kind in [Kind::GitHub, Kind::AnthropicKey] {
+        let bytes = Secret::new(Zeroizing::new(vec![7; 3000]));
+        vault.write(kind, &bytes, None).expect("record");
+    }
+}
+
+fn ours(store: &FakeStore, service: &str) -> Vec<String> {
+    store
+        .names()
+        .into_iter()
+        .filter(|name| name.starts_with(&format!("{service}/")))
+        .collect()
+}
+
+#[test]
+fn every_name_goes_and_an_unstamped_stranger_stays_counted() {
+    let (_scratch, path, service, store) = setup("erase-clean");
+    signed_in(&store, &service, &path);
+    let stranger = plant(&store, &service, 9, None);
+    assert_eq!(
+        ours(&store, &service).len(),
+        6,
+        "a host, two GitHub and two key chunks, and the stranger"
+    );
+
+    let erased = Vault::erase(store.clone(), &service, lock(&path));
+
+    assert_eq!(erased, Erased::Clean { unattributed: 1 });
+    assert_eq!(ours(&store, &service), [stranger]);
+    let left: i64 = raw(&path)
+        .query_row(
+            "SELECT count(*) FROM generations WHERE state <> 'swept'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("authority rows");
+    assert_eq!(left, 0, "every generation is swept, not just deleted");
+}
+
+#[test]
+fn a_name_that_comes_back_remains_until_a_later_erase_finds_it_gone() {
+    let (_scratch, path, service, store) = setup("erase-sticky");
+    open(&store, &service, &path).host_id().expect("host");
+    // The one name comes back after the first pass's sweep and listing, and the second pass's
+    // sweep.
+    store.0.lock().expect("fake lock").sticky_deletes = 3;
+
+    assert_eq!(
+        Vault::erase(store.clone(), &service, lock(&path)),
+        Erased::Remains
+    );
+    assert_eq!(
+        ours(&store, &service).len(),
+        0,
+        "the second pass deleted it again"
+    );
+    assert_eq!(
+        Vault::erase(store.clone(), &service, lock(&path)),
+        Erased::Clean { unattributed: 0 },
+        "a retry proves the absence in a later lifetime"
+    );
+}
+
+#[test]
+fn a_refused_delete_remains_and_keeps_its_row() {
+    let (_scratch, path, service, store) = setup("erase-refused");
+    signed_in(&store, &service, &path);
+    store.0.lock().expect("fake lock").refuse_deletes = true;
+
+    assert_eq!(
+        Vault::erase(store.clone(), &service, lock(&path)),
+        Erased::Remains
+    );
+    assert_eq!(ours(&store, &service).len(), 5, "every name is still there");
+    let owed: i64 = raw(&path)
+        .query_row(
+            "SELECT count(*) FROM generations WHERE state = 'removed'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("authority rows");
+    assert_eq!(owed, 3, "the authority still lists what it owes");
+}
+
+#[test]
+fn with_no_authority_only_its_own_stamps_go() {
+    let (_scratch, path, service, store) = setup("erase-no-authority");
+    let held = lock(&path);
+    let own = held.authority_path().to_path_buf();
+    let mine = plant(&store, &service, 1, Some(&own));
+    let theirs = plant(
+        &store,
+        &service,
+        2,
+        Some(&path.with_file_name("elsewhere.db")),
+    );
+    let stranger = plant(&store, &service, 3, None);
+
+    assert_eq!(
+        Vault::erase(store.clone(), &service, held),
+        Erased::Remains,
+        "a name was still there to delete"
+    );
+    assert!(!present(&store, &mine));
+    assert!(present(&store, &theirs) && present(&store, &stranger));
+    assert!(!own.exists(), "an erase never makes an authority");
+    assert_eq!(
+        Vault::erase(store.clone(), &service, lock(&path)),
+        Erased::Clean { unattributed: 1 }
+    );
+}

@@ -12,6 +12,14 @@ pub mod credential;
 pub mod dispatch;
 pub mod drawing;
 pub mod engines;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the maintenance start that erases lands in the next change"
+    )
+)]
+mod erase;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 mod fixture_support;
 pub mod ipc;

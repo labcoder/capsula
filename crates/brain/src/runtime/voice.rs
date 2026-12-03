@@ -251,7 +251,7 @@ pub(super) fn delete(models: &Path, part: VoicePart) -> Folder {
 }
 
 /// Whether every file of `part` under `models` has its manifest size.
-fn whole(models: &Path, part: VoicePart) -> Result<bool, ErrorKey> {
+pub(crate) fn whole(models: &Path, part: VoicePart) -> Result<bool, ErrorKey> {
     let dir = models.join(part.dir());
     let pins = part
         .files()

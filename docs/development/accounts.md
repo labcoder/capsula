@@ -1220,3 +1220,18 @@ path and holds no handle, so an ancestor swapped for a junction between two look
 caught; that's a race. A removed volume mount point leaves a plain empty folder, which reads as
 a deleted profile. An offline target behind a reparse point that's still present stays
 protected.
+
+### Erasing every credential (OSC-917)
+
+Delete everything erases the profile's credentials with `Vault::erase`, at a start that has
+opened nothing else. It opens the authority without an ordinary open's legacy, generation or
+orphan sweeps, so it never judges another profile's names. One pass removes every kind, sweeps
+every Removed generation (not just the bounded batch), deletes the 262 legacy names and the old
+staging name, then lists `<service>/gen/*`: a listed name the authority knows, or one stamped
+with this authority's path, is deleted again and the pass isn't clean. Because Credential Manager
+can bring back a confirmed delete, a generation becomes Swept only when a later lifetime finds it
+absent, so the erase reopens the authority and runs the pass again. It is `Clean` only when that
+second pass deletes nothing and every generation is Swept; the caller records that proof before
+it deletes `credentials.db`. A missing authority is never recreated: only names stamped with its
+path are deleted. Unstamped names with no row may belong to any profile of the service and are
+only counted (`unattributed`).

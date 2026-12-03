@@ -29,13 +29,18 @@ fn plant_named(store: &FakeStore, name: &str, authority: Option<&Path>) {
     }
 }
 
-fn plant(store: &FakeStore, service: &str, seed: u32, authority: Option<&Path>) -> String {
+pub(super) fn plant(
+    store: &FakeStore,
+    service: &str,
+    seed: u32,
+    authority: Option<&Path>,
+) -> String {
     let name = generation_target(service, "host", &format!("{seed:032x}"), 0);
     plant_named(store, &name, authority);
     name
 }
 
-fn present(store: &FakeStore, name: &str) -> bool {
+pub(super) fn present(store: &FakeStore, name: &str) -> bool {
     store.names().iter().any(|listed| listed == name)
 }
 
