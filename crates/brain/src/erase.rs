@@ -394,8 +394,8 @@ fn keep_only(models: &Path, kept: &[VoicePart], pass: &mut Pass) {
     }
 }
 
-/// Empties the roaming folder but for the kept models' listing, and removes it when nothing is
-/// kept. Settings whose models can't be told apart stay with them.
+/// Empties the roaming folder in place, except for the kept models' listing. Settings whose
+/// models can't be told apart stay with them.
 fn sweep_roaming(roaming: &Path, kept: Option<&[VoicePart]>, pass: &mut Pass) {
     let Some(kept) = kept else {
         pass.remaining.add(Category::Settings);
@@ -431,13 +431,6 @@ fn sweep_roaming(roaming: &Path, kept: Option<&[VoicePart]>, pass: &mut Pass) {
             continue;
         }
         pass.remove(&path, Category::Settings, platform::remove_tree);
-    }
-    if kept.is_empty()
-        && roaming
-            .parent()
-            .is_some_and(|parent| platform::hold_chain(parent).is_ok())
-    {
-        pass.remove(roaming, Category::Settings, platform::remove_tree);
     }
 }
 
