@@ -94,7 +94,7 @@ fn speaking_on(cx: &mut TestAppContext, target: crate::runs::Target) -> Speaking
     until(cx, |_| pipe.handle.admits_text(Some(&session)));
     if target == crate::runs::Target::New {
         owner.update(cx, |owner, _| {
-            assert!(owner.runs.select_thread(None), "new task is selectable")
+            assert!(owner.runs.select_thread(None), "new task is selectable");
         });
     }
     submit_draft(&owner, "the spoken turn", cx);
