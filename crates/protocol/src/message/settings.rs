@@ -104,9 +104,13 @@ name! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DockEdge {
+    /// The upper horizontal edge.
     Top,
+    /// The lower horizontal edge.
     Bottom,
+    /// The left vertical edge.
     Left,
+    /// The right vertical edge.
     Right,
 }
 
@@ -134,7 +138,12 @@ pub enum DockPosition {
     /// Bottom edge, right aligned.
     BottomRight,
     /// A point along an edge: 0–1000 from left to right or top to bottom.
-    Along { edge: DockEdge, permille: u16 },
+    Along {
+        /// The edge the dock rests on.
+        edge: DockEdge,
+        /// Thousandths of the usable span, checked by the brain before saving.
+        permille: u16,
+    },
 }
 
 impl DockPosition {

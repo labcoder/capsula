@@ -82,26 +82,22 @@ impl Position {
         let [left, top, width, height] = area;
         let dock_width = dock[0].min(width);
         let dock_height = dock[1].min(height);
-        let [dx, dy] = match self {
-            Self::Along { edge, permille } => {
-                let start = |span, size: i32| {
-                    (along_center(span, f64::from(scale), permille) - size / 2)
-                        .clamp(0, span - size)
-                };
-                match edge {
-                    DockEdge::Top => [start(width, dock_width), 0],
-                    DockEdge::Bottom => [start(width, dock_width), height - dock_height],
-                    DockEdge::Left => [0, start(height, dock_height)],
-                    DockEdge::Right => [width - dock_width, start(height, dock_height)],
-                }
+        let [dx, dy] = if let Self::Along { edge, permille } = self {
+            let start = |span, size: i32| {
+                (along_center(span, f64::from(scale), permille) - size / 2).clamp(0, span - size)
+            };
+            match edge {
+                DockEdge::Top => [start(width, dock_width), 0],
+                DockEdge::Bottom => [start(width, dock_width), height - dock_height],
+                DockEdge::Left => [0, start(height, dock_height)],
+                DockEdge::Right => [width - dock_width, start(height, dock_height)],
             }
-            _ => {
-                let (column, row) = self.standard_axes();
-                [
-                    (width - dock_width) * column / 2,
-                    (height - dock_height) * row / 2,
-                ]
-            }
+        } else {
+            let (column, row) = self.standard_axes();
+            [
+                (width - dock_width) * column / 2,
+                (height - dock_height) * row / 2,
+            ]
         };
         let (x, y) = (left + dx, top + dy);
         let panel = anchored_panel([x, y, dock_width, dock_height], area, panel);
