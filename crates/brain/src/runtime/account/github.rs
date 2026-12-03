@@ -196,6 +196,8 @@ pub(crate) struct GitHub {
     session: Option<u64>,
     closing: bool,
     rotation_stopped: bool,
+    /// An erase is fenced: no automatic work starts, and what would is held until it lets go.
+    erase_fenced: bool,
     /// A rotation owned while closing ended in an error, so its set was never saved.
     rotation_failed: bool,
     outstanding: usize,
@@ -246,6 +248,7 @@ impl GitHub {
             session: None,
             closing: false,
             rotation_stopped: false,
+            erase_fenced: false,
             rotation_failed: false,
             outstanding: 0,
             suspended: Vec::new(),
@@ -406,9 +409,27 @@ impl GitHub {
 
     fn automatic(&self) -> bool {
         #[cfg(test)]
-        return matches!(self.execution, Execution::Automatic);
+        return !self.erase_fenced && matches!(self.execution, Execution::Automatic);
         #[cfg(not(test))]
-        self.enabled
+        {
+            self.enabled && !self.erase_fenced
+        }
+    }
+
+    /// Holds automatic work, a rotation's included, while an erase is fenced.
+    pub(super) fn hold_automatic(&mut self) {
+        self.erase_fenced = true;
+    }
+
+    /// The erase let go: the automatic work it held resumes.
+    pub(super) fn release_automatic(
+        &mut self,
+        jobs: Option<&Sender<Work>>,
+        events: &mpsc::UnboundedSender<Event>,
+        http: &HttpFactory,
+    ) -> Vec<ControlToShell> {
+        self.erase_fenced = false;
+        self.resume_suspended(jobs, events, http)
     }
 
     fn verifies_loaded(&self) -> bool {

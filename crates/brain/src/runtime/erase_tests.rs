@@ -1,8 +1,8 @@
 //! Delete everything's live phase: one request per connection, Failed outside the folders a start
-//! erases, Busy while a key paste or a settings write is under way, the store's refusal letting
-//! the fence go, writers refused while it holds, the marker made before Restarting and a failed
-//! one answering Failed, serving ending either way and for good, an exit that writes nothing
-//! more, the remote sign-outs recorded only when they're confirmed, and a finished erase's report.
+//! erases, Busy while a key paste is under way, the store's refusal letting the fence go, local
+//! writes going on while it holds, the marker made before Restarting and one that may be made
+//! answering Restarting too, serving ending either way and for good, the remote sign-outs
+//! recorded only when they're confirmed, and a finished erase's report.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -19,7 +19,7 @@ use crate::connections::http_client::HttpError;
 use crate::connections::vault::fake::FakeStore;
 use crate::coordinator::{Effect, EraseKey, Input, StoreOp};
 use crate::erase::Models;
-use crate::runtime::{Brain, Ended, Receipt, Seen};
+use crate::runtime::{Brain, Ended};
 use crate::tap::Tap;
 use crate::test_support::Scratch;
 
@@ -133,14 +133,14 @@ async fn a_recorded_erase_answers_restarting_after_its_marker_and_stops_serving(
     brain.quit(deadline).await;
     assert_eq!(owed(&local), Some(Models::Remove));
     assert!(
-        crate::erase::remote_confirmed(&local),
-        "with nothing signed in, nothing is left unconfirmed"
+        !crate::erase::remote_confirmed(&local),
+        "with no Claude Code lane to sign out with, a sign-in may be left"
     );
 }
 
 #[cfg(windows)]
 #[tokio::test]
-async fn a_marker_that_fails_answers_failed_keeps_the_fence_and_stops_serving() {
+async fn a_marker_that_may_be_made_answers_restarting_keeps_the_fence_and_stops_serving() {
     let scratch = Scratch::trusted("erase-marker-fails");
     let local = scratch.dir().to_owned();
     let mut brain = erasable(&scratch);
@@ -161,7 +161,7 @@ async fn a_marker_that_fails_answers_failed_keeps_the_fence_and_stops_serving() 
     };
     let served = async { tokio::join!(brain.serve(control, data, &mut tap), client) };
     let (ended, answers) = timeout(PATIENCE * 2, served).await.expect("in time");
-    assert_eq!(answers, [answered(3, EraseState::Failed)]);
+    assert_eq!(answers, [answered(3, EraseState::Restarting)]);
     let Ended::Quit { deadline } = ended else {
         panic!("serving ended as {ended:?}, not through Quit");
     };
@@ -340,50 +340,30 @@ async fn a_request_outside_the_folders_a_start_erases_fails_and_fences_nothing()
 
 #[cfg(windows)]
 #[tokio::test]
-async fn a_settings_write_keeps_an_erase_busy_and_a_fenced_one_refuses_writers() {
+async fn a_fenced_erase_lets_local_writes_go_on() {
     let scratch = Scratch::trusted("erase-writers");
     let mut brain = erasable(&scratch);
     brain
         .queue_settings(SettingsOp::SetShowScreen(false), None)
         .expect("no shell");
-    assert_eq!(
-        brain.erase_profile(1, Models::Keep),
-        [Effect::Control(answered(1, EraseState::Busy))],
-        "a settings change waits to be written"
+    assert!(
+        matches!(
+            brain.erase_profile(1, Models::Keep).as_slice(),
+            [Effect::Store(StoreOp::EraseAdmits { .. })]
+        ),
+        "a settings write the next start empties doesn't hold the erase"
     );
     brain.drain_settings().await;
-    brain.erase.asked = None;
-    assert!(matches!(
-        brain.erase_profile(2, Models::Keep).as_slice(),
-        [Effect::Store(StoreOp::EraseAdmits { .. })]
-    ));
     brain.control_offline(
         ControlToBrain::Settings(SettingsOp::SetShowScreen(true)),
         0,
         &mut Tap::default(),
     );
     assert!(
-        brain.settings_ops.is_empty() && brain.config_write.is_none(),
-        "refused, not applied"
+        !brain.settings_ops.is_empty() || brain.config_write.is_some(),
+        "applied while fenced"
     );
     brain.close().await;
-}
-
-#[cfg(windows)]
-#[tokio::test]
-async fn an_erase_exit_writes_no_settings() {
-    let scratch = Scratch::trusted("erase-exit-writes");
-    let mut brain = erasable(&scratch);
-    let mut seen = brain.seen.take().expect("observer");
-    accept(&mut brain).await;
-    let deadline = brain.erase_ended().expect("recorded");
-    brain
-        .queue_settings(SettingsOp::SetShowScreen(false), None)
-        .expect("no shell");
-    brain.quit(deadline).await;
-    while let Ok(seen) = seen.try_recv() {
-        assert_ne!(seen, Seen::SettingsCommitted, "the profile is erased next");
-    }
 }
 
 #[cfg(windows)]
@@ -418,16 +398,13 @@ async fn first_frame(brain: &mut Brain) -> ControlToShell {
 
 #[cfg(windows)]
 #[tokio::test]
-async fn a_finished_erase_is_the_next_connections_first_frame_once_even_across_an_exit() {
+async fn a_finished_erase_is_the_next_connections_first_frame_once() {
     let scratch = Scratch::trusted("erase-receipt");
-    let local = scratch.dir().to_owned();
     let complete = EraseState::Complete {
         remote_confirmed: true,
     };
     let mut brain = patient_brain(&scratch, "");
-    // A maintenance start completed, and its process exited before a shell came.
-    drop(Receipt::completed(&local, complete));
-    brain.owe_erase_receipt(Receipt::left(&local).expect("kept across the exit"));
+    brain.owe_erase_receipt(complete);
     assert_eq!(
         first_frame(&mut brain).await,
         ControlToShell::ProfileErase {
@@ -435,7 +412,6 @@ async fn a_finished_erase_is_the_next_connections_first_frame_once_even_across_a
             state: complete
         }
     );
-    assert!(Receipt::left(&local).is_none(), "removed once delivered");
     assert!(!matches!(
         first_frame(&mut brain).await,
         ControlToShell::ProfileErase { .. }

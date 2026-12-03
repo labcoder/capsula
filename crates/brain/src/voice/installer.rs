@@ -201,6 +201,8 @@ pub(crate) struct Installer {
     fetching: Option<(VoicePart, u64)>,
     /// Quit began: no fetch starts again.
     quitting: bool,
+    /// An erase is fenced: no fetch starts until it lets go.
+    fenced: bool,
     input_enabled: bool,
     next_token: u64,
     effects: Vec<Effect>,
@@ -241,6 +243,7 @@ impl Installer {
             }),
             fetching: None,
             quitting: false,
+            fenced: false,
             input_enabled,
             next_token: 1,
             effects: Vec::new(),
@@ -507,6 +510,24 @@ impl Installer {
 
     /// Quit: the running fetch is told to stop, and no fetch starts after it, so an install still
     /// queued never downloads. A commit or removal intent already queued still lands.
+    /// Holds every queued fetch while an erase is fenced.
+    pub(crate) fn hold_fetches(&mut self) -> Vec<Effect> {
+        self.fenced = true;
+        self.take()
+    }
+
+    /// The erase let go: the next queued fetch starts.
+    pub(crate) fn release_fetches(&mut self) -> Vec<Effect> {
+        self.fenced = false;
+        self.advance();
+        self.take()
+    }
+
+    /// A fetch is out, so a download may be in flight.
+    pub(crate) fn fetching(&self) -> bool {
+        self.fetching.is_some()
+    }
+
     pub(crate) fn quit(&mut self) -> Vec<Effect> {
         self.quitting = true;
         if self.fetching.is_some() {
@@ -831,7 +852,7 @@ impl Installer {
 
     /// Starts the earliest queued install's fetch once no fetch is running, unless quitting.
     fn advance(&mut self) {
-        if self.quitting || self.fetching.is_some() {
+        if self.quitting || self.fenced || self.fetching.is_some() {
             return;
         }
         let next = VoicePart::ALL

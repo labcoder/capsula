@@ -271,6 +271,8 @@ pub struct AccountState {
     /// The wall time the latest timed input carried, for the expiry of a set saved since.
     now: Option<u64>,
     refresh_lead: Duration,
+    /// An erase is fenced: a bearer still valid is handed out unrenewed, so no refresh goes out.
+    pub(crate) erase_fenced: bool,
     /// The generation a session ended in, and why: the registration and email stay, shown as
     /// `SignInAgain` until the account moves again.
     ended: Option<(u64, ErrorKey)>,
@@ -315,6 +317,7 @@ impl AccountState {
             refused: None,
             now: None,
             refresh_lead,
+            erase_fenced: false,
             ended: None,
             jobs: VecDeque::new(),
             flight: None,

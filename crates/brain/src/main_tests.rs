@@ -204,7 +204,7 @@ fn check_startup_log(message: &str, kind: &str, emit: fn(&io::Error)) {
 
 #[test]
 fn only_a_full_credential_store_exits_with_its_own_code() {
-    assert_eq!(detached_exit(Ok(())), 0);
+    assert_eq!(detached_exit(Ok(None)), 0);
     assert_eq!(
         detached_exit(Err(BrainError::ProfileBusy)),
         constants::BRAIN_EXIT_BUSY

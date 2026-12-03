@@ -94,6 +94,7 @@ impl AccountState {
         };
         let refused = self.refused == Some(self.generation);
         if (refused || within(self.refresh_lead.as_secs()))
+            && !self.erase_fenced
             && !self.renewed
             && !self.tickets.is_empty()
         {

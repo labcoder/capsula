@@ -20,10 +20,11 @@ use crate::connections::model::text_observation::Observation;
 use crate::erase;
 use crate::ipc::{self, Identity, Maintained, Pipes};
 use crate::platform::{self, Job, Mode, SessionLock, native_workers};
-use crate::runtime::{Brain, Quit, Receipt, Selected, Shutdown, Stage, account::Accounts};
+use crate::runtime::{Brain, Quit, Selected, Shutdown, Stage, account::Accounts};
 use crate::store::{self, SceneState, Store};
 use crate::{
-    BrainError, STARTUP_LOG_TARGET, StartMode, accounts, credential, engine, serve, start_screen,
+    BrainError, Restart, STARTUP_LOG_TARGET, StartMode, accounts, credential, engine, serve,
+    start_screen,
 };
 pub(crate) mod custody;
 pub(crate) mod instance;
@@ -74,11 +75,14 @@ struct Lifecycle {
     published: bool,
 }
 
+/// How long the restart barrier waits for the shell that asked for the erase to end.
+const SHELL_END_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub(super) async fn run_admitted(
     admission: Result<StartMode, BrainError>,
     start_logging: impl FnOnce() -> bool,
     #[cfg(test)] starting: impl FnOnce(),
-) -> Result<(), BrainError> {
+) -> Result<Option<Restart>, BrainError> {
     let mode = admission?;
     #[cfg(test)]
     starting();
@@ -86,17 +90,16 @@ pub(super) async fn run_admitted(
     let store = store::default_path()?;
     // Nothing is logged until the profile is known to owe no erase, so an erase writes no log.
     let profile = super::profile_lock(&store.with_file_name(SESSION_LOCK))?;
-    let local = profile.data_dir().to_owned();
-    let receipt = match erase::owed(&local) {
-        Ok(None) => Receipt::left(&local),
+    let receipt = match erase::owed(profile.data_dir()) {
+        Ok(None) => None,
         Ok(Some(_)) => {
             let maintained = lifecycle.maintain(&profile).await;
             // Its capability goes however maintenance ended; the ordinary start publishes anew.
             lifecycle.retract_capability();
             let Some(complete) = maintained? else {
-                return Ok(());
+                return Ok(None);
             };
-            Some(Receipt::completed(&local, complete))
+            Some(complete)
         }
         Err(_) => return Err(BrainError::EraseOwed),
     };
@@ -113,10 +116,16 @@ pub(super) async fn run_admitted(
     tracing::info!(target: STARTUP_LOG_TARGET, incarnation = ?identity.incarnation, build = BUILD_ID, "listening");
     let brain = lifecycle.stages.brain.as_mut().expect("started brain");
     let ended = serve(&mut lifecycle.pipes, &identity, brain).await;
+    let erased = brain.erase_ended().is_some();
     let settlement = lifecycle
         .settle(&ended, Job::shut_down, credential::delete)
         .await;
-    detached_exit(ended, settlement)
+    detached_exit(ended, settlement)?;
+    let shell = lifecycle.pipes.served().cloned();
+    Ok(
+        (erased && Box::pin(lifecycle.restarts(settlement, shell)).await)
+            .then_some(Restart(identity.shell_image)),
+    )
 }
 
 /// What each lifecycle stage was seen to do after serving.
@@ -214,35 +223,77 @@ impl Lifecycle {
 
     /// Serves a start that owes an erase until it's complete or the shell quits: the `Complete` it
     /// reached, or none. It runs before logging and before anything else of the profile opens.
+    /// The first attempt runs before the capability is published, since the erase removes the
+    /// instance capability it finds; a publication that fails then ends only the serving.
     async fn maintain(
         &mut self,
         profile: &Arc<SessionLock>,
     ) -> Result<Option<EraseState>, BrainError> {
-        let identity = self.publish_capability()?;
         let remote_confirmed = erase::remote_confirmed(profile.data_dir());
+        let lock = Arc::clone(profile);
+        let erase = move || {
+            let lock = Arc::clone(&lock);
+            tokio::task::spawn_blocking(move || {
+                let remaining = erase_profile(&lock);
+                if remaining.is_empty() {
+                    EraseState::Complete { remote_confirmed }
+                } else {
+                    EraseState::Incomplete { remaining }
+                }
+            })
+        };
+        let first = ipc::attempt(erase()).await;
+        if matches!(first, EraseState::Complete { .. }) {
+            return Ok(Some(first));
+        }
+        let identity = self.publish_capability()?;
         let epochs = &mut self.stages.epochs;
         let incarnation = identity.incarnation;
-        let lock = Arc::clone(profile);
         let maintained = self
             .pipes
-            .maintain(
-                &identity,
-                || epochs.reserve(incarnation),
-                || {
-                    let lock = Arc::clone(&lock);
-                    tokio::task::spawn_blocking(move || {
-                        let remaining = erase_profile(&lock);
-                        if remaining.is_empty() {
-                            EraseState::Complete { remote_confirmed }
-                        } else {
-                            EraseState::Incomplete { remaining }
-                        }
-                    })
-                },
-            )
+            .maintain(&identity, || epochs.reserve(incarnation), first, erase)
             .await?;
         Ok((maintained == Maintained::Complete)
             .then_some(EraseState::Complete { remote_confirmed }))
+    }
+
+    /// The restart barrier after an erase that may be recorded (design v4, amendment 3): the shell
+    /// that asked for it has ended, every stage settled and the capability went, then the pipes
+    /// and the profile lock let go. True only when all of it is shown, so a fresh shell can start;
+    /// otherwise nothing starts, and the next launch runs the erase.
+    async fn restarts(
+        mut self,
+        settlement: Settlement,
+        shell: Option<platform::ShellProcess>,
+    ) -> bool {
+        let Settlement {
+            runtime,
+            helpers,
+            item,
+        } = settlement;
+        let settled = [
+            runtime.store,
+            runtime.settings,
+            runtime.claude,
+            runtime.account,
+            helpers,
+            item,
+        ]
+        .iter()
+        .all(|stage| *stage <= Stage::Late);
+        let ended = match shell {
+            None => true,
+            Some(shell) => {
+                tokio::time::timeout(SHELL_END_WAIT, ipc::ended(Some(&shell)))
+                    .await
+                    .is_ok()
+                    && matches!(shell.exited(), Ok(true))
+            }
+        };
+        let profile = self.stages.profile.take();
+        drop(self);
+        let released = profile.and_then(Arc::into_inner).is_some();
+        settled && ended && released
     }
 
     /// Deletes the capability this lifecycle published, the item its session names.

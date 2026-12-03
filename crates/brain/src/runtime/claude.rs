@@ -343,13 +343,12 @@ impl Claude {
     }
 
     /// Delete everything's Disconnect, which signs Claude Code out before its folder goes. False
-    /// when a sign-in may be left that it couldn't start on: Claude Code is turned off, or the
-    /// lane refused the job.
+    /// when a sign-in may be left that it couldn't start on: there's no lane to sign out with, or
+    /// the lane refused the job.
     pub(crate) fn disconnect_for_erase(&mut self) -> bool {
-        let owed = self.lane.is_some() && self.sign_in == SignInStore::FileWithDacl;
         self.logged_out = None;
         self.op(ConnectionOp::DisconnectClaudeCode);
-        !owed || self.cleaning
+        self.lane.is_some() && (self.sign_in != SignInStore::FileWithDacl || self.cleaning)
     }
 
     /// Whether the Disconnect has ended, and whether Claude Code confirmed its sign-out; `None`

@@ -342,6 +342,24 @@ impl Accounts {
         }
     }
 
+    /// A token rotation is out, `ChatGPT`'s or `GitHub`'s, so an erase must wait for it.
+    pub(crate) fn rotating(&self) -> bool {
+        self.state.refresh_out() || self.github.rotating()
+    }
+
+    /// Starts no rotation while an erase is fenced.
+    pub(crate) fn hold_rotations(&mut self) {
+        self.state.erase_fenced = true;
+        self.github.hold_automatic();
+    }
+
+    /// The erase let go: `GitHub`'s held work resumes.
+    pub(crate) fn release_rotations(&mut self) -> Vec<ControlToShell> {
+        self.state.erase_fenced = false;
+        self.github
+            .release_automatic(self.jobs.as_ref(), &self.reads_tx, &self.net.http)
+    }
+
     /// Asks for the bearer, refreshed first when it's due; it comes on the receiver. Dropping the
     /// receiver cancels only the wait: a refresh it started still runs to its end and is saved.
     pub(crate) fn access(&mut self) -> (oneshot::Receiver<Access>, Vec<ControlToShell>) {

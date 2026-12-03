@@ -25,7 +25,6 @@ mod store_thread;
 mod terminal;
 #[cfg(test)]
 mod terminal_tests;
-pub(crate) use erase::Receipt;
 pub(crate) use issues::IssueEpochs;
 #[cfg(test)]
 pub(crate) use store_thread::REFUSE_SPAWN;
@@ -678,24 +677,17 @@ impl Brain {
     pub(crate) async fn quit(mut self, deadline: Instant) -> Shutdown {
         self.settings_owed = Some(settings::Owed::default());
         self.local.cancel_check();
-        // An erase's exit writes nothing more to the profile the next start erases.
-        let erasing = self.erase_ended().is_some();
         if !self.signing_out() {
             self.claude.stop();
         }
         self.offline(Input::ShellLost);
         self.voice_quit();
-        if !erasing {
-            self.pump_settings_offline();
-        }
+        self.pump_settings_offline();
         let filing_in_time = self.finish_filing(deadline).await;
         #[cfg(test)]
         self.observer.send(Seen::QuitDraining).ok();
         let mut undeleted = self.coordinator.refused_delete();
         let cleared = tokio::time::timeout_at(deadline, async {
-            if self.erase_ended().is_some() {
-                return true;
-            }
             while self.coordinator.ending_runs() > 0
                 || self.coordinator.clears_in_flight()
                 || self.coordinator.deletes_pending()
@@ -736,11 +728,7 @@ impl Brain {
         .await
         .unwrap_or(false);
         let store = self.close_store(deadline).await;
-        let settings = if erasing {
-            Stage::Confirmed
-        } else {
-            self.drain_settings_by(deadline).await
-        };
+        let settings = self.drain_settings_by(deadline).await;
         // The sign-outs' cap is their own; what's left closes in its usual time after them.
         let deadline = if self.signing_out() {
             self.finish_sign_outs().await;

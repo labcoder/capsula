@@ -225,13 +225,16 @@ fn end_runtime(
     }
 }
 
-/// Runs the brain until the shell quits or turns out to be from another build.
+/// Runs the brain until the shell quits or turns out to be from another build; after an erase
+/// that may be recorded it returns the fresh shell owed, once its barrier passed.
 ///
 /// # Errors
 /// Fails when the pipes can't be created (another brain holds them), the capability can't be
 /// made or stored, the helpers can't start, a pipe fails outright, or this build has no native
 /// runtime adapter.
-pub fn run(start_logging: impl FnOnce() -> bool) -> impl Future<Output = Result<(), BrainError>> {
+pub fn run(
+    start_logging: impl FnOnce() -> bool,
+) -> impl Future<Output = Result<Option<Restart>, BrainError>> {
     use kumochi_protocol::constants::{LIVE_CHATGPT_TEXT_ENV, ProductIdentity};
 
     let admission = platform::require_mode(platform::Mode::Detached)
@@ -748,8 +751,39 @@ async fn serve(
                 launched = Some(exit);
                 relaunches.spawn(relaunch(identity.shell_image.clone(), delay, exited));
             }
+            // Asked for, not a crash: no count, no backoff and no drawing clear.
+            Session::Restart => {
+                tracing::info!("the shell asked for a fresh one; starting it");
+                let (exited, exit) = oneshot::channel();
+                launched = Some(exit);
+                relaunches.spawn(relaunch(
+                    identity.shell_image.clone(),
+                    Duration::ZERO,
+                    exited,
+                ));
+            }
         }
     }
+}
+
+/// A fresh shell an erase that may be recorded owes: `main` starts it as the brain's last act,
+/// once the runtime is gone.
+#[derive(Debug)]
+pub struct Restart(PathBuf);
+
+impl Restart {
+    /// Starts the shell beside this brain, with the budget handoff a relaunch uses.
+    pub fn launch(self) {
+        if let Err(error) = launch_shell(&self.0) {
+            tracing::error!(%error, "can't start a fresh shell after the erase");
+        }
+    }
+}
+
+/// Starts `shell` detached, handing on a spent live-test budget.
+fn launch_shell(shell: &std::path::Path) -> io::Result<std::process::Child> {
+    let budgets = connections::model::budget::handed_on(|name| std::env::var_os(name).is_some());
+    platform::launch_detached(shell, budgets)
 }
 
 /// Relaunches the shell after `delay`, then reports on `exited` when it ends, so a shell that
@@ -762,8 +796,7 @@ async fn relaunch(shell: PathBuf, delay: Duration, exited: oneshot::Sender<()>) 
         tracing::debug!("a shell connected during the backoff; not relaunching");
         return;
     }
-    let budgets = connections::model::budget::handed_on(|name| std::env::var_os(name).is_some());
-    let mut child = match platform::launch_detached(&shell, budgets) {
+    let mut child = match launch_shell(&shell) {
         Ok(child) => child,
         Err(error) => {
             tracing::error!(%error, "can't relaunch the shell");

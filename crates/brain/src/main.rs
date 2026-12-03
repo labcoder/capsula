@@ -5,7 +5,7 @@ use std::{ffi::OsString, io, process::ExitCode};
 
 use kumochi_brain::platform::{Mode, admits_parent_bound, supports};
 use kumochi_brain::{
-    BrainError, MCP_BRIDGE, PARENT_BOUND, ParentBoundError, SCREEN_WORKER, SPEECH_WORKER,
+    BrainError, MCP_BRIDGE, PARENT_BOUND, ParentBoundError, Restart, SCREEN_WORKER, SPEECH_WORKER,
     VOICE_WORKER, logging,
 };
 use kumochi_protocol::constants::{self, BRAIN_EXIT_BUSY, BRAIN_EXIT_STORE_FULL, ProductIdentity};
@@ -209,11 +209,17 @@ fn start_logging() -> bool {
     true
 }
 
-/// The detached brain's exit code for how `run` ended: a busy profile and a full credential store
-/// are refusals with codes of their own, which the shell that started it reads.
-fn detached_exit(ran: Result<(), BrainError>) -> u8 {
+/// The detached brain's exit code for how `run` ended, after starting a fresh shell an erase
+/// owes: a busy profile and a full credential store are refusals with codes of their own, which
+/// the shell that started it reads.
+fn detached_exit(ran: Result<Option<Restart>, BrainError>) -> u8 {
     match ran {
-        Ok(()) => 0,
+        Ok(restart) => {
+            if let Some(restart) = restart {
+                restart.launch();
+            }
+            0
+        }
         Err(BrainError::ProfileBusy) => {
             tracing::warn!("another session is using this profile");
             BRAIN_EXIT_BUSY

@@ -1,8 +1,10 @@
-//! A start that owes an erase (OSC-917) serves nothing but the erase's status. It answers the
-//! ordinary handshake, then sends `ProfileErase` as the erase stands, accepting only `Quitting`
-//! and, once per incomplete erase, `EraseProfile` as Try again. The erase's own result decides how
-//! maintenance ends: a complete one ends it whether or not a shell heard, and the brain then
-//! reports it to its first ordinary connection. The same pipes go on to serve the ordinary start.
+//! A start that owes an erase (OSC-917) and whose first attempt left something serves nothing but
+//! the erase's status. It answers the ordinary handshake, then sends `ProfileErase` as the erase
+//! stands, accepting only `Quitting` and `EraseProfile` as Try again, once per incomplete erase
+//! and only on a connection that was sent it. A connection hears the answer to its own request; any
+//! other is told the state as it stands. The erase's own result decides how maintenance ends: a
+//! complete one ends it whether or not a shell heard, and the brain then reports it to its first
+//! ordinary connection. The same pipes go on to serve the ordinary start.
 
 use kumochi_protocol::frame::Pipe;
 use kumochi_protocol::message::{
@@ -27,50 +29,68 @@ pub(crate) enum Maintained {
     Quit,
 }
 
-/// The owed erase: the attempt under way, if one is, and the one retry an incomplete one allows.
+/// An erase attempt's result; one that panicked or was cancelled left something.
+pub(crate) async fn attempt(
+    erase: impl Future<Output = Result<EraseState, tokio::task::JoinError>>,
+) -> EraseState {
+    erase.await.unwrap_or_else(|_| {
+        let mut remaining = Remaining::default();
+        remaining.add(Category::Other);
+        EraseState::Incomplete { remaining }
+    })
+}
+
+/// The owed erase: its state, the retry under way with the connection and request that asked for
+/// it, and how many attempts finished, so a Try again names the Incomplete it answers.
 struct Owed {
-    running: Option<(JoinHandle<EraseState>, Option<u32>)>,
+    running: Option<(JoinHandle<EraseState>, u64, u32)>,
     state: EraseState,
-    retry: bool,
+    finished: u64,
 }
 
 impl Owed {
-    /// Waits for the attempt under way and takes its result; the request it answers.
-    async fn finish(&mut self) -> Option<u32> {
-        let (erase, request) = self.running.as_mut().expect("an attempt under way");
-        self.state = erase.await.unwrap_or_else(|_| {
-            let mut remaining = Remaining::default();
-            remaining.add(Category::Other);
-            EraseState::Incomplete { remaining }
-        });
-        let request = *request;
+    /// Waits for the retry under way and takes its result: the request it answers, when
+    /// `connection` asked for it.
+    async fn finish(&mut self, connection: u64) -> Option<u32> {
+        let (erase, asked_on, request) = self.running.as_mut().expect("a retry under way");
+        let answers = (*asked_on == connection).then_some(*request);
+        self.state = attempt(erase).await;
         self.running = None;
-        self.retry = true;
-        request
+        self.finished += 1;
+        answers
     }
 
     fn complete(&self) -> bool {
         matches!(self.state, EraseState::Complete { .. })
     }
 
-    /// Answers a Try again: the incomplete erase's one retry starts, and anything else is Busy.
+    /// What `connection` is told the state is: the Incomplete it may answer with Try again.
+    fn told(&self) -> Option<u64> {
+        matches!(self.state, EraseState::Incomplete { .. }).then_some(self.finished)
+    }
+
+    /// Answers a Try again on `connection`, which was `told` an Incomplete: only the current one,
+    /// with no retry under way, starts its retry; anything else is Busy.
     fn try_again(
         &mut self,
+        connection: u64,
         request: u32,
+        told: Option<u64>,
         erase: impl FnOnce() -> JoinHandle<EraseState>,
     ) -> EraseState {
-        if !std::mem::take(&mut self.retry) {
+        if self.running.is_some() || told.is_none() || told != self.told() {
             return EraseState::Busy;
         }
-        self.running = Some((erase(), Some(request)));
+        self.running = Some((erase(), connection, request));
         self.state = EraseState::Erasing;
         self.state
     }
 }
 
 impl Pipes {
-    /// Runs `erase` at once and serves its status to each shell that connects until it's
-    /// complete. `reserve` reserves the issue session each Welcome carries.
+    /// Serves the status of an erase whose first attempt left `incomplete` to each shell that
+    /// connects, running `erase` for a Try again, until it's complete. `reserve` reserves the
+    /// issue session each Welcome carries.
     ///
     /// # Errors
     /// Fails only when a pipe can no longer accept clients.
@@ -78,19 +98,21 @@ impl Pipes {
         &mut self,
         identity: &Identity,
         mut reserve: impl FnMut() -> IssueSession,
+        incomplete: EraseState,
         mut erase: impl FnMut() -> JoinHandle<EraseState>,
     ) -> Result<Maintained, IpcError> {
         // Nothing is recorded: a pipe tap would write to disk before the erase completes.
         let mut tap = Tap::default();
         let mut owed = Owed {
-            running: Some((erase(), None)),
-            state: EraseState::Erasing,
-            retry: false,
+            running: None,
+            state: incomplete,
+            finished: 0,
         };
+        let mut connection = 0;
         loop {
             tokio::select! {
                 accepted = self.control.connect() => accepted?,
-                _ = owed.finish(), if owed.running.is_some() => {
+                _ = owed.finish(0), if owed.running.is_some() => {
                     if owed.complete() {
                         return Ok(Maintained::Complete);
                     }
@@ -100,8 +122,16 @@ impl Pipes {
                     return Ok(Maintained::Quit);
                 }
             }
+            connection += 1;
             let served = self
-                .serve_status(identity, &mut tap, &mut reserve, &mut erase, &mut owed)
+                .serve_status(
+                    identity,
+                    &mut tap,
+                    &mut reserve,
+                    &mut erase,
+                    &mut owed,
+                    connection,
+                )
                 .await;
             self.renew()?;
             match served {
@@ -125,6 +155,7 @@ impl Pipes {
         reserve: &mut impl FnMut() -> IssueSession,
         erase: &mut impl FnMut() -> JoinHandle<EraseState>,
         owed: &mut Owed,
+        connection: u64,
     ) -> Result<Option<Maintained>, SessionError> {
         let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
         check_client(&self.control, &identity.shell_image)?;
@@ -144,25 +175,27 @@ impl Pipes {
             .map_err(|_| SessionError::Timeout)??;
         let (mut control_in, mut control_out) = tokio::io::split(&mut self.control);
         status(&mut control_out, tap, None, owed.state).await?;
+        let mut told = owed.told();
         loop {
             let read = read::<ControlToBrain>(&mut control_in, Pipe::Control);
             tokio::pin!(read);
             let frame = loop {
                 tokio::select! {
                     frame = &mut read => break frame,
-                    request = owed.finish(), if owed.running.is_some() => {
-                        let told = status(&mut control_out, tap, request, owed.state).await;
+                    request = owed.finish(connection), if owed.running.is_some() => {
+                        let sent = status(&mut control_out, tap, request, owed.state).await;
                         if owed.complete() {
                             return Ok(Some(Maintained::Complete));
                         }
-                        told?;
+                        sent?;
+                        told = owed.told();
                     }
                 }
             };
             match frame {
                 Ok(Some(ControlToBrain::Quitting)) => return Ok(Some(Maintained::Quit)),
                 Ok(Some(ControlToBrain::EraseProfile { request, .. })) => {
-                    let state = owed.try_again(request, &mut *erase);
+                    let state = owed.try_again(connection, request, told, &mut *erase);
                     status(&mut control_out, tap, Some(request), state).await?;
                 }
                 // Nothing else is served while the erase is owed.
@@ -200,30 +233,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_incomplete_erase_allows_one_try_again_and_none_while_one_runs() {
+    async fn try_again_answers_only_the_incomplete_its_connection_was_sent() {
+        let first = attempt(incomplete()).await;
         let mut owed = Owed {
-            running: Some((incomplete(), None)),
-            state: EraseState::Erasing,
-            retry: false,
+            running: None,
+            state: first,
+            finished: 0,
         };
         assert_eq!(
-            owed.try_again(1, incomplete),
+            owed.try_again(1, 1, None, incomplete),
             EraseState::Busy,
-            "the first attempt runs"
+            "a connection never sent the Incomplete"
         );
-        assert_eq!(owed.finish().await, None);
-        assert_eq!(owed.try_again(2, incomplete), EraseState::Erasing);
+        let told = owed.told();
+        assert_eq!(owed.try_again(1, 2, told, incomplete), EraseState::Erasing);
         assert_eq!(
-            owed.try_again(3, incomplete),
+            owed.try_again(1, 3, told, incomplete),
             EraseState::Busy,
             "the retry runs"
         );
-        assert_eq!(owed.finish().await, Some(2));
+        assert_eq!(
+            owed.finish(2).await,
+            None,
+            "a reconnected shell is told the result without the request it didn't make"
+        );
         assert!(matches!(owed.state, EraseState::Incomplete { .. }));
         assert_eq!(
-            owed.try_again(4, incomplete),
-            EraseState::Erasing,
-            "another incomplete allows one more"
+            owed.try_again(2, 4, told, incomplete),
+            EraseState::Busy,
+            "an Incomplete it wasn't sent"
         );
+        let told = owed.told();
+        assert_eq!(owed.try_again(2, 5, told, incomplete), EraseState::Erasing);
+        assert_eq!(owed.finish(2).await, Some(5), "its own request is answered");
     }
 }

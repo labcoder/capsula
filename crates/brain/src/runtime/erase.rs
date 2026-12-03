@@ -1,9 +1,8 @@
 //! Delete everything's live phase (OSC-917): the fence, the store's check, the marker, then the
-//! answer. Once the marker is made the brain stops serving and exits through Quit; the remote
-//! sign-outs it started run beside that shutdown, bounded by their own cap, and only both
-//! confirmed are recorded for the next start to report.
+//! answer. Once the marker may be made the brain stops serving and exits through Quit, and its
+//! last act starts a fresh shell; the remote sign-outs it started run beside that shutdown,
+//! bounded by their own cap, and only both confirmed are recorded for the next start to report.
 
-use std::fs::File;
 use std::path::Path;
 use std::time::Duration;
 
@@ -14,14 +13,10 @@ use super::{Brain, close_wait};
 use crate::connections::account::Input as AccountInput;
 use crate::coordinator::{Effect, EraseKey, StoreOp};
 use crate::erase::Models;
-use crate::platform;
+use crate::voice::installer::Installer;
 
 /// How long the exit waits for the remote sign-outs once the erase is recorded (design v3, 6).
 const REMOTE_CAP: Duration = Duration::from_secs(15);
-
-/// Where a finished erase's report waits for the first shell after it; the name says whether its
-/// remote sign-outs were confirmed.
-const RECEIPTS: [&str; 2] = ["erase-complete.unconfirmed", "erase-complete.confirmed"];
 
 /// The brain's side of Delete everything.
 #[derive(Debug, Default)]
@@ -32,8 +27,8 @@ pub(super) struct Live {
     pub(super) asked: Option<u64>,
     /// The profile's folders are the ones a maintenance start erases, so a recorded erase can end.
     pub(super) roots_fit: bool,
-    /// A finished erase's report, owed to the first shell that connects.
-    receipt: Option<Receipt>,
+    /// The `Complete` this process's maintenance start reached, owed to its first connection.
+    receipt: Option<EraseState>,
 }
 
 impl Live {
@@ -42,50 +37,6 @@ impl Live {
             roots_fit: crate::startup::erase_roots(local).is_ok(),
             ..Self::default()
         }
-    }
-}
-
-/// A finished erase's report for the first shell after it, with the marker that keeps it across an
-/// exit until then.
-#[derive(Debug)]
-pub(crate) struct Receipt {
-    remote_confirmed: bool,
-    record: Option<File>,
-}
-
-impl Receipt {
-    /// The `Complete` a maintenance start just reached in `local`. Kept in memory alone when its
-    /// marker can't be made, so this process still reports it.
-    pub(crate) fn completed(local: &Path, state: EraseState) -> Self {
-        let remote_confirmed = matches!(
-            state,
-            EraseState::Complete {
-                remote_confirmed: true
-            }
-        );
-        let path = local.join(RECEIPTS[usize::from(remote_confirmed)]);
-        let record = platform::hold_chain(local)
-            .ok()
-            .filter(|_| platform::mark(&path).is_ok())
-            .and_then(|_held| platform::marker(&path).ok().flatten());
-        Self {
-            remote_confirmed,
-            record,
-        }
-    }
-
-    /// The report an earlier process completed and couldn't deliver.
-    pub(crate) fn left(local: &Path) -> Option<Self> {
-        let _held = platform::hold_chain(local).ok()?;
-        [false, true].into_iter().find_map(|remote_confirmed| {
-            let record = platform::marker(&local.join(RECEIPTS[usize::from(remote_confirmed)]))
-                .ok()
-                .flatten()?;
-            Some(Self {
-                remote_confirmed,
-                record: Some(record),
-            })
-        })
     }
 }
 
@@ -125,8 +76,8 @@ fn chatgpt_signed_out(view: &AccountView) -> Option<bool> {
 
 impl Brain {
     /// The shell asked to delete everything: Failed where the credential store can't list what an
-    /// erase must find or the folders aren't the ones a start erases, Busy while work owns the
-    /// profile, otherwise fenced and sent to the store. Each connection gets one request, so a
+    /// erase must find or the folders aren't the ones a start erases, Busy while network work or a
+    /// key paste is under way, otherwise fenced and sent to the store. Each connection gets one request, so a
     /// refused one isn't retried on it.
     pub(super) fn erase_profile(&mut self, request: u32, models: Models) -> Vec<Effect> {
         if self.erase.asked.replace(self.epoch) == Some(self.epoch) {
@@ -142,13 +93,25 @@ impl Brain {
         };
         if self.filing.pending()
             || self.account.connections.pasting()
-            || self.config_write.is_some()
-            || !self.settings_ops.is_empty()
+            || self.account.rotating()
+            || self.voice_fetching()
             || !self.coordinator.fence_erase(key)
         {
             return answer(request, EraseState::Busy);
         }
+        // The token rotations and voice downloads that would start now wait for it too.
+        self.account.hold_rotations();
+        let held = self.voice_op(Installer::hold_fetches, None);
+        debug_assert!(held.is_ok(), "applying without a shell can't fail");
         vec![Effect::Store(StoreOp::EraseAdmits { key })]
+    }
+
+    /// An erase that wasn't recorded lets its fence go: turns, asks and network work start again.
+    fn release_erase(&mut self) {
+        self.coordinator.release_erase();
+        drop(self.account.release_rotations());
+        let released = self.voice_op(Installer::release_fetches, None);
+        debug_assert!(released.is_ok(), "applying without a shell can't fail");
     }
 
     /// The store's check. Only an admitted one records the erase; anything else lets the fence
@@ -166,31 +129,38 @@ impl Brain {
             Some(false) => EraseState::Busy,
             None => EraseState::Failed,
         };
-        self.coordinator.release_erase();
+        self.release_erase();
         Some(answer(key.request, state))
     }
 
     /// A connection ended: an erase it fenced and didn't record is dropped, never replayed.
     pub(super) fn drop_unrecorded_erase(&mut self) {
-        if self.erase.ending.is_none() {
-            self.coordinator.release_erase();
+        if self.erase.ending.is_none() && self.erase_fenced() {
+            self.release_erase();
         }
     }
 
-    /// Makes the marker before anything answers. Either way the fence stays and serving ends:
-    /// a marker that failed may still have been made, so the next start decides.
+    /// Makes the marker before anything answers. A marker that failed and is read as absent lets
+    /// the fence go with Failed; one that may still have been made keeps it and ends serving with
+    /// Restarting, so the next start decides.
     fn record_erase(&mut self, key: EraseKey) -> Vec<Effect> {
         let deadline = Instant::now() + close_wait();
-        if let Err(error) = crate::erase::mark(self.profile.data_dir(), key.models) {
+        let local = self.profile.data_dir();
+        if let Err(error) = crate::erase::mark(local, key.models) {
+            if matches!(crate::erase::owed(local), Ok(None)) {
+                tracing::warn!(?error, "the erase couldn't be recorded");
+                self.release_erase();
+                return answer(key.request, EraseState::Failed);
+            }
             tracing::error!(
                 ?error,
-                "the erase couldn't be recorded; this brain stops serving"
+                "the erase may be recorded; this brain stops serving"
             );
             self.erase.ending = Some(Ending {
                 deadline,
                 remote: None,
             });
-            return answer(key.request, EraseState::Failed);
+            return answer(key.request, EraseState::Restarting);
         }
         tracing::info!("the erase is recorded; this brain exits");
         let applied = self.account_input(AccountInput::Erase, None);
@@ -209,37 +179,26 @@ impl Brain {
         answer(key.request, EraseState::Restarting)
     }
 
-    /// The report a finished erase owes the shell that just connected, once: none when its marker
-    /// couldn't be removed, since a later start would report it again.
+    /// The `Complete` a maintenance start reached, for the first connection only.
     pub(super) fn erase_receipt(&mut self) -> Option<ControlToShell> {
-        let Receipt {
-            remote_confirmed,
-            record,
-        } = self.erase.receipt.take()?;
-        if let Some(record) = record
-            && platform::unmark(record).is_err()
-        {
-            tracing::warn!("a finished erase's report couldn't be removed; it isn't sent");
-            return None;
-        }
         Some(ControlToShell::ProfileErase {
             request: None,
-            state: EraseState::Complete { remote_confirmed },
+            state: self.erase.receipt.take()?,
         })
     }
 
-    /// Owes `receipt` to the first shell that connects.
-    pub(crate) fn owe_erase_receipt(&mut self, receipt: Receipt) {
-        self.erase.receipt = Some(receipt);
+    /// Owes `complete` to the first shell that connects.
+    pub(crate) fn owe_erase_receipt(&mut self, complete: EraseState) {
+        self.erase.receipt = Some(complete);
     }
 
-    /// An erase is fenced or recorded, so nothing else writes the profile.
+    /// An erase is fenced or recorded, so nothing starts network work it can't take back.
     pub(super) fn erase_fenced(&self) -> bool {
         self.coordinator.erasing().is_some()
     }
 
     /// The erase ended serving: the Quit's deadline.
-    pub(super) fn erase_ended(&self) -> Option<Instant> {
+    pub(crate) fn erase_ended(&self) -> Option<Instant> {
         self.erase.ending.map(|ending| ending.deadline)
     }
 

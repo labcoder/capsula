@@ -158,6 +158,26 @@ fn a_bearer_is_refreshed_once_it_has_sixty_seconds_left() {
     assert_eq!(h.marker(), marker(&["request_pending"]));
 }
 
+/// An erase's fence sends no refresh: a bearer still valid goes out unrenewed, and an expired
+/// one fails retryably.
+#[test]
+fn a_fenced_erase_sends_no_refresh() {
+    let mut h = Harness::seeded("refresh-fenced", account_at(NOW + 30, None));
+    h.state.erase_fenced = true;
+    h.access(1, NOW);
+    assert_eq!(h.answers, [(1, bearer("old-access"))]);
+    h.access(2, NOW + 30);
+    assert!(h.refreshes.is_empty());
+    assert_eq!(
+        h.answers,
+        [
+            (1, bearer("old-access")),
+            (2, failed(ErrorKey::SignInFailed, &[Action::Retry]))
+        ],
+        "answered, not waiting for a flight"
+    );
+}
+
 #[test]
 fn a_shorter_lead_keeps_the_bearer_until_the_exact_renewal_threshold() {
     let mut h = Harness::seeded_with_state(

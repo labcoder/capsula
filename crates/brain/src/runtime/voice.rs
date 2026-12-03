@@ -498,6 +498,13 @@ impl Brain {
         self.voice_apply(before, effects, link)
     }
 
+    /// A model download is out.
+    pub(super) fn voice_fetching(&self) -> bool {
+        self.voice
+            .as_ref()
+            .is_some_and(|voice| voice.installer.fetching())
+    }
+
     pub(super) fn fence_voice_installs(&mut self) -> Option<VoiceView> {
         let voice = self.voice.as_mut()?;
         let before = voice.installer.view();

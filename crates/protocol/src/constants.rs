@@ -221,6 +221,10 @@ pub const BRAIN_EXIT_BUSY: u8 = 75;
 /// capability: the shell that started it shows how to make room instead of retrying.
 pub const BRAIN_EXIT_STORE_FULL: u8 = 77;
 
+/// The shell's exit code after an erase it asked for: the brain starts a fresh shell, with no
+/// crash backoff and no drawing clear.
+pub const SHELL_EXIT_RESTART: u8 = 76;
+
 /// The pipe Claude Code's MCP bridge connects back on, after [`OBJECT_PREFIX`], the session and a
 /// dash, and before the launch's value.
 pub const BRIDGE_PIPE: &str = "claude-bridge";
