@@ -58,25 +58,6 @@ and the keyboard is armed before the brain link starts connecting; [input.md](in
 the shortcut, the typing panel and Esc. A link failure shows in the status panel; Retry never sends
 the previous input again.
 
-### Bare peek
-
-Shell core supplies the bare peek's settled shapes. `Position::peek_shapes` takes the saved place,
-physical work area and current scale. The pill is 64 × 6 logical pixels (upright on the side edges);
-the 340 × 92 card stays upright and is pushed inside the work area. A saved centre-of-screen
-position displays at top centre without changing the setting. GPUI still uses its 56 × 3
-`LineFrame`.
-
-`PeekVisibility` tracks hover and hold independently: ending either one leaves the peek open
-while the other is active. At rest only the bar's band owns input. When open, the mask also owns
-the corridor from the band to the card and the card's rounded shape. Rows sample the card at pixel
-centres and keep any gap between a side corridor and a rounded corner click-through. Kumo and the
-trail add no input pixels. Hover opens the peek; a click on the band does nothing, and a click on
-the open corridor or card opens the panel.
-
-These are shared geometry and input decisions for the bare peek, not native window behavior.
-The adapter owns applying the mask and requesting panel activation. Dragging, voice linger and
-the general surface lifecycle are separate.
-
 The shared disconnected dock is staged separately from the connected presence owner. It opens
 one bounded, opaque normal GPUI window on the primary display, consumes the workerless link's
 initial Failed event before painting, and offers only Quit. GPUI delivers local button input;
@@ -453,6 +434,25 @@ Unit tests put the line at 125% and 150% from a fractional origin and check the 
 pixel and the first pass-through pixel on each side, check that the band fits its slot at
 every scale, and check that only an accepted upload moves the line. Real click receipt on the
 band and pass-through beyond it are desk checks.
+
+## Bare peek geometry
+
+Shell core supplies the bare peek's settled shapes. `Position::peek_shapes` takes the saved place,
+physical work area and current scale. The pill is 64 × 6 logical pixels (upright on the side edges);
+the 340 × 92 card stays upright and is pushed inside the work area. A saved centre-of-screen
+position displays at top centre without changing the setting. GPUI still uses its 56 × 3
+`LineFrame`.
+
+`PeekVisibility` tracks hover and hold independently: ending either one leaves the peek open
+while the other is active. At rest only the bar's band owns input. When open, the mask also owns
+the corridor from the band to the card and the card's rounded shape. Rows sample the card at pixel
+centres and keep any gap between a side corridor and a rounded corner click-through. Kumo and the
+trail add no input pixels. Hover opens the peek; a click on the band does nothing, and a click on
+the open corridor or card opens the panel.
+
+These are shared geometry and input decisions for the bare peek, not native window behavior.
+The adapter owns applying the mask and requesting panel activation. Dragging, voice linger and
+the general surface lifecycle are separate.
 
 ## Gate observer
 
