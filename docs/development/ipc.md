@@ -916,6 +916,18 @@ stateDiagram-v2
 
 ## Deleting a thread
 
+Clearing Kumo's chat is a separate, main-only operation: `ClearMainChat` (control to brain,
+tag 40) carries a connection-local request number and the submit watermark. Unlike task
+deletion, the shell never resends a Clear after reconnect: a replay could erase a new chat.
+`MainChatCleared` (control to shell, tag 41) identifies the same request and the main thread.
+`Busy` and `Failed` leave the old chat intact. `CleanupPending` is the commit: invalidate
+old pages and run frames now, without waiting for a clean copy. `Complete` follows on the
+requesting connection only after disk cleanup; it does not invalidate the new chat.
+`HistoryCleanupPending` (control to shell, tag 42) reports the store’s physical cleanup
+debt, including task deletion, on reconnect and on change. It is never a Clear receipt.
+The tap records only the operation name and length for these messages, so old and new recording
+readers can skip their fields. Neither bootstrap messages nor existing recorded tags change.
+
 | Message | Pipe | Fields |
 |---|---|---|
 | `DeleteThread` | Control, shell to brain | `thread`, `after_turns` (the `TextSubmit`s this connection queued before it), `resend` |

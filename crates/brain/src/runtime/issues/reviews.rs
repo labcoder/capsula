@@ -1,6 +1,6 @@
 use kumochi_protocol::message::{
     ApprovalRev, ContentHash, DataToShell, DraftId, IssueCard, IssueSession, IssueUnavailableKind,
-    MAX_ISSUE_REVIEWS, StateVersion,
+    MAX_ISSUE_REVIEWS, StateVersion, ThreadId,
 };
 use tokio::time::Instant;
 
@@ -12,6 +12,7 @@ pub(super) struct Offered {
     pub(super) session: IssueSession,
     pub(super) review: u64,
     pub(super) draft: DraftId,
+    pub(super) thread: ThreadId,
     pub(super) version: StateVersion,
     pub(super) hash: ContentHash,
     pub(super) approval: ApprovalRev,
@@ -133,6 +134,7 @@ impl Brain {
         if let Some(action) = action {
             if committed
                 && current
+                && !self.clearing_issue_chat(action.thread)
                 && !rearm.scope.stopped()
                 && action.draft == rearm.draft
                 && action.hash() == rearm.hash
@@ -144,6 +146,7 @@ impl Brain {
                     session: rearm.session,
                     review: rearm.request,
                     draft: action.draft,
+                    thread: action.thread,
                     version: action.version,
                     hash: rearm.hash,
                     approval,
