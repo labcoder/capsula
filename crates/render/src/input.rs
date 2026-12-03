@@ -2,7 +2,7 @@
 //! each rect's corner pieces here, with the scene crate's own count at the scale it charged.
 
 use kumochi_scene::{
-    display::{OUTLINE_POINT_LIMIT, Paint, Prim, corner_segments},
+    display::{OUTLINE_POINT_LIMIT, Paint, Prim, rect_corners},
     geom::Rect,
     record::Align as Placed,
 };
@@ -170,8 +170,7 @@ pub(crate) fn color(paint: Paint) -> Color {
 /// The radius as painted and its pieces per corner at the charged scale. Main counts a pose's
 /// own scale and refuses past the charge; this count holds for every pose.
 fn corners(rect: Rect, radius: f32, paint_scale: f32) -> Result<(f32, u32), Failure> {
-    let radius = radius.clamp(0.0, (rect.size.x.min(rect.size.y) * 0.5).max(0.0));
-    let segments = corner_segments(f64::from(radius) * f64::from(paint_scale));
+    let (radius, segments) = rect_corners(rect, radius, paint_scale);
     let points = segments
         .saturating_add(1)
         .saturating_mul(4)

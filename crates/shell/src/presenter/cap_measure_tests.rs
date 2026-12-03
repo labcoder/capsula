@@ -479,8 +479,8 @@ fn measure_clear_cut_and_eviction_at_the_global_object_cap() {
 }
 
 /// A closed comb of 512 points, p(2k) = (k, 0) and p(2k + 1) = (256 + k, 256): every edge's box
-/// overlaps every other's, so the crossing sweep tests all 130,816 pairs, and only the closing
-/// edge crosses, 254 + 255 = 509 times, far below the count's cap.
+/// overlaps every other's, and only the closing edge crosses, 254 + 255 = 509 times. Lyon merges
+/// the crossings that share an f32 point, so its fill emits 997 vertices, far below the count's cap.
 fn comb() -> Vec<[u16; 2]> {
     (0..256).flat_map(|k| [[k, 0], [256 + k, 256]]).collect()
 }
@@ -530,7 +530,7 @@ fn measure_worst_case_fill_crossings() {
     };
     assert_eq!(
         PaintWork::of(std::slice::from_ref(&fill), MAX_COMPOSED_SCALE).largest_fill,
-        512 + 509
+        997
     );
     let cases = [
         ("meta1", vec![fill.clone(); 1]),
@@ -548,7 +548,7 @@ fn measure_worst_case_fill_crossings() {
                     MAX_COMPOSED_SCALE,
                 ));
                 rows.push((*name, primitives.len(), trial, start.elapsed().as_nanos()));
-                assert_eq!(work.largest_fill, 512 + 509);
+                assert_eq!(work.largest_fill, 997);
                 continue;
             }
             let (mut presenter, now) = live();
