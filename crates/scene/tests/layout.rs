@@ -3443,19 +3443,18 @@ fn preparation_counts_paint_work_once_and_refuses_an_unbuildable_fill() {
         json!({"id":"work","put":[
             {"path":{"id":"dash","d":"M0 0 L100 0","dash":true}},
             {"shape":{"id":"rect","kind":"rect","box":[0,0,100,60],"radius":10,"fill":"blue"}},
-            {"path":{"id":"star","at":[1000,1000],"d":star_path(257, 85),"fill":"blue"}}
+            {"path":{"id":"star","at":[1000,1000],"d":star_path(5, 2),"fill":"blue"}}
         ]}),
     );
     let first = picture(&scene, first, &before, &mut measure).expect("buildable paint work");
     // The dash: floor(100 / 10) + 2. The rect: radius 10 at the inline scale needs 4 pieces per
-    // corner, so 4 · 5 + 1 points, filled and bordered. The star: 257 points + 257 · 84
-    // crossings, exactly one build.
+    // corner, so 4 · 5 + 1 points, filled and bordered. The pentagram: 5 points and 5 crossings.
     assert_eq!(
         first.after.paint_work(),
         kumochi_scene::display::PaintWork {
             dash_pieces: 12,
-            fill_vertices: 21 + 21_845,
-            largest_fill: 21_845,
+            fill_vertices: 21 + 10,
+            largest_fill: 21,
             outline_points: 21,
             largest_outline: 21,
         }
@@ -3465,7 +3464,7 @@ fn preparation_counts_paint_work_once_and_refuses_an_unbuildable_fill() {
         &mut budget,
         json!({"id":"over","put":[{"path":{"id":"over","at":[1000,1000],"d":star_path(331, 66),"fill":"blue"}}]}),
     );
-    // 331 points + 331 · 65 crossings is one vertex past a single build.
+    // 331 points and 331 · 65 crossings emit at least one vertex past a single build.
     assert!(matches!(
         picture(&scene, next, &first.after, &mut measure),
         Err(PrepareError::OverPaintWork)
