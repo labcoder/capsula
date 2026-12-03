@@ -14,7 +14,7 @@ use kumochi_shell_core::presence::kumo::{
 };
 use kumochi_shell_core::strings::Strings;
 
-use super::{BODY, HEAD, Input, Preset, Stage, Words, place, words};
+use super::{Input, Preset, Stage, Words, place, words};
 use crate::platform::shell::{DockGeometry, Told};
 use crate::ui::theme::{Look, Size};
 
@@ -73,39 +73,68 @@ fn the_idle_pose_is_exactly_the_approved_rest_face() {
 #[test]
 fn each_channel_of_a_pose_reaches_its_word_in_the_drawing_s_units() {
     let mut pose = FrameState::IDLE;
+    pose.body_scale.x = 0.97;
     pose.body_scale.y = 1.05;
     pose.body_lift = 0.075;
     pose.opacity = 0.5;
     pose.saturation = 0.25;
     pose.eyes[1].center.x += 0.1;
     pose.eyes[1].center.y -= 0.05;
+    pose.eyes[1].half_w = 0.0275;
     pose.eyes[1].half_h = 0.049;
     pose.eyes[1].lid = 0.3;
     pose.eyes[0].smile = 1.0;
     pose.eyes[0].droop = 0.4;
     pose.glow_k = 1.6;
     pose.glow_pos.x += 0.1;
+    pose.glow_pos.y -= 0.1;
     pose.glow_r *= 2.0;
     pose.rim_k = 1.5;
     pose.mouth = 0.25;
     let got = words(&pose);
-    // An offset of 0.1 in the presenter's units is 0.114 here; half the height is half the rest.
-    assert!(near(got.pose, [1.0, 1.05, 0.0855, 0.5]), "{:?}", got.pose);
+    // An offset of 0.1 in the presenter's units is 0.114 here; half a size is half the rest.
+    assert!(near(got.pose, [0.97, 1.05, 0.0855, 0.5]), "{:?}", got.pose);
     assert!(
-        near(got.eyes[1], [0.314, 0.343, 0.052, 0.0505]),
+        near(got.eyes[1], [0.314, 0.343, 0.026, 0.0505]),
         "{:?}",
         got.eyes[1]
     );
     assert_eq!(got.eyes[0], [-0.2, 0.4, 0.052, 0.101]);
     assert_eq!(got.lids, [[0.0, 1.0, 0.4, 0.0], [0.3, 0.0, 0.0, 0.0]]);
     assert_eq!(got.light[3], 1.6);
-    assert!(near(got.glow, [0.194, 0.62, 1.18, 1.5]), "{:?}", got.glow);
+    assert!(near(got.glow, [0.194, 0.506, 1.18, 1.5]), "{:?}", got.glow);
     assert_eq!(got.fx, [0.75, 0.25, 0.0, 0.0]);
     // The rain's clock is a word only while it rains.
     pose.time = 3.0;
     assert_eq!(words(&pose).fx[3], 0.0);
     pose.rain = 0.5;
     assert_eq!(words(&pose).fx, [0.75, 0.25, 0.5, 3.0]);
+    // The light's colour is the state's own: Listening's #6FE0EE at its still strength.
+    let held = Facts {
+        listening: true,
+        ..Facts::READY
+    };
+    let listening =
+        Animator::new(Mood::Listening, 1).present(held, Instant::now(), Motion::Reduced, 0.0);
+    let light = words(&listening.pose).light;
+    assert!(
+        near(light, [111.0 / 255.0, 224.0 / 255.0, 238.0 / 255.0, 0.55]),
+        "{light:?}"
+    );
+    // The shader reads them in this order.
+    assert_eq!(
+        got.packed(),
+        [
+            got.pose,
+            got.eyes[0],
+            got.lids[0],
+            got.eyes[1],
+            got.lids[1],
+            got.light,
+            got.glow,
+            got.fx
+        ]
+    );
 }
 
 #[test]
@@ -192,8 +221,11 @@ fn a_change_of_state_eases_over_frames_and_a_loop_keeps_moving() {
         (first.state, first.wake, first.words.lids),
         (Mood::Working, Wake::Frame, rest.words.lids)
     );
-    let mut last = first;
-    for frame in 1..=120 {
+    // One frame on, the lids are on their way and not there.
+    let second = stage.step(working, at + Duration::from_millis(16));
+    assert!(0.0 < second.words.lids[0][0] && second.words.lids[0][0] < 0.25);
+    let mut last = second;
+    for frame in 2..=120 {
         last = stage.step(working, at + Duration::from_millis(16) * frame);
     }
     // Settled into Working's half lids, and still bobbing.
@@ -342,6 +374,11 @@ fn a_preset_names_a_state_and_its_options_and_nothing_else() {
         Preset::parse("ready:32:dusk").map(|p| (p.width, p.look)),
         Some((Size::KumoPerch, Some(Look::Dusk)))
     );
+    // The last of a repeated kind wins.
+    assert_eq!(
+        Preset::parse("ready:32:day:48:dusk").map(|p| (p.width, p.look)),
+        Some((Size::KumoCarried, Some(Look::Dusk)))
+    );
     for refused in [
         "",
         "sleepy",
@@ -389,7 +426,7 @@ fn a_preset_names_a_state_and_its_options_and_nothing_else() {
 #[test]
 fn kumo_perches_on_the_middle_of_the_card_s_top_edge_six_points_in() {
     let at = place(open(Position::TopCenter, 1.0), 64.0).expect("an open peek");
-    let unit = 64.0 / BODY;
+    let unit = 64.0 / 1.82;
     // The card is 340 by 92, 64 points under the top edge and 32 into the window.
     assert_eq!(at.card, [32.0, 64.0, 340.0]);
     let [left, top, width, height] = at.frame;
@@ -407,7 +444,7 @@ fn kumo_perches_on_the_middle_of_the_card_s_top_edge_six_points_in() {
     // The trail climbs from the crown to where the bar was, 8 points under the edge.
     let ys = at.puffs.map(|[_, y, ..]| y);
     assert!(ys[0] > ys[1] && ys[1] > ys[2] && ys[2] > 8.0 && ys[0] < top + y - unit);
-    let sizes = at.puffs.map(|[.., unit, _]| (unit * BODY).round());
+    let sizes = at.puffs.map(|[.., unit, _]| (unit * 1.82).round());
     assert_eq!(
         (sizes, at.puffs.map(|[.., alpha]| alpha)),
         ([13.0, 11.0, 8.0], [1.0; 3])
@@ -439,17 +476,17 @@ fn kumo_and_its_trail_stay_inside_the_window_at_every_edge_and_scale() {
                 let context = format!("{position:?} at {scale} and {width}");
                 assert!(left >= 0.0 && top >= 0.0, "{context}");
                 assert!(
-                    left + across <= window_width.ceil() && top + down <= window_height.ceil(),
+                    left + across <= window_width + 1e-3 && top + down <= window_height + 1e-3,
                     "{context}"
                 );
-                // The crown at its tallest pose clears the window's top and the box's.
+                // The crown at its tallest pose, 1.23 units, clears the window's top and the box's.
                 assert!(
-                    top + y >= HEAD * unit - 1e-3 && y >= HEAD * unit - 1e-3,
+                    top + y >= 1.23 * unit - 1e-3 && y >= 1.23 * unit - 1e-3,
                     "{context}"
                 );
                 assert!(perch * unit >= 6.0 * width / 64.0 - 0.05, "{context}");
                 assert!(
-                    x - BODY / 2.0 * unit >= 0.0 && x + BODY / 2.0 * unit <= across,
+                    x - width / 2.0 >= -1e-3 && x + width / 2.0 <= across + 1e-3,
                     "{context}"
                 );
                 for [x, y, unit, alpha] in at.puffs {
@@ -469,7 +506,23 @@ fn a_closed_peek_and_a_width_of_nothing_place_no_kumo() {
         let geometry = DockGeometry::new(Position::TopCenter, AREA, 1.0, visibility).expect("fits");
         assert_eq!(place(geometry, 64.0), None);
     }
-    for width in [0.0, -1.0, f32::NAN] {
+    for width in [0.0, -1.0, f32::NAN, f32::INFINITY] {
         assert_eq!(place(open(Position::TopCenter, 1.0), width), None);
     }
+}
+
+#[test]
+fn a_window_narrower_than_kumo_places_none_and_one_exactly_as_wide_holds_it_whole() {
+    let narrow = |across, scale| {
+        let area = [0, 0, across, 900];
+        let geometry = DockGeometry::new(Position::TopCenter, area, scale, Some(Visibility::Open))
+            .expect("a narrow work area still fits a narrower card");
+        place(geometry, 64.0)
+    };
+    let at = narrow(64, 1.0).expect("64 points hold a 64-point Kumo");
+    assert_eq!((at.frame[0], at.frame[2], at.k[0]), (0.0, 64.0, 32.0));
+    assert_eq!(narrow(63, 1.0), None);
+    // At 150% a 97-pixel window is 64 and two thirds points: the box ends there, not a point on.
+    let scaled = narrow(97, 1.5).expect("it holds Kumo too");
+    assert_eq!((scaled.frame[0], scaled.frame[2]), (0.0, 97.0 / 1.5));
 }

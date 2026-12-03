@@ -395,7 +395,8 @@ input: the proxy's rows are the card's and the corridor's, as before. The pump t
 Kumo's facts as `Next::Kumo`, once per change: the link's state, a task at work, a completion's
 hop with what follows it, and the standing notice. Before the first `Connected` the root holds
 `Told::UNLINKED`, which shows Offline. The view mounts with the open peek and goes with it, so a
-closed peek keeps no presenter, clock or shader view.
+closed peek keeps no presenter, clock or shader view, but for the one-second warm-up after the
+dock's placement.
 
 ### The tray
 

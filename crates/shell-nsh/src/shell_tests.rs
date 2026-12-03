@@ -1231,6 +1231,56 @@ fn kumo_hears_each_change_of_the_link_and_of_a_task_once() {
 }
 
 #[test]
+fn a_standing_notice_is_told_once_with_nothing_after_it_and_no_wake() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(settings_at(1, DockPosition::Center));
+    told(&mut shell);
+    let wall = UNIX_EPOCH.elapsed().expect("after 1970").as_millis();
+    let ms = i64::try_from(wall).expect("this century");
+    let notice = || LinkEvent::TaskAttention {
+        generation: 1,
+        task: Some(Box::new(ThreadRow {
+            id: ThreadId(2),
+            title: "A task".into(),
+            updated_ms: ms,
+            kind: ThreadKind::Thread,
+            choice: None,
+            task: Some(TaskFact {
+                latest_run: Some(TaskRun {
+                    id: RunId(7),
+                    outcome: TaskRunOutcome::Failed,
+                }),
+                last_activity_ms: ms,
+                state: TaskState::NeedsYou,
+            }),
+        })),
+        completed: None,
+    };
+    shell.apply(notice());
+    let (facts, wakes) = told(&mut shell);
+    assert!(
+        matches!(
+            facts[..],
+            [Told {
+                facts: Facts {
+                    run: Run::NeedsYou(_),
+                    link: LinkState::Connected,
+                    ..
+                },
+                then: None,
+            }]
+        ),
+        "the notice is told once, with nothing after it: {facts:?}"
+    );
+    assert!(wakes.is_empty(), "{wakes:?}");
+    // Read again, it is the notice the root already shows.
+    shell.apply(notice());
+    assert_eq!(told(&mut shell), (vec![], vec![]));
+}
+
+#[test]
 fn a_completion_s_hop_is_told_once_with_what_follows_it_and_the_pump_arms_no_wake() {
     let now = Instant::now();
     let (mut shell, _) = placed(LinkHandle::detached(), now);

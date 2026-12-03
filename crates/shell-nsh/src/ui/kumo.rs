@@ -56,6 +56,16 @@ pub(crate) struct Words {
     pub(crate) fx: [f32; 4],
 }
 
+impl Words {
+    /// The words in the order `kumo.wgsl` indexes them, so a step writes one uniform.
+    pub(crate) fn packed(self) -> [[f32; 4]; 8] {
+        let ([left, right], [left_lid, right_lid]) = (self.eyes, self.lids);
+        [
+            self.pose, left, left_lid, right, right_lid, self.light, self.glow, self.fx,
+        ]
+    }
+}
+
 /// The words for `pose`. A place is its rest in the drawing plus the pose's offset from
 /// [`FrameState::IDLE`], and a size is its rest times the pose's ratio to it, so the idle pose
 /// is exactly the approved rest face. `blush` and each eye's `sparkle` have no word: the
@@ -127,9 +137,9 @@ pub(crate) struct Place {
 /// Kumo `width` points across on the middle of the open peek's top edge, with three still puffs
 /// from its crown, or from the card's side nearest the bar, to where the bar was. Where the
 /// window leaves less room above the card than the tallest pose needs, Kumo sits deeper in the
-/// card, so nothing is cut. `None` unless the peek is open.
+/// card, so nothing is cut. `None` unless the peek is open and its window holds the whole body.
 pub(crate) fn place(geometry: DockGeometry, width: f32) -> Option<Place> {
-    if geometry.visibility != Some(Visibility::Open) || width.partial_cmp(&0.0)?.is_le() {
+    if geometry.visibility != Some(Visibility::Open) || !width.is_finite() || width <= 0.0 {
         return None;
     }
     let [left, top, card_width, card_height, _] = geometry.local_shape(geometry.shapes.card());
@@ -144,6 +154,10 @@ pub(crate) fn place(geometry: DockGeometry, width: f32) -> Option<Place> {
         left + card_width / 2.0,
         (top + SINK * unit).max(HEAD * unit),
     );
+    // A work area too small for the card can leave a window too small for Kumo: none, not a cut one.
+    if x < width / 2.0 || x + width / 2.0 > window_width || y > window_height {
+        return None;
+    }
     let reach = (BOX[1] * unit).min(y);
     let bar = [bar_left + bar_width / 2.0, bar_top + bar_height / 2.0];
     let near = if bar[1] < top {
@@ -184,10 +198,10 @@ pub(crate) fn place(geometry: DockGeometry, width: f32) -> Option<Place> {
             ];
         }
     }
-    let [x0, y0] = [edges[0].max(0.0).floor(), edges[1].max(0.0).floor()];
+    let [x0, y0] = [edges[0].floor().max(0.0), edges[1].floor().max(0.0)];
     let [x1, y1] = [
-        edges[2].min(window_width).ceil(),
-        edges[3].min(window_height).ceil(),
+        edges[2].ceil().min(window_width),
+        edges[3].ceil().min(window_height),
     ];
     if x1 <= x0 || y1 <= y0 {
         return None;
@@ -222,7 +236,7 @@ pub(crate) struct Preset {
 
 impl Preset {
     /// A state's name, then any of `32`, `48`, `day`, `dusk`, `ambient`, `uncapped`, `still` and
-    /// `plain`, joined by colons; `None` for anything else.
+    /// `plain`, joined by colons, the last of a repeated kind winning; `None` for anything else.
     pub(crate) fn parse(value: &str) -> Option<Self> {
         let mut parts = value.split(':');
         let state = match parts.next()? {

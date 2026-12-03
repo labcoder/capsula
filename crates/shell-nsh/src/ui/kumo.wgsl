@@ -7,14 +7,7 @@
 struct Uniforms {
   k: vec4f,      // floor centre x, y in the box; points per body unit; the perch's top above the floor
   reach: f32,    // how far the box rises above the floor, body units
-  pose: vec4f,   // stretch x, y; lift; alpha
-  eye_l: vec4f,  // centre x, y; half width, half height
-  lid_l: vec4f,  // lid, smile, droop
-  eye_r: vec4f,
-  lid_r: vec4f,
-  light: vec4f,  // the inner light's colour and strength
-  glow: vec4f,   // its centre x, y and radius; the rim's strength
-  fx: vec4f,     // grey mix, mouth, rain, the rain's seconds
+  w: array<vec4f, 8>, // the pose's words, one write a step, in the order below
   p0: vec4f,     // a trail puff: floor centre x, y; points per unit; alpha
   p1: vec4f,
   p2: vec4f,
@@ -24,6 +17,16 @@ struct Uniforms {
   ink: vec4f,
   shadow: vec4f,
 }
+
+// The pose's words in `w`, as `Words::packed` orders them.
+const POSE: i32 = 0;   // stretch x, y; lift; alpha
+const EYE_L: i32 = 1;  // centre x, y; half width, half height
+const LID_L: i32 = 2;  // lid, smile, droop
+const EYE_R: i32 = 3;
+const LID_R: i32 = 4;
+const LIGHT: i32 = 5;  // the inner light's colour and strength
+const GLOW: i32 = 6;   // its centre x, y and radius; the rim's strength
+const FX: i32 = 7;     // grey mix, mouth, rain, the rain's seconds
 
 const KEY: vec3f = vec3f(-0.4511, 0.7018, 0.5514);
 const GREY: vec3f = vec3f(0.84, 0.84, 0.95);
@@ -47,12 +50,16 @@ fn sd_body(p: vec2f) -> f32 { return sd_body_k(p, 0.05, 0.03); }
 // The same body with its creases melted, so the light rolls over the lobes without seams.
 fn sd_soft(p: vec2f) -> f32 { return sd_body_k(p, 0.3, 0.16); }
 
-fn over(a: vec4f, c: vec3f, al: f32) -> vec4f { return vec4f(a.rgb * (1.0 - al) + c * al, a.a * (1.0 - al) + al); }
-fn greyed(c: vec3f) -> vec3f { return mix(c, vec3f(dot(c, vec3f(0.333))) * GREY, uniforms.fx.x); }
+// `c` over `a` at `cover`, which a light stronger than 1 can push past it.
+fn over(a: vec4f, c: vec3f, cover: f32) -> vec4f {
+  let al = clamp(cover, 0.0, 1.0);
+  return vec4f(a.rgb * (1.0 - al) + c * al, a.a * (1.0 - al) + al);
+}
+fn greyed(c: vec3f) -> vec3f { return mix(c, vec3f(dot(c, vec3f(0.333))) * GREY, uniforms.w[FX].x); }
 
 // The lit surface at `p`, `d0` from the body's edge, with the inner light at `strength`.
 fn lit(p: vec2f, d0: f32, strength: f32) -> vec3f {
-  let glow = uniforms.glow;
+  let glow = uniforms.w[GLOW];
   let e = 0.03;
   let ds = sd_soft(p);
   let gx = (sd_soft(p + vec2f(e, 0.0)) - ds) / e;
@@ -70,17 +77,18 @@ fn lit(p: vec2f, d0: f32, strength: f32) -> vec3f {
   // Light from inside: a soft spot where the presenter puts it takes the light's colour.
   let off = p - glow.xy;
   let spot = exp(-dot(off, off) / max(glow.z * glow.z, 0.0001));
-  c = mix(c, mix(uniforms.light.rgb, vec3f(1.0), 0.22 * h), clamp(strength * spot * (0.22 + 0.5 * h), 0.0, 1.0));
+  c = mix(c, mix(uniforms.w[LIGHT].rgb, vec3f(1.0), 0.22 * h), clamp(strength * spot * (0.22 + 0.5 * h), 0.0, 1.0));
   return greyed(clamp(c, vec3f(0.0), vec3f(1.0)));
 }
 
 fn shade(uv: vec2f) -> vec4f {
   let px = uv * nsh.size;
   let dpr = nsh.scale;
-  let pose = uniforms.pose;
-  let fx = uniforms.fx;
-  let light = uniforms.light.rgb;
-  let strength = clamp(uniforms.light.a, 0.0, 1.0);
+  let pose = uniforms.w[POSE];
+  let fx = uniforms.w[FX];
+  let light = uniforms.w[LIGHT].rgb;
+  // A pulse and a voice lift the strength past 1: it stays whole until it is a cover.
+  let strength = max(uniforms.w[LIGHT].a, 0.0);
   let on = pose.w;
   var acc = vec4f(0.0);
   if (on <= 0.003) { return acc; }
@@ -126,8 +134,8 @@ fn shade(uv: vec2f) -> vec4f {
     }
     if (cover > 0.0) {
       let body = lit(p, d0, strength);
-      var eyes = array<vec4f, 2>(uniforms.eye_l, uniforms.eye_r);
-      var lids = array<vec4f, 2>(uniforms.lid_l, uniforms.lid_r);
+      var eyes = array<vec4f, 2>(uniforms.w[EYE_L], uniforms.w[EYE_R]);
+      var lids = array<vec4f, 2>(uniforms.w[LID_L], uniforms.w[LID_R]);
       var ink = 0.0;
       for (var i = 0; i < 2; i++) {
         let side = f32(i) * 2.0 - 1.0;

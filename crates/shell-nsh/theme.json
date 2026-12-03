@@ -51,8 +51,6 @@
       "text-code": "13px",
       "leading-code": "20px",
       "kumo-top": "#FFFFFF",
-      "kumo-mid": "#D3CEFC",
-      "kumo-floor": "#A6D0FF",
       "kumo-eye": "#2B2A4A",
       "pointer-line": "#FF1493",
       "pointer-line-edge": "#FFFFFF"
@@ -99,6 +97,8 @@
       "light-speak": "#B8B2F7",
       "light-attention": "#FFC2A6",
       "light-error": "#F27A8A",
+      "kumo-mid": "#D3CEFC",
+      "kumo-floor": "#A6D0FF",
       "kumo-shadow": "#07061A"
     },
     "light": {
@@ -143,6 +143,8 @@
       "light-speak": "#8D84F3",
       "light-attention": "#FF9F78",
       "light-error": "#E8566C",
+      "kumo-mid": "#C9C3FA",
+      "kumo-floor": "#93C0F7",
       "kumo-shadow": "#4F548C"
     }
   }

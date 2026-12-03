@@ -14,39 +14,26 @@ use nsh_core::element::{
     blocking, color, computed, effect, next_frame, px, reduce_motion, shader, shaders_available,
     signal, spawn, text, timer, timer_until, untracked, view, when,
 };
-use nsh_core::shader::Shader;
+use nsh_core::shader::{Shader, UniformValue};
 
-use super::{Input, Place, Preset, Stage, Words};
+use super::{Input, Place, Preset, Shown, Stage, Words};
 use crate::platform::shell::{DockGeometry, Told};
 use crate::ui::theme::{Size, Tone};
 
 const SOURCE: &str = include_str!("../kumo.wgsl");
 
-/// The warm-up (docs/development/kumo.md): this long after the dock mounts, the program draws
-/// one transparent point for this long, so the first peek doesn't wait for the pipeline.
+/// The warm-up (docs/development/kumo.md): this long after the placed dock's first frame, the
+/// program draws one transparent point for this long, so the first peek seldom waits for the GPU.
 const WARM_AFTER: Duration = Duration::from_millis(500);
 const WARM_FOR: Duration = Duration::from_secs(1);
 
 /// The word's top below the card's.
 const WORD_TOP: f32 = 27.0;
 
-/// One of the shader's words: its name in `kumo.wgsl` and where its value comes from.
-type Word<T> = (&'static str, fn(&T) -> [f32; 4]);
+/// One of the shader's words from the placement: its name in `kumo.wgsl` and its value.
+type Placed = (&'static str, fn(&Place) -> [f32; 4]);
 
-/// The shader's words from the pose.
-const POSE: [Word<Words>; 8] = [
-    ("pose", |words| words.pose),
-    ("eye_l", |words| words.eyes[0]),
-    ("lid_l", |words| words.lids[0]),
-    ("eye_r", |words| words.eyes[1]),
-    ("lid_r", |words| words.lids[1]),
-    ("light", |words| words.light),
-    ("glow", |words| words.glow),
-    ("fx", |words| words.fx),
-];
-
-/// Its words from the placement.
-const PLACED: [Word<Place>; 4] = [
+const PLACED: [Placed; 4] = [
     ("k", |place| place.k),
     ("p0", |place| place.puffs[0]),
     ("p1", |place| place.puffs[1]),
@@ -98,12 +85,21 @@ pub(crate) fn on_peek(
             })
             .clone()
     };
+    // A hidden window's shader draws nothing, so the warm-up waits for the dock's placement and a
+    // frame of it. A dock that is placed again warms again.
+    let placed = computed(move || geometry.with(Option::is_some));
     let warming = signal(false);
-    spawn(async move {
-        timer(WARM_AFTER).await;
-        warming.set(true);
-        timer(WARM_FOR).await;
+    effect(move || {
         warming.set(false);
+        if placed.get() {
+            spawn(async move {
+                next_frame().await;
+                timer(WARM_AFTER).await;
+                warming.set(true);
+                timer(WARM_FOR).await;
+                warming.set(false);
+            });
+        }
     });
     let warm = program.clone();
     [
@@ -149,16 +145,21 @@ fn mounted(
     };
     let first = untracked(read);
     let stage = Rc::new(RefCell::new(Stage::new(first.told.at(start), start)));
-    let shown = signal(stage.borrow_mut().step(first, start));
+    let begun = stage.borrow_mut().step(first, start);
+    // Equal words and an equal state write nothing, so a still pose draws once.
+    let (words, mood) = (signal(begun.words), signal(begun.state));
+    let show = move |next: Shown| {
+        words.set(next.words);
+        mood.set(next.state);
+        next.wake
+    };
     effect(move || {
         let (input, refresh) = (read(), refresh());
-        let next = stage.borrow_mut().step(input, Instant::now());
-        shown.set(next);
+        let mut wake = show(stage.borrow_mut().step(input, Instant::now()));
         let stage = Rc::clone(&stage);
         // This run's task ends at the effect's next run and when the peek closes, so at most one
         // wake is ever pending and a closed peek leaves none.
         spawn(async move {
-            let mut wake = next.wake;
             loop {
                 let now = match wake {
                     Wake::Frame => loop {
@@ -173,14 +174,10 @@ fn mounted(
                     }
                     Wake::None => return,
                 };
-                let next = stage.borrow_mut().step(input, now);
-                shown.set(next);
-                wake = next.wake;
+                wake = show(stage.borrow_mut().step(input, now));
             }
         });
     });
-    let words = computed(move || shown.get().words);
-    let mood = computed(move || shown.get().state);
     let drawn = computed(move || read().shader);
     let cloud = when(
         move || drawn.get(),
@@ -188,14 +185,14 @@ fn mounted(
             let Some(program) = program.clone() else {
                 return view().into_element();
             };
-            let mut cloud = shader().source(program).size_full();
-            for (name, word) in POSE {
-                let word = computed(move || word(&words.get()));
-                cloud = cloud.uniform(name, move || word.get());
-            }
+            // The pose's words go as one uniform: the pin copies every uniform at each write.
+            let mut cloud = shader().source(program).size_full().uniform("w", move || {
+                UniformValue::List(Vec::from(words.get().packed().map(UniformValue::from)))
+            });
             for (name, word) in PLACED {
-                let word = computed(move || place.get().map_or([0.0; 4], |place| word(&place)));
-                cloud = cloud.uniform(name, move || word.get());
+                cloud = cloud.uniform(name, move || {
+                    place.get().map_or([0.0; 4], |place| word(&place))
+                });
             }
             for (name, tone) in PALETTE {
                 cloud = cloud.uniform(name, move || color(tint(tone)));
@@ -237,7 +234,7 @@ fn mounted(
 
 /// Kumo from plain views, for a machine whose shaders don't draw: the silhouette in one tone and
 /// the pose's eyes, still.
-fn plain(place: Memo<Option<Place>>, words: Memo<Words>) -> View {
+fn plain(place: Memo<Option<Place>>, words: Signal<Words>) -> View {
     view()
         .size_full()
         .opacity(move || words.get().pose[3])
@@ -248,7 +245,7 @@ fn plain(place: Memo<Option<Place>>, words: Memo<Words>) -> View {
 /// One rounded piece of the plain Kumo: `shape`'s centre and half size in body units.
 fn blob(
     place: Memo<Option<Place>>,
-    words: Memo<Words>,
+    words: Signal<Words>,
     tone: Tone,
     shape: impl Fn(&Words) -> [f32; 4] + 'static,
 ) -> View {
@@ -289,29 +286,34 @@ fn refresh() -> Option<Duration> {
 
 #[cfg(all(test, windows))]
 mod tests {
+    use nsh_core::shader::UniformType;
+
     use super::*;
 
     #[test]
-    fn the_shader_compiles_clockless_with_exactly_the_words_the_view_sets() {
+    fn the_shader_compiles_clockless_with_exactly_the_words_the_view_sets_and_their_types() {
         let program = Shader::compile(SOURCE).expect("Kumo's shader compiles");
         assert!(
             !program.animated(),
             "it reads no clock, so a still pose draws once"
         );
-        let mut declared: Vec<&str> = program
+        let mut declared: Vec<(&str, UniformType)> = program
             .uniforms()
             .iter()
-            .map(|field| &*field.name)
+            .map(|field| (&*field.name, field.ty))
             .collect();
-        let mut set: Vec<&str> = POSE
+        let mut set: Vec<(&str, UniformType)> = PLACED
             .iter()
             .map(|(name, _)| *name)
-            .chain(PLACED.iter().map(|(name, _)| *name))
             .chain(PALETTE.iter().map(|(name, _)| *name))
-            .chain(["reach"])
+            .map(|name| (name, UniformType::Vec4))
+            .chain([
+                ("w", UniformType::Vec4Array(8)),
+                ("reach", UniformType::F32),
+            ])
             .collect();
-        declared.sort_unstable();
-        set.sort_unstable();
+        declared.sort_unstable_by_key(|(name, _)| *name);
+        set.sort_unstable_by_key(|(name, _)| *name);
         assert_eq!(declared, set);
     }
 }
