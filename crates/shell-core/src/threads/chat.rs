@@ -6,7 +6,7 @@ use kumochi_protocol::message::{
     DeliveryProof, EventId, HistoryFailureCause, PageEvent, PageEventKind, RunId, ThreadId,
 };
 
-use super::{HistoryAnchor, HistoryEdge, Read, Threads};
+use super::{HistoryAnchor, HistoryEdge, Read, Threads, WindowReading};
 
 /// A local calendar day, counted from the Unix epoch in the reader's time zone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -145,8 +145,9 @@ impl ChatRows {
         Mapping(self.mapping)
     }
 
-    /// Refresh after a history or preview change, before using list indices. Pass only the
-    /// current run preview, after the run owner has applied any Clear or connection change.
+    /// Refresh after a history or preview metadata change, before using list indices.
+    /// Text growth alone doesn't require an update. Pass only the current run preview,
+    /// after its owner has applied any Clear or connection change.
     /// The day conversion belongs to the caller so it can account for local time and DST.
     pub fn update(
         &mut self,
@@ -240,11 +241,13 @@ impl Threads {
         {
             return false;
         }
-        let following = self.chat_tail().follows(reading);
         let Some(window) = &mut self.window else {
             return false;
         };
-        window.scrolled = !following;
+        window.reading = match reading {
+            Reading::Following => WindowReading::Following,
+            Reading::At(_) => WindowReading::Anchored,
+        };
         self.page_at(edge)
     }
 
@@ -255,7 +258,7 @@ impl Threads {
         }
         self.discard_event_page();
         if let Some(window) = &mut self.window {
-            window.scrolled = false;
+            window.reading = WindowReading::Following;
             window.refresh = None;
             if let Some(note) = &mut window.note {
                 note.request = None;
@@ -290,20 +293,22 @@ impl Threads {
     }
 }
 
+fn current_read(threads: &Threads) -> Option<Read> {
+    threads
+        .event_pending
+        .filter(|pending| pending.revision == threads.history_revision())
+        .map(|pending| pending.read)
+        .or(threads.event_needed)
+}
+
 fn read_status(threads: &Threads, failed: Option<Read>) -> Option<(RowKey, Row)> {
-    let current = threads.event_needed.or_else(|| {
-        threads
-            .event_pending
-            .filter(|pending| pending.revision == threads.history_revision())
-            .map(|pending| pending.read)
-    });
     let edge = |read| match read {
         Read::More => HistoryEdge::Older,
         Read::Newer => HistoryEdge::Newer,
         Read::First if threads.has_newer_events() => HistoryEdge::Newer,
         _ => HistoryEdge::Inside,
     };
-    if let Some(read) = current
+    if let Some(read) = current_read(threads)
         && (!threads.loaded || edge(read) != HistoryEdge::Inside || failed == Some(read))
     {
         return Some((RowKey::Loading(edge(read)), Row::Loading));
@@ -380,7 +385,9 @@ fn project(
     if rows.is_empty() && threads.before.is_none() && !threads.has_newer_events() {
         rows.push(if !threads.known_chat_thread() {
             (RowKey::Notice(Notice::Unavailable, None), Row::Notice)
-        } else if run.clearing == threads.open {
+        } else if run.clearing == threads.open
+            || matches!(current_read(threads), Some(Read::Repair | Read::Refresh))
+        {
             (RowKey::Loading(HistoryEdge::Inside), Row::Loading)
         } else {
             (RowKey::Greeting, Row::Greeting)

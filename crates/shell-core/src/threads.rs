@@ -62,10 +62,28 @@ pub enum MainHistoryInvalidation {
 #[derive(Default)]
 struct HistoryWindow {
     after: Option<EventId>,
-    scrolled: bool,
+    reading: WindowReading,
     refresh: Option<EventId>,
     note: Option<PendingNote>,
     failed: Option<Read>,
+}
+
+#[derive(Default)]
+enum WindowReading {
+    #[default]
+    Following,
+    EdgeOnly,
+    Anchored,
+}
+
+fn history_fit<'a>(rows: impl Iterator<Item = &'a PageEvent>) -> usize {
+    let mut bytes = 0;
+    rows.take(HISTORY_ROWS)
+        .take_while(|event| {
+            bytes += event.text.len();
+            bytes <= HISTORY_TEXT_BYTES
+        })
+        .count()
 }
 
 struct PendingNote {
@@ -819,7 +837,11 @@ impl Threads {
         let Some(window) = &mut self.window else {
             return false;
         };
-        window.scrolled = edge != HistoryEdge::Newer || window.after.is_some();
+        window.reading = if edge == HistoryEdge::Newer && window.after.is_none() {
+            WindowReading::Following
+        } else {
+            WindowReading::EdgeOnly
+        };
         self.page_at(edge)
     }
 
@@ -885,9 +907,6 @@ impl Threads {
     fn main_history_may_have_changed(&mut self, thread: ThreadId) {
         if self.cleared_main == Some(thread) {
             self.cleared_main = None;
-            if self.open == Some(thread) && self.events.is_empty() {
-                self.loaded = false;
-            }
         }
     }
 
@@ -1128,13 +1147,15 @@ impl Threads {
                     }
                     return;
                 }
-                if !events.is_empty() && self.cleared_main == Some(thread) {
+                if self.cleared_main == Some(thread) {
                     self.cleared_main = None;
                 }
                 self.apply_events(pending.read, events, next);
                 self.loaded = true;
                 self.failed = false;
-                if let Some(window) = &mut self.window {
+                if let Some(window) = &mut self.window
+                    && (pending.read == Read::First || window.failed == Some(pending.read))
+                {
                     window.failed = None;
                 }
                 if pending.proves.is_some() && !self.has_newer_events() {
@@ -1172,11 +1193,20 @@ impl Threads {
 
     fn apply_events(&mut self, read: Read, events: Vec<PageEvent>, next: Option<EventId>) {
         let newest = self.events.first().map(|event| event.id);
+        let fresh = events.partition_point(|event| newest.is_none_or(|id| event.id > id));
+        let gap = next.is_some() && fresh == events.len();
         let away = newest.is_some()
-            && self
-                .window
-                .as_ref()
-                .is_some_and(|window| window.scrolled || window.after.is_some());
+            && self.window.as_ref().is_some_and(|window| {
+                window.after.is_some()
+                    || match window.reading {
+                        WindowReading::Following => false,
+                        WindowReading::EdgeOnly => true,
+                        WindowReading::Anchored => {
+                            gap || history_fit(events[..fresh].iter().chain(&self.events))
+                                < fresh + self.events.len()
+                        }
+                    }
+            });
         let refresh = if read == Read::Refresh {
             next.zip(newest)
                 .map(|(cursor, newest)| cursor.min(EventId(newest.0.saturating_add(1))))
@@ -1191,13 +1221,7 @@ impl Threads {
             Read::More if self.window.is_none() && !self.loaded => {
                 self.replace_events(events, next);
             }
-            Read::Repair | Read::Refresh
-                if !away
-                    && (!self.loaded
-                        || next.is_some()
-                            && newest
-                                .is_none_or(|id| events.iter().all(|event| event.id > id))) =>
-            {
+            Read::Repair | Read::Refresh if !away && (!self.loaded || gap) => {
                 self.replace_events(events, next);
             }
             Read::Repair | Read::Refresh => {
@@ -1267,17 +1291,12 @@ impl Threads {
             return;
         };
         let older = toward == HistoryEdge::Older;
-        let mut retained = 0;
-        let mut bytes = 0;
         let len = self.events.len();
-        while retained < len.min(HISTORY_ROWS) {
-            let index = if older { len - 1 - retained } else { retained };
-            bytes += self.events[index].text.len();
-            if bytes > HISTORY_TEXT_BYTES {
-                break;
-            }
-            retained += 1;
-        }
+        let retained = if older {
+            history_fit(self.events.iter().rev())
+        } else {
+            history_fit(self.events.iter())
+        };
         if retained < len {
             if older {
                 self.events.drain(..len - retained);

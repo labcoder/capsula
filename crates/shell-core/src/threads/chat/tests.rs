@@ -183,6 +183,7 @@ fn row_limit_evicts_either_edge_and_latest_rereads_the_real_tail() {
             before: None
         }
     );
+    assert!(!threads.chat_scrolled(Reading::Following, HistoryEdge::Inside));
     page(&mut threads, id, events(203..=252), Some(203));
     page(&mut threads, stale, events(1..=50), Some(1));
     update(&mut chat, &threads);
@@ -193,14 +194,13 @@ fn row_limit_evicts_either_edge_and_latest_rereads_the_real_tail() {
     assert_eq!(threads.history_anchor(anchor(150)), None);
     assert_eq!(threads.chat_tail(), Tail::Newest);
     assert!(threads.chat_tail().follows(Reading::Following));
-    assert!(!threads.chat_scrolled(Reading::Following, HistoryEdge::Newer));
     threads.run_state(MAIN);
     let (id, _) = request(&mut threads);
-    page(&mut threads, id, events(253..=253), None);
+    page(&mut threads, id, events(253..=302), Some(253));
     update(&mut chat, &threads);
     assert_eq!(
         message_keys(&chat),
-        (203..=253).map(EventId).collect::<Vec<_>>()
+        (253..=302).map(EventId).collect::<Vec<_>>()
     );
 }
 
@@ -542,6 +542,8 @@ fn a_preview_keeps_its_key_until_proven_storage_hands_it_to_one_event() {
     };
     assert_eq!(chat.update(&threads, preview(Some(live)), day, facts), None);
     let writing = chat.mapping();
+    let reading = Reading::At(anchor(1));
+    assert!(!threads.chat_scrolled(reading, HistoryEdge::Inside));
     let answer = |id| PageEvent {
         kind: PageEventKind::AssistantText,
         run: Some(run),
@@ -554,6 +556,8 @@ fn a_preview_keeps_its_key_until_proven_storage_hands_it_to_one_event() {
     live.answer = Answer::Done;
     assert_eq!(chat.update(&threads, preview(Some(live)), day, facts), None);
     assert_eq!(chat.mapping(), writing);
+    assert_eq!(threads.chat_tail(), Tail::Newest);
+    assert!(!threads.chat_tail().follows(reading));
     assert_eq!(
         keys(&chat),
         [
@@ -587,7 +591,50 @@ fn a_preview_keeps_its_key_until_proven_storage_hands_it_to_one_event() {
         ]
     );
     assert_eq!(chat.mapping(), Mapping(writing.0 + 1));
+    assert_eq!(threads.chat_tail(), Tail::Newest);
+    assert_eq!(threads.history_anchor(anchor(1)), Some(anchor(1)));
     assert_eq!(chat.update(&threads, preview(Some(live)), day, facts), None);
+}
+
+#[test]
+fn the_first_answer_after_clear_looks_like_the_first_answer_on_a_new_profile() {
+    for cleared in [false, true] {
+        let mut threads = open();
+        let (id, _) = request(&mut threads);
+        page(&mut threads, id, vec![], None);
+        if cleared {
+            threads.invalidate_main_history(MAIN, CommittedClear);
+            let (id, _) = request(&mut threads);
+            page(&mut threads, id, vec![], None);
+        }
+        threads.run_state(MAIN);
+        let mut chat = ChatRows::default();
+        let answer = LiveAnswer {
+            thread: MAIN,
+            run: RunId(9),
+            created_ms: DAY_MS,
+            answer: Answer::Writing,
+        };
+        assert_eq!(
+            chat.update(
+                &threads,
+                RunPreview {
+                    answer: Some(answer),
+                    clearing: None
+                },
+                day,
+                |_| MineFacts::default(),
+            ),
+            None
+        );
+        assert_eq!(
+            chat.rows(),
+            [
+                (RowKey::Day(Day(1)), Row::Day),
+                (RowKey::Answer(RunId(9)), Row::Kumo(Answer::Writing))
+            ]
+        );
+    }
 }
 
 #[test]

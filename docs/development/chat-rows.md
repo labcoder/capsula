@@ -9,7 +9,9 @@ from the current run; neither is copied into this module.
 ## Updating the list
 
 Call `ChatRows::update` after applying history or preview changes, before using list
-indices. The caller supplies its local calendar conversion so daylight-saving changes
+indices. Text growth alone doesn't change the mapping and doesn't need an update.
+Reproject after settings or a thread-list reply if it confirms the selected thread.
+The caller supplies its local calendar conversion so daylight-saving changes
 don't change event order. A day gets one key across page boundaries. Drawing groups,
 issue cards, task deletion notices and screen notes use the identities already in
 `Threads`. Loading and failed page reads use their own keys, separate from the task
@@ -36,6 +38,9 @@ Follow only when both say to follow. Pass scrolling intent and the reached edge 
 to `Threads::chat_scrolled`; a reader near the last loaded row is still reading. Latest
 sets the caller's intent back to following and calls `Threads::latest_chat`, which reads the
 newest page directly and retires any older in-flight page without freeing its slot early.
+On send, use Latest if the tail is evicted or report `Following` with the `Inside` edge
+otherwise. A reader who supplies an anchor keeps the current window; a contiguous tail
+update can still land without disturbing their place if it needs no eviction.
 
 Capture `Mapping` when asking the host to measure a list index; a changed row-key sequence
 or history revision invalidates it. The host also checks that the surface and layout width
