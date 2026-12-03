@@ -315,9 +315,9 @@ nothing.
 The dock keeps its overlay attributes: no frame, never focusable or activated, `AboveDock`
 (topmost), click-through, transparent, without a shadow or a taskbar entry, and neither resizable,
 movable, minimizable nor maximizable. `closable` keeps its default: the quit's close route doesn't
-read it. The window's view holds the dock's line: `LineFrame::in_slot` at the
-window's own origin, drawn at the window's scale as it mounted, so it covers exactly the device
-pixels the band is cut from at any whole origin.
+read it. The line and its hit band share a physical placement. After both windows confirm their
+bounds, the UI thread sends the engine the primary work area, layout, line frame and scale. The
+view subtracts the overlay's screen origin before converting the painted pixels to local points.
 
 The connection's settings carry the saved `DockPosition`. The pump keeps the core's `Settings`,
 as the GPUI shell does: a settings event goes through `receive_and_replay_dock`, which also sends a
@@ -331,10 +331,16 @@ surface is still bound (else `Gone`), makes the core's hit proxy at the first pl
 primary monitor's work area and the window's DPI fresh, and lets the core's `Line` try up to three
 times in that one turn: the proxy's mask, then the window (`SetWindowPos` topmost, shown, not
 activated, on every placement), then the proxy. A placement counts only once Windows reads both
-windows back as shown and topmost; otherwise the line is closed and the answer is `Os`. A proxy
+windows back as shown and topmost at the requested rectangles; otherwise the line is closed and the answer is `Os`. A proxy
 that could be neither hidden nor emptied answers `Refused`, which stops the dock for good. The
 proxy's window destroyed from outside is told to the pump as the surface's `Destroyed`, and the next
 placement answers `Gone`.
+
+The bound window handles DPI, display and work-area changes. It re-places a visible line at its
+current position, growing the proxy bitmap before moving the overlay; the proxy HWND, tray and
+key registrations stay live. NativeShell receives the resulting rectangle instead of first
+showing Windows' suggested DPI rectangle. A display change nested inside a move is reconciled
+before that turn returns. A hidden or retired dock isn't reopened.
 
 The window is shown by core's `SetWindowPos`, not by the framework's own first show, so the
 framework draws the line on the `WM_SIZE` and `WM_PAINT` that follow. The line can appear up to one
@@ -650,10 +656,7 @@ machine stretches them.
   its true case waits for the first plain-Esc owner.
 - A placement that shows the dock is native only: the tests show no window, so they drive the
   dock's machine, the shell's wiring and the failure paths on hidden windows of their own.
-- The line follows no scale change after the root mounts, and the proxy's mask is sized at the
-  first placement's scale. A placement at a lower DPI cuts its band at the new scale while the view
-  keeps the old one; at a higher DPI the slot outgrows the mask (`MaskSize`), so that placement and
-  every later one fail closed with `Os` until the shell restarts.
+- Placement still targets the primary work area only.
 - A lost retire is never asked again: it settles only when its window's destruction is told. That
   notice wakes a waiting pump through `async_channel`, whose wake takes event-listener's short
   internal lock on the UI thread.

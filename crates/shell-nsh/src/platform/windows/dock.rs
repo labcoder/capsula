@@ -12,7 +12,7 @@ use std::rc::Rc;
 use kumochi_shell_core::platform::presence::{self, Proxy, WindowError};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::line::machine::{
-    Attempt, Line, LineFrame, Placement, ROW_SPANS, Surfaces, slot,
+    Attempt, Line, LineFrame, ROW_SPANS, Surfaces, slot,
 };
 use kumochi_shell_core::presence::surface::{Failure, Outcome, SurfaceId};
 use windows::Win32::Foundation::{HWND, LRESULT};
@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_NCDESTROY};
 use super::binding;
 use super::keys::KeysUi;
 use super::tray::TrayState;
-use crate::platform::shell::NativeEvent;
+use crate::platform::shell::{DockGeometry, NativeEvent};
 
 /// The dock's native half for one bound surface, made at its first placement.
 struct DockUi {
@@ -30,6 +30,7 @@ struct DockUi {
     keys: Option<Rc<KeysUi>>,
     proxy: Proxy,
     line: Line,
+    confirmed: Option<DockGeometry>,
     /// Set once the proxy's window is destroyed.
     destroyed: Rc<Cell<bool>>,
     tray: Rc<TrayState>,
@@ -51,6 +52,7 @@ thread_local! {
     /// The dock between turns.
     static DOCK: Cell<Option<DockUi>> = const { Cell::new(None) };
     static TURN: Cell<Turn> = const { Cell::new(Turn::Idle) };
+    static DISPLAY_CHANGED: Cell<bool> = const { Cell::new(false) };
     /// The proxy's window and destruction witness while its dock lives, for capture receipts,
     /// which a dock turn doesn't hold up.
     pub(super) static PROXY: RefCell<Option<(HWND, Rc<Cell<bool>>)>> = const { RefCell::new(None) };
@@ -90,6 +92,7 @@ impl DockUi {
             keys,
             proxy,
             line: Line::default(),
+            confirmed: None,
             destroyed,
             tray,
         })
@@ -99,6 +102,9 @@ impl DockUi {
 impl Drop for DockUi {
     /// The keys stop first, then the icon goes, while the proxy's window they name still lives.
     fn drop(&mut self) {
+        if self.confirmed.is_some() {
+            binding::tell(NativeEvent::DockPlaced(None));
+        }
         if let Some(keys) = &self.keys {
             keys.disarm(self.proxy.hwnd());
         }
@@ -119,7 +125,7 @@ impl Surfaces for Desktop<'_> {
 
     fn upload(&mut self, frame: &LineFrame) -> Result<(), WindowError> {
         self.proxy
-            .reshape(frame.hit, |y| frame.row_spans(y))
+            .reshape_to_fit(frame.hit, |y| frame.row_spans(y))
             .map(drop)
     }
 
@@ -173,20 +179,45 @@ fn place_in(window: HWND, surface: SurfaceId, position: Position) -> Outcome {
         if ui.destroyed.get() {
             return Outcome::Failed(Failure::Gone);
         }
-        let Ok(area) = presence::primary_work_area() else {
-            return Outcome::Failed(Failure::Os);
-        };
-        let layout = position.layout(area, slot(scale), [0, 0], 0);
-        ui.line.request(Placement {
-            layout,
-            frame: LineFrame::in_slot(layout.dock, scale),
-            index: Position::ALL
-                .iter()
-                .position(|&each| each == position)
-                .unwrap_or_default(),
-        });
-        attempt(ui, window)
+        place_line(ui, window, position, scale)
     })
+}
+
+fn place_line(ui: &mut DockUi, window: HWND, position: Position, scale: f32) -> Outcome {
+    let Ok(area) = presence::primary_work_area() else {
+        return Outcome::Failed(Failure::Os);
+    };
+    let geometry = DockGeometry::new(position, area, scale);
+    ui.line.request(geometry.placement);
+    let result = attempt(ui, window);
+    ui.confirmed = (result == Outcome::Done).then_some(geometry);
+    result
+}
+
+/// Re-place only an already visible line. A display message nested in a placement belongs to
+/// that same turn, after its current native calls return.
+pub(super) fn display_changed(surface: SurfaceId, window: HWND) {
+    if busy() {
+        DISPLAY_CHANGED.set(true);
+        return;
+    }
+    let result = with_dock(surface, window, |held| refresh(held, window));
+    if result != Outcome::Done && binding::window(surface) == Some(window) {
+        binding::lose(surface);
+    }
+}
+
+fn refresh(held: &mut Option<DockUi>, window: HWND) -> Outcome {
+    let Some(ui) = held.as_mut() else {
+        return Outcome::Done;
+    };
+    let Some(geometry) = ui.confirmed else {
+        return Outcome::Done;
+    };
+    let Ok(scale) = presence::scale(window) else {
+        return Outcome::Failed(Failure::Os);
+    };
+    place_line(ui, window, Position::ALL[geometry.placement.index], scale)
 }
 
 /// The line's attempts at its request, then a readback of both windows: a placement Windows
@@ -201,7 +232,7 @@ fn attempt(ui: &mut DockUi, window: HWND) -> Outcome {
         // do `Proxy`'s and `HitMask`'s drops (fixed text and a code) as `retire` and `forget` drop
         // the dock; upgrade when OSC-1214 returns them through `Attempt` and the drops report.
         match ui.line.attempt(&mut desktop) {
-            Attempt::Placed(placement) => break placement.index,
+            Attempt::Placed(placement) => break placement,
             Attempt::Failed { retry: true, .. } => {}
             Attempt::Failed { .. } | Attempt::Idle => return Outcome::Failed(Failure::Os),
             Attempt::Stranded(_) => return Outcome::Failed(Failure::Refused),
@@ -210,8 +241,10 @@ fn attempt(ui: &mut DockUi, window: HWND) -> Outcome {
     if presence::shown_topmost(window)
         && !ui.destroyed.get()
         && presence::shown_topmost(desktop.proxy.hwnd())
+        && binding::bounds(window) == Some(placed.layout.overlay)
+        && binding::bounds(desktop.proxy.hwnd()) == Some(placed.frame.hit)
     {
-        ui.tray.position.set(placed);
+        ui.tray.position.set(placed.index);
         return Outcome::Done;
     }
     match ui.line.close(&mut desktop) {
@@ -234,6 +267,7 @@ pub(super) fn hide(surface: SurfaceId) -> Outcome {
             proxy: &mut ui.proxy,
             window,
         };
+        ui.confirmed = None;
         match ui.line.close(&mut desktop) {
             Ok(()) if !presence::shown(window) => Outcome::Done,
             Ok(()) => Outcome::Failed(Failure::Os),
@@ -257,12 +291,20 @@ fn with_dock(
     }
     TURN.set(Turn::Open);
     let mut held = DOCK.take();
-    let outcome = run(&mut held);
+    let before = held.as_ref().and_then(|ui| ui.confirmed);
+    let mut outcome = run(&mut held);
+    while DISPLAY_CHANGED.replace(false) && TURN.get() == Turn::Open && outcome == Outcome::Done {
+        outcome = refresh(&mut held, window);
+    }
     let turn = TURN.replace(Turn::Idle);
     if turn == Turn::Open
         && outcome != Outcome::Failed(Failure::Refused)
         && binding::window(surface).is_some()
     {
+        let after = held.as_ref().and_then(|ui| ui.confirmed);
+        if after != before {
+            binding::tell(NativeEvent::DockPlaced(after));
+        }
         DOCK.set(held);
     } else if held.take().is_some() && turn != Turn::Forgotten {
         presence::hide(window).ok();
@@ -325,6 +367,7 @@ pub(super) mod tests {
     use async_channel::TryRecvError;
     use kumochi_protocol::message::GestureId;
     use kumochi_shell_core::presence::exclusion::machine::Slot;
+    use kumochi_shell_core::presence::line::machine::Placement;
     use windows::Win32::UI::Shell::{NIM_ADD, NIM_DELETE, NOTIFY_ICON_MESSAGE, NOTIFYICONDATAW};
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, IsWindow, IsWindowVisible, RegisterWindowMessageW,
@@ -405,6 +448,31 @@ pub(super) mod tests {
     fn shown(window: HWND) -> bool {
         // SAFETY: a plain query.
         unsafe { IsWindowVisible(window) }.as_bool()
+    }
+
+    #[test]
+    fn a_live_dock_can_upload_its_band_through_each_scale_without_recreating_the_proxy() {
+        let _turn = turn();
+        let mut ui = DockUi::new(DOCK_SURFACE, 1.0).expect("a hidden proxy");
+        let original_proxy = ui.proxy.hwnd();
+        let window = hidden();
+        let mut desktop = Desktop {
+            proxy: &mut ui.proxy,
+            window,
+        };
+        for (scale, band) in [
+            (1.0, [-828, -899, 56, 19]),
+            (1.25, [-835, -899, 70, 24]),
+            (1.5, [-842, -899, 84, 29]),
+            (1.0, [-828, -899, 56, 19]),
+        ] {
+            let geometry = DockGeometry::new(Position::TopCenter, [-1600, -900, 1600, 900], scale);
+            desktop
+                .upload(&geometry.placement.frame)
+                .expect("the live proxy takes the new band's pixels");
+            assert_eq!(binding::bounds(original_proxy), Some(band));
+        }
+        destroy(window);
     }
 
     #[test]

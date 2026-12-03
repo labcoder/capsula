@@ -19,6 +19,7 @@ use kumochi_shell_core::link::{
 use kumochi_shell_core::presence::dock::{Dock, Shown};
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::geometry::Position;
+use kumochi_shell_core::presence::line::machine::{LineFrame, Placement, slot};
 use kumochi_shell_core::presence::role::{Capability, Report, Role};
 use kumochi_shell_core::presence::surface::{
     Binding, Failure, Op, Outcome, Receipt, Request, SurfaceId,
@@ -71,10 +72,48 @@ pub(crate) enum Pick {
     Quit,
 }
 
+/// A dock placement in physical desktop pixels. Only a confirmed placement crosses to the engine.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DockGeometry {
+    pub area: [i32; 4],
+    pub scale: f32,
+    pub placement: Placement,
+}
+
+impl DockGeometry {
+    pub(crate) fn new(position: Position, area: [i32; 4], scale: f32) -> Self {
+        let layout = position.layout(area, slot(scale), [0, 0], 0);
+        Self {
+            area,
+            scale,
+            placement: Placement {
+                layout,
+                frame: LineFrame::in_slot(layout.dock, scale),
+                index: Position::ALL
+                    .iter()
+                    .position(|&p| p == position)
+                    .expect("every position is listed"),
+            },
+        }
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "window-local line dimensions fit in a float's significand"
+    )]
+    pub(crate) fn local_paint(self) -> [f32; 4] {
+        let [x, y, w, h] = self.placement.frame.paint;
+        let [left, top, ..] = self.placement.layout.overlay;
+        [x - left, y - top, w, h].map(|px| px as f32 / self.scale)
+    }
+}
+
 /// What reaches the pump beside the link: the UI thread's answers, their deadlines, the bound
 /// window's end, and the quit.
 #[derive(Debug)]
 pub(crate) enum NativeEvent {
+    DockPlaced(Option<DockGeometry>),
     /// The UI thread answered a request.
     Receipt(Receipt),
     /// A request's answer was due: whatever is still out by now has failed.
@@ -87,7 +126,10 @@ pub(crate) enum NativeEvent {
     /// The user picked from the tray.
     Picked(Pick),
     /// The tray answered the offer `id`: whether its menu can show Retry.
-    Offered { id: u64, shown: bool },
+    Offered {
+        id: u64,
+        shown: bool,
+    },
     /// The tray's icon was refused or couldn't come back: its fixed line to log.
     TrayLost(&'static str),
     /// The tray's menu failed: its fixed line to log.
@@ -97,7 +139,10 @@ pub(crate) enum NativeEvent {
     /// The typing panel reported on one of its openings.
     Typing(TypingEvent),
     /// The dock's keys, from the `stamp`th keys made on the UI thread.
-    Keys { stamp: u64, effect: KeyEffect },
+    Keys {
+        stamp: u64,
+        effect: KeyEffect,
+    },
     /// The dock's keys couldn't be armed.
     KeysLost,
     /// The UI thread's answer to one of the capture exclusion's asks.
@@ -186,6 +231,7 @@ pub(crate) struct Post {
 /// What the pump hands the root beside its acts.
 #[derive(Debug)]
 pub(crate) enum Next {
+    DockPlaced(Option<DockGeometry>),
     /// A request for the UI thread.
     Post(Post),
     /// The bind's first final outcome, for its log line.
@@ -319,6 +365,12 @@ impl Shell {
         let decides = !matches!(event, NativeEvent::Quitting(_));
         let mut answered = None;
         let next = match event {
+            NativeEvent::DockPlaced(geometry) => {
+                if geometry.is_none() || (!self.quit && !self.dock.settled()) {
+                    self.owed.push(Owed::Next(Next::DockPlaced(geometry)));
+                }
+                None
+            }
             NativeEvent::Receipt(receipt) => {
                 answered = Some(receipt.outcome);
                 if matches!(

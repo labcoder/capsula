@@ -18,13 +18,15 @@ use async_channel::Sender;
 use kumochi_shell_core::presence::surface::{Failure, Op, Outcome, Receipt, Request, SurfaceId};
 use nsh_core::{JsonValue, NodeId, ROOT_ID};
 use nsh_platform_windows::{Components, NativeComponent, element_bounds};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GA_PARENT, GA_ROOT, GetAncestor,
-    GetWindowThreadProcessId, RegisterClassExW, SetParent, WINDOW_EX_STYLE, WM_CLOSE, WM_NCDESTROY,
-    WNDCLASSEXW, WS_DISABLED, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GA_PARENT, GA_ROOT, GetAncestor, GetWindowRect,
+    GetWindowThreadProcessId, RegisterClassExW, SPI_SETWORKAREA, SetParent, WINDOW_EX_STYLE,
+    WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_NCDESTROY, WM_SETTINGCHANGE, WNDCLASSEXW,
+    WS_DISABLED, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -198,6 +200,67 @@ fn retire(surface: SurfaceId) {
     }
 }
 
+pub(super) fn lose(surface: SurfaceId) {
+    retire(surface);
+    tell(NativeEvent::Destroyed(surface));
+}
+
+pub(super) fn bounds(window: HWND) -> Option<[i32; 4]> {
+    let rect = window_rect(window)?;
+    Some([
+        rect.left,
+        rect.top,
+        rect.right - rect.left,
+        rect.bottom - rect.top,
+    ])
+}
+
+fn window_rect(window: HWND) -> Option<RECT> {
+    let mut rect = RECT::default();
+    // SAFETY: the rectangle is writable for the call.
+    unsafe { GetWindowRect(window, &raw mut rect) }.ok()?;
+    Some(rect)
+}
+
+/// `NativeShell` normally adopts the suggested DPI rectangle immediately. The bound dock owns
+/// its placement instead: upload the mask and position the line first, then let `NativeShell`
+/// refresh its scale at the actual rectangle, without ever showing the suggested one.
+unsafe extern "system" fn dock_display(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    if message == WM_NCDESTROY {
+        // SAFETY: removes this window's own subclass during its final message.
+        let _removed = unsafe { RemoveWindowSubclass(hwnd, Some(dock_display), id) };
+    }
+    if (matches!(message, WM_DPICHANGED | WM_DISPLAYCHANGE)
+        || (message == WM_SETTINGCHANGE && u32::try_from(wparam.0) == Ok(SPI_SETWORKAREA.0)))
+        && let Some(surface) = LIFE.get().and_then(|life| life.bound)
+        && window(surface) == Some(hwnd)
+    {
+        super::dock::display_changed(surface, hwnd);
+        if message == WM_DPICHANGED
+            && let Some(rect) = window_rect(hwnd)
+        {
+            // SAFETY: WM_DPICHANGED reads this rectangle during the synchronous forward.
+            return unsafe {
+                DefSubclassProc(
+                    hwnd,
+                    message,
+                    wparam,
+                    LPARAM((&raw const rect).expose_provenance().cast_signed()),
+                )
+            };
+        }
+    }
+    // SAFETY: forwards the unchanged window message along the subclass chain.
+    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
+
 /// Whether `adopted` is still `marker`'s immediate parent and a top-level window of this thread
 /// and process.
 fn owned(marker: HWND, adopted: HWND) -> bool {
@@ -271,6 +334,10 @@ fn bind(surface: SurfaceId) -> Outcome {
     };
     if !owned(marker, adopted) {
         return Outcome::Failed(Failure::Refused);
+    }
+    // SAFETY: the confirmed parent lives on this thread; the subclass stores no pointer.
+    if !unsafe { SetWindowSubclass(adopted, Some(dock_display), 1, 0) }.as_bool() {
+        return Outcome::Failed(Failure::Os);
     }
     LIFE.set(Some(Life {
         used: true,
