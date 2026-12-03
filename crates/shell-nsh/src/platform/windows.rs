@@ -48,8 +48,9 @@ use kumochi_shell_core::logging;
 use kumochi_shell_core::presence::role::{Report, Role};
 use kumochi_shell_core::presence::surface::{Failure, Outcome};
 use kumochi_shell_core::startup::{self, Refused};
+use nsh_core::access::{Capabilities, WindowsGrant};
 use nsh_core::desktop::{
-    QuitMode, WindowAttributes, WindowFrameStyle, WindowLevel, WindowPointerEvents,
+    QuitMode, WindowAttributes, WindowFrameStyle, WindowKind, WindowLevel, WindowPointerEvents,
 };
 use nsh_core::element::desktop::{current_window, on_quit_request, quit, set_quit_mode, window};
 use nsh_core::element::{
@@ -369,7 +370,18 @@ fn dock_window_attributes() -> WindowAttributes {
     attributes
 }
 
-/// Runs the app until it quits: 0 when its message loop ended with 0, else 1.
+fn app_capabilities() -> Capabilities {
+    let mut windows = WindowsGrant::default();
+    windows.overlay = true;
+    windows.kinds = vec![WindowKind::Normal, WindowKind::Panel];
+    windows.max = Some(2);
+    let mut capabilities = Capabilities::default();
+    capabilities.application = true;
+    capabilities.windows = Some(windows);
+    capabilities
+}
+
+/// Runs the app until it quits, then ends the process: 0 when its message loop ended with 0, else 1.
 pub(crate) fn run(deadline: Option<Instant>, backstop: Backstop) -> ExitCode {
     BACKSTOP
         .set(backstop)
@@ -383,6 +395,7 @@ pub(crate) fn run(deadline: Option<Instant>, backstop: Backstop) -> ExitCode {
         }),
     })
     .app_id(constants::SHELL_APP_ID)
+    .capabilities(app_capabilities())
     .appearance(Look::default().appearance());
     // Read here, on the main thread, since this crate never logs on the engine thread.
     let root = if let Ok(tokens) = theme::tokens() {
@@ -422,6 +435,23 @@ mod tests {
             concat!(env!("CARGO_BIN_NAME"), ".exe"),
             constants::NSH_SHELL_EXE
         );
+    }
+
+    #[test]
+    fn the_window_grant_admits_the_click_through_dock_and_its_typing_panel() {
+        let access = nsh_core::access::Access {
+            declared: app_capabilities(),
+            granted: None,
+        };
+        assert_eq!(
+            access.check_window(WindowKind::Normal, &dock_window_attributes(), 0),
+            Ok(())
+        );
+        assert_eq!(
+            access.check_window(WindowKind::Panel, &WindowAttributes::default(), 1),
+            Ok(())
+        );
+        assert!(access.allows_application(), "the root owns explicit quit");
     }
 
     #[test]

@@ -77,8 +77,8 @@ thread_local! {
     static PANEL_GONE: RefCell<Rc<Cell<bool>>> = RefCell::default();
 }
 
-/// The destruction witness of the marker of `kind`, and so of the window it was adopted under,
-/// which Windows destroys its children with.
+/// The destruction witness of the marker of `kind`. `NativeShell` can move a marker off its
+/// window when closing it; window lookups still require the pinned parent.
 // shortcut: the marker's owner's drop sets it too, while that window may live on, which leaves
 // a window covered then kept from capture; only the quit drops the dock's marker.
 fn witness(kind: Kind) -> &'static LocalKey<RefCell<Rc<Cell<bool>>>> {
@@ -115,7 +115,7 @@ pub(super) fn register(components: &Components) {
 
 /// The dock's window, while its marker lives under it.
 pub(super) fn dock() -> Option<HWND> {
-    LIFE.get().and_then(|life| life.window.and(life.adopted))
+    LIFE.get().and_then(dock_parent)
 }
 
 /// The typing panel's window: its marker's immediate parent while that is still the parent it was
@@ -163,7 +163,12 @@ fn apply(request: Request) -> Receipt {
 /// The window `surface` is bound to, while the marker lives under it.
 pub(super) fn window(surface: SurfaceId) -> Option<HWND> {
     let life = LIFE.get().filter(|life| life.bound == Some(surface))?;
-    life.window.and(life.adopted)
+    dock_parent(life)
+}
+
+fn dock_parent(life: Life) -> Option<HWND> {
+    let (marker, parent) = (life.window?, life.adopted?);
+    owned(marker, parent).then_some(parent)
 }
 
 /// Tells the pump `event`, once the root handed over where. A local already torn down, as the
@@ -189,7 +194,7 @@ fn retire(surface: SurfaceId) {
             bound: None,
             ..life
         }));
-        super::dock::retire(life.window.and(life.adopted));
+        super::dock::retire(dock_parent(life));
     }
 }
 
@@ -573,6 +578,18 @@ pub(super) mod tests {
         move_under(marker.window().expect("the marker window"), host.0);
         adopt_dock(host.0, host.0);
         assert_eq!(outcome(requests().0), Outcome::Failed(Failure::Refused));
+    }
+
+    #[test]
+    fn a_bound_dock_is_no_longer_returned_if_the_marker_moves_back_to_the_host() {
+        let (original, host) = (Window::top_level(), Window::top_level());
+        let marker = adopted(original.0);
+        let (bind, retire) = requests();
+        assert_eq!(outcome(bind), Outcome::Done);
+        move_under(marker.window().expect("the marker window"), host.0);
+        assert_eq!(dock(), None);
+        assert_eq!(window(bind.surface), None);
+        assert_eq!(outcome(retire), Outcome::Done);
     }
 
     #[test]

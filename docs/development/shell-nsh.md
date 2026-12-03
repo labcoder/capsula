@@ -87,6 +87,8 @@ send. Any other build refuses it as an unknown flag.
 
 The Rust app root owns the link and quit tasks. NativeShell's host stays hidden; the root declares
 a separate `window()` with id `main` for the dock's invisible marker and line (both below).
+The root grants NativeShell only app lifecycle and its two windows, including the overlay
+capability required for the dock's click-through. The typing panel is the second window.
 The dock starts hidden, with no taskbar entry,
 under the app id `SHELL_APP_ID` (`ai.kumochi.dev.shell`, `ai.kumochi.gate.shell`; release's
 `ai.kumochi.shell` stays unused while it's refused) and the title `DISPLAY_NAME`. NativeShell's
@@ -570,11 +572,11 @@ mounted late. The root's task waits those milliseconds on NativeShell's `timer`,
 commit after the mount, so the quit can trail the deadline by that commit, and then asks the quit.
 
 The root sets `QuitMode::Explicit`: closing an individual window, including the last window,
-doesn't end the app. Once `quit()` runs, NativeShell stops the engine and `run_app` returns 0 when
-the Windows message loop ends with 0, or 1 when it ends with a nonzero code. If the framework's
-host window can't be created, `run_app` returns 1 after its error dialog is dismissed (or the
-backstop ends the process first). The shell's own code uses no Tokio API; NativeShell runs its
-own runtime inside.
+doesn't end the app. Once `quit()` runs, NativeShell stops the engine and `run_app` ends the
+process: 0 when the Windows message loop ends with 0, or 1 when it ends with a nonzero code.
+The OS closes the lock's file handle; nothing in `main` is dropped on that path. If the framework's
+host window can't be created, the error dialog precedes exit 1 unless the backstop ends the
+process first. The shell's own code uses no Tokio API; NativeShell runs its own runtime inside.
 
 ## The backstop
 
