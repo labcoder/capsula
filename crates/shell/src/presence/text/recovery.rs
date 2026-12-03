@@ -66,8 +66,8 @@ impl Presence {
                 if !self.runs.retry_ready(run) {
                     return Ok(());
                 }
-                if self.runs.hold_warning().is_some() {
-                    self.refuse_submit(Text::TurnBusy, cx);
+                if let Some(notice) = self.task_replacement_notice() {
+                    self.refuse_submit(notice, cx);
                     return Ok(());
                 }
                 self.cancel_voice(cx);

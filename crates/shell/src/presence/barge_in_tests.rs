@@ -405,7 +405,7 @@ fn enter_and_hold_on_kumo_leave_another_task_speaking(cx: &mut TestAppContext) {
 
     ask(&reply, cx);
     reply.owner.read_with(cx, |owner, _| {
-        assert_eq!(owner.refusal, Some(Text::TurnBusy));
+        assert_eq!(owner.refusal, Some(Text::AnotherTaskWorking));
         assert_eq!(owner.runs.newest_submission(), 1);
     });
     assert_eq!(draft(&reply, cx), QUESTION);
@@ -415,7 +415,7 @@ fn enter_and_hold_on_kumo_leave_another_task_speaking(cx: &mut TestAppContext) {
     chord(&deliver, Edge::Down, at);
     deliver(Event::Deadline, after(at, 301));
     uncut(&reply, &started, cx);
-    assert_eq!(status(&reply.owner, cx), Some(Text::TurnBusy));
+    assert_eq!(status(&reply.owner, cx), Some(Text::AnotherTaskWorking));
     assert!(!reply.playback.stopped(), "the device still plays the task");
     assert_eq!(draft(&reply, cx), QUESTION);
     chord(&deliver, Edge::Up, at + Duration::from_millis(350));

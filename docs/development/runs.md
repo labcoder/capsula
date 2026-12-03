@@ -643,10 +643,10 @@ flowchart LR
 The builder replays stored rounds per run (engines.md, "What a request holds").
 
 **One run at a time.** The coordinator keeps one current run. Replacing work in a different
-task requires consent for that exact working task and run at admission. When consent
-is stale, the coordinator refuses the turn and leaves the current run alone. Otherwise
-the stopped run is recorded as interrupted. Engines continue to take their run id from
-the request; they do not own replacement policy.
+task requires consent for that exact working task and run at admission. With missing or stale
+consent, the coordinator refuses the turn and leaves the current run alone. Otherwise the
+stopped run is recorded as interrupted. Engines continue to take their run id from the
+request; they do not own replacement policy.
 
 ## The fixture engine
 

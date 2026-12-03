@@ -51,6 +51,7 @@ chat-fixture-engine = Fixture mode
 chat-loading = Loading messages…
 chat-history-failed = Couldn't load messages. Try again.
 turn-busy = Still answering earlier messages. Try again in a moment.
+another-task-working = Another task is working. Wait for it to finish or stop it first.
 turn-offline = Not sent: the background process isn't connected.
 turn-too-long = That message is too long to send.
 

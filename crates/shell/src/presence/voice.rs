@@ -855,10 +855,10 @@ impl Presence {
             }
             return;
         };
-        if self.runs.hold_warning().is_some() {
+        if let Some(notice) = self.task_replacement_notice() {
             self.unused_voice(&token, None);
             self.link.clear_input(gesture);
-            self.voice_notice(Text::TurnBusy, cx);
+            self.voice_notice(notice, cx);
             return;
         }
         let audio = self.link.audio_session();

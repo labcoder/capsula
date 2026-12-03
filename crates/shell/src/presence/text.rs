@@ -337,7 +337,10 @@ impl Presence {
         let current = self.held_submit.as_ref().is_some_and(|held| {
             held.generation == generation && self.held_opening(held, cx).is_some()
         });
-        let admission = typing::admit(&self.link, self.session.as_ref());
+        let admission = self.task_replacement_notice().map_or_else(
+            || typing::admit(&self.link, self.session.as_ref()),
+            Admission::Refused,
+        );
         if current && admission == Admission::Wait {
             return;
         }
@@ -357,6 +360,11 @@ impl Presence {
     }
 
     pub(super) fn submit(&mut self, cx: &mut Context<'_, Self>) -> Result<(), OpenError> {
+        if let Some(notice) = self.task_replacement_notice() {
+            self.held_submit = None;
+            self.refuse_submit(notice, cx);
+            return Ok(());
+        }
         // The worker's own presentation, read before anything below can wait on a lock or the
         // pair can bind another run.
         if let Some(run) = self.session.as_ref().and_then(Session::speaking)
@@ -367,12 +375,7 @@ impl Presence {
         match typing::admit(&self.link, self.session.as_ref()) {
             Admission::Ignore => Ok(()),
             Admission::Wait => {
-                if self.runs.hold_warning().is_some() {
-                    self.held_submit = None;
-                    self.refuse_submit(Text::TurnBusy, cx);
-                } else {
-                    self.held_submit = self.held_now(cx).map(|(held, _)| held);
-                }
+                self.held_submit = self.held_now(cx).map(|(held, _)| held);
                 Ok(())
             }
             Admission::Refused(text) => {
@@ -476,6 +479,10 @@ impl Presence {
         self.cut_text(pair, None, held, opening, cx)
     }
 
+    pub(super) fn task_replacement_notice(&self) -> Option<Text> {
+        self.runs.hold_warning().map(|_| Text::AnotherTaskWorking)
+    }
+
     pub(super) fn refuse_submit(&mut self, text: Text, cx: &mut Context<'_, Self>) {
         let previous_error = self.error.clone();
         Submission::Refused(text).update_notice(&mut self.error, &mut self.refusal);
@@ -484,8 +491,8 @@ impl Presence {
 
     /// Sends the composer's draft on an admitted pair, clearing it only once it's sent.
     pub(super) fn send_draft(&mut self, cx: &mut Context<'_, Self>) -> Result<(), OpenError> {
-        if self.runs.hold_warning().is_some() {
-            self.refuse_submit(Text::TurnBusy, cx);
+        if let Some(notice) = self.task_replacement_notice() {
+            self.refuse_submit(notice, cx);
             return Ok(());
         }
         self.cancel_voice(cx);
