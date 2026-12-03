@@ -23,7 +23,7 @@ pub(super) struct Held {
 impl Held {
     pub(super) fn close(&mut self) {
         let at = self.text.len();
-        if at != 0 && self.closes.last() != Some(&at) {
+        if self.closes.last() != Some(&at) {
             self.closes.push(at);
         }
     }
@@ -37,7 +37,7 @@ impl Held {
             .filter_map(move |(end, closed)| {
                 let text = &self.text[start..end];
                 start = end;
-                (!text.is_empty()).then_some((text, closed))
+                (closed || !text.is_empty()).then_some((text, closed))
             })
     }
 }
@@ -80,7 +80,7 @@ impl ReplyGate {
         if self.holding()
             && let Response::Held(held) = std::mem::take(&mut self.response)
         {
-            return (!held.text.is_empty()).then_some(held);
+            return (!held.text.is_empty() || !held.closes.is_empty()).then_some(held);
         }
         None
     }
@@ -125,7 +125,7 @@ mod tests {
         let retained = gate.take_held().expect("reply");
         assert_eq!(
             retained.parts().collect::<Vec<_>>(),
-            [("café", true), ("fin", false)]
+            [("", true), ("café", true), ("fin", false)]
         );
     }
 }

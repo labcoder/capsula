@@ -150,6 +150,8 @@ fn after_error(mut core: Coordinator) -> Coordinator {
 
 #[test]
 fn no_retry_releases_answers_with_their_paragraphs_and_speech() {
+    let marks = crate::test_support::Captured::default();
+    let _capturing = marks.install();
     let mut core = after_error(probing(&[T]));
     core.current.as_mut().expect("run").reply = Some(Reply::new(
         R,
@@ -168,6 +170,71 @@ fn no_retry_releases_answers_with_their_paragraphs_and_speech() {
             vec!["The file is locked.", "\n\nAsk the owner."],
         )
     );
+    assert_eq!(marks.text().matches(r#"kind="text""#).count(), 1);
+}
+
+#[test]
+fn a_leading_close_in_a_held_reply_finishes_the_earlier_speech_tail() {
+    let mut core = probing(&[T]);
+    core.current.as_mut().expect("run").reply = Some(Reply::new(
+        R,
+        24_000,
+        OutputGeneration(1),
+        ReportMode::Legacy,
+    ));
+    assert_eq!(
+        output(&event(
+            &mut core,
+            TurnEvent::TextDelta("Earlier reply".into())
+        )),
+        ("Earlier reply".into(), Vec::new())
+    );
+    let mut core = after_error(core);
+    assert!(event(&mut core, TurnEvent::TextClosed).is_empty());
+    assert!(phrase(&mut core, "The closing answer.").is_empty());
+
+    let mut effects = core.handle(completed(&core)).expect("final response");
+    effects.extend(synthesised(&mut core, 0));
+    assert_eq!(
+        output(&effects),
+        (
+            "\n\nThe closing answer.".into(),
+            vec!["Earlier reply", "\n\nThe closing answer."]
+        )
+    );
+}
+
+#[test]
+fn a_draw_say_alone_does_not_make_a_rejection_a_partial_answer() {
+    for stored in [false, true] {
+        let mut core = probing(&[T]);
+        core.current
+            .as_mut()
+            .expect("run")
+            .unstored
+            .narrate("I'll mark it.", Some("draw"));
+        if stored {
+            core = after_error(core);
+        }
+        let key = crate::coordinator::SendKey::Build(super::super::engine_key(&core, R));
+        core.handle(Input::SendReady { key, hold: None })
+            .expect("grant");
+        let effects = event(
+            &mut core,
+            TurnEvent::Finished(Finish::Failed(EngineFailure::Access(Some(
+                ErrorKey::SessionEnded.into(),
+            )))),
+        );
+        let (text, end) = effects
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::Store(StoreOp::EndRun { text, end, .. }) => Some((text, end)),
+                _ => None,
+            })
+            .expect("stored failure");
+        assert_eq!(*end, RunEnd::Failed(Failure::Engine));
+        assert_eq!(text.as_deref(), (!stored).then_some("I'll mark it."));
+    }
 }
 
 #[test]

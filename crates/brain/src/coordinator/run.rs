@@ -217,9 +217,10 @@ impl Coordinator {
         if current.progress.text_bytes + delta.len() > MAX_TEXT {
             return self.fail(run, Failure::Budget, effects);
         }
+        let first = current.progress.text_bytes == 0;
         current.progress.text_bytes += delta.len();
         match current.gate.response() {
-            Response::Reply => self.reply_delta(key, delta, effects),
+            Response::Reply => self.reply_delta(key, delta, first, effects),
             Response::Held(held) => {
                 if held.text.is_empty() && !delta.is_empty() && current.reply.is_some() {
                     tracing::info!(run = run.0, round = key.round, kind = "held", "narration");
@@ -240,18 +241,18 @@ impl Coordinator {
         &mut self,
         key: BuildKey,
         delta: &str,
+        first: bool,
         effects: &mut Vec<Effect>,
     ) -> Result<(), Stale> {
         let run = key.run;
         let delayed = self.drawing.pending_for(run);
         let current = self.current(run)?;
-        let first = current.progress.text_bytes == delta.len() && !delta.is_empty();
         current.unstored.accept(delta);
         if delayed {
             let output = self.drawing.hold_reply_text(key, delta);
             self.drawing_output(output, effects);
         } else {
-            if first {
+            if first && !delta.is_empty() {
                 narration(current, "text", None);
             }
             let shown = Self::deliver_reply_text(current, delta, effects);
@@ -277,7 +278,7 @@ impl Coordinator {
     ) -> Result<(), Stale> {
         let current = self.current(key.run)?;
         if let Some(held) = current.gate.take_held() {
-            if current.reply.is_some() {
+            if !held.text.is_empty() && current.reply.is_some() {
                 tracing::info!(
                     run = key.run.0,
                     round = key.round,
@@ -285,8 +286,12 @@ impl Coordinator {
                     "narration"
                 );
             }
+            let mut first = current.progress.text_bytes == held.text.len();
             for (text, closed) in held.parts() {
-                self.reply_delta(key, text, effects)?;
+                if !text.is_empty() {
+                    self.reply_delta(key, text, first, effects)?;
+                    first = false;
+                }
                 if closed {
                     self.reply_closed(key, effects);
                 }
@@ -605,7 +610,7 @@ impl Coordinator {
 
 impl Run {
     pub(super) fn wrote_reply(&mut self, text: Option<&ReplyText>) {
-        self.progress.wrote_reply |= text.is_some_and(|reply| !reply.is_empty());
+        self.progress.wrote_reply |= text.is_some_and(ReplyText::has_reply);
     }
 
     pub(super) fn retain_failed_reply(&mut self, effects: &mut Vec<Effect>) {
@@ -618,8 +623,10 @@ impl Run {
                 return;
             }
             for (text, closed) in held.parts() {
-                self.unstored.accept(text);
-                drop(Coordinator::deliver_reply_text(self, text, effects));
+                if !text.is_empty() {
+                    self.unstored.accept(text);
+                    drop(Coordinator::deliver_reply_text(self, text, effects));
+                }
                 if closed {
                     self.progress.paragraph.close();
                 }

@@ -458,6 +458,12 @@ The durable ledger stores a fixed-size digest of round and id without changing i
 
 ## Results
 
+On ChatGPT and the Anthropic key, a typed tool error arms the next response before the stored
+result is rewritten for replay. A successful draw that couldn't be confirmed, or a later shell
+refusal, doesn't arm it. If that next response starts another call, its text is an unspoken
+repair note; if it ends without a call, its text is reply. See [Runs](runs.md) for the hold and its
+failure rules. This doesn't change what the tools return.
+
 `ToolOutput` stores tagged `text`, legacy `history` ranges, `recall` selectors or a fixed `error`.
 History results contain references only. The context builder re-reads live sources at every
 build, fenced against deletion by admission and the send lease, so source text is never copied

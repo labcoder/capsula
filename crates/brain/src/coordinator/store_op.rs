@@ -14,6 +14,7 @@ use crate::store::{EventKind, NewEvent};
 pub struct ReplyText {
     text: String,
     delayed: usize,
+    has_reply: bool,
     rows: Vec<Row>,
 }
 
@@ -32,8 +33,13 @@ enum Row {
 impl ReplyText {
     /// Accepted text waits behind what was delivered until [`Self::release`] delivers it.
     pub(super) fn accept(&mut self, text: &str) {
+        self.has_reply |= !text.is_empty();
         self.text.push_str(text);
         self.delayed += text.len();
+    }
+
+    pub(super) fn has_reply(&self) -> bool {
+        self.has_reply
     }
 
     /// Delivers the next `bytes` of accepted text, after `paragraph`.
@@ -138,6 +144,7 @@ impl From<&str> for ReplyText {
 impl From<String> for ReplyText {
     fn from(text: String) -> Self {
         Self {
+            has_reply: !text.is_empty(),
             text,
             ..Self::default()
         }
