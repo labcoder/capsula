@@ -8,7 +8,7 @@
 pub(crate) mod card;
 #[expect(
     dead_code,
-    reason = "nothing reads a spring until the first surface lands"
+    reason = "the bare peek paints settled shapes; the animated dock will read the springs"
 )]
 pub(crate) mod motion;
 pub(crate) mod theme;

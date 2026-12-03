@@ -4,7 +4,7 @@ use std::cell::Cell;
 
 use kumochi_shell_core::platform::presence::{HoverBoundary, is_promoted_mouse, signed_words};
 use kumochi_shell_core::presence::dock::PeekEvent;
-use kumochi_shell_core::presence::geometry::peek::Hit;
+use kumochi_shell_core::presence::geometry::peek::{Click, Hit, Press};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -20,7 +20,7 @@ const MK_LBUTTON: usize = 1;
 #[derive(Default)]
 pub(super) struct Pointer {
     geometry: Cell<Option<DockGeometry>>,
-    pressed: Cell<Option<(Hit, bool)>>,
+    pressed: Cell<Option<Press>>,
     tracked: HoverBoundary,
     // A promoted press also needs leave tracking, but doesn't hold the peek open.
     hovered: Cell<bool>,
@@ -66,20 +66,15 @@ impl Pointer {
             .hit([left.checked_add(x)?, top.checked_add(y)?], g.visibility?)
     }
 
-    fn button(&self, msg: u32, target: Option<(Hit, bool)>) -> Option<NativeEvent> {
+    fn button(&self, msg: u32, target: Option<Press>) -> Option<NativeEvent> {
         if msg == WM_LBUTTONDOWN {
             self.pressed.set(target);
             return None;
         }
-        let down = self.pressed.take()?;
-        if Some(down) != target {
-            return None;
-        }
-        match down {
-            (Hit::Peek, _) => Some(NativeEvent::OpenTyping),
-            (Hit::Bar, true) => Some(NativeEvent::Pointer(PeekEvent::BarTapped)),
-            (Hit::Bar, false) => None,
-        }
+        Some(match self.pressed.take()?.released_on(target)? {
+            Click::OpenTyping => NativeEvent::OpenTyping,
+            Click::BarTapped => NativeEvent::Pointer(PeekEvent::BarTapped),
+        })
     }
 
     pub(super) fn message(
@@ -114,7 +109,10 @@ impl Pointer {
             return Some(LRESULT(0));
         }
         let promoted = is_promoted_mouse();
-        let target = self.hit(lparam).map(|hit| (hit, promoted));
+        let target = self.hit(lparam).map(|hit| Press {
+            hit,
+            touch_or_pen: promoted,
+        });
         let needs_track =
             target.is_some() && (msg == WM_LBUTTONDOWN || (msg == WM_MOUSEMOVE && !promoted));
         let tracked = self.tracked.inside()
@@ -152,7 +150,13 @@ mod tests {
         let (bar, corridor, card, corner) =
             (point(202, 4), point(202, 40), point(62, 94), point(32, 64));
         let button = |message, at, promoted| {
-            pointer.button(message, pointer.hit(at).map(|hit| (hit, promoted)))
+            pointer.button(
+                message,
+                pointer.hit(at).map(|hit| Press {
+                    hit,
+                    touch_or_pen: promoted,
+                }),
+            )
         };
         let click = |down, up, promoted| {
             assert!(button(WM_LBUTTONDOWN, down, promoted).is_none());

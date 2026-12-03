@@ -120,6 +120,7 @@ impl DockUi {
 impl Drop for DockUi {
     /// The keys stop first, then the icon goes, while the proxy's window they name still lives.
     fn drop(&mut self) {
+        // shortcut: proxy and mask cleanup log Windows failures synchronously until OSC-1214.
         self.display.end();
         if self.confirmed.is_some() {
             binding::tell(NativeEvent::DockPlaced(None));
@@ -216,10 +217,7 @@ pub(super) fn place(surface: SurfaceId, position: Position) -> Outcome {
 fn place_in(window: HWND, surface: SurfaceId, position: Position) -> Outcome {
     with_dock(surface, window, |held| {
         if held.as_ref().is_none_or(|ui| ui.surface != surface) {
-            let Some(g) = geometry(window, position, Some(Visibility::Rest)) else {
-                return Outcome::Failed(Failure::Os);
-            };
-            *held = DockUi::new(surface, [g.envelope[2], g.envelope[3]]).ok();
+            *held = DockUi::new(surface, [1, 1]).ok();
             // Armed once the dock it replaced has dropped and disarmed.
             if let Some(ui) = held.as_ref()
                 && let Some(keys) = &ui.keys
@@ -279,24 +277,26 @@ pub(super) fn display_changed(surface: SurfaceId, window: HWND) {
     update(surface, window, Change::Display);
 }
 
-fn update(surface: SurfaceId, window: HWND, change: Change) {
-    let result = with_dock(surface, window, |held| {
-        if let Change::Peek(visibility) = change
-            && let Some(ui) = held.as_mut()
+fn apply(held: &mut Option<DockUi>, window: HWND, change: Change) -> Outcome {
+    if let Change::Peek(visibility) = change
+        && let Some(ui) = held.as_mut()
+    {
+        ui.visibility = visibility;
+        if let Some(g) = ui.confirmed.map(|old| DockGeometry { visibility, ..old })
+            && binding::bounds(window) == Some(g.envelope)
+            && binding::bounds(ui.proxy.hwnd()) == Some(g.envelope)
+            && ui.upload(g).is_ok()
         {
-            ui.visibility = visibility;
-            if let Some(g) = ui.confirmed.map(|old| DockGeometry { visibility, ..old })
-                && binding::bounds(window) == Some(g.envelope)
-                && binding::bounds(ui.proxy.hwnd()) == Some(g.envelope)
-                && ui.upload(g).is_ok()
-            {
-                ui.confirmed = Some(g);
-                ui.pointer.set(Some(g));
-                return Outcome::Done;
-            }
+            ui.confirmed = Some(g);
+            ui.pointer.set(Some(g));
+            return Outcome::Done;
         }
-        refresh(held, window)
-    });
+    }
+    refresh(held, window)
+}
+
+fn update(surface: SurfaceId, window: HWND, change: Change) {
+    let result = with_dock(surface, window, |held| apply(held, window, change));
     if result == Outcome::Failed(Failure::Refused) && binding::window(surface) == Some(window) {
         binding::lose(surface);
     }
@@ -355,13 +355,20 @@ fn with_dock(
     let mut held = DOCK.take();
     let before = held.as_ref().and_then(|ui| ui.confirmed);
     let mut outcome = run(&mut held);
-    while (DISPLAY_CHANGED.replace(false) || PENDING_PEEK.get().is_some())
-        && TURN.get() == Turn::Open
+    while TURN.get() == Turn::Open
         && outcome == Outcome::Done
         && held.as_ref().is_some_and(|ui| ui.wanted.is_some())
     {
-        outcome = refresh(&mut held, window);
+        let change = if DISPLAY_CHANGED.replace(false) {
+            Change::Display
+        } else if let Some(change) = PENDING_PEEK.take() {
+            change
+        } else {
+            break;
+        };
+        outcome = apply(&mut held, window, change);
     }
+    DISPLAY_CHANGED.set(false);
     PENDING_PEEK.set(None);
     let turn = TURN.replace(Turn::Idle);
     if turn == Turn::Open
@@ -548,6 +555,103 @@ pub(super) mod tests {
                 .expect("the live proxy accepts the envelope");
             assert_eq!(binding::bounds(original_proxy), Some(envelope));
         }
+        destroy(window);
+    }
+
+    #[test]
+    fn the_hidden_proxy_routes_only_confirmed_idle_pointer_input() {
+        use kumochi_shell_core::presence::dock::PeekEvent::{BarTapped, HoverEntered, HoverLeft};
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetMessageExtraInfo, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+        };
+
+        let _turn = turn();
+        let mut ui = DockUi::new(DOCK_SURFACE, [404, 188]).expect("a hidden proxy");
+        let geometry = |left| {
+            DockGeometry::new(
+                Position::TopCenter,
+                [left, -900, 1440, 900],
+                1.0,
+                Some(Visibility::Open),
+            )
+            .expect("the desktop fits")
+        };
+        let g = geometry(-1440);
+        ui.upload(g).expect("mask uploaded without showing");
+        ui.pointer.set(Some(g));
+        let proxy = ui.proxy.hwnd();
+        assert!(!shown(proxy));
+        let (notices, told) = async_channel::unbounded();
+        binding::watch(notices);
+        let point = |x: isize, y: isize| LPARAM(x | (y << 16));
+        let bar = point(202, 4);
+        let card = point(62, 94);
+        let send = |message, point| {
+            // SAFETY: an integer-only message to this thread's hidden test proxy.
+            unsafe { SendMessageW(proxy, message, None, Some(point)) };
+        };
+        let pointer = |expected| {
+            assert!(matches!(told.try_recv(), Ok(NativeEvent::Pointer(got)) if got == expected));
+        };
+        let empty = || assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
+        send(WM_MOUSEMOVE, bar);
+        send(WM_MOUSEMOVE, bar);
+        send(WM_LBUTTONDOWN, card);
+        send(WM_LBUTTONUP, card);
+        send(WM_MOUSELEAVE, LPARAM(0));
+        pointer(HoverEntered);
+        assert!(matches!(told.try_recv(), Ok(NativeEvent::OpenTyping)));
+        pointer(HoverLeft);
+        empty();
+
+        // Give the handler the metadata Windows attaches to a promoted touch message.
+        for message in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_LBUTTONUP] {
+            // SAFETY: a thread-local integer tag; the previous value is restored below.
+            let prior = unsafe { SetMessageExtraInfo(LPARAM(0xff51_5780_usize.cast_signed())) };
+            let handled = ui.pointer.message(proxy, message, WPARAM(1), bar);
+            // SAFETY: restores this same thread's previous tag before checking the answer.
+            unsafe { SetMessageExtraInfo(prior) };
+            assert_eq!(handled, Some(LRESULT(0)));
+        }
+        pointer(BarTapped);
+        empty();
+
+        send(WM_LBUTTONDOWN, card);
+        inside(DOCK_SURFACE, proxy, Outcome::Done, || {
+            send(WM_MOUSEMOVE, bar);
+            send(WM_LBUTTONUP, card);
+            send(WM_LBUTTONDOWN, card);
+        });
+        send(WM_LBUTTONUP, card);
+        empty();
+
+        let moved = geometry(-1500);
+        ui.upload(moved).expect("moved before confirmation");
+        send(WM_MOUSEMOVE, bar);
+        send(WM_LBUTTONDOWN, card);
+        send(WM_LBUTTONUP, card);
+        empty();
+        ui.pointer.set(Some(moved));
+        send(WM_LBUTTONDOWN, card);
+        send(WM_LBUTTONUP, card);
+        assert!(matches!(told.try_recv(), Ok(NativeEvent::OpenTyping)));
+        empty();
+        assert!(!shown(proxy));
+    }
+
+    #[test]
+    fn a_proxy_that_cannot_hide_or_accept_an_empty_mask_is_refused() {
+        let _turn = turn();
+        let mut ui = DockUi::new(DOCK_SURFACE, [8, 8]).expect("a hidden proxy");
+        let window = hidden();
+        let detached = Proxy::detached(None, Rc::default(), Box::new(|_, _, _, _| None));
+        let live = std::mem::replace(&mut ui.proxy, detached);
+        let outcome = ui.close(window);
+        ui.proxy = live;
+        assert_eq!(outcome, Outcome::Failed(Failure::Refused));
+        assert!(!shown(window) && !shown(ui.proxy.hwnd()));
         destroy(window);
     }
 
@@ -760,5 +864,51 @@ pub(super) mod tests {
             "the tray told the pump inside the turn"
         );
         destroy(window);
+    }
+
+    pub(in crate::platform::windows) fn confirm_hidden(
+        surface: SurfaceId,
+        window: HWND,
+    ) -> DockGeometry {
+        use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
+
+        let geometry = DockGeometry::new(
+            Position::TopCenter,
+            [0, 0, 800, 600],
+            1.0,
+            Some(Visibility::Rest),
+        )
+        .expect("fixture area fits");
+        let [x, y, width, height] = geometry.envelope;
+        // SAFETY: only moves and sizes the fixture's hidden window, without activating or showing it.
+        unsafe {
+            SetWindowPos(
+                window,
+                None,
+                x,
+                y,
+                width,
+                height,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            )
+        }
+        .expect("hidden overlay sized");
+        assert_eq!(binding::bounds(window), Some(geometry.envelope));
+        assert_eq!(
+            with_dock(surface, window, |held| {
+                let ui = held.as_mut().expect("made dock");
+                let geometry = DockGeometry {
+                    visibility: ui.visibility,
+                    ..geometry
+                };
+                ui.upload(geometry).expect("hidden proxy mask");
+                assert_eq!(binding::bounds(ui.proxy.hwnd()), Some(geometry.envelope));
+                ui.wanted = Some(geometry.position);
+                ui.confirmed = Some(geometry);
+                Outcome::Done
+            }),
+            Outcome::Done
+        );
+        geometry
     }
 }

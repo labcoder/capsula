@@ -55,8 +55,8 @@ use nsh_core::desktop::{
 };
 use nsh_core::element::desktop::{current_window, on_quit_request, quit, set_quit_mode, window};
 use nsh_core::element::{
-    Component, ElementRef, IntoElement, NoEvent, Owner, Props, Scope, blocking, element_ref,
-    run_on_main_thread, signal, spawn, timer, timer_until,
+    Component, Element, ElementRef, IntoElement, NoEvent, Owner, Props, Scope, blocking,
+    element_ref, native, run_on_main_thread, signal, spawn, timer, timer_until,
 };
 use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, Components, Root, run_app};
 
@@ -190,7 +190,7 @@ impl Component for EmptyApp {
             .on_close_press(move |_| close())
             .content(move || {
                 current_window().hide();
-                dock_view::content(marker, geometry)
+                dock_view::content(native(binding::MARKER).element_ref(&marker), geometry)
             })
     }
 }

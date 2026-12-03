@@ -999,10 +999,23 @@ fn passive_input_keeps_the_peek_but_only_an_explicit_request_opens_typing() {
         now + Duration::from_secs(1),
     );
     assert_eq!(owed(&mut shell), ["peek Some(Rest)"]);
-    shell.native(NativeEvent::OpenTyping, now + Duration::from_secs(2));
+    let later = now + Duration::from_secs(2);
+    shell.native(NativeEvent::Pointer(PeekEvent::HoverEntered), later);
+    shell.native(NativeEvent::Pointer(PeekEvent::HoverLeft), later);
+    assert_eq!(owed(&mut shell), ["peek Some(Open)", "wake"]);
+    shell.native(NativeEvent::Tick, later + Duration::from_millis(259));
+    assert!(owed(&mut shell).is_empty());
+    shell.native(NativeEvent::Tick, later + Duration::from_millis(260));
+    assert_eq!(owed(&mut shell), ["peek Some(Rest)"]);
+    shell.native(NativeEvent::OpenTyping, later + Duration::from_secs(1));
     assert_eq!(
         owed(&mut shell),
         ["Open { opening: 1, position: TopCenter }"]
+    );
+    assert_eq!(typed(&mut shell, [TypingEvent::Shown(1)]), ["peek None"]);
+    assert_eq!(
+        typed(&mut shell, [TypingEvent::Dismissed(1)]),
+        ["Hide { opening: 1, restore: true }", "peek Some(Rest)"]
     );
 }
 

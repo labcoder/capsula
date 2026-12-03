@@ -21,6 +21,37 @@ pub enum Hit {
     Peek,
 }
 
+/// The hit and input source at one end of a click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Press {
+    /// The shape that owns the point.
+    pub hit: Hit,
+    /// A touch or pen contact rather than an ordinary mouse button.
+    pub touch_or_pen: bool,
+}
+
+/// What the dock requests after a matching release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Click {
+    /// A contact on the bar keeps the peek open.
+    BarTapped,
+    /// A click on the card or corridor requests typing.
+    OpenTyping,
+}
+
+impl Press {
+    /// Both ends must belong to the same target and input source.
+    pub fn released_on(self, target: Option<Self>) -> Option<Click> {
+        if Some(self) != target {
+            return None;
+        }
+        match self.hit {
+            Hit::Bar => self.touch_or_pen.then_some(Click::BarTapped),
+            Hit::Peek => Some(Click::OpenTyping),
+        }
+    }
+}
+
 /// Which of the bare peek's shapes own input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Visibility {
@@ -211,7 +242,29 @@ fn span([x, y, width, height]: [i32; 4], row: i32) -> Option<[i32; 2]> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DockEdge, DockPosition, Hit, Position, RoundedRect, Visibility};
+    use super::{Click, DockEdge, DockPosition, Hit, Position, Press, RoundedRect, Visibility};
+
+    #[test]
+    fn a_click_requires_matching_ends_and_only_contact_taps_the_bar() {
+        let mouse = Press {
+            hit: Hit::Bar,
+            touch_or_pen: false,
+        };
+        let tap = Press {
+            touch_or_pen: true,
+            ..mouse
+        };
+        let peek = Press {
+            hit: Hit::Peek,
+            ..mouse
+        };
+        assert_eq!(mouse.released_on(Some(mouse)), None);
+        assert_eq!(tap.released_on(Some(tap)), Some(Click::BarTapped));
+        assert_eq!(peek.released_on(Some(peek)), Some(Click::OpenTyping));
+        assert_eq!(peek.released_on(Some(mouse)), None);
+        assert_eq!(tap.released_on(Some(mouse)), None);
+        assert_eq!(peek.released_on(None), None);
+    }
 
     #[test]
     fn saved_places_put_the_pill_on_an_edge_and_keep_the_card_inside() {
