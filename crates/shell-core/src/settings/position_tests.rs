@@ -43,6 +43,16 @@ fn a_link_error_restores_the_dock_only_for_account_source() {
 }
 
 #[test]
+fn an_erased_profile_gets_no_dock_move_made_for_the_old_one() {
+    let mut state = Settings::default();
+    state.send_dock_position(DockPosition::BottomLeft, |_| panic!("offline send"));
+    state.forget_profile();
+    state.set_view(view(DockPosition::TopCenter), Update::Unsolicited);
+    assert!(!state.flush_offline_position(|_| panic!("the old profile's move")));
+    assert_eq!(state.dock_position_choice(), Some(DockPosition::TopCenter));
+}
+
+#[test]
 fn offline_picks_coalesce_and_flush_once_after_admission() {
     let mut state = Settings::default();
     assert_eq!(state.dock_position_choice(), None);

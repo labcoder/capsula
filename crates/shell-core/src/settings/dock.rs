@@ -37,6 +37,11 @@ impl Settings {
         self.flush_offline_position(send)
     }
 
+    /// The profile was erased, so a dock move made for the old one isn't replayed into the new.
+    pub fn forget_profile(&mut self) {
+        self.offline_position = None;
+    }
+
     pub fn flush_offline_position(&mut self, send: impl FnOnce(SettingsOp) -> bool) -> bool {
         let (Some(intent), Some(view)) = (self.offline_position, self.view.as_ref()) else {
             return false;

@@ -144,7 +144,7 @@ fn a_maintenance_start_stays_connected_without_settings_and_takes_try_again() {
 }
 
 #[test]
-fn a_restart_for_an_erase_waits_its_own_budget_and_spends_no_loss() {
+fn the_erase_s_connection_ends_on_purpose_and_its_reconnect_waits_longer() {
     let (events, states) = async_channel::unbounded();
     let (brains, ends) = mpsc::channel();
     let mut attempt = 0_u64;
@@ -178,27 +178,39 @@ fn a_restart_for_an_erase_waits_its_own_budget_and_spends_no_loss() {
     let (budget, control, data) = brain();
     assert!(budget <= Duration::from_secs(10));
     let first = connected(next(&states));
-    let generation = first.generation();
-    report(&control, Some(1), EraseState::Restarting);
-    assert_eq!(
-        erased(next(&states)),
-        (generation, Some(1), EraseState::Restarting)
-    );
-    drop((control, data));
-    assert!(matches!(
-        next(&states),
-        LinkEvent::State(LinkState::Reconnecting)
-    ));
-    let (budget, control, data) = brain();
-    assert!(
-        budget > Duration::from_secs(50),
-        "the restart waits for the brain's sign-outs and erase"
-    );
-    let _second = connected(next(&states));
+    link.delete(ThreadId(4));
+    assert!(link.send_control(&first, erase(1)));
+    assert_eq!(read(&control), erase(1));
     drop((control, data));
     assert!(
         matches!(next(&states), LinkEvent::State(LinkState::Reconnecting)),
-        "the restart's loss wasn't counted, so this is the first"
+        "the connection the erase was sent on ends on purpose, even with Restarting lost"
+    );
+    let (budget, control, data) = brain();
+    assert!(
+        budget > Duration::from_secs(50),
+        "the reconnect waits for the brain's sign-outs and erase"
+    );
+    let second = connected(next(&states));
+    assert!(!link.send_deletes(&second));
+    assert!(!link.send_control(&second, ControlToBrain::Pong));
+    let complete = EraseState::Complete {
+        remote_confirmed: true,
+    };
+    report(&control, None, complete);
+    assert_eq!(erased(next(&states)), (second.generation(), None, complete));
+    link.forget_profile();
+    assert!(link.send_deletes(&second));
+    assert!(link.send_control(&second, ControlToBrain::Pong));
+    assert_eq!(
+        read(&control),
+        ControlToBrain::Pong,
+        "no delete for the old profile reaches the new one"
+    );
+    drop((control, data));
+    assert!(
+        matches!(next(&states), LinkEvent::State(LinkState::Reconnecting)),
+        "the erase's loss wasn't counted, so this is the first"
     );
     let (budget, control, data) = brain();
     assert!(budget <= Duration::from_secs(10));

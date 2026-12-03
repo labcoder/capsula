@@ -644,8 +644,11 @@ impl Presence {
         }
     }
 
-    /// The brain's profile is new: Welcome is owed again, and no list or history is the old one's.
+    /// The erase this shell sent is done: nothing queued for the old profile is sent to the new
+    /// one, Welcome is owed again, and no list or history is the old one's.
     fn forget_profile(&mut self, cx: &mut Context<'_, Self>) {
+        self.settings.update(cx, |state, _| state.forget_profile());
+        self.link.forget_profile();
         self.onboarding_run = crate::onboarding::ThisRun::Owed;
         for model in [&self.threads, &self.chat] {
             model.update(cx, |state, cx| {
@@ -653,6 +656,7 @@ impl Presence {
                 cx.notify();
             });
         }
+        self.request_pages(cx);
     }
 
     fn settings_changed(
@@ -674,13 +678,6 @@ impl Presence {
             return;
         }
         self.runs.settings(view.main_thread);
-        if self
-            .runs
-            .profile_viewed(generation, view.onboarded)
-            .is_some()
-        {
-            self.forget_profile(cx);
-        }
         #[cfg(any(debug_assertions, all(windows, feature = "gate-draw-replay")))]
         self.submit_draw_fixture(cx);
         if !view.hold_to_talk {

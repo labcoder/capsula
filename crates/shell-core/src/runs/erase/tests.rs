@@ -155,7 +155,6 @@ fn one_erase_per_connection_fences_writes_until_its_answer() {
 fn a_maintenance_start_retries_after_incomplete_and_complete_starts_a_new_profile() {
     let paste = KeyPaste::default();
     let mut runs = ready(3);
-    assert_eq!(runs.profile_viewed(3, true), None);
     show(&mut runs, 3, 3);
     let _cleared = runs.clear();
     show(&mut runs, 3, 4);
@@ -174,6 +173,7 @@ fn a_maintenance_start_retries_after_incomplete_and_complete_starts_a_new_profil
     };
     assert_eq!(runs.apply_data(answer, 10), 10);
     assert_eq!(runs.shown().map(|shown| shown.run), Some(RunId(7)));
+    runs.confirm_erase(false, &paste, |_| true).unwrap();
     runs.disconnected();
 
     runs.connected(4);
@@ -200,6 +200,10 @@ fn a_maintenance_start_retries_after_incomplete_and_complete_starts_a_new_profil
             runs.profile_erased(4, Some(request), EraseState::Erasing),
             Some(EraseUpdate::Erasing)
         );
+        assert_eq!(
+            runs.confirm_erase(true, &paste, |_| panic!("one retry per Incomplete")),
+            Err(Refused::Busy)
+        );
         if request == 1 {
             let logs = left(Category::Logs);
             assert_eq!(
@@ -218,7 +222,7 @@ fn a_maintenance_start_retries_after_incomplete_and_complete_starts_a_new_profil
             }
         ),
         Some(EraseUpdate::Reset {
-            remote_confirmed: Some(false)
+            remote_confirmed: false
         })
     );
     assert_eq!(runs.target(), Target::Kumo);
@@ -228,7 +232,14 @@ fn a_maintenance_start_retries_after_incomplete_and_complete_starts_a_new_profil
 
     runs.connected(5);
     runs.settings(ThreadId(1));
-    assert_eq!(runs.profile_viewed(5, false), None, "one reset per erase");
+    let again = EraseState::Complete {
+        remote_confirmed: false,
+    };
+    assert_eq!(
+        runs.profile_erased(5, None, again),
+        None,
+        "one reset per erase"
+    );
     show(&mut runs, 5, 3);
     assert_eq!(
         runs.scenes().count(),
@@ -239,33 +250,40 @@ fn a_maintenance_start_retries_after_incomplete_and_complete_starts_a_new_profil
 }
 
 #[test]
-fn a_reconnect_that_meets_an_unonboarded_profile_resets_once() {
+fn a_complete_resets_only_an_erase_this_shell_sent_and_writes_wait_until_it() {
+    let paste = KeyPaste::default();
+    let complete = EraseState::Complete {
+        remote_confirmed: true,
+    };
     let mut runs = ready(3);
-    assert_eq!(runs.profile_viewed(3, true), None);
     assert!(runs.select_thread(Some(TASK)));
+    assert_eq!(runs.profile_erased(3, None, complete), None);
+    assert_eq!(
+        runs.target(),
+        Target::Task(TASK),
+        "an unasked Complete is ignored"
+    );
+    runs.confirm_erase(true, &paste, |_| true).unwrap();
+    assert_eq!(
+        runs.profile_erased(3, Some(1), EraseState::Restarting),
+        Some(EraseUpdate::Restarting)
+    );
     runs.disconnected();
 
     runs.connected(4);
-    assert_eq!(runs.profile_viewed(4, true), None);
-    assert_eq!(runs.target(), Target::Task(TASK));
-    runs.disconnected();
-
-    runs.connected(5);
-    assert_eq!(runs.profile_viewed(4, false), None);
+    runs.settings(MAIN);
+    assert_eq!(runs.check_draft("before Complete"), Err(Refused::Busy));
     assert_eq!(
-        runs.profile_viewed(5, false),
+        runs.confirm_erase(true, &paste, |_| panic!("the erase isn't replayed")),
+        Err(Refused::Busy)
+    );
+    assert_eq!(
+        runs.profile_erased(4, None, complete),
         Some(EraseUpdate::Reset {
-            remote_confirmed: None
+            remote_confirmed: true
         })
     );
     assert_eq!(runs.target(), Target::Kumo);
-    assert_eq!(runs.profile_viewed(5, false), None);
-    runs.disconnected();
-
-    runs.connected(6);
-    assert_eq!(
-        runs.profile_viewed(6, false),
-        None,
-        "a profile still being onboarded is the same one"
-    );
+    assert_eq!(runs.check_draft("a new profile"), Ok(()));
+    assert_eq!(runs.profile_erased(4, None, complete), None, "one reset");
 }

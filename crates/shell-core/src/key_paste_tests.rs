@@ -619,3 +619,18 @@ fn a_local_recovery_read_only_unlocks_its_revision_during_catalog_checking() {
     assert!(!state.can_paste());
     assert_eq!(state.removal_confirmation(), None);
 }
+
+#[test]
+fn a_second_paste_waits_for_the_first_write_to_return() {
+    let mut state = model(KeyView::Missing);
+    let at = begin(&mut state, KEY);
+    let len = u16::try_from(KEY.len()).expect("bounded");
+    let job = state
+        .planned(SESSION, &plan(at.request, len), Instant::now())
+        .expect("a write job");
+    state.disconnected();
+    state.receive(KeyView::Missing, None);
+    assert!(state.start_read(SESSION, Instant::now()).is_none());
+    drop(job);
+    assert!(state.start_read(SESSION, Instant::now()).is_some());
+}

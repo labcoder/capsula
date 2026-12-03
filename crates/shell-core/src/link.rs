@@ -549,7 +549,8 @@ enum Attendance {
     Lost,
     Retry,
     TalkBackChanged,
-    /// The brain said it ends this connection for an erase, so its loss isn't a crash.
+    /// The connection an erase was sent on, or a maintenance start's after Complete, ended: the
+    /// brain restarts on purpose, so its loss isn't a crash.
     Restarting,
 }
 
@@ -737,8 +738,11 @@ struct Shared {
     quit_end: OnceLock<QuitEnd>,
     /// Why a link that doesn't relaunch ended, first reason only.
     refusal: OnceLock<Refusal>,
-    /// The connection an erase fences, or zero: it takes only `Quitting` and `EraseProfile`.
+    /// A maintenance start's connection, or zero: it takes only `Quitting` and `EraseProfile`.
     erase_fence: AtomicU64,
+    /// The connection an erase was sent on, or zero, until the erase is refused or its profile is
+    /// forgotten. Until then every connection takes only `Quitting` and `EraseProfile`.
+    erase_owed: AtomicU64,
 }
 
 /// Why a link that doesn't relaunch ended: the first refusal it met, by kind. A first touch
@@ -1027,13 +1031,9 @@ impl Shared {
     }
 
     fn erase_fenced(&self, generation: u64) -> bool {
-        generation != 0 && self.erase_fence.load(Ordering::SeqCst) == generation
-    }
-
-    fn lift_erase_fence(&self, generation: u64) {
-        let _lifted =
-            self.erase_fence
-                .compare_exchange(generation, 0, Ordering::SeqCst, Ordering::SeqCst);
+        generation != 0
+            && (self.erase_owed.load(Ordering::SeqCst) != 0
+                || self.erase_fence.load(Ordering::SeqCst) == generation)
     }
 
     fn deletes(&self) -> std::sync::MutexGuard<'_, Vec<Held>> {
@@ -1547,6 +1547,13 @@ impl LinkHandle {
             .unwrap_or(false)
     }
 
+    /// The erase's profile is gone: deletes held for its threads are dropped, and the connection
+    /// takes writes again.
+    pub fn forget_profile(&self) {
+        self.shared.deletes().clear();
+        self.shared.erase_owed.store(0, Ordering::SeqCst);
+    }
+
     /// The brain answered `thread`'s delete, so it's no longer sent.
     pub fn settle_delete(&self, thread: ThreadId) {
         self.shared.deletes().retain(|held| held.thread != thread);
@@ -1658,11 +1665,7 @@ impl LinkHandle {
             }
             return queued;
         }
-        if erase {
-            shared
-                .erase_fence
-                .store(session.generation, Ordering::SeqCst);
-        }
+        let owed = erase.then(|| shared.erase_owed.swap(session.generation, Ordering::SeqCst));
         let queued = shared
             .outbox(session, |outbox| {
                 if let ControlToBrain::ClearMainChat { after_turns, .. } = &mut message {
@@ -1676,8 +1679,10 @@ impl LinkHandle {
                 queued
             })
             .unwrap_or(false);
-        if erase && !queued {
-            shared.lift_erase_fence(session.generation);
+        if let Some(owed) = owed
+            && !queued
+        {
+            shared.erase_owed.store(owed, Ordering::SeqCst);
         }
         queued
     }
@@ -2223,6 +2228,13 @@ impl Link {
             let attended =
                 self.attend_until(connection, child.as_ref(), events, reconnect_by, &attempt);
             let settled = child.map(platform::ChildOwner::settle);
+            let owed = self.shared.erase_owed.load(Ordering::SeqCst);
+            let attended =
+                if attended == Attendance::Lost && attempt.generation.get() == Some(&owed) {
+                    Attendance::Restarting
+                } else {
+                    attended
+                };
             if self.quitting() {
                 if let Some(settled) = settled {
                     let _first = self.shared.quit_end.set(QuitEnd {
@@ -2249,7 +2261,7 @@ impl Link {
                 return;
             };
             (state, last_loss, repair_of) = next;
-            if attended == Attendance::Restarting {
+            if self.shared.erase_owed.load(Ordering::SeqCst) != 0 {
                 budget = ERASE_RESTART_TIMEOUT;
             }
         }
@@ -2931,10 +2943,14 @@ fn watch(
             }
             Ok(Some(ControlToShell::ProfileErase { request, state })) => {
                 match state {
-                    EraseState::Busy | EraseState::Failed => shared.lift_erase_fence(generation),
-                    EraseState::Restarting | EraseState::Complete { .. } => {
-                        shared.erase_fence.store(generation, Ordering::SeqCst);
-                        *attendance = Attendance::Restarting;
+                    EraseState::Busy | EraseState::Failed => {
+                        shared.erase_owed.store(0, Ordering::SeqCst);
+                    }
+                    EraseState::Restarting => *attendance = Attendance::Restarting,
+                    EraseState::Complete { .. } => {
+                        if shared.erase_fence.load(Ordering::SeqCst) == generation {
+                            *attendance = Attendance::Restarting;
+                        }
                     }
                     EraseState::Erasing | EraseState::Incomplete { .. } => {
                         shared.erase_fence.store(generation, Ordering::SeqCst);

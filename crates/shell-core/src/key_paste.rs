@@ -246,6 +246,7 @@ impl KeyPaste {
         self.view
             .is_some_and(|view| view != KeyView::Checking || self.recovery_read)
             && !self.saving()
+            && !self.writing()
             && self.removal.is_none()
     }
 
