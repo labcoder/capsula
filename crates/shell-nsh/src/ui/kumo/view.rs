@@ -3,7 +3,7 @@
 
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use kumochi_shell_core::presence::kumo::Wake;
 use kumochi_shell_core::strings::Strings;
@@ -15,6 +15,7 @@ use nsh_core::element::{
     signal, spawn, text, timer, timer_until, untracked, view, when,
 };
 use nsh_core::shader::{Shader, UniformValue};
+use nsh_core::time::now;
 
 use super::{Input, Place, Preset, Shown, Stage, Words};
 use crate::platform::shell::{DockGeometry, Told};
@@ -31,7 +32,7 @@ const WARM_FOR: Duration = Duration::from_secs(1);
 const WORD_TOP: f32 = 27.0;
 
 /// One of the shader's words from the placement: its name in `kumo.wgsl` and its value.
-type Placed = (&'static str, fn(&Place) -> [f32; 4]);
+type Placed = (&'static str, fn(Place) -> [f32; 4]);
 
 const PLACED: [Placed; 4] = [
     ("k", |place| place.k),
@@ -137,7 +138,7 @@ fn mounted(
     preset: Option<Preset>,
     program: Option<Shader>,
 ) -> [AnyElement; 2] {
-    let start = Instant::now();
+    let start = now();
     let compiles = program.is_some();
     // A memo, so a place that moves and still holds the cloud doesn't step the presenter.
     let fits = computed(move || place.with(|place| place.is_some_and(Place::drawn)));
@@ -166,7 +167,7 @@ fn mounted(
     };
     effect(move || {
         let (input, refresh) = (read(), refresh());
-        let mut wake = show(stage.borrow_mut().step(input, Instant::now()));
+        let mut wake = show(stage.borrow_mut().step(input, now()));
         let stage = Rc::clone(&stage);
         // This run's task ends at the effect's next run and when the peek closes, so at most one
         // wake is ever pending and a closed peek leaves none.
@@ -181,7 +182,9 @@ fn mounted(
                     },
                     Wake::At(at) => {
                         timer_until(at).await;
-                        Instant::now()
+                        let now = now();
+                        debug_assert!(now >= at, "the wake came on another clock than its timer's");
+                        now
                     }
                     Wake::None => return,
                 };
@@ -201,9 +204,7 @@ fn mounted(
                 UniformValue::List(Vec::from(words.get().packed().map(UniformValue::from)))
             });
             for (name, word) in PLACED {
-                cloud = cloud.uniform(name, move || {
-                    place.get().map_or([0.0; 4], |place| word(&place))
-                });
+                cloud = cloud.uniform(name, move || place.get().map_or([0.0; 4], word));
             }
             for (name, tone) in PALETTE {
                 cloud = cloud.uniform(name, move || color(tint(tone)));
