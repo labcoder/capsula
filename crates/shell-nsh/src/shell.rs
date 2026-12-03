@@ -524,12 +524,7 @@ impl Shell {
         }
         let post = next.map(|request| self.post(request));
         if !self.quit && !self.dock.settled() {
-            self.peek.apply(
-                now,
-                !self.keys.failed && self.keys.current.is_some(),
-                matches!(self.panel, Panel::Shown(_)),
-                &mut self.owed,
-            );
+            self.peek.apply(now, self.keys, self.panel, &mut self.owed);
         }
         self.excluding(now);
         post

@@ -4,7 +4,7 @@ use kumochi_shell_core::presence::dock::{PeekEvent, PeekHolders};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{RoundedRect, Shapes, Visibility};
 
-use super::{Next, Owed};
+use super::{KeysRole, Next, Owed, Panel};
 
 /// Physical geometry and input ownership accepted together by the UI thread.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -83,18 +83,19 @@ impl Peek {
     pub(super) fn apply(
         &mut self,
         now: Instant,
-        held: bool,
-        panel_shown: bool,
+        keys: KeysRole,
+        panel: Panel,
         owed: &mut Vec<Owed>,
     ) {
         if !self.live {
             return;
         }
+        let panel_shown = matches!(panel, Panel::Shown(_));
         if panel_shown {
             self.holders = PeekHolders::default();
         }
         self.holders.update(
-            if held {
+            if !keys.failed && keys.current.is_some() {
                 PeekEvent::HoldBegan
             } else {
                 PeekEvent::HoldEnded

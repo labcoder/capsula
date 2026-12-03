@@ -25,7 +25,7 @@ mod capture;
 )]
 mod dock;
 #[path = "../dock.rs"]
-mod dock_line;
+mod dock_view;
 mod keys;
 #[cfg_attr(
     not(test),
@@ -55,9 +55,8 @@ use nsh_core::desktop::{
 };
 use nsh_core::element::desktop::{current_window, on_quit_request, quit, set_quit_mode, window};
 use nsh_core::element::{
-    Component, Element, ElementRef, IntoElement, NoEvent, Owner, ParentElement, Props, Scope,
-    Styled, blocking, element_ref, native, px, run_on_main_thread, signal, spawn, timer,
-    timer_until, view,
+    Component, ElementRef, IntoElement, NoEvent, Owner, Props, Scope, blocking, element_ref,
+    run_on_main_thread, signal, spawn, timer, timer_until,
 };
 use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, Components, Root, run_app};
 
@@ -191,15 +190,7 @@ impl Component for EmptyApp {
             .on_close_press(move |_| close())
             .content(move || {
                 current_window().hide();
-                view()
-                    .child(
-                        native(binding::MARKER)
-                            .element_ref(&marker)
-                            .absolute()
-                            .w(px(0.0))
-                            .h(px(0.0)),
-                    )
-                    .children(dock_line::paint(geometry))
+                dock_view::content(marker, geometry)
             })
     }
 }

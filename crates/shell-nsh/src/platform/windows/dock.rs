@@ -1,5 +1,5 @@
 //! The UI thread places the dock's mask before its overlay, then publishes the confirmed geometry.
-//! NativeShell can pump posted work inside WM_SIZE; the placement turn owns nested display changes.
+//! `NativeShell` can pump posted work inside `WM_SIZE`; the placement turn owns nested display changes.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -48,12 +48,18 @@ enum Turn {
     Forgotten,
 }
 
+#[derive(Clone, Copy)]
+enum Change {
+    Display,
+    Peek(Option<Visibility>),
+}
+
 thread_local! {
     /// The dock between turns.
     static DOCK: Cell<Option<DockUi>> = const { Cell::new(None) };
     static TURN: Cell<Turn> = const { Cell::new(Turn::Idle) };
     static DISPLAY_CHANGED: Cell<bool> = const { Cell::new(false) };
-    static PENDING_PEEK: Cell<Option<Option<Visibility>>> = const { Cell::new(None) };
+    static PENDING_PEEK: Cell<Option<Change>> = const { Cell::new(None) };
     /// The proxy's window and destruction witness while its dock lives, for capture receipts,
     /// which a dock turn doesn't hold up.
     pub(super) static PROXY: RefCell<Option<(HWND, Rc<Cell<bool>>)>> = const { RefCell::new(None) };
@@ -193,7 +199,7 @@ impl DockUi {
     fn failed(&mut self, window: HWND) -> Outcome {
         match self.close(window) {
             Outcome::Done => Outcome::Failed(Failure::Os),
-            failed => failed,
+            failed @ Outcome::Failed(_) => failed,
         }
     }
 }
@@ -247,7 +253,7 @@ fn geometry(
 
 pub(super) fn peek(visibility: Option<Visibility>) {
     if busy() {
-        PENDING_PEEK.set(Some(visibility));
+        PENDING_PEEK.set(Some(Change::Peek(visibility)));
         return;
     }
     let held = DOCK.take();
@@ -259,8 +265,7 @@ pub(super) fn peek(visibility: Option<Visibility>) {
     if let Some(surface) = surface
         && let Some(window) = binding::window(surface)
     {
-        PENDING_PEEK.set(Some(visibility));
-        update(surface, window, false);
+        update(surface, window, Change::Peek(visibility));
     }
 }
 
@@ -271,19 +276,17 @@ pub(super) fn display_changed(surface: SurfaceId, window: HWND) {
         DISPLAY_CHANGED.set(true);
         return;
     }
-    update(surface, window, true);
+    update(surface, window, Change::Display);
 }
 
-fn update(surface: SurfaceId, window: HWND, display_changed: bool) {
+fn update(surface: SurfaceId, window: HWND, change: Change) {
     let result = with_dock(surface, window, |held| {
-        if !display_changed
+        if let Change::Peek(visibility) = change
             && let Some(ui) = held.as_mut()
-            && let Some(old) = ui.confirmed
-            && let Some(visibility) = PENDING_PEEK.take()
         {
             ui.visibility = visibility;
-            let g = DockGeometry { visibility, ..old };
-            if binding::bounds(window) == Some(g.envelope)
+            if let Some(g) = ui.confirmed.map(|old| DockGeometry { visibility, ..old })
+                && binding::bounds(window) == Some(g.envelope)
                 && binding::bounds(ui.proxy.hwnd()) == Some(g.envelope)
                 && ui.upload(g).is_ok()
             {
@@ -310,7 +313,7 @@ fn refresh(held: &mut Option<DockUi>, window: HWND) -> Outcome {
         return Outcome::Failed(Failure::Gone);
     }
     ui.display.end();
-    if let Some(change) = PENDING_PEEK.take() {
+    if let Some(Change::Peek(change)) = PENDING_PEEK.take() {
         ui.visibility = change;
     }
     match geometry(window, position, ui.visibility) {

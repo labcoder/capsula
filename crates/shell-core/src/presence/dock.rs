@@ -252,7 +252,11 @@ mod peek_tests {
         assert_eq!(peek.visibility(now), Visibility::Rest);
         peek.update(HoverEntered, now);
         peek.update(HoverLeft, now);
-        assert_eq!(peek.visibility(now), Visibility::Open, "crossing the corner");
+        assert_eq!(
+            peek.visibility(now),
+            Visibility::Open,
+            "crossing the corner"
+        );
         assert_eq!(peek.deadline(now), Some(ms(260)));
         peek.update(HoverEntered, ms(100));
         assert_eq!(peek.deadline(ms(100)), None);

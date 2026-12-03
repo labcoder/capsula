@@ -38,6 +38,10 @@ impl Pointer {
         }
     }
 
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "the pointer is either inside or outside the owned rows"
+    )]
     fn hover(&self, inside: bool) {
         if self.hovered.replace(inside) != inside {
             binding::tell(NativeEvent::Pointer(if inside {
