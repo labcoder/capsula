@@ -33,13 +33,7 @@ impl Component for Peek {
     type Event = NoEvent;
 
     fn view(props: PeekProps, _: Scope<NoEvent>) -> impl IntoElement {
-        let open = DockGeometry::new(
-            Position::TopCenter,
-            [0, 0, 1600, 900],
-            1.0,
-            Some(Visibility::Open),
-        )
-        .expect("the desktop fits it");
+        let open = open();
         let geometry = signal(Some(open));
         if let Some(after) = props.close_after_ms {
             spawn(async move {
@@ -53,6 +47,13 @@ impl Component for Peek {
         let facts = signal(Told::only(Facts::READY));
         view().children(on_peek(facts, geometry, Preset::parse(&props.preset)))
     }
+}
+
+/// The placed dock with its peek open.
+fn open() -> DockGeometry {
+    let desktop = [0, 0, 1600, 900];
+    DockGeometry::new(Position::TopCenter, desktop, 1.0, Some(Visibility::Open))
+        .expect("the desktop fits it")
 }
 
 /// The mounted peek, its clock and the time of its last frame.
@@ -150,6 +151,28 @@ fn a_moving_kumo_takes_a_frame_at_a_time_and_sends_the_renderer_one_new_layer_a_
 }
 
 #[test]
+fn the_renderer_gets_the_placement_s_words_where_the_shader_indexes_them() {
+    let (_, first) = mount("working", None);
+    let [Some(sent)] = <[_; 1]>::try_from(layers(&first)).expect("one shader view") else {
+        panic!("the cloud has a layer to draw");
+    };
+    // `kumo.wgsl` reads 18 words of four numbers: the pose's eight, then `K`, `REACH` and the
+    // three of `PUFF`, then the palette's five. The peek's Kumo is 64 points wide.
+    let place = super::place(open(), Some(64.0)).expect("the peek holds Kumo");
+    let [near, mid, far] = place.puffs;
+    let placed = [place.k, [place.reach, 0.0, 0.0, 0.0], near, mid, far];
+    assert_eq!(sent.len(), 4 * 18);
+    assert_eq!(
+        sent[4 * 8..4 * 13],
+        placed
+            .as_flattened()
+            .iter()
+            .map(|number| number.to_bits())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn the_warm_up_draws_its_point_after_half_a_second_for_one_second_and_a_settled_kumo_has_no_clock()
 {
     let (mut peek, first) = mount("quiet", None);
@@ -211,8 +234,8 @@ fn a_still_done_turns_ready_at_its_deadline_and_a_peek_closed_before_it_drops_th
 
 /// The most a moving step of the core may allocate, frame, tasks and commit together: what it
 /// makes at this pin. `NativeShell` applies every bound uniform of a view again when one changes,
-/// each on a copy of them all, and this view binds eleven.
-const BUDGET: u64 = 202;
+/// each on a copy of them all, so this view binds one.
+const BUDGET: u64 = 65;
 
 #[test]
 fn a_moving_step_stays_in_its_allocation_budget_and_a_settled_kumo_allocates_nothing() {

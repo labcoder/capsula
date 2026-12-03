@@ -331,13 +331,17 @@ flowchart LR
   (1.82 drawn units to the presenter's 1.6), and a size is its rest times the pose's ratio to it.
   So the idle pose is exactly the approved rest face, and no second table of states exists. The
   rain's clock is a word only while it rains, so a settled dry pose's words are equal from step
-  to step and a settled Kumo writes no uniform. The eight words go to the program as one uniform,
-  `w`, in `Words::packed`'s order, because NativeShell copies every uniform at each write. Blush
-  and sparkle have no word: the presenter never sets them. The light's strength passes 1 in Needs
-  you's pulse and with a voice; the program keeps it whole and clamps only what it covers. The
-  five colours are the theme's `kumo-top`, `kumo-mid`, `kumo-floor`, `kumo-eye` and
-  `kumo-shadow`, with Day's own mid, floor and shadow. The inner light's colour is the
-  presenter's for the state, the same in both looks.
+  to step and a settled Kumo writes no uniform. Blush and sparkle have no word: the presenter
+  never sets them. The light's strength passes 1 in Needs you's pulse and with a voice; the
+  program keeps it whole and clamps only what it covers. The five colours are the theme's
+  `kumo-top`, `kumo-mid`, `kumo-floor`, `kumo-eye` and `kumo-shadow`, with Day's own mid,
+  floor and shadow. The inner light's colour is the presenter's for the state, the same in both
+  looks.
+- **One uniform.** Every word goes to the program in one uniform, `w`, an array of 18: the
+  pose's eight in `Words::packed`'s order, the placement's five in `Place::packed`'s and the
+  palette's five. When one bound uniform changes, NativeShell applies every bound uniform of the
+  view again, each on a copy of them all, so one uniform is the cheapest step: 65 allocations
+  where eleven uniforms made 202.
 - **Placement.** `place` stands Kumo on the dock's square for it (`Shapes::kumo`,
   [presence.md](presence.md#dock-shapes)): as wide as the square, on its middle, with its floor
   6 points under the square's foot, in the card, and three still puffs from its crown,
@@ -375,9 +379,9 @@ flowchart LR
   no window and no GPU, on a clock that moves a display frame at a time. It shows one new layer
   for the renderer a step while Kumo moves, the warm-up's point from 500 ms for one second, a
   still Done turning Ready on its timer, no frame and no timer left once Kumo settles or the
-  peek closes, and that a moving step of the core stays within its allocation budget and a
-  settled Kumo allocates nothing, through the test build's counting allocator
-  (`platform/counting.rs`).
+  peek closes, the placement's words where the program indexes them, and that a moving step of
+  the core stays within its allocation budget and a settled Kumo allocates nothing, through the
+  test build's counting allocator (`platform/counting.rs`).
 - **Presets.** A Gate build takes `--kumo-preset=<state>[:<option>]...`, which holds the peek
   open on that state in place of the live facts. The states are `ready`, `listening`,
   `speaking`, `thinking`, `working`, `done`, `needs-you`, `failed`, `offline` and `quiet`;
@@ -421,11 +425,11 @@ Known limits:
   puts that moment after the dock's first frame instead of at the first peek; it doesn't remove
   it. The pin has an opening that doesn't block (`Renderer::open`); its Windows backend doesn't
   use it yet.
-- A moving Kumo allocates up to 202 times in a step of NativeShell's core, counting the frame,
+- A moving Kumo allocates up to 65 times in a step of NativeShell's core, counting the frame,
   the view's tasks and the commit, and a settled one not at all. The mounted test holds both, on
-  the thread that steps the core. NativeShell applies every bound uniform of a view again when
-  one changes, each on a copy of them all, and Kumo's view binds eleven. What the platform does
-  with a commit, the renderer's own copy of the uniforms included, is outside this count.
+  the thread that steps the core. The 65 are NativeShell's cost of one bound uniform whose value
+  is a list. What the platform does with a commit, the renderer's own copy of the uniforms
+  included, is outside this count.
 - Round 3's lean, Working's sweep, its variable halo and its moving puffs have no channel in the
   presenter, so the shader doesn't draw them; they wait for the presenter, not a second table.
 
@@ -438,5 +442,5 @@ display, the preset's grammar, Kumo and its trail inside the window at every sav
 1.0, 1.25 and 1.5 scale and 32, 48 and 64 points, the square's width and middle without a preset,
 and the smallest windows that hold the body, 66 points across and 46 down, where one point
 less shows the word alone. On Windows one more compiles the program and checks that it reads no
-clock and declares exactly the uniforms the view sets, with their types. The mounted view,
-its first shader pixels and its presents are native rows.
+clock and declares the one array of 18 words the view sends. Its first shader pixels and its
+presents are native rows.
