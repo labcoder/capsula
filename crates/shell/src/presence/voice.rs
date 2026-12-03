@@ -855,6 +855,12 @@ impl Presence {
             }
             return;
         };
+        if self.runs.hold_warning().is_some() {
+            self.unused_voice(&token, None);
+            self.link.clear_input(gesture);
+            self.voice_notice(Text::TurnBusy, cx);
+            return;
+        }
         let audio = self.link.audio_session();
         let settings = self.settings.read(cx);
         if let Some(notice) = State::held_back(

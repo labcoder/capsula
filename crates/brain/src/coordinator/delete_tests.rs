@@ -3,7 +3,7 @@
 //! scenes.
 
 use kumochi_protocol::message::{
-    ControlToShell, DataToShell, Deleted, Phase, RunId, SceneId, ThreadId,
+    ControlToShell, DataToShell, Deleted, Phase, RunId, SceneId, ThreadId, WorkingTask,
 };
 
 use super::{
@@ -68,7 +68,16 @@ fn store_delete(thread: ThreadId) -> Effect {
 
 /// The run id the next admitted turn gets.
 fn next_run(core: &mut Coordinator) -> RunId {
-    let effects = core.handle(turn(None)).expect("a turn is never stale");
+    let input = core.working_task().map_or_else(
+        || turn(None),
+        |working| Input::ReplaceTask {
+            turn: core.turns_read + 1,
+            target: None,
+            working,
+            text: "more".into(),
+        },
+    );
+    let effects = core.handle(input).expect("a turn is never stale");
     effects
         .iter()
         .find_map(|effect| match effect {
@@ -121,6 +130,63 @@ fn a_blank_turn_is_refused_without_a_run() {
 }
 
 #[test]
+fn replacement_spends_consent_without_stopping_until_fresh_valid_input() {
+    let mut core = started();
+    let current = WorkingTask { thread: T, run: R };
+    let replacement = |turn, working, text: &str| Input::ReplaceTask {
+        turn,
+        target: None,
+        working,
+        text: text.into(),
+    };
+    let refused = |turn| {
+        vec![Effect::Control(ControlToShell::TurnRefused {
+            turn,
+            thread: None,
+        })]
+    };
+
+    assert_eq!(
+        core.handle(Input::Turn {
+            turn: 2,
+            thread: None,
+            text: "unconfirmed".into(),
+        }),
+        Ok(refused(2)),
+    );
+    assert_eq!(
+        core.handle(replacement(
+            3,
+            WorkingTask {
+                thread: U,
+                ..current
+            },
+            "new task",
+        )),
+        Ok(refused(3))
+    );
+    assert_eq!(core.handle(replacement(4, current, " \t")), Ok(refused(4)),);
+    assert_eq!(
+        core.handle(replacement(4, current, "valid words after refusal")),
+        Ok(refused(4)),
+    );
+    assert_eq!(core.current_run(), Some(R));
+
+    let effects = core.handle(replacement(6, current, "new task")).unwrap();
+    assert_eq!(core.current_run(), Some(RunId(11)));
+    assert!(effects.contains(&end_run(
+        None,
+        None,
+        RunEnd::Interrupted(Interruption::Replaced),
+    )));
+    assert_eq!(
+        core.handle(replacement(7, current, "old consent")),
+        Ok(refused(7)),
+    );
+    assert_eq!(core.current_run(), Some(RunId(11)));
+}
+
+#[test]
 fn the_fence_refuses_exactly_the_submits_sent_before_the_delete() {
     for outcome in [Deleted::Hidden, Deleted::Removed] {
         let mut core = fresh();
@@ -137,10 +203,24 @@ fn the_fence_refuses_exactly_the_submits_sent_before_the_delete() {
         assert_eq!(next_run(&mut core), RunId(11), "{outcome:?}");
         assert!(core.fenced.is_empty(), "the third submit retired the fence");
         // A later submit naming the thread can only follow a NotHidden; the store decides it.
+        let working = core
+            .working_task()
+            .expect("the third submit started a task");
         assert!(
-            core.handle(turn(Some(U)))
-                .expect("not stale")
-                .contains(&state(RunId(12), U, Phase::Thinking))
+            core.handle(Input::ReplaceTask {
+                turn: 4,
+                target: Some(U),
+                working,
+                text: "more".into(),
+            })
+            .expect("not stale")
+            .contains(&Effect::Control(ControlToShell::RunState {
+                run: RunId(12),
+                thread: U,
+                phase: Phase::Thinking,
+                error: None,
+                origin: Some(kumochi_protocol::message::RunOrigin::Typed { turn: 4 }),
+            }))
         );
     }
 }

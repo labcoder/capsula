@@ -66,6 +66,10 @@ impl Presence {
                 if !self.runs.retry_ready(run) {
                     return Ok(());
                 }
+                if self.runs.hold_warning().is_some() {
+                    self.refuse_submit(Text::TurnBusy, cx);
+                    return Ok(());
+                }
                 self.cancel_voice(cx);
                 self.dismiss_recovery_notice(cx);
                 let Some(input) = self.text.as_ref().map(|text| text.input.clone()) else {

@@ -1,8 +1,9 @@
 //! Deleting threads and refused turns, as [`Runs`] settles them.
 
 use kumochi_protocol::message::{
-    ControlToBrain, DataToBrain, DataToShell, Deleted, Incarnation, MAX_PENDING_DELETES, Phase,
-    RunId, RunOrigin, SceneDescriptor, SceneId, Step, ThreadId,
+    AudioSession, ControlToBrain, DataToBrain, DataToShell, Deleted, Incarnation,
+    MAX_PENDING_DELETES, Phase, RunId, RunOrigin, SceneDescriptor, SceneId, Step, ThreadId,
+    WorkingTask,
 };
 
 use super::{Runs, Shown};
@@ -59,6 +60,26 @@ fn submit(runs: &mut Runs) -> Option<ThreadId> {
         panic!("a turn was sent")
     };
     thread
+}
+
+fn replace(runs: &mut Runs, target: Option<ThreadId>, thread: ThreadId) {
+    let offer = runs.offer_task_replacement("typed").unwrap().unwrap();
+    runs.confirm_task_replacement(offer, "typed", AudioSession::Legacy, |frame| {
+        assert_eq!(
+            frame,
+            DataToBrain::ReplaceTask {
+                turn: 2,
+                target,
+                working: WorkingTask {
+                    thread,
+                    run: RunId(1),
+                },
+                text: "typed".into(),
+            }
+        );
+        true
+    })
+    .expect("a confirmed turn was sent");
 }
 
 fn text(run: u64) -> DataToShell {
@@ -144,7 +165,7 @@ fn an_older_run_s_data_never_proves_a_newer_target() {
             Some(RunOrigin::Typed { turn: 1 }),
         );
         runs.select_thread(None);
-        submit(&mut runs);
+        replace(&mut runs, None, ThreadId(7));
         state(
             &mut runs,
             2,
@@ -310,7 +331,7 @@ fn a_removal_clears_a_view_whose_owner_is_unknown_and_spares_the_next_run() {
         Some(RunOrigin::Typed { turn: 1 }),
     );
     assert!(runs.select_thread(Some(u)));
-    submit(&mut runs);
+    replace(&mut runs, Some(u), t);
     state(
         &mut runs,
         2,
@@ -463,8 +484,8 @@ fn an_answer_for_the_shown_thread_drops_its_view_and_a_newer_run_s_stays() {
     );
     runs.apply_data(text(1), BYTES);
     assert!(runs.select_thread(Some(ThreadId(4))));
-    submit(&mut runs);
     state(&mut runs, 1, 9, Phase::Done, None);
+    submit(&mut runs);
     runs.apply_data(DataToShell::RunEnd { run: RunId(1) }, BYTES);
     state(
         &mut runs,

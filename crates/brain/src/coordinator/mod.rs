@@ -45,7 +45,7 @@ use std::time::{Duration, Instant};
 use kumochi_protocol::message::{
     ConnectionKind, Content, ControlToShell, Cursor, DataToShell, Deleted, Narration,
     OutputGeneration, PageOf, Phase, RunId, SceneId, SegmentId, SpeechDecision, SpeechDispatch,
-    SpeechRetirement, Step, ThreadId, ThreadOp, UserError,
+    SpeechRetirement, Step, ThreadId, ThreadOp, UserError, WorkingTask,
 };
 
 use crate::engines::{RunRequest, TurnEvent};
@@ -162,6 +162,17 @@ pub enum Input {
         turn: u32,
         /// The thread to continue, or `None` for a new one.
         thread: Option<ThreadId>,
+        /// What the user typed.
+        text: Content,
+    },
+    /// Typed input authorized to replace one exact working task.
+    ReplaceTask {
+        /// The submit's connection-local number.
+        turn: u32,
+        /// The original destination, or New when absent.
+        target: Option<ThreadId>,
+        /// The working task identified in the confirmation.
+        working: WorkingTask,
         /// What the user typed.
         text: Content,
     },
@@ -1073,6 +1084,23 @@ impl Coordinator {
         self.current.as_ref().map(|run| run.id)
     }
 
+    /// The admitted task; Kumo isn't a task and an ending run no longer owns the slot.
+    pub(crate) fn working_task(&self) -> Option<WorkingTask> {
+        let run = self
+            .current
+            .as_ref()
+            .filter(|run| run.thread != self.main_thread)?;
+        Some(WorkingTask {
+            thread: run.thread,
+            run: run.id,
+        })
+    }
+
+    pub(crate) fn replacement_for(&self, target: Option<ThreadId>) -> Option<WorkingTask> {
+        self.working_task()
+            .filter(|working| Some(working.thread) != target)
+    }
+
     /// The kind `run` answers on, once its first build was admitted.
     pub(crate) fn route_kind(&self, run: RunId) -> Option<ConnectionKind> {
         self.ending
@@ -1153,7 +1181,15 @@ impl Coordinator {
                 return Ok(vec![Effect::Store(StoreOp::ReadCards { cards })]);
             }
             Input::CardsRead { cards, reply } => return Ok(vec![Effect::Cards { cards, reply }]),
-            Input::Turn { turn, thread, text } => self.typed(turn, thread, text, &mut effects),
+            Input::Turn { turn, thread, text } => {
+                self.typed(turn, thread, None, text, &mut effects);
+            }
+            Input::ReplaceTask {
+                turn,
+                target,
+                working,
+                text,
+            } => self.typed(turn, target, Some(working), text, &mut effects),
             Input::Ask {
                 turn,
                 scene,

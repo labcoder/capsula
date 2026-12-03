@@ -498,9 +498,13 @@ async fn submit_to<S: tokio::io::AsyncRead + tokio::io::AsyncWrite>(
 }
 
 fn run_state(run: u64, thread: ThreadId, phase: Phase) -> ControlToShell {
+    run_state_with_turn(run, thread, phase, 1)
+}
+
+fn run_state_with_turn(run: u64, thread: ThreadId, phase: Phase, turn: u32) -> ControlToShell {
     ControlToShell::RunState {
         origin: (phase == Phase::Thinking)
-            .then_some(kumochi_protocol::message::RunOrigin::Typed { turn: 1 }),
+            .then_some(kumochi_protocol::message::RunOrigin::Typed { turn }),
         run: RunId(run),
         thread,
         phase,
@@ -519,18 +523,10 @@ async fn stop_t_then_start_u<S: tokio::io::AsyncRead + tokio::io::AsyncWrite>(
         Some(run_state(1, T, Phase::Thinking))
     );
     shell.stop(RunId(1)).await;
+    while shell.state().await != (RunId(1), Phase::Interrupted) {}
     shell.submit("u").await;
-    loop {
-        if let ControlToShell::RunState {
-            run: RunId(2),
-            thread,
-            ..
-        } = shell.control().await.expect("open")
-        {
-            assert_eq!(thread, U);
-            break;
-        }
-    }
+    assert_eq!(shell.state().await, (RunId(2), Phase::Thinking));
+    assert_eq!(shell.thread, Some(U));
 }
 
 /// T's run is stopped and U's is current when the shell sends a turn naming T and then T's
@@ -558,7 +554,7 @@ async fn cross_pipe(read: Read) {
     let release = (read == Read::Pending).then(|| brain.hold_store(is_delete));
     connection!(brain, |shell| async {
         stop_t_then_start_u(&mut shell).await;
-        let turn = turn_in(T);
+        let turn = shell.replacement_frame(3, Some(T), RunId(2), "more");
         let (sent, held) = turn.split_at(turn.len() - 1);
         shell.data_out.write_all(sent).await.expect("sent");
         shell.send(&delete(3)).await;
@@ -589,14 +585,14 @@ async fn cross_pipe(read: Read) {
             );
             assert_eq!(
                 next_control(&mut shell).await,
-                run_state(3, T, Phase::Thinking)
+                run_state_with_turn(3, T, Phase::Thinking, 3)
             );
             return;
         }
         assert_eq!(
             next_control(&mut shell).await,
             ControlToShell::TurnRefused {
-                turn: 1,
+                turn: 3,
                 thread: Some(T)
             }
         );

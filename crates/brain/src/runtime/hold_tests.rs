@@ -1391,6 +1391,15 @@ async fn cancellation_and_new_explicit_input_fence_an_already_running_decode() {
             status(&mut shell, HoldStatus::Transcribing).await;
             assert_eq!(decoded.recv().await, Some(()));
             if typed {
+                shell.submit(" \t").await;
+                assert_eq!(
+                    shell.control().await,
+                    Some(ControlToShell::TurnRefused {
+                        turn: 1,
+                        thread: None,
+                    }),
+                    "a refused input does not cancel the hold",
+                );
                 shell.submit("new explicit input").await;
             } else {
                 shell

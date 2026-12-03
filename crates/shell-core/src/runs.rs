@@ -21,8 +21,8 @@ use kumochi_protocol::frame::Pipe;
 use kumochi_protocol::message::{
     Action, AudioSession, Content, ControlToBrain, ControlToShell, DataToBrain, DataToShell,
     Deleted, ErrorKey, GestureId, Incarnation, MAX_PENDING_DELETES, MAX_PENDING_TURNS,
-    MAX_VISIBLE_SCENES, ModelChoice, Phase, RunId, RunOrigin, SceneDescriptor, SceneId, ThreadId,
-    ThreadKind, ThreadRow, UserError,
+    MAX_VISIBLE_SCENES, ModelChoice, Phase, RunId, RunOrigin, SceneDescriptor, SceneId, TaskRun,
+    TaskRunOutcome, ThreadId, ThreadKind, ThreadRow, UserError, WorkingTask,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -75,10 +75,46 @@ pub enum Refused {
     Blank,
     /// Longer than a data frame can carry.
     TooLong,
-    /// The turn queue is full, or a New target still awaits its first run state.
+    /// The queue is full, or the input needs a current confirmation or run state.
     Busy,
     /// No brain to send it to.
     Offline,
+}
+
+/// A one-use typed confirmation, bound to the draft, target, connection and working run.
+pub struct TaskReplacement {
+    connection: Option<u64>,
+    revision: u64,
+    turn: u32,
+    target: Option<ThreadId>,
+    working: WorkingTask,
+    draft: Content,
+}
+
+impl fmt::Debug for TaskReplacement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TaskReplacement")
+            .field("target", &self.target)
+            .field("working", &self.working)
+            .field("draft_len", &self.draft.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl TaskReplacement {
+    /// The task that the confirmation must name.
+    pub fn working(&self) -> WorkingTask {
+        self.working
+    }
+}
+
+/// The exact interrupted task displayed when the host offered Carry on.
+#[derive(Debug)]
+pub struct CarryOn {
+    connection: Option<u64>,
+    revision: u64,
+    task: ThreadId,
+    stopped: RunId,
 }
 
 /// The newest run on screen.
@@ -184,7 +220,7 @@ pub enum Target {
 #[derive(Default)]
 pub struct Runs {
     pending_stops: BTreeMap<RunId, PendingStop>,
-    connected: bool,
+    connection: Option<u64>,
     hold: Option<Hold>,
     hold_high: u32,
     hold_cancel: Option<GestureId>,
@@ -201,6 +237,8 @@ pub struct Runs {
     fence: RunId,
     /// The highest run any `RunState` named; only its first state can bind a typed turn.
     answered: RunId,
+    /// The newest named admission to this selection, including after that run ends.
+    selected_admission: Option<RunId>,
     /// The run whose two endings came in last, until the caller takes it.
     ended: Option<RunId>,
     /// Turns sent and not answered yet.
@@ -236,7 +274,7 @@ pub struct Runs {
 impl fmt::Debug for Runs {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Runs")
-            .field("connected", &self.connected)
+            .field("connection", &self.connection)
             .field("hold", &self.hold)
             .field("turns_sent", &self.turns_sent)
             .field("live", &self.live)
@@ -278,6 +316,12 @@ impl Runs {
             return false;
         }
         self.cancel_hold();
+        if self.thread() != thread {
+            self.selected_admission = self
+                .live
+                .filter(|run| Some(run.thread) == thread)
+                .map(|run| run.run);
+        }
         self.target = match thread {
             Some(thread) if Some(thread) == self.main => Target::Kumo,
             Some(thread) => Target::Task(thread),
@@ -358,6 +402,7 @@ impl Runs {
     pub fn back_to_kumo(&mut self) {
         self.cancel_hold();
         self.target = Target::Kumo;
+        self.selected_admission = None;
         self.durable = true;
         self.revision = self.revision.wrapping_add(1);
         self.forget_texts(|_| true);
@@ -403,7 +448,7 @@ impl Runs {
         if text.len() > Pipe::Data.max_payload() - SUBMIT_OVERHEAD {
             return Err(Refused::TooLong);
         }
-        if !self.connected || self.main.is_none() {
+        if self.connection.is_none() || self.main.is_none() {
             return Err(Refused::Offline);
         }
         if self.target == Target::New
@@ -418,18 +463,129 @@ impl Runs {
         self.turns_sent.checked_add(1).ok_or(Refused::Busy)
     }
 
-    fn capture(&self, text: &str) -> Result<(DataToBrain, u32, u64), Refused> {
-        let turn = self.next_turn(text)?;
-        Ok((
-            DataToBrain::TextSubmit {
-                turn,
-                screen: kumochi_protocol::message::ScreenChoice::None,
-                thread: self.thread(),
-                text: text.into(),
-            },
+    /// The working task a hold at the current target would stop. A host must warn about this
+    /// exact task before opting in to a replacement hold.
+    pub fn hold_warning(&self) -> Option<WorkingTask> {
+        let live = self.live.filter(|live| {
+            !live.state_ended
+                && live.run > self.fence
+                && self.owned_disposition(live.run) == RunDisposition::Live
+                && Some(live.thread) != self.main
+                && Some(live.thread) != self.thread()
+        })?;
+        Some(WorkingTask {
+            thread: live.thread,
+            run: live.run,
+        })
+    }
+
+    /// Validate the draft without sending or stopping anything. The host presents the returned
+    /// task before consuming the confirmation.
+    ///
+    /// # Errors
+    /// Returns the reason the draft can't be submitted.
+    pub fn offer_task_replacement(&self, draft: &str) -> Result<Option<TaskReplacement>, Refused> {
+        let turn = self.next_turn(draft)?;
+        Ok(self.hold_warning().map(|working| TaskReplacement {
+            connection: self.connection,
+            revision: self.revision,
             turn,
-            self.revision,
-        ))
+            target: self.thread(),
+            working,
+            draft: draft.into(),
+        }))
+    }
+
+    /// Consumes a confirmation even if its draft, target, pair or working run no longer matches.
+    ///
+    /// # Errors
+    /// Returns `Busy` for stale consent, or the reason the turn couldn't be sent.
+    pub fn confirm_task_replacement(
+        &mut self,
+        offer: TaskReplacement,
+        draft: &str,
+        audio: AudioSession,
+        send: impl FnOnce(DataToBrain) -> bool,
+    ) -> Result<(), Refused> {
+        if offer.connection != self.connection
+            || offer.revision != self.revision
+            || offer.target != self.thread()
+            || Some(offer.working) != self.hold_warning()
+            || offer.draft.as_str() != draft
+            || self.next_turn(draft)? != offer.turn
+        {
+            return Err(Refused::Busy);
+        }
+        let working = offer.working;
+        drop(offer);
+        self.submit_turn(draft, audio, Some(working), send)
+    }
+
+    /// Pins a Carry on action to the selected task's displayed latest interruption.
+    ///
+    /// # Errors
+    /// Returns `Busy` if the displayed interruption no longer applies.
+    pub fn offer_carry_on(&self, task: &ThreadRow, stopped: RunId) -> Result<CarryOn, Refused> {
+        if !self.can_carry_on(task, stopped) {
+            return Err(Refused::Busy);
+        }
+        Ok(CarryOn {
+            connection: self.connection,
+            revision: self.revision,
+            task: task.id,
+            stopped,
+        })
+    }
+
+    fn can_carry_on(&self, task: &ThreadRow, stopped: RunId) -> bool {
+        self.connection.is_some()
+            && self.target == Target::Task(task.id)
+            && !self.holds(task.id)
+            && task.kind == ThreadKind::Thread
+            && task.task.and_then(|fact| fact.latest_run)
+                == Some(TaskRun {
+                    id: stopped,
+                    outcome: TaskRunOutcome::Interrupted,
+                })
+            && self.selected_admission.is_none_or(|run| run <= stopped)
+    }
+
+    /// Sends a fresh turn into the stopped task's saved conversation. The latest displayed
+    /// interruption fences the action here; the brain checks authority over any working task
+    /// again when admitting the new turn.
+    ///
+    /// # Errors
+    /// Returns `Busy` if the displayed interruption no longer applies, or the submit refusal.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "the caller may spend this displayed action only once"
+    )]
+    pub fn carry_on(
+        &mut self,
+        task: &ThreadRow,
+        action: CarryOn,
+        text: &str,
+        consent: Option<TaskReplacement>,
+        audio: AudioSession,
+        send: impl FnOnce(DataToBrain) -> bool,
+    ) -> Result<(), Refused> {
+        let CarryOn {
+            connection,
+            revision,
+            task: offered,
+            stopped,
+        } = action;
+        if connection != self.connection
+            || revision != self.revision
+            || offered != task.id
+            || !self.can_carry_on(task, stopped)
+        {
+            return Err(Refused::Busy);
+        }
+        match consent {
+            Some(offer) => self.confirm_task_replacement(offer, text, audio, send),
+            None => self.submit_with_audio(text, audio, send),
+        }
     }
 
     /// The highest run any `RunState` has named so far on this brain.
@@ -685,7 +841,11 @@ impl Runs {
     /// # Errors
     /// [`Refused`] says why it wouldn't be sent.
     pub fn check_draft(&self, text: &str) -> Result<(), Refused> {
-        self.next_turn(text).map(drop)
+        self.next_turn(text)?;
+        if self.hold_warning().is_some() {
+            return Err(Refused::Busy);
+        }
+        Ok(())
     }
 
     /// Queued refusal preserves earlier recovery until a fresh turn is actually accepted.
@@ -697,24 +857,56 @@ impl Runs {
         audio: AudioSession,
         send: impl FnOnce(DataToBrain) -> bool,
     ) -> Result<(), Refused> {
-        self.cancel_hold();
-        if audio == AudioSession::Legacy {
-            self.forget_texts(|_| true);
+        if self.hold_warning().is_some() {
+            self.next_turn(text)?;
+            return Err(Refused::Busy);
         }
-        let (message, turn, revision) = self.capture(text)?;
+        self.submit_turn(text, audio, None, send)
+    }
+
+    fn submit_turn(
+        &mut self,
+        text: &str,
+        audio: AudioSession,
+        working: Option<WorkingTask>,
+        send: impl FnOnce(DataToBrain) -> bool,
+    ) -> Result<(), Refused> {
+        if working.is_none() {
+            self.cancel_hold();
+            if audio == AudioSession::Legacy {
+                self.forget_texts(|_| true);
+            }
+        }
+        let turn = self.next_turn(text)?;
         if self.hold_cancel.is_some() {
             return Err(Refused::Busy);
         }
+        let target = self.thread();
+        let message = if let Some(working) = working {
+            DataToBrain::ReplaceTask {
+                turn,
+                target,
+                working,
+                text: text.into(),
+            }
+        } else {
+            DataToBrain::TextSubmit {
+                turn,
+                screen: kumochi_protocol::message::ScreenChoice::None,
+                thread: target,
+                text: text.into(),
+            }
+        };
         if !send(message) {
             return Err(Refused::Offline);
         }
-        if audio == AudioSession::QueuedRequired {
+        if working.is_some() || audio == AudioSession::QueuedRequired {
             self.forget_texts(|_| true);
         }
         self.submitted.push_back(Submitted {
-            revision,
+            revision: self.revision,
             turn,
-            thread: self.thread(),
+            thread: target,
             text: Some(text.into()),
             answering: false,
         });
@@ -726,7 +918,7 @@ impl Runs {
     /// the newest named run and not stopped, answers a turn typed at the current selection, and
     /// no turn was sent after that one on this connection, even one the brain then refused.
     pub fn focus(&mut self, run: RunId, thread: ThreadId) -> bool {
-        let current = self.connected
+        let current = self.connection.is_some()
             && run > self.fence
             && self.owned_disposition(run) == RunDisposition::Live
             && run == self.answered
@@ -745,6 +937,7 @@ impl Runs {
         self.cancel_hold();
         self.hold_cancel = None;
         self.answered = RunId(0);
+        self.selected_admission = None;
         self.fence = RunId(0);
         self.pending_stops.clear();
         self.forget_texts(|_| true);
@@ -887,7 +1080,7 @@ impl Runs {
     /// The link connected, as connection `generation`.
     pub fn connected(&mut self, generation: u64) {
         self.choice.connected(generation);
-        self.connected = true;
+        self.connection = Some(generation);
         self.screen_holds = None;
         self.turns_sent = 0;
         self.drawing.connected(generation);
@@ -899,7 +1092,7 @@ impl Runs {
         self.choice.disconnected();
         self.cancel_hold();
         self.hold_cancel = None;
-        self.connected = false;
+        self.connection = None;
         self.screen_holds = None;
         if let Some(shown) = &mut self.shown {
             shown.thread = None;
@@ -908,6 +1101,7 @@ impl Runs {
         self.fence = self.fence.max(self.answered);
         self.live = None;
         self.replaced = None;
+        self.selected_admission = None;
         self.pending_stops.clear();
         self.ended = None;
         self.main = None;
@@ -1009,6 +1203,9 @@ impl Runs {
                 }
                 submitted.thread = Some(thread);
                 self.named = (run > self.fence).then_some((run, submitted));
+            }
+            if self.target == Target::Task(thread) && !deleted {
+                self.selected_admission = Some(run);
             }
             if run > self.fence {
                 let live = Live {

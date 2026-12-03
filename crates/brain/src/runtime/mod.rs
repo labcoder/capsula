@@ -1317,10 +1317,6 @@ impl Brain {
             return ended;
         }
         loop {
-            if !turns.is_empty() {
-                self.holds
-                    .invalidate(kumochi_protocol::message::HoldStatus::Cancelled);
-            }
             if self.hold_voice_changed(&mut link).is_err() {
                 return Ended::Lost;
             }
@@ -1404,16 +1400,8 @@ impl Brain {
                     continue;
                 }
                 Some(input) = pages.recv(), if !first_pcm_due => input,
-                Some(input) = turns.recv(), if take_turns => {
-                    if self.hold_end(kumochi_protocol::message::HoldStatus::Cancelled, &mut link).is_err() {
-                        return Ended::Lost;
-                    }
-                    input
-                },
+                Some(input) = turns.recv(), if take_turns => input,
                 event = hold::next(&mut self.holds) => {
-                    if !turns.is_empty() && self.hold_end(kumochi_protocol::message::HoldStatus::Cancelled, &mut link).is_err() {
-                        return Ended::Lost;
-                    }
                     if self.hold_event(event, &mut link).is_err() {
                         return Ended::Lost;
                     }
@@ -1495,9 +1483,18 @@ impl Brain {
             };
             #[cfg(test)]
             self.control_taken(&input);
+            let direct_turn = matches!(
+                input,
+                Input::Turn { .. } | Input::ReplaceTask { .. } | Input::Ask { .. }
+            );
             let Some(effects) = self.handle(input) else {
                 continue;
             };
+            let hold_reply_failed = direct_turn
+                && self.coordinator.current_run() != running
+                && self
+                    .hold_end(kumochi_protocol::message::HoldStatus::Cancelled, &mut link)
+                    .is_err();
             if self.coordinator.current_run().is_none() {
                 ping_sent = None;
                 self.deadline = None;
@@ -1505,6 +1502,9 @@ impl Brain {
             if let Err(ended) = self.apply(effects, Some(&mut link)) {
                 tracing::warn!(?ended, "ending the connection");
                 return ended;
+            }
+            if hold_reply_failed {
+                return Ended::Lost;
             }
         }
     }
@@ -2214,9 +2214,11 @@ async fn read_data<const WATCH_FATAL: bool>(
                 }
             }
             // Never waits for the core, so credit behind a turn is always read.
-            Ok(Some(DataToBrain::TextSubmit { .. } | DataToBrain::AskAbout { .. }))
-                if !Registration::admits(registration) =>
-            {
+            Ok(Some(
+                DataToBrain::TextSubmit { .. }
+                | DataToBrain::ReplaceTask { .. }
+                | DataToBrain::AskAbout { .. },
+            )) if !Registration::admits(registration) => {
                 return Ended::Broken("turn before queued audio registration");
             }
             Ok(Some(
@@ -2230,6 +2232,24 @@ async fn read_data<const WATCH_FATAL: bool>(
                 turn, thread, text, ..
             })) => {
                 if let Some(ended) = take(turns, Input::Turn { turn, thread, text }) {
+                    return ended;
+                }
+            }
+            Ok(Some(DataToBrain::ReplaceTask {
+                turn,
+                target,
+                working,
+                text,
+            })) => {
+                if let Some(ended) = take(
+                    turns,
+                    Input::ReplaceTask {
+                        turn,
+                        target,
+                        working,
+                        text,
+                    },
+                ) {
                     return ended;
                 }
             }

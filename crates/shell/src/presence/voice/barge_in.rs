@@ -192,8 +192,10 @@ impl Presence {
     fn hold_refusal(&self, cx: &Context<'_, Self>) -> Option<Text> {
         let settings = self.settings.read(cx);
         settings.hold_to_talk_notice().or_else(|| {
-            (settings.show_screen_pending() || self.link.voice_stop_pending())
-                .then_some(Text::TurnBusy)
+            (settings.show_screen_pending()
+                || self.link.voice_stop_pending()
+                || self.runs.hold_warning().is_some())
+            .then_some(Text::TurnBusy)
         })
     }
 
@@ -293,7 +295,9 @@ impl Presence {
                 stamp,
                 ..
             }) if self.hold_owned(*gesture, token, *stamp) => self.hold_refusal(cx),
-            Some(Next::Typed { held, opening }) if self.held_unchanged(held, *opening, cx) => None,
+            Some(Next::Typed { held, opening }) if self.held_unchanged(held, *opening, cx) => {
+                self.runs.hold_warning().map(|_| Text::TurnBusy)
+            }
             Some(_) => Some(Text::HoldCancelled),
         };
         if let Some(notice) = refused {

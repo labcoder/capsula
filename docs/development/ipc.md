@@ -1067,6 +1067,19 @@ page request, `Stop` or grant meant for a connection that has ended does nothing
 
 ## Hold and screen-choice wire contract
 
+One run owns admission. An ordinary typed turn, part click or unwarned hold cannot
+replace a task working in another conversation. `ReplaceTask` counts as a typed turn
+on the data pipe. Its confirmation binds the original draft and destination to the
+working thread and run; the brain checks that pair again before interrupting anything.
+`TaskHoldRecognized` adds the same authority for a warned hold. Its words still have to
+pass normal admission after release. The ordinary voice and screen hold frames retain
+their byte layouts; neither a greeting nor a recorded payload changes.
+
+Carry on is a new user turn in the selected interrupted task's saved history, using
+that task's model choice. It does not rerun a tool call, restore a canceled provider
+request or queue a turn behind another task. If another task is working, Carry on
+requires the same replacement confirmation as a new message.
+
 The hold variants are appended to the control enums, and `Listening` is appended to `Phase`.
 Existing handshake bytes stay unchanged; the build-id check still rejects mixed binaries.
 `GestureId(u32)` and `LeaseGeneration(u32)` are shell-owned counters scoped to a connection;

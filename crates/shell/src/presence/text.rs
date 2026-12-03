@@ -367,7 +367,12 @@ impl Presence {
         match typing::admit(&self.link, self.session.as_ref()) {
             Admission::Ignore => Ok(()),
             Admission::Wait => {
-                self.held_submit = self.held_now(cx).map(|(held, _)| held);
+                if self.runs.hold_warning().is_some() {
+                    self.held_submit = None;
+                    self.refuse_submit(Text::TurnBusy, cx);
+                } else {
+                    self.held_submit = self.held_now(cx).map(|(held, _)| held);
+                }
                 Ok(())
             }
             Admission::Refused(text) => {
@@ -479,6 +484,10 @@ impl Presence {
 
     /// Sends the composer's draft on an admitted pair, clearing it only once it's sent.
     pub(super) fn send_draft(&mut self, cx: &mut Context<'_, Self>) -> Result<(), OpenError> {
+        if self.runs.hold_warning().is_some() {
+            self.refuse_submit(Text::TurnBusy, cx);
+            return Ok(());
+        }
         self.cancel_voice(cx);
         self.voice.state.lost = None;
         let Some(text) = &self.text else {

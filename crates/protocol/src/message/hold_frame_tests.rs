@@ -59,6 +59,22 @@ fn task_fences_append_without_changing_ordinary_hold_frames() {
 }
 
 #[test]
+fn confirmed_replacement_appends_a_data_tag() {
+    let turn = DataToBrain::ReplaceTask {
+        turn: 4,
+        target: Some(ThreadId(7)),
+        working: super::WorkingTask {
+            thread: ThreadId(2),
+            run: RunId(3),
+        },
+        text: Content::from("x"),
+    };
+    let bytes = [11, 4, 1, 7, 2, 3, 1, b'x'];
+    assert_eq!(postcard::to_allocvec(&turn).unwrap(), bytes);
+    assert_eq!(frame::decode::<DataToBrain>(&bytes).unwrap(), turn);
+}
+
+#[test]
 fn done_ack_and_attention_append_their_wire_tags() {
     let op = ControlToBrain::ThreadOp(super::ThreadOp::AcknowledgeDone {
         thread: ThreadId(2),

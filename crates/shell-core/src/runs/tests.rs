@@ -23,6 +23,141 @@ use crate::escape::{Activity, Escape, Panel, decide};
 const BYTES: u32 = 10;
 
 #[test]
+fn task_replacement_consent_is_exact_and_one_use() {
+    use kumochi_protocol::message::{AudioSession, WorkingTask};
+
+    let mut runs = answering(1);
+    let working = WorkingTask {
+        thread: ThreadId(8),
+        run: RunId(2),
+    };
+    runs.apply_state(working.run, working.thread, Phase::Thinking, None);
+    let text = "replacement draft";
+    let other = ThreadId(9);
+    assert!(runs.select_thread(Some(other)));
+    assert_eq!(
+        runs.submit(text, |_| panic!("needs consent")),
+        Err(Refused::Busy),
+    );
+    let away = runs.offer_task_replacement(text).unwrap().unwrap();
+    assert_eq!(away.working(), working);
+    let diagnostic = format!("{away:?}");
+    assert!(!diagnostic.contains(text));
+    assert!(!diagnostic.contains(&format!("{:?}", text.as_bytes())));
+    runs.back_to_kumo();
+    assert!(runs.select_thread(Some(other)));
+    assert_eq!(
+        runs.confirm_task_replacement(away, text, AudioSession::Legacy, |_| panic!("stale target")),
+        Err(Refused::Busy),
+    );
+    let stale = runs.offer_task_replacement(text).unwrap().unwrap();
+    runs.apply_state(RunId(3), working.thread, Phase::Thinking, None);
+    assert_eq!(
+        runs.confirm_task_replacement(stale, text, AudioSession::Legacy, |_| panic!("stale run")),
+        Err(Refused::Busy),
+    );
+    let edited = runs.offer_task_replacement(text).unwrap().unwrap();
+    assert_eq!(
+        runs.confirm_task_replacement(edited, "edited draft", AudioSession::Legacy, |_| {
+            panic!("different draft")
+        }),
+        Err(Refused::Busy),
+    );
+    let offer = runs.offer_task_replacement(text).unwrap().unwrap();
+    let duplicate = runs.offer_task_replacement(text).unwrap().unwrap();
+    runs.confirm_task_replacement(offer, text, AudioSession::Legacy, |message| {
+        assert_eq!(
+            message,
+            DataToBrain::ReplaceTask {
+                turn: 1,
+                target: Some(other),
+                working: WorkingTask {
+                    run: RunId(3),
+                    ..working
+                },
+                text: text.into(),
+            }
+        );
+        true
+    })
+    .unwrap();
+    assert_eq!(runs.stoppable(), Some(RunId(3)), "only the brain stops it");
+    assert_eq!(
+        runs.confirm_task_replacement(duplicate, text, AudioSession::Legacy, |_| panic!("spent")),
+        Err(Refused::Busy),
+    );
+}
+
+#[test]
+fn carry_on_uses_the_displayed_interruption_and_needs_current_replacement_consent() {
+    use kumochi_protocol::message::{
+        AudioSession, TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadKind, ThreadRow,
+        WorkingTask,
+    };
+
+    let mut runs = answering(1);
+    let task = ThreadRow {
+        id: ThreadId(8),
+        title: "a stopped task".into(),
+        updated_ms: 0,
+        kind: ThreadKind::Thread,
+        choice: None,
+        task: Some(TaskFact {
+            latest_run: Some(TaskRun {
+                id: RunId(2),
+                outcome: TaskRunOutcome::Interrupted,
+            }),
+            last_activity_ms: 0,
+            state: TaskState::NeedsYou,
+        }),
+    };
+    let working = WorkingTask {
+        thread: ThreadId(9),
+        run: RunId(3),
+    };
+    let text = "Carry on";
+    let audio = AudioSession::Legacy;
+    assert!(runs.select_thread(Some(task.id)));
+    let stale = runs.offer_carry_on(&task, RunId(2)).unwrap();
+    let action = runs.offer_carry_on(&task, RunId(2)).unwrap();
+    runs.apply_state(working.run, working.thread, Phase::Thinking, None);
+    let unconfirmed = runs.offer_carry_on(&task, RunId(2)).unwrap();
+    assert_eq!(
+        runs.carry_on(&task, unconfirmed, text, None, audio, |_| {
+            panic!("no consent")
+        }),
+        Err(Refused::Busy),
+    );
+    let offer = runs.offer_task_replacement(text).unwrap().unwrap();
+    runs.carry_on(&task, action, text, Some(offer), audio, |frame| {
+        assert_eq!(
+            frame,
+            DataToBrain::ReplaceTask {
+                turn: 1,
+                target: Some(task.id),
+                working,
+                text: text.into(),
+            }
+        );
+        true
+    })
+    .unwrap();
+
+    runs.apply_state(
+        RunId(4),
+        task.id,
+        Phase::Thinking,
+        Some(RunOrigin::Typed { turn: 1 }),
+    );
+    runs.apply_state(RunId(4), task.id, Phase::Done, None);
+    runs.apply_data(DataToShell::RunEnd { run: RunId(4) }, BYTES);
+    assert_eq!(
+        runs.carry_on(&task, stale, text, None, audio, |_| panic!("stale display")),
+        Err(Refused::Busy),
+    );
+}
+
+#[test]
 fn unowned_runs_show_and_stop_without_taking_pending_text_or_focus() {
     use kumochi_protocol::message::GestureId;
 

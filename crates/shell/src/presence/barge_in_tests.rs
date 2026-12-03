@@ -53,6 +53,10 @@ fn apply(owner: &Entity<Presence>, event: LinkEvent, cx: &mut TestAppContext) {
 
 /// A typed turn whose live reply is audible, with Presence holding its speech lease.
 fn speaking(cx: &mut TestAppContext) -> Speaking {
+    speaking_on(cx, false)
+}
+
+fn speaking_on(cx: &mut TestAppContext, new_task: bool) -> Speaking {
     crate::presence::test_fixture::without_desktop(cx);
     // The pipe's output wakes the dispatcher from its own threads.
     cx.background_executor.allow_parking();
@@ -88,6 +92,9 @@ fn speaking(cx: &mut TestAppContext) -> Speaking {
         }
     }
     until(cx, |_| pipe.handle.admits_text(Some(&session)));
+    if new_task {
+        owner.update(cx, |owner, _| assert!(owner.runs.select_thread(None)));
+    }
     submit_draft(&owner, "the spoken turn", cx);
     let deadline = Instant::now() + WAIT;
     let (mut run, mut answering, mut toned, mut presented) = (None, false, false, 0);
@@ -384,6 +391,33 @@ fn uncut(reply: &Speaking, started: &Receiver<()>, cx: &mut TestAppContext) {
             "the reply still answers"
         );
     });
+}
+
+#[gpui::test]
+fn enter_and_hold_on_kumo_leave_another_task_speaking(cx: &mut TestAppContext) {
+    let _device = fixture::serialize_playback();
+    let reply = speaking_on(cx, true);
+    let (_open, _finish, started, _samples) = source(&reply.owner, cx, None);
+    reply.owner.update(cx, |owner, cx| owner.back_to_kumo(cx));
+    assert_eq!(reply.session.speaking(), Some(reply.run));
+
+    ask(&reply, cx);
+    reply.owner.read_with(cx, |owner, _| {
+        assert_eq!(owner.refusal, Some(Text::TurnBusy));
+        assert_eq!(owner.runs.newest_submission(), 1);
+    });
+    assert_eq!(draft(&reply, cx), QUESTION);
+
+    let deliver = native(&reply.owner, cx);
+    let at = Instant::now();
+    chord(&deliver, Edge::Down, at);
+    deliver(Event::Deadline, after(at, 301));
+    uncut(&reply, &started, cx);
+    assert_eq!(status(&reply.owner, cx), Some(Text::TurnBusy));
+    assert!(!reply.playback.stopped(), "the device still plays the task");
+    assert_eq!(draft(&reply, cx), QUESTION);
+    chord(&deliver, Edge::Up, at + Duration::from_millis(350));
+    reply.end(cx);
 }
 
 #[gpui::test]
