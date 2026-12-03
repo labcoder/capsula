@@ -58,6 +58,7 @@ token_names! {
         KumoMid = "kumo-mid",
         KumoFloor = "kumo-floor",
         KumoEye = "kumo-eye",
+        KumoShadow = "kumo-shadow",
         LightListen = "light-listen",
         LightSpeak = "light-speak",
         LightAttention = "light-attention",
