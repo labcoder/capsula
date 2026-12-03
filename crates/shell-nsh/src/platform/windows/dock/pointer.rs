@@ -425,14 +425,10 @@ impl Pointer {
             self.leave();
             return Some(LRESULT(0));
         };
+        let retry = RETRY.with_borrow(|offer| offer.upgrade().as_deref().copied());
         let target = g
             .shapes
-            .hit_with_retry(
-                point,
-                g.visibility?,
-                g.scale,
-                RETRY.with_borrow(|offer| offer.upgrade().as_deref().copied()),
-            )
+            .hit_with_retry(point, g.visibility?, g.scale, retry)
             .map(|hit| Press {
                 hit,
                 touch_or_pen: promoted,

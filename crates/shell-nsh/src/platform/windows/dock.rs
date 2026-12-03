@@ -665,7 +665,7 @@ pub(super) mod tests {
         let link = point(202, 124);
         let first = std::sync::Arc::new(7);
         let stale = std::sync::Arc::downgrade(&first);
-        peek_retry(stale.clone());
+        peek_retry(std::sync::Weak::clone(&stale));
         send(WM_MOUSEMOVE, link);
         pointer(HoverEntered);
         send(WM_LBUTTONDOWN, link);

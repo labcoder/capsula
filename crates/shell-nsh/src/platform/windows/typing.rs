@@ -420,6 +420,10 @@ fn show(
     })
 }
 
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "whether the tray's nested menu loop has returned"
+)]
 fn departure(opening: u64, front: HWND, menu_closed: bool) -> Option<TypingEvent> {
     let window = SERVING
         .get()
