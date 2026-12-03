@@ -12,7 +12,7 @@ impl Store {
     /// # Errors
     /// `NoThread` for any other target, `ClearBusy` while main has an active run, a filing send
     /// can still write to main, or side work can't be fenced. A failure commits nothing.
-    pub fn clear_main(
+    pub(crate) fn clear_main(
         &mut self,
         thread: ThreadId,
     ) -> Result<(Generation, Option<RunId>), StoreError> {
