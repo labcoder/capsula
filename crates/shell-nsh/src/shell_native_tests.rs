@@ -17,6 +17,43 @@ const DOCK: SurfaceId = SurfaceId {
     life: 1,
 };
 
+#[test]
+fn the_visible_line_keeps_its_paint_and_placement_through_scale_changes() {
+    use kumochi_shell_core::presence::line::machine::{Attempt, Line, fixture::Fake};
+
+    let mut shell = Shell::new(LinkHandle::detached());
+    let mut line = Line::default();
+    let mut desktop = Fake::default();
+    let first = (1.0, [-829, -900, 58, 21], [1., 9., 56., 3.]);
+    for (scale, overlay, paint) in [
+        first,
+        (1.25, [-836, -900, 72, 26], [0.8, 8.8, 56., 3.2]),
+        (
+            1.5,
+            [-843, -900, 86, 31],
+            [1. / 1.5, 13. / 1.5, 56., 5. / 1.5],
+        ),
+        first,
+    ] {
+        let geometry = DockGeometry::new(Position::TopCenter, [-1600, -900, 1600, 900], scale);
+        line.request(geometry.placement);
+        assert_eq!(
+            line.attempt(&mut desktop),
+            Attempt::Placed(geometry.placement)
+        );
+        assert_eq!((desktop.overlay, desktop.shown), (Some(overlay), Some(1)));
+        shell.native(NativeEvent::DockPlaced(Some(geometry)), Instant::now());
+        let Some(Owed::Next(Next::DockPlaced(Some(published)))) = shell.owed.pop() else {
+            panic!("the view receives the confirmed geometry");
+        };
+        assert_eq!(published.area, [-1600, -900, 1600, 900]);
+        assert_eq!(
+            published.local_paint().map(f32::to_bits),
+            paint.map(f32::to_bits)
+        );
+    }
+}
+
 fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
     future.poll(&mut Context::from_waker(Waker::noop()))
 }
@@ -48,6 +85,7 @@ fn next_name(next: &Next) -> &'static str {
         Next::Exclusion(..) => "exclusion",
         Next::Watch(_) => "watch",
         Next::Wake(_) => "wake",
+        Next::DockPlaced(_) => "placed",
     }
 }
 
