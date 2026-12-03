@@ -8,6 +8,28 @@ use std::time::{Duration, Instant};
 use super::geometry::Position;
 use super::surface::{Binding, Failure, Op, Outcome, Receipt, Request};
 
+/// What holds the bare peek open. This is intent, not a native visibility receipt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PeekVisibility {
+    hovered: bool,
+    held: bool,
+}
+
+impl PeekVisibility {
+    /// The pointer is inside the current hit region, including the corridor while open.
+    pub fn set_hovered(&mut self, hovered: bool) {
+        self.hovered = hovered;
+    }
+
+    pub fn set_held(&mut self, held: bool) {
+        self.held = held;
+    }
+
+    pub fn is_open(self) -> bool {
+        self.hovered || self.held
+    }
+}
+
 /// Where the dock is, as the answers so far confirm it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Shown {
@@ -145,3 +167,26 @@ impl Dock {
 #[cfg(test)]
 #[path = "dock_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod peek_tests {
+    use super::PeekVisibility;
+
+    #[test]
+    fn hover_and_hold_each_keep_the_peek_open() {
+        let set_hover = PeekVisibility::set_hovered;
+        let set_hold = PeekVisibility::set_held;
+        for (start, end) in [(set_hover, set_hold), (set_hold, set_hover)] {
+            let mut peek = PeekVisibility::default();
+            assert!(!peek.is_open());
+            start(&mut peek, true);
+            assert!(peek.is_open());
+            end(&mut peek, true);
+            assert!(peek.is_open());
+            start(&mut peek, false);
+            assert!(peek.is_open());
+            end(&mut peek, false);
+            assert!(!peek.is_open());
+        }
+    }
+}
