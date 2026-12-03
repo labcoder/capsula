@@ -3,17 +3,90 @@
 //! scenes.
 
 use kumochi_protocol::message::{
-    ControlToShell, DataToShell, Deleted, Phase, RunId, SceneId, ThreadId,
+    ClearChatOutcome, ControlToShell, DataToShell, Deleted, Phase, RunId, SceneId, ThreadId,
 };
 
 use super::{
     R, S, T, ack, admit, draw_step, end_run, engine, fresh, run_end, started, state, step,
 };
-use crate::coordinator::{Coordinator, Effect, Input, Stale, StoreOp};
+use crate::coordinator::{ClearMainKey, Coordinator, Effect, Input, Stale, StoreOp};
 use crate::engines::{EngineFailure, Finish, TurnEvent};
 use crate::store::{Interruption, RunEnd, SceneState};
 
 const U: ThreadId = ThreadId(8);
+
+const MAIN: ThreadId = ThreadId(1);
+const CLEAR: ClearMainKey = ClearMainKey {
+    epoch: 1,
+    request: 4,
+};
+
+fn main_clear_answer(outcome: ClearChatOutcome) -> Effect {
+    Effect::Control(ControlToShell::MainChatCleared {
+        request: CLEAR.request,
+        thread: MAIN,
+        outcome,
+    })
+}
+
+#[test]
+fn clear_refuses_main_work_but_leaves_an_unrelated_task_running() {
+    let mut core = Coordinator::new(MAIN, U, RunId(9), Vec::new());
+    core.handle(turn(Some(MAIN))).unwrap();
+    assert_eq!(
+        core.clear_main(CLEAR, 0, false),
+        [main_clear_answer(ClearChatOutcome::Busy)]
+    );
+    assert_eq!(core.current_run(), Some(R));
+
+    core.handle(turn(Some(U))).unwrap();
+    assert_eq!(
+        core.clear_main(CLEAR, 0, false),
+        [main_clear_answer(ClearChatOutcome::Busy)],
+        "the displaced main run can still write its ending"
+    );
+    let mut task = Coordinator::new(MAIN, U, RunId(9), Vec::new());
+    task.handle(turn(Some(U))).unwrap();
+    assert!(
+        task.clear_main(CLEAR, 0, false)
+            .contains(&Effect::Store(StoreOp::ClearMain {
+                key: CLEAR,
+                thread: MAIN
+            }))
+    );
+    task.handle(Input::MainChatStored {
+        key: CLEAR,
+        outcome: ClearChatOutcome::CleanupPending { last_run: None },
+    })
+    .unwrap();
+    assert_eq!(task.current_run(), Some(R));
+}
+
+#[test]
+fn clear_fences_main_submits_that_cross_commit_without_spending_a_run_id() {
+    let mut core = Coordinator::new(MAIN, U, RunId(9), Vec::new());
+    let request = core.clear_main(CLEAR, 2, false);
+    assert!(request.contains(&Effect::Store(StoreOp::ClearMain {
+        key: CLEAR,
+        thread: MAIN
+    })));
+    assert_eq!(core.handle(turn(Some(MAIN))), Ok(refused(Some(MAIN))));
+    assert!(
+        core.handle(Input::MainChatStored {
+            key: CLEAR,
+            outcome: ClearChatOutcome::CleanupPending {
+                last_run: Some(RunId(9))
+            },
+        })
+        .unwrap()
+        .contains(&main_clear_answer(ClearChatOutcome::CleanupPending {
+            last_run: Some(RunId(9)),
+        }))
+    );
+    assert_eq!(core.handle(turn(Some(MAIN))), Ok(refused(Some(MAIN))));
+    let next = core.handle(turn(Some(MAIN))).unwrap();
+    assert!(next.contains(&state(R, MAIN, Phase::Thinking)));
+}
 
 fn delete(thread: ThreadId, after_turns: u32) -> Input {
     Input::Delete {

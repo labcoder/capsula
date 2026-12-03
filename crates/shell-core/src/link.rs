@@ -18,11 +18,11 @@ use std::time::{Duration, Instant};
 use async_channel::{Receiver, Sender, WeakSender};
 use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
-    AccountView, AudioSession, ConnectionsView, ControlToBrain, ControlToShell, DataToBrain,
-    DataToShell, Deleted, ErrorKey, GestureId, GitHubView, HoldStatus, Incarnation, IssueSession,
-    MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, Narration, Phase, RunId, RunOrigin, SceneDescriptor,
-    SceneDescriptorV1, SettingsOp, SettingsView, ShellTuning, TextMetricsV1, ThreadId, ThreadOp,
-    UserError,
+    AccountView, AudioSession, ClearChatOutcome, ConnectionsView, ControlToBrain, ControlToShell,
+    DataToBrain, DataToShell, Deleted, ErrorKey, GestureId, GitHubView, HoldStatus, Incarnation,
+    IssueSession, MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, Narration, Phase, RunId, RunOrigin,
+    SceneDescriptor, SceneDescriptorV1, SettingsOp, SettingsView, ShellTuning, TextMetricsV1,
+    ThreadId, ThreadOp, UserError,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -115,6 +115,12 @@ pub enum LinkEvent {
     ModelChoice {
         generation: u64,
         reply: ControlToShell,
+    },
+    MainChatCleared {
+        generation: u64,
+        request: u32,
+        thread: ThreadId,
+        outcome: ClearChatOutcome,
     },
     KeyStage {
         generation: u64,
@@ -1571,7 +1577,7 @@ impl LinkHandle {
             shared.clear_input(*gesture);
             shared.microphone.cancel(*gesture);
         }
-        let send = |out: &Sender<ControlToBrain>, input: &mut QueuedInput| {
+        let send = |out: &Sender<ControlToBrain>, input: &mut QueuedInput, message| {
             if mutation {
                 let cancelled = shared.revoke_input();
                 let choice = &shared.choice;
@@ -1595,7 +1601,7 @@ impl LinkHandle {
         };
         #[cfg(any(test, feature = "test-support"))]
         if let Some(recording) = &self.control_recording {
-            let queued = send(recording, &mut QueuedInput::default());
+            let queued = send(recording, &mut QueuedInput::default(), message);
             if !queued && mutation {
                 shared.lose(session.generation, &session.alive);
             }
@@ -1603,7 +1609,11 @@ impl LinkHandle {
         }
         shared
             .outbox(session, |outbox| {
-                let queued = send(&outbox.control, &mut outbox.queued_input);
+                let mut message = message;
+                if let ControlToBrain::ClearMainChat { after_turns, .. } = &mut message {
+                    *after_turns = outbox.submits.load(Ordering::SeqCst);
+                }
+                let queued = send(&outbox.control, &mut outbox.queued_input, message);
                 if !queued && mutation {
                     shared.lose(session.generation, &session.alive);
                     shared.abort_connection(session.generation, &outbox.pipe);
@@ -2810,6 +2820,23 @@ fn watch(
                     last_run,
                 };
                 if events.send_blocking(deleted).is_err() {
+                    return;
+                }
+            }
+            Ok(Some(ControlToShell::MainChatCleared {
+                request,
+                thread,
+                outcome,
+            })) => {
+                if events
+                    .send_blocking(LinkEvent::MainChatCleared {
+                        generation,
+                        request,
+                        thread,
+                        outcome,
+                    })
+                    .is_err()
+                {
                     return;
                 }
             }

@@ -905,6 +905,8 @@ impl Shell {
             | LinkEvent::ActionState { .. }
             | LinkEvent::IssueRefused { .. }
             | LinkEvent::IssueUnavailable { .. }
+            // This shell has no Clear command until its Privacy surface is wired.
+            | LinkEvent::MainChatCleared { .. }
             | LinkEvent::ThreadDeleted { .. } => None,
             // A debug brain's fixture-engine notice comes unasked on connect and owes no reply.
             #[cfg(debug_assertions)]

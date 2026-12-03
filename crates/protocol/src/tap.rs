@@ -87,6 +87,7 @@ impl Tapped for ControlToBrain {
             Self::SceneSkipped { .. } => "SceneSkipped",
             Self::StepReady { .. } => "StepReady",
             Self::ReadModel { .. } => "ReadModel",
+            Self::ClearMainChat { .. } => "ClearMainChat",
         }
     }
 
@@ -167,6 +168,7 @@ impl Tapped for ControlToShell {
             Self::IssueUnavailable { .. } => "IssueUnavailable",
             Self::ThreadModelSet { .. } => "ThreadModelSet",
             Self::ThreadModelRead { .. } => "ThreadModelRead",
+            Self::MainChatCleared { .. } => "MainChatCleared",
             Self::Voice(_) => "Voice",
             Self::GitHubError(_) => "GitHubError",
             Self::DrawingReplacementFailed { .. } => "DrawingReplacementFailed",

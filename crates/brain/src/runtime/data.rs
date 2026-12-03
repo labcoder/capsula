@@ -39,6 +39,8 @@ pub(crate) enum Owner {
     },
     /// Only this frame releases a card batch.
     CardsDone(u64),
+    /// A draft card or review with a known chat owner.
+    IssueDraft(ThreadId),
     /// A scene's snapshot or v1 live frame: Stop never drops it, but a scene clear does.
     Scene(SceneId),
     /// A durable promise that must accompany its queued announcement through scene retirement.
@@ -84,6 +86,7 @@ struct Admitted {
     _owner: CancelOnDrop,
     queued: bool,
     cards: Option<Arc<Cards>>,
+    thread: Option<ThreadId>,
 }
 
 impl DataQueue {
@@ -180,15 +183,24 @@ impl DataQueue {
             .sum()
     }
 
-    pub(crate) fn push_review(&mut self, frame: Vec<u8>) -> Result<(), super::Full> {
+    pub(crate) fn push_review(&mut self, owner: Owner, frame: Vec<u8>) -> Result<(), super::Full> {
         if frame.len().saturating_add(ENTRY) > super::DATA_CAP.saturating_sub(self.bytes) {
             return Err(super::Full);
         }
-        self.push(Owner::Marker, frame);
+        self.push(owner, frame);
         Ok(())
     }
 
     pub(crate) fn admit_page(&mut self, epoch: u64, request: u32) -> Option<PageKey> {
+        self.admit_thread_page(epoch, request, None)
+    }
+
+    pub(crate) fn admit_thread_page(
+        &mut self,
+        epoch: u64,
+        request: u32,
+        thread: Option<ThreadId>,
+    ) -> Option<PageKey> {
         if self.pages.len() == MAX_PENDING_PAGES
             || self.pages.iter().any(|page| page.key.request == request)
         {
@@ -207,6 +219,7 @@ impl DataQueue {
             _owner: CancelOnDrop(control),
             queued: false,
             cards: None,
+            thread,
         });
         Some(key)
     }
@@ -378,6 +391,22 @@ impl DataQueue {
         self.retain(|owner| !matches!(owner, Owner::Scene(scene) if scenes.contains(scene)));
     }
 
+    pub(super) fn revoke_thread_reads(&mut self, thread: ThreadId) {
+        let mut pages = Vec::new();
+        self.pages.retain(|page| {
+            if page.thread == Some(thread) {
+                pages.push(page.key.token);
+                return false;
+            }
+            true
+        });
+        self.retain(|owner| match owner {
+            Owner::Page(token) => !pages.contains(token),
+            Owner::Card { thread: owner, .. } | Owner::IssueDraft(owner) => *owner != thread,
+            _ => true,
+        });
+    }
+
     pub(super) fn retire_scenes(&mut self, victims: &[SceneId], frame: Vec<u8>) {
         self.revoke_scenes(victims);
         let at = self
@@ -462,12 +491,33 @@ impl DataQueue {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use kumochi_protocol::message::{RunId, SceneId};
+    use kumochi_protocol::message::{RunId, SceneId, ThreadId};
 
     use super::{DataQueue, ENTRY, Owner, STALL};
 
     const A: Owner = Owner::Run(RunId(1));
     const B: Owner = Owner::Run(RunId(2));
+
+    #[test]
+    fn clearing_main_drops_its_queued_page_and_review_but_not_a_task_page() {
+        let main = ThreadId(1);
+        let task = ThreadId(2);
+        let mut queue = DataQueue::new(64);
+        let old = queue.admit_thread_page(1, 1, Some(main)).unwrap();
+        let late = queue.admit_thread_page(1, 2, Some(main)).unwrap();
+        let kept = queue.admit_thread_page(1, 3, Some(task)).unwrap();
+        queue.push_page(&old, vec![1]);
+        queue.push_review(Owner::IssueDraft(main), vec![2]).unwrap();
+        queue.push_page(&kept, vec![3]);
+
+        queue.revoke_thread_reads(main);
+        queue.push_page(&late, vec![4]);
+        assert!(late.control.check().is_err());
+        assert_eq!(queue.pop(Instant::now()), Some(vec![3]));
+        queue.wrote();
+        assert_eq!(queue.pop(Instant::now()), None);
+        assert!(!queue.has_reads());
+    }
 
     /// A retirement must precede its victim's promise, so when that promise is ahead of a gate
     /// the new marker, and an earlier marker held behind the gate, both go ahead of it.
@@ -498,19 +548,21 @@ mod tests {
         let now = Instant::now();
         let mut queue = DataQueue::new(cap);
         let first = vec![1; cap / 2];
-        queue.push_review(first.clone()).expect("first review fits");
+        queue
+            .push_review(Owner::Marker, first.clone())
+            .expect("first review fits");
         let charge = queue.bytes() - first.len();
         assert!(charge > 0);
 
         let mut single = DataQueue::new(cap);
         assert!(matches!(
-            single.push_review(vec![0; cap - charge + 1]),
+            single.push_review(Owner::Marker, vec![0; cap - charge + 1]),
             Err(crate::runtime::Full)
         ));
         assert_eq!(single.bytes(), 0);
         let exact = vec![0; cap - charge];
         single
-            .push_review(exact.clone())
+            .push_review(Owner::Marker, exact.clone())
             .expect("exact budget fits");
         assert_eq!(single.pop(now), Some(exact));
         single.wrote();
@@ -518,16 +570,16 @@ mod tests {
 
         let remaining = cap - queue.bytes() - charge;
         assert!(matches!(
-            queue.push_review(vec![2; remaining + 1]),
+            queue.push_review(Owner::Marker, vec![2; remaining + 1]),
             Err(crate::runtime::Full)
         ));
         let second = vec![3; remaining];
         queue
-            .push_review(second.clone())
+            .push_review(Owner::Marker, second.clone())
             .expect("exact budget fits");
         assert_eq!(queue.bytes(), cap);
         assert!(matches!(
-            queue.push_review(Vec::new()),
+            queue.push_review(Owner::Marker, Vec::new()),
             Err(crate::runtime::Full)
         ));
         assert_eq!(queue.pop(now), Some(first));
@@ -535,7 +587,9 @@ mod tests {
         assert_eq!(queue.pop(now), Some(second));
         queue.wrote();
         assert_eq!(queue.pop(now), None, "refused reviews were not queued");
-        queue.push_review(vec![4]).expect("room after draining");
+        queue
+            .push_review(Owner::Marker, vec![4])
+            .expect("room after draining");
         assert_eq!(queue.pop(now), Some(vec![4]));
     }
 

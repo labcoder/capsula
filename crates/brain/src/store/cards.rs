@@ -23,7 +23,11 @@ impl Side {
         Ok(())
     }
 
-    pub(super) fn delete_cards(&self, conn: &Connection, thread: i64) -> Result<(), StoreError> {
+    pub(super) fn prepare_card_removal(
+        &self,
+        conn: &Connection,
+        thread: i64,
+    ) -> Result<impl FnOnce() + use<>, StoreError> {
         let batches: Vec<_> = self
             .cards
             .lock()
@@ -31,6 +35,7 @@ impl Side {
             .iter()
             .filter_map(Weak::upgrade)
             .collect();
+        let mut removed = Vec::new();
         for batch in batches {
             for source in &batch.sources {
                 let Ok(draft) = i64::try_from(source.draft.0) else {
@@ -42,11 +47,15 @@ impl Side {
                     |row| row.get(0),
                 )?;
                 if deleted {
-                    source.delete();
+                    removed.push(Arc::clone(source));
                 }
             }
         }
-        Ok(())
+        Ok(move || {
+            for source in removed {
+                source.delete();
+            }
+        })
     }
 }
 

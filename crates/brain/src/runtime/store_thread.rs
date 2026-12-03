@@ -15,12 +15,14 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use kumochi_protocol::message::{ConnectionKind, Deleted, ErrorKey, RunId, SceneId, ThreadId};
+use kumochi_protocol::message::{
+    ClearChatOutcome, ConnectionKind, Deleted, ErrorKey, RunId, SceneId, ThreadId,
+};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 
 use crate::config::DefaultIntent;
-use crate::coordinator::{Input, ScreenGrantRefusal, StoreOp};
+use crate::coordinator::{ClearMainKey, Input, ScreenGrantRefusal, StoreOp};
 use crate::dispatch::Committed;
 use crate::platform::SessionLock;
 use crate::store::{
@@ -176,6 +178,7 @@ struct Purger {
     /// A clean copy waiting for the side connections, and since when.
     swap: Option<(Copied, Instant)>,
     side: Arc<Side>,
+    main_clear: Option<(ClearMainKey, ThreadId, UnboundedSender<Input>)>,
 }
 
 impl Purger {
@@ -189,6 +192,7 @@ impl Purger {
             job: None,
             swap: None,
             side: store.side(),
+            main_clear: None,
         }
     }
 
@@ -359,6 +363,12 @@ impl Purger {
         };
         if attempt == Attempt::Done {
             self.retry = self.schedule.first_retry;
+            if !store.purge_pending()
+                && !store.leftovers().exist()
+                && let Some((key, thread, acks)) = self.main_clear.take()
+            {
+                answer(&acks, Input::MainChatPurged { key, thread });
+            }
         }
         #[cfg(test)]
         if let Some(attempts) = &self.schedule.attempts {
@@ -661,6 +671,22 @@ fn serve_op(
         StoreOp::Delete { thread } => {
             purger.op_arriving();
             answer(acks, delete(store, thread));
+            purger.op_arrived(store);
+        }
+        StoreOp::ClearMain { key, thread } => {
+            purger.op_arriving();
+            let outcome = match store.reconnect().and_then(|()| store.clear_main(thread)) {
+                Ok((_, last_run)) => {
+                    purger.main_clear = Some((key, thread, acks.clone()));
+                    ClearChatOutcome::CleanupPending { last_run }
+                }
+                Err(StoreError::ClearBusy) => ClearChatOutcome::Busy,
+                Err(error) => {
+                    tracing::warn!(%error, "the main chat wasn't cleared");
+                    ClearChatOutcome::Failed
+                }
+            };
+            answer(acks, Input::MainChatStored { key, outcome });
             purger.op_arrived(store);
         }
         StoreOp::SetTitle {

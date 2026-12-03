@@ -3,11 +3,14 @@
 
 use std::time::Duration;
 
-use kumochi_protocol::message::{ControlToShell, DataToShell, Deleted, Phase, RunId, ThreadId};
+use kumochi_protocol::message::{
+    ClearChatOutcome, ControlToShell, DataToShell, Deleted, Phase, RunId, ThreadId,
+};
 
 use super::{R, T, build_context, built, ends_failed, fresh, start_engine};
 use crate::coordinator::{
-    BuildKey, Coordinator, Effect, Input, LeaseId, MAX_HOLD, SEND_DEADLINE, SendKey, Stale, StoreOp,
+    BuildKey, ClearMainKey, Coordinator, Effect, Input, LeaseId, MAX_HOLD, SEND_DEADLINE, SendKey,
+    Stale, StoreOp,
 };
 use crate::store::{Failure, Interruption, RunEnd};
 
@@ -141,6 +144,73 @@ fn two_sending() -> Coordinator {
         granted(lease(R2, 2, 2))
     );
     core
+}
+
+#[test]
+fn clear_refuses_an_unsettled_main_lease_after_its_task_run_ends() {
+    let main = ThreadId(1);
+    let mut core = sending(&[T, main]);
+    replace(&mut core);
+    let clear = ClearMainKey {
+        epoch: 1,
+        request: 1,
+    };
+    assert_eq!(
+        core.clear_main(clear, 2, false),
+        [Effect::Control(ControlToShell::MainChatCleared {
+            request: 1,
+            thread: main,
+            outcome: ClearChatOutcome::Busy,
+        })]
+    );
+    core.handle(settled(lease(R, 1, 1))).unwrap();
+    assert!(
+        core.clear_main(clear, 2, false)
+            .contains(&Effect::Store(StoreOp::ClearMain {
+                key: clear,
+                thread: main
+            }))
+    );
+    assert_eq!(core.current_run(), Some(R2));
+}
+
+#[test]
+fn a_task_request_built_from_main_history_cannot_send_after_clear_commits() {
+    let main = ThreadId(1);
+    let mut core = fresh();
+    core.handle(Input::Turn {
+        turn: 1,
+        thread: None,
+        text: "new task".into(),
+    })
+    .unwrap();
+    core.handle(Input::TurnStored { run: R }).unwrap();
+    assert_eq!(
+        core.handle(built(R, 1, &[T, main])).unwrap(),
+        [start_engine(R, T, 1)]
+    );
+    let clear = ClearMainKey {
+        epoch: 1,
+        request: 1,
+    };
+    core.clear_main(clear, 1, false);
+    core.handle(Input::MainChatStored {
+        key: clear,
+        outcome: ClearChatOutcome::CleanupPending {
+            last_run: Some(RunId(9)),
+        },
+    })
+    .unwrap();
+    let effects = core.handle(ready(R, 1)).unwrap();
+    assert_eq!(
+        effects,
+        [
+            Effect::CancelEngine { run: R },
+            Effect::Rebuild(key(R, 1)),
+            build_context(R, T, 2),
+        ]
+    );
+    assert_eq!(core.current_run(), Some(R));
 }
 
 #[test]

@@ -95,6 +95,20 @@ impl Side {
         })
     }
 
+    pub(super) fn try_hold_for_clear(&self) -> Result<Held<'_>, StoreError> {
+        let held = self.try_hold().ok_or(StoreError::ClearBusy)?;
+        if self.closed.load(Ordering::SeqCst)
+            || !self.available.load(Ordering::SeqCst)
+            || *self
+                .swapping
+                .try_lock()
+                .map_err(|_| StoreError::ClearBusy)?
+        {
+            return Err(StoreError::ClearBusy);
+        }
+        Ok(held)
+    }
+
     /// Takes both slots, the reader's first, and closes their connections.
     pub(super) fn hold(&self) -> Held<'_> {
         let mut reader = lock(&self.reader);
