@@ -14,7 +14,8 @@ use kumochi_protocol::message::{
 };
 use kumochi_scene::{Record, SceneEvent, Step, deferred, parse_record, text::Bounded};
 
-use super::{Counted, EVENT_BATCH, LinkEvent, READ_BUFFER};
+use super::reader::Counted;
+use super::{EVENT_BATCH, LinkEvent, READ_BUFFER};
 use crate::platform::{PipeClient, test_pair};
 
 const WARMUPS: usize = 5;
