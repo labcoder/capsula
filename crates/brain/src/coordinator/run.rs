@@ -19,6 +19,12 @@ use crate::drawing::TextEnd;
 use crate::engines::{CallId, Finish, ToolName, TurnEvent};
 use crate::store::{Failure, Interruption, RunEnd, SceneTarget};
 
+#[derive(Clone, Copy)]
+enum TextPosition {
+    First,
+    Continuing,
+}
+
 /// The draw call a run's steps stream in, one step per closed line of its arguments.
 pub(super) struct DrawArgs {
     call: CallId,
@@ -217,10 +223,14 @@ impl Coordinator {
         if current.progress.text_bytes + delta.len() > MAX_TEXT {
             return self.fail(run, Failure::Budget, effects);
         }
-        let first = current.progress.text_bytes == 0;
+        let position = if current.progress.text_bytes == 0 {
+            TextPosition::First
+        } else {
+            TextPosition::Continuing
+        };
         current.progress.text_bytes += delta.len();
         match current.gate.response() {
-            Response::Reply => self.reply_delta(key, delta, first, effects),
+            Response::Reply => self.reply_delta(key, delta, position, effects),
             Response::Held(held) => {
                 if held.text.is_empty() && !delta.is_empty() && current.reply.is_some() {
                     tracing::info!(run = run.0, round = key.round, kind = "held", "narration");
@@ -241,7 +251,7 @@ impl Coordinator {
         &mut self,
         key: BuildKey,
         delta: &str,
-        first: bool,
+        position: TextPosition,
         effects: &mut Vec<Effect>,
     ) -> Result<(), Stale> {
         let run = key.run;
@@ -252,7 +262,7 @@ impl Coordinator {
             let output = self.drawing.hold_reply_text(key, delta);
             self.drawing_output(output, effects);
         } else {
-            if first && !delta.is_empty() {
+            if matches!(position, TextPosition::First) && !delta.is_empty() {
                 narration(current, "text", None);
             }
             let shown = Self::deliver_reply_text(current, delta, effects);
@@ -286,11 +296,15 @@ impl Coordinator {
                     "narration"
                 );
             }
-            let mut first = current.progress.text_bytes == held.text.len();
+            let mut position = if current.progress.text_bytes == held.text.len() {
+                TextPosition::First
+            } else {
+                TextPosition::Continuing
+            };
             for (text, closed) in held.parts() {
                 if !text.is_empty() {
-                    self.reply_delta(key, text, first, effects)?;
-                    first = false;
+                    self.reply_delta(key, text, position, effects)?;
+                    position = TextPosition::Continuing;
                 }
                 if closed {
                     self.reply_closed(key, effects);

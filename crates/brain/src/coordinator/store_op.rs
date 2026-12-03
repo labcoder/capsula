@@ -157,7 +157,7 @@ impl fmt::Debug for ReplyText {
             .field("bytes", &self.text.len())
             .field("delayed_bytes", &self.delayed)
             .field("rows", &self.rows.len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
