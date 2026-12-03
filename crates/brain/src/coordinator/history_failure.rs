@@ -76,7 +76,7 @@ pub(super) fn from_evidence(
     cause: HistoryFailureCause,
     first: Option<DeliveryProof>,
 ) -> Failure {
-    let delivery = if run.progress.text_bytes > 0 {
+    let delivery = if run.progress.wrote_reply || !run.unstored.is_empty() {
         DeliveryProof::PartialAnswer
     } else if let Some(proof) = first {
         proof

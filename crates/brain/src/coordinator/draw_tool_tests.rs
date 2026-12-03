@@ -245,14 +245,7 @@ async fn replaced_build_events_cannot_change_or_finish_the_current_round() {
     let effects = core
         .handle(queued.next().expect("first text"))
         .expect("current");
-    let text: Vec<_> = effects
-        .iter()
-        .filter_map(|effect| match effect {
-            Effect::Data(DataToShell::AssistantText { run, delta }) => Some((*run, delta.as_str())),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(text, [(R, "before")]);
+    assert!(effects.is_empty(), "the failed call holds the response");
     let effects = core
         .handle(Input::Delete {
             thread: source,
@@ -309,23 +302,26 @@ async fn replaced_build_events_cannot_change_or_finish_the_current_round() {
         }
     }
     let mut queued = pumped(new_request, new).await.into_iter();
-    for expected in ["before", "after"] {
+    for _ in 0..2 {
         let effects = core
             .handle(queued.next().expect("current text"))
             .expect("the actual replacement key is accepted");
-        let text: Vec<_> = effects
-            .iter()
-            .filter_map(|effect| match effect {
-                Effect::Data(DataToShell::AssistantText { run, delta }) => {
-                    Some((*run, delta.as_str()))
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(text, [(R, expected)]);
+        assert!(effects.is_empty(), "the replacement still follows an error");
     }
-    core.handle(queued.next().expect("current finish"))
+    let effects = core
+        .handle(queued.next().expect("current finish"))
         .expect("the actual replacement can finish");
+    let text: String = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Data(DataToShell::AssistantText { run: R, delta }) => Some(delta.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        text, "beforeafter",
+        "only the replacement reaches the shell"
+    );
     assert_eq!(core.current_run(), None);
     assert_eq!(core.ending_runs(), 1);
 }

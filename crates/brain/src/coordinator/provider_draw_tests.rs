@@ -2245,6 +2245,89 @@ fn assert_pictured_key_rows(store: &Store) {
 }
 
 #[test]
+fn pictured_key_classifies_repairs_from_live_errors_instead_of_scrubbed_results() {
+    for draw in [false, true] {
+        let scratch = Scratch::new("pictured-repair");
+        let mut store = store(&scratch);
+        let (mut core, snapshot) = pictured_key();
+        let effects = if draw {
+            let invalid = KEY_MARKS.replace(
+                r#"{"end":{}}"#,
+                r#"{"step":{"id":"bad","remove":["absent"]}},{"end":{}}"#,
+            );
+            let commit = key_draw(&mut core, &mut store, (R, "bad"), &invalid, false);
+            assert_eq!(store.commit_call(&commit).unwrap(), Committed::Done);
+            core.handle(Input::CallCommitted {
+                key: commit.key,
+                outcome: Committed::Done,
+                then: None,
+            })
+            .unwrap()
+        } else {
+            send(
+                &mut core,
+                TurnEvent::ToolCallStarted {
+                    call: id("bad"),
+                    name: crate::engines::ToolName::Unknown,
+                },
+            );
+            send(
+                &mut core,
+                TurnEvent::ToolCallReady {
+                    call: id("bad"),
+                    args: "{}".into(),
+                },
+            );
+            send(&mut core, TurnEvent::Finished(Finish::Completed))
+        };
+        let [Effect::Store(StoreOp::RoundItems(round))] = effects.as_slice() else {
+            panic!("round write");
+        };
+        assert_eq!(
+            round.calls,
+            [(
+                id("bad"),
+                ToolOutput::Text(crate::dispatch::PICTURE_RESULT.into())
+            )]
+        );
+        let effects = core
+            .handle(Input::RoundStored { run: R, round: 1 })
+            .unwrap();
+        let [Effect::Store(StoreOp::BuildContext(build))] = effects.as_slice() else {
+            panic!("next round");
+        };
+        core.handle(super::super::routes::built_for(
+            build.key,
+            snapshot.choice.as_ref().unwrap(),
+        ))
+        .unwrap();
+        assert!(send(&mut core, TurnEvent::TextDelta("Retrying the tool.".into())).is_empty());
+        send(
+            &mut core,
+            TurnEvent::ToolCallStarted {
+                call: id("retry"),
+                name: crate::engines::ToolName::Unknown,
+            },
+        );
+        send(
+            &mut core,
+            TurnEvent::ToolCallReady {
+                call: id("retry"),
+                args: "{}".into(),
+            },
+        );
+        let effects = send(&mut core, TurnEvent::Finished(Finish::Completed));
+        let [Effect::Store(StoreOp::RoundItems(round))] = effects.as_slice() else {
+            panic!("retry round write");
+        };
+        let note = round.text.as_ref().expect("one note").events();
+        assert_eq!(note.len(), 1);
+        assert_eq!(note[0].kind, crate::store::EventKind::Note);
+        assert_eq!(note[0].text, Some("Retrying the tool."));
+    }
+}
+
+#[test]
 fn pictured_key_storage_and_wire_are_scrubbed_but_the_live_round_gets_its_result() {
     use crate::store::RunEnd;
 

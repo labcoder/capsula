@@ -194,6 +194,9 @@ fn starts_round(effects: &[Effect], round: u32) -> bool {
     )
 }
 
+#[path = "repair_tests.rs"]
+mod repair_tests;
+
 #[test]
 fn a_typed_chatgpt_tool_round_reuses_the_first_granted_effort() {
     use crate::context::RunSnapshot;

@@ -85,12 +85,13 @@ Later slices add assets, sends and cleanup jobs, each as a
 new migration. Migrations are numbered by `PRAGMA user_version` and run forward only, and a
 brain refuses a file whose version is newer than it knows.
 
-The ordinary open migrates to version 15, all pending migrations in one transaction, so a crash
-leaves the file at the version it had. Version 15 adds `threads.local_tag` (see below), so builds
-that know 14 refuse a file that may hold a bound local task. Version 14 adds
+The ordinary open migrates to version 16, all pending migrations in one transaction, so a crash
+leaves the file at the version it had. Version 16 changes no tables: older builds refuse a store
+that can contain `note` events. Version 15 adds `threads.local_tag` (see below), so builds that
+know 14 refuse a file that may hold a bound local task. Version 14 adds
 `threads.model_choice_rev` (see below). Version 12 adds the `chatgpt_recovery_context` table, and
 13 changes no schema: builds from before the profile's writer lock know at most 12, so they
-refuse the file instead of writing history without the lock. A file at 12 moves through 13 to 14
+refuse the file instead of writing history without the lock. A file at 12 moves through 13 to 16
 in that one transaction. Nothing writes or reads that table, so it stays empty; a row an older file holds (a tag
 and two IDs, no conversation content) is kept and changes nothing. A compile-time assert keeps
 the current version above 12.
@@ -129,6 +130,13 @@ Every drawing SQL or JSON failure becomes a fixed, source-free error, never a pa
 The drawing write doesn't append reply text. Round and outcome writes keep unspoken narration
 in order with surrounding assistant text. Model draw narration uses the existing
 `assistant_text` kind; its `body` can carry the provider call ID for native replay.
+
+Repair `note` events use the text column but aren't part of the answer. A legacy step commit,
+round write or outcome writes them in order with reply and narration. Native Responses replay
+uses the provider's own items, not a second copy of their notes. Anthropic key replay puts notes
+beside their calls; text fallback keeps them as separate assistant items. Local text-only context
+refuses a run containing a note. Pages (and copy), search, recall and compaction omit them;
+their bytes still count as uncovered until the run is summarized.
 
 The canonical reducer is the single writer and validates admission and cuts. The store checks
 run/thread membership, first-step name reservation, the encoded-body cap and retry identity

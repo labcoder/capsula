@@ -8,7 +8,7 @@ use std::fmt;
 
 use kumochi_protocol::message::{ConnectionKind, ModelSlug, RunId, ThreadId};
 
-use super::{Coordinator, Effect, ReplyText, Stale, StoreOp};
+use super::{Coordinator, Effect, ReplyText, Stale, StoreOp, gate::ReplyGate};
 use crate::context::{BOUND, Route};
 use crate::dispatch::{Caller, Dispatch, ToolOutput};
 use crate::engines::anthropic::encode::ToolUse;
@@ -50,7 +50,9 @@ pub struct RoundItems {
 /// What follows a stored round.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Next {
-    Build,
+    Build {
+        after_error: bool,
+    },
     Done,
     /// Done, unless the shell refuses a step before the round's ack.
     DoneIfDrawn,
@@ -267,8 +269,16 @@ impl Coordinator {
     pub(super) fn round_end(&mut self, run: RunId, effects: &mut Vec<Effect>) -> Result<(), Stale> {
         let rounds = self.tuning.rounds;
         let current = self.current(run)?;
-        let round = current.build.as_ref().map_or(1, |build| build.key().round);
+        let key = current.build.as_ref().map(super::admission::Build::key);
+        let round = key.map_or(1, |key| key.round);
         let calling = current.tools.calling();
+        if let Some(key) = key.filter(|_| current.gate.holding()) {
+            if self.rebuild_voided_round(run, effects)? {
+                return Ok(());
+            }
+            self.release_repair_reply(key, effects)?;
+        }
+        let current = self.current(run)?;
         if calling && round >= rounds && !current.tools.draws_only() {
             return self.fail(run, Failure::Budget, effects);
         }
@@ -321,7 +331,6 @@ impl Coordinator {
         run: RunId,
         effects: &mut Vec<Effect>,
     ) -> Result<(), Stale> {
-        let pending = self.pending_deletes();
         let marks = self.screen_marks == crate::drawing::ScreenMarks::On;
         let (rounds, refused) = (self.tuning.rounds, self.drawing.shell_refused(run));
         let repairing = self.drawing.repairing(run);
@@ -332,17 +341,10 @@ impl Coordinator {
         {
             return Ok(());
         }
-        // A delete accepted while the calls were written reached what the build rendered: the
-        // calls stay settled in the ledger, but the response is dropped and the round built again.
-        if let Some(build) = current.build.as_ref() {
-            let voided = build.voided(build.sources());
-            if !voided.is_empty() {
-                let key = build.key();
-                effects.push(Effect::CancelEngine { run });
-                self.rebuild(key, &voided, &pending, effects);
-                return Ok(());
-            }
+        if self.rebuild_voided_round(run, effects)? {
+            return Ok(());
         }
+        let current = self.current(run)?;
         // Only the routes whose rounds the build replays store them; Claude Code keeps its own.
         let Some(connection) = current.route.filter(|route| {
             matches!(
@@ -379,6 +381,14 @@ impl Coordinator {
         let mut key_calls = std::mem::take(&mut current.tools.key_calls);
         key_calls.sort_by_key(|(index, _)| *index);
         current.tools.item_bytes = 0;
+        let after_error = crate::connections::facts::of(connection.kind).repair_notes
+            && current.tools.open.iter().any(|open| {
+                matches!(open.output, Some(ToolOutput::Error(_)))
+                    || (open.name == ToolName::Draw
+                        && current
+                            .ledger
+                            .stopped(&current.model_caller(open.call.clone()).key()))
+            });
         let mut calls: Vec<_> = std::mem::take(&mut current.tools.open)
             .into_iter()
             .filter_map(|open| Some((open.call, open.output?)))
@@ -396,15 +406,17 @@ impl Coordinator {
             match (calling, closes) {
                 (false, _) => Next::Done,
                 (true, true) => Next::DoneIfDrawn,
-                (true, false) => Next::Build,
+                (true, false) => Next::Build { after_error },
             },
         ));
+        let text = current.unstored.take();
+        current.wrote_reply(text.as_ref());
         effects.push(Effect::Store(StoreOp::RoundItems(RoundItems {
             thread: current.thread,
             run,
             round,
             connection,
-            text: current.unstored.take(),
+            text,
             items: items
                 .into_iter()
                 .map(|(_, item)| {
@@ -420,6 +432,24 @@ impl Coordinator {
             calls,
         })));
         Ok(())
+    }
+
+    fn rebuild_voided_round(
+        &mut self,
+        run: RunId,
+        effects: &mut Vec<Effect>,
+    ) -> Result<bool, Stale> {
+        let Some(build) = self.current(run)?.build.as_ref() else {
+            return Ok(false);
+        };
+        let voided = build.voided(build.sources());
+        if voided.is_empty() {
+            return Ok(false);
+        }
+        let key = build.key();
+        effects.push(Effect::CancelEngine { run });
+        self.rebuild(key, &voided, &self.pending_deletes(), effects);
+        Ok(true)
     }
 
     /// A round is stored. A late answer for a run that ended only lets the settle pass after
@@ -439,13 +469,18 @@ impl Coordinator {
         if found.ending.is_some() {
             return Ok(());
         }
+        found.gate = if matches!(next, Next::Build { after_error: true }) {
+            ReplyGate::after_error()
+        } else {
+            ReplyGate::default()
+        };
         match next {
             Next::Done => self.complete(run, effects)?,
             Next::DoneIfDrawn if !self.drawing.shell_refused(run) => self.complete(run, effects)?,
             Next::DoneIfDrawn if round >= self.tuning.rounds => {
                 return self.fail(run, Failure::Budget, effects);
             }
-            Next::Build | Next::DoneIfDrawn => self.build(run, round + 1, effects),
+            Next::Build { .. } | Next::DoneIfDrawn => self.build(run, round + 1, effects),
         }
         Ok(())
     }

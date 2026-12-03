@@ -202,6 +202,8 @@ pub enum EventKind {
     User,
     /// Text the assistant streamed.
     AssistantText,
+    /// Repair text replayed to the model but not shown as a reply.
+    Note,
     /// One committed drawing step.
     SceneStep,
     /// The steps that stayed on screen when the user stopped the run, as a JSON list.
@@ -223,6 +225,7 @@ impl EventKind {
         match self {
             Self::User => "user",
             Self::AssistantText => "assistant_text",
+            Self::Note => "note",
             Self::SceneStep => "scene_step",
             Self::Revealed => "revealed",
             Self::SceneBegin => "scene_begin",
@@ -239,7 +242,7 @@ impl EventKind {
 pub struct NewEvent<'a> {
     /// What it records.
     pub kind: EventKind,
-    /// What search finds.
+    /// The event's text, which search may expose depending on its kind.
     pub text: Option<&'a str>,
     /// The typed record as JSON.
     pub body: Option<&'a str>,

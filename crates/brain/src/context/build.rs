@@ -20,6 +20,7 @@ use crate::store::StoreError;
 use crate::store::context::Snapshot;
 
 const INSTRUCTIONS: &str = include_str!("../../prompts/instructions.md");
+const REPAIR_NOTES: &str = include_str!("../../prompts/repair-notes.md");
 const KUMO_ROLE: &str = include_str!("../../prompts/kumo.md");
 const TASK_ROLE: &str = include_str!("../../prompts/task.md");
 
@@ -82,8 +83,8 @@ fn assemble(
     let runs = runs(snapshot, items, turn.run)?;
     let (current, older) = runs.split_last().ok_or(BuildError::NoTurn)?;
 
-    let instructions = instructions(run);
     let tools = tools(run.origin);
+    let instructions = turn_instructions(run, &tools);
     let mut sources = BTreeSet::from([turn.thread]);
     let summary = summary.map(|summary| summary_item(summary.first, summary.last, &summary.text));
     let mut current = render(
@@ -218,6 +219,7 @@ pub(super) fn runs(
             Body::Call { .. } | Body::History { .. } => return Err(BuildError::InvalidCut),
             Body::User(_)
             | Body::Assistant(_)
+            | Body::Note(_)
             | Body::Narration { .. }
             | Body::Native { .. }
             | Body::Result { .. }
@@ -291,6 +293,10 @@ pub(super) fn render(
         })
         .filter(|_| carried);
     let mut input: Vec<InputItem> = Vec::with_capacity(items.len());
+    let mut assistant = ReplayText {
+        native,
+        note_at: None,
+    };
     for (at, item) in items.iter().enumerate() {
         if key_route
             && let Some(item) = key.render(snapshot, run.origin, &item.body, at, sources)?
@@ -299,7 +305,7 @@ pub(super) fn render(
             continue;
         }
         match &item.body {
-            Body::Assistant(_) if after_rounds.is_some_and(|last| at < last) => {}
+            Body::Assistant(_) | Body::Note(_) if after_rounds.is_some_and(|last| at < last) => {}
             Body::Narration { call, .. } if narration.contains_key(call.as_str()) => {}
             Body::User(text) => input.push(InputItem::Message {
                 role: Role::User,
@@ -308,16 +314,9 @@ pub(super) fn render(
                     None => text.clone(),
                 },
             }),
-            Body::Assistant(text) | Body::Narration { text, .. } => match input.last_mut() {
-                Some(InputItem::Message {
-                    role: Role::Assistant,
-                    text: open,
-                }) => open.push_str(text),
-                _ => input.push(InputItem::Message {
-                    role: Role::Assistant,
-                    text: text.clone(),
-                }),
-            },
+            Body::Assistant(text) | Body::Narration { text, .. } | Body::Note(text) => {
+                assistant.append(&mut input, text, &item.body);
+            }
             Body::Call {
                 call,
                 name,
@@ -361,6 +360,45 @@ pub(super) fn render(
         }
     }
     Ok(input)
+}
+
+struct ReplayText {
+    native: bool,
+    note_at: Option<usize>,
+}
+
+impl ReplayText {
+    fn append(&mut self, input: &mut Vec<InputItem>, text: &str, row: &Body) {
+        let is_note = matches!(row, Body::Note(_));
+        let follows_note = self.note_at.is_some_and(|index| index + 1 == input.len());
+        if let Some(InputItem::Message {
+            role: Role::Assistant,
+            text: open,
+        }) = input.last_mut()
+        {
+            if !is_note && !follows_note {
+                open.push_str(text);
+                return;
+            }
+            if !self.native {
+                let trailing = open
+                    .bytes()
+                    .rev()
+                    .take(2)
+                    .take_while(|&b| b == b'\n')
+                    .count();
+                let leading = text.bytes().take(2).take_while(|&b| b == b'\n').count();
+                for _ in (trailing + leading)..2 {
+                    open.push('\n');
+                }
+            }
+        }
+        self.note_at = is_note.then_some(input.len());
+        input.push(InputItem::Message {
+            role: Role::Assistant,
+            text: text.to_owned(),
+        });
+    }
 }
 
 struct KeyReplay<'a> {
@@ -598,6 +636,20 @@ pub(super) fn instructions(run: &RunSnapshot) -> String {
             ("{role}", role.trim_end()),
         ],
     )
+}
+
+fn turn_instructions(run: &RunSnapshot, tools: &[super::ToolSchema]) -> String {
+    let mut instructions = instructions(run);
+    if !tools.is_empty()
+        && run
+            .choice
+            .as_ref()
+            .is_some_and(|choice| facts::of(choice.connection).repair_notes)
+    {
+        instructions.push_str("\n\n");
+        instructions.push_str(REPAIR_NOTES.trim_end());
+    }
+    instructions
 }
 
 /// Replaces each `{key}` in `template` in one pass, so a value is never read as a key.

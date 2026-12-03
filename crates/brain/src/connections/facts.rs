@@ -40,6 +40,8 @@ pub(crate) struct Facts {
     /// Whether shipped builds let its requests carry a picture at all. Only this row switches a
     /// route on; the model, consent and screen-grant checks still decide each picture.
     pub(crate) pictures: bool,
+    /// An ordered result can arm the next response's repair-note gate.
+    pub(crate) repair_notes: bool,
 }
 
 /// `kind`'s facts.
@@ -50,24 +52,28 @@ pub(crate) const fn of(kind: ConnectionKind) -> Facts {
             stored: "chatgpt",
             replay: Replay::Carried,
             pictures: true,
+            repair_notes: true,
         },
         ConnectionKind::AnthropicKey => Facts {
             index: 1,
             stored: "anthropic_key",
             replay: Replay::Calls,
             pictures: true,
+            repair_notes: true,
         },
         ConnectionKind::ClaudeCode => Facts {
             index: 2,
             stored: "claude_code",
             replay: Replay::Text,
             pictures: true,
+            repair_notes: false,
         },
         ConnectionKind::LocalChat => Facts {
             index: 3,
             stored: "local_chat",
             replay: Replay::Text,
             pictures: false,
+            repair_notes: false,
         },
     }
 }
@@ -139,6 +145,10 @@ mod tests {
                     stored: spelling,
                     replay,
                     pictures,
+                    repair_notes: matches!(
+                        kind,
+                        ConnectionKind::ChatGpt | ConnectionKind::AnthropicKey
+                    ),
                 }
             );
             assert_eq!(KINDS[index], kind);

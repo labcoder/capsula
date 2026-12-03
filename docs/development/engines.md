@@ -602,6 +602,10 @@ draw-only round ended the run (runs.md, "The tool loop").
 
 ## The Claude Code stream
 
+Claude Code's MCP replies and stdout are independent channels. The direct routes' repair-note
+rule isn't used here: its recorded fixtures don't show a failed Kumochi tool result's error flag
+in the same ordered stream as the subsequent model response. Claude Code text stays reply.
+
 Claude Code is driven through its public CLI with `--output-format stream-json --verbose
 --include-partial-messages`. `engines/claude_code/stream.rs` reads its stdout in two steps, both
 sync and one line at a time, so the launch can check `system:init` before it passes the next line
