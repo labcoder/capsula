@@ -314,7 +314,7 @@ pub enum StoreOp {
     },
     /// Acknowledge only the Done run the current pair actually opened.
     AcknowledgeTaskDone {
-        /// The pair that opened the task.
+        /// The admitting pair, which alone receives the committed reply.
         session: u64,
         /// The opened task.
         thread: ThreadId,
