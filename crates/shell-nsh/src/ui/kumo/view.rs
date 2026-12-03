@@ -65,9 +65,11 @@ pub(crate) fn on_peek(
     geometry: Signal<Option<DockGeometry>>,
     preset: Option<Preset>,
 ) -> [AnyElement; 2] {
-    let width = preset.map_or(Size::KumoPeek, |preset| preset.width);
     let place = computed(move || {
-        let width = theme().number(width.token())?;
+        let width = match preset {
+            Some(preset) => Some(theme().number(preset.width.token())?),
+            None => None,
+        };
         super::place(geometry.get()?, width)
     });
     // Compiled once, by the warm-up or the first peek, whichever comes first.
@@ -140,17 +142,21 @@ fn mounted(
             preset,
             facts.get(),
             reduce_motion(),
-            compiles && shaders_available(),
+            compiles && shaders_available() && place.with(|place| place.is_some_and(Place::drawn)),
         )
     };
     let first = untracked(read);
     let stage = Rc::new(RefCell::new(Stage::new(first.told.at(start), start)));
     let begun = stage.borrow_mut().step(first, start);
-    // Equal words and an equal state write nothing, so a still pose draws once.
     let (words, mood) = (signal(begun.words), signal(begun.state));
     let show = move |next: Shown| {
-        words.set(next.words);
-        mood.set(next.state);
+        // The pin's write allocates before it compares, so an equal one is skipped here.
+        if words.with_untracked(|words| *words != next.words) {
+            words.set(next.words);
+        }
+        if mood.with_untracked(|mood| *mood != next.state) {
+            mood.set(next.state);
+        }
         next.wake
     };
     effect(move || {

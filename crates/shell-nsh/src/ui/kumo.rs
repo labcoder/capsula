@@ -114,6 +114,10 @@ const SINK: f32 = 6.0 / 35.0;
 /// The crown at its tallest pose above the floor, in body units: stretched and at a hop's top.
 const HEAD: f32 = 1.23;
 
+/// The body at its widest pose, half across, and at its lowest below the floor, in body units:
+/// breathing in, and Failed's sag.
+const SPREAD: [f32; 2] = [0.92, 0.06];
+
 /// The box the shader draws around Kumo, in body units from the floor's centre: its half width,
 /// its rise and its drop. The light fades to nothing inside it.
 const BOX: [f32; 3] = [2.1, 2.4, 1.1];
@@ -121,7 +125,8 @@ const BOX: [f32; 3] = [2.1, 2.4, 1.1];
 /// Where Kumo and the trail go in the overlay, in points.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Place {
-    /// The box the shader draws: left, top, width and height.
+    /// The box the shader draws: left, top, width and height. Nothing where the window can't
+    /// hold the whole body: then only the card's word shows.
     pub(crate) frame: [f32; 4],
     /// In the box: the floor's centre, the points in a body unit, and the card's top above the
     /// floor in units.
@@ -134,29 +139,42 @@ pub(crate) struct Place {
     pub(crate) card: [f32; 3],
 }
 
-/// Kumo `width` points across on the middle of the open peek's top edge, with three still puffs
-/// from its crown, or from the card's side nearest the bar, to where the bar was. Where the
-/// window leaves less room above the card than the tallest pose needs, Kumo sits deeper in the
-/// card, so nothing is cut. `None` unless the peek is open and its window holds the whole body.
-pub(crate) fn place(geometry: DockGeometry, width: f32) -> Option<Place> {
+impl Place {
+    /// Whether the cloud has a box to draw in.
+    pub(crate) fn drawn(self) -> bool {
+        self.frame[2] > 0.0
+    }
+}
+
+/// Kumo on the foot of the dock's square for it (`Shapes::kumo`), as wide as the square or a
+/// preset's `width` points, with three still puffs from its crown, or from the card's side
+/// nearest the bar, to where the bar was. Where the window leaves less room above the card than
+/// the tallest pose needs, Kumo sits deeper in the card, so nothing is cut. `None` unless the
+/// peek is open.
+pub(crate) fn place(geometry: DockGeometry, width: Option<f32>) -> Option<Place> {
+    let local = |rect| geometry.local_shape(RoundedRect { rect, radius: 0.0 });
+    let [square_left, _, square_width, ..] = local(geometry.shapes.kumo());
+    let width = width.unwrap_or(square_width);
     if geometry.visibility != Some(Visibility::Open) || !width.is_finite() || width <= 0.0 {
         return None;
     }
     let [left, top, card_width, card_height, _] = geometry.local_shape(geometry.shapes.card());
     let [bar_left, bar_top, bar_width, bar_height, _] =
         geometry.local_shape(geometry.shapes.pill());
-    let [_, _, window_width, window_height, _] = geometry.local_shape(RoundedRect {
-        rect: geometry.envelope,
-        radius: 0.0,
-    });
+    let [_, _, window_width, window_height, _] = local(geometry.envelope);
     let unit = width / BODY;
     let (x, y) = (
-        left + card_width / 2.0,
+        square_left + square_width / 2.0,
         (top + SINK * unit).max(HEAD * unit),
     );
-    // A work area too small for the card can leave a window too small for Kumo: none, not a cut one.
-    if x < width / 2.0 || x + width / 2.0 > window_width || y > window_height {
-        return None;
+    // A work area too small for the card can leave a window too small for Kumo: its word alone
+    // then, not a cut cloud.
+    let [across, sag] = SPREAD.map(|part| part * unit);
+    if x < across || x + across > window_width || y + sag > window_height {
+        return Some(Place {
+            card: [left, top, card_width],
+            ..Place::default()
+        });
     }
     let reach = (BOX[1] * unit).min(y);
     let bar = [bar_left + bar_width / 2.0, bar_top + bar_height / 2.0];

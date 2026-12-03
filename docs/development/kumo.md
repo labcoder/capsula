@@ -259,12 +259,13 @@ Done. With full motion a Ready presenter sleeps between short blinks.
 A presentation steps motion only across a gap the one before it asked a frame for. After a rest,
 whether a deadline's wake or new facts after no wake at all, it steps nothing, so a state that
 changes after any rest eases from the pose on screen instead of landing on its target at once.
-A notice's age is still read from `now`. A gap that does step belongs to the mood it began in:
-when the frame brings a new state, the old one takes the gap and the new one starts easing at
-that presentation, however late the frame came. An animator made in a voice mood starts that
+A notice's age is still read from `now`. A gap that ends in a new state steps nothing: the
+new state starts easing from the last pose drawn, however late the frame came, and an ease the
+late frame cut short isn't finished unseen. An animator made in a voice mood starts that
 mood's blink schedule, as one that changes to it does. Tests hold the rules: Listening after
 three seconds of rest starts from Ready's eyes, which failed while the first frame stepped the
-whole rest; Done arriving on a frame two seconds late starts from Working's eyes; a Working whose
+whole rest; Done arriving on a frame two seconds late starts from Working's eyes, or from
+Ready's lids when Working had drawn only its first frame; a Working whose
 pose has settled keeps bobbing; and a Kumo that starts in Listening blinks.
 
 `presence::kumo::task::Attention` follows the NativeShell reducer's link events. Settings
@@ -337,14 +338,15 @@ flowchart LR
   five colours are the theme's `kumo-top`, `kumo-mid`, `kumo-floor`, `kumo-eye` and
   `kumo-shadow`, with Day's own mid, floor and shadow. The inner light's colour is the
   presenter's for the state, the same in both looks.
-- **Placement.** `place` puts Kumo on the middle of the card's top edge, 64 points wide
-  (`size-kumo-peek`) with its floor 6 points into the card, and three still puffs from its crown,
+- **Placement.** `place` stands Kumo on the dock's square for it (`Shapes::kumo`,
+  [presence.md](presence.md#dock-shapes)): as wide as the square, on its middle, with its floor
+  6 points under the square's foot, in the card, and three still puffs from its crown,
   or from the card's side nearest the bar, to where the bar was. The program draws in one box
   around them, clipped to the overlay window, which keeps 78 points above the card for it
   ([shell-nsh.md](shell-nsh.md#the-dock)). Where the work area leaves less (a top dock, or a side
   dock at its upper end), Kumo sits deeper in the card and its light fades before the window's
-  edge, so nothing is cut. A window too small to hold the whole body shows no Kumo. A change of
-  placement redraws.
+  edge, so nothing is cut. A window too small to hold the body at its widest and lowest pose
+  shows the word alone, still. A change of placement redraws.
 - **The stage and its clock.** `Stage` holds the mounted Kumo's `Animator` and `FrameLoop`.
   The view steps it when its input changes and when the wake it last asked for comes:
   `Wake::Frame` awaits NativeShell's `next_frame` and steps on the frames the rate admits,
@@ -391,8 +393,8 @@ Known limits:
   view mounts, which blocks that thread once. The warm-up puts that moment after the dock's
   first frame instead of at the first peek; it doesn't remove it.
 - A moving Kumo allocates on each step inside NativeShell: the frame request, the signal writes
-  and the copy of the uniforms. The shell's own stepping allocates only the list that one
-  uniform takes.
+  and the copy of the uniforms. The shell's own stepping allocates only the lists that one
+  uniform takes, nine a step, and skips a write whose value is the one already shown.
 - Round 3's lean, Working's sweep, its variable halo and its moving puffs have no channel in the
   presenter, so the shader doesn't draw them; they wait for the presenter, not a second table.
 
@@ -402,7 +404,8 @@ no frame, an ease over frames and a loop that keeps moving, reduced motion and t
 keeping only Done's deadline (shaders lost mid-hop included), a hop giving way to what follows it
 at its own end, a peek reopened after Done ended, 96, 58 and 288 steps in two seconds of a 144 Hz
 display, the preset's grammar, Kumo and its trail inside the window at every saved place, at
-1.0, 1.25 and 1.5 scale and 32, 48 and 64 points, and a work area 64 points wide holding Kumo
-whole where 63 places none. On Windows one more compiles the program and checks that it reads no
+1.0, 1.25 and 1.5 scale and 32, 48 and 64 points, the square's width and middle without a preset,
+and the smallest windows that hold the body, 66 points across and 46 down, where one point
+less shows the word alone. On Windows one more compiles the program and checks that it reads no
 clock and declares exactly the uniforms the view sets, with their types. The mounted view,
 its first shader pixels and its presents are native rows.
