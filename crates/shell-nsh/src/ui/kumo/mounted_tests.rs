@@ -147,13 +147,20 @@ fn the_dimmed_plain_kumo_has_darker_fills_and_stays_opaque() {
     };
     let ready = fills("ready:plain");
     assert_eq!(ready.len(), 6);
-    for preset in ["offline:plain", "quiet:plain"] {
-        let dimmed = fills(preset);
-        assert_eq!(dimmed.len(), ready.len(), "{preset}");
-        for ([r, g, b, a], [rr, gg, bb, _]) in dimmed.into_iter().zip(&ready) {
-            assert_eq!(a, 255, "{preset}");
-            assert!(r < *rr && g < *gg && b < *bb, "{preset}");
+    assert_eq!(fills("listening:plain"), ready, "Listening keeps its ink");
+    let quiet = fills("quiet:plain");
+    let offline = fills("offline:plain");
+    assert_eq!(quiet.len(), 6);
+    assert_eq!(offline.len(), 6);
+    for ((ready, quiet), offline) in ready.iter().zip(&quiet).zip(&offline) {
+        assert_eq!([quiet[3], offline[3]], [255; 2]);
+        for channel in 0..3 {
+            assert!(offline[channel] < quiet[channel] && quiet[channel] < ready[channel]);
         }
+    }
+    for [r, g, b, _] in &offline[..4] {
+        assert_eq!(r, g, "Offline's body uses the shader's cool grey");
+        assert!(b > r && b - r <= 15, "Offline's body is not saturated");
     }
 }
 
