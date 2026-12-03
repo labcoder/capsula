@@ -9,7 +9,7 @@ use kumochi_scene::{
     Admission, GlobalBudget,
     display::{Paint, PaintWork, Prim},
     geom::Vec2,
-    layout::{LayoutState, PrepareInput, SurfaceGeometry, prepare},
+    layout::{LayoutState, PrepareError, PrepareInput, SurfaceGeometry, prepare},
     record::Rgb,
     theme::Theme,
 };
@@ -62,25 +62,34 @@ pub(super) fn measure_fill_charge() {
             }
         }
     }
-    // {127/4} polygons: 127 + 381 = 508 units each, so four fit the cap and five are refused.
+    // {127/4} polygons: 127 + 381 = 508 units each, so four fit the cap. Three and a {127/5}
+    // are refused by its sweep: its 127 points fit the 524 units left, its 635 units don't.
     // Rounded filled boxes each charge their fallback outline and sweep the outline drawn.
-    let points: Vec<[f32; 2]> = star(127, 4)
-        .into_iter()
-        .map(|[x, y]| [x / 4.0 + 300.0, y / 4.0 + 300.0])
-        .collect();
-    let polygons = |count: usize| {
-        let put: Vec<_> = (0..count)
-            .map(|n| json!({"shape":{"id":format!("f{n}"),"kind":"polygon","fill":"blue","width":0,"points":points}}))
+    let polygons = |stars: &[u32]| {
+        let put: Vec<_> = stars
+            .iter()
+            .enumerate()
+            .map(|(n, &k)| {
+                let points: Vec<[f32; 2]> = star(127, k)
+                    .into_iter()
+                    .map(|[x, y]| [x / 4.0 + 300.0, y / 4.0 + 300.0])
+                    .collect();
+                json!({"shape":{"id":format!("f{n}"),"kind":"polygon","fill":"blue","width":0,"points":points}})
+            })
             .collect();
         typed(&json!({"id":"fills","put":put}))
     };
     let boxes: Vec<_> = (0_u16..90)
         .map(|n| json!({"shape":{"id":format!("b{n}"),"kind":"rect","box":[n % 10 * 50, n / 10 * 30, 40, 24],"radius":4,"fill":"blue","width":0}}))
         .collect();
-    for (name, step) in [
-        ("prepare_at_cap", polygons(4)),
-        ("prepare_refused", polygons(5)),
-        ("prepare_rects", typed(&json!({"id":"boxes","put":boxes}))),
+    for (name, step, fits) in [
+        ("prepare_at_cap", polygons(&[4, 4, 4, 4]), true),
+        ("prepare_refused", polygons(&[4, 4, 4, 5]), false),
+        (
+            "prepare_rects",
+            typed(&json!({"id":"boxes","put":boxes})),
+            true,
+        ),
     ] {
         for sample in 0..46 {
             let mut scene = scene();
@@ -102,10 +111,11 @@ pub(super) fn measure_fill_charge() {
             let start = Instant::now();
             let prepared = prepare(input, &mut Measure, &AtomicBool::new(false));
             let ns = start.elapsed().as_nanos();
-            let units = prepared.map_or_else(
-                |_| "refused".to_owned(),
-                |prepared| prepared.after.paint_work().fill_vertices.to_string(),
-            );
+            let units = match (fits, prepared) {
+                (true, Ok(prepared)) => prepared.after.paint_work().fill_vertices.to_string(),
+                (false, Err(PrepareError::OverPaintWork)) => "refused".to_owned(),
+                _ => panic!("{name} took the wrong path"),
+            };
             if sample >= 5 {
                 println!(
                     "FILL_CHARGE case={name} sample={} ns={ns} units={units}",

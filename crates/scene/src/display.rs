@@ -724,11 +724,11 @@ mod tests {
             .flat_map(|k| [[k, 0], [256 + k, 256]])
             .map(|[x, y]| Vec2::new(f32::from(x), f32::from(y)))
             .collect();
-        let units = fill_units(&comb, 2_000);
-        assert!(
-            (512 + 255..=512 + 509).contains(&units),
-            "the closing edge crosses 509 edges; lyon merges crossings that share an f32 point, so \
-             it emits {units}"
+        assert_eq!(
+            fill_units(&comb, 2_000),
+            997,
+            "the closing edge crosses 509 edges, and lyon merges the crossings that share an f32 \
+             point into 997 vertices"
         );
         assert_eq!(fill_units(&points(&[[0.0, 0.0], [1.0, 1.0]]), 100), 2);
         assert_eq!(fill_units(&[], 100), 0);
