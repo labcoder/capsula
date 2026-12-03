@@ -76,9 +76,9 @@ fn chatgpt_signed_out(view: &AccountView) -> Option<bool> {
 
 impl Brain {
     /// The shell asked to delete everything: Failed where the credential store can't list what an
-    /// erase must find or the folders aren't the ones a start erases, Busy while network work or a
-    /// key paste is under way, otherwise fenced and sent to the store. Each connection gets one request, so a
-    /// refused one isn't retried on it.
+    /// erase must find or the folders aren't the ones a start erases, Busy while network work,
+    /// credential-issuing work or a key paste is under way, otherwise fenced and sent to the store.
+    /// Each connection gets one request, so a refused one isn't retried on it.
     pub(super) fn erase_profile(&mut self, request: u32, models: Models) -> Vec<Effect> {
         if self.erase.asked.replace(self.epoch) == Some(self.epoch) {
             return answer(request, EraseState::Busy);
@@ -93,14 +93,16 @@ impl Brain {
         };
         if self.filing.pending()
             || self.account.connections.pasting()
-            || self.account.rotating()
             || self.voice_fetching()
             || !self.coordinator.fence_erase(key)
         {
             return answer(request, EraseState::Busy);
         }
-        // The token rotations and voice downloads that would start now wait for it too.
-        self.account.hold_rotations();
+        // Credential-issuing work queued or out keeps it Busy; once fenced, none starts.
+        if !self.account.fence_issuing() {
+            self.coordinator.release_erase();
+            return answer(request, EraseState::Busy);
+        }
         let held = self.voice_op(Installer::hold_fetches, None);
         debug_assert!(held.is_ok(), "applying without a shell can't fail");
         vec![Effect::Store(StoreOp::EraseAdmits { key })]
@@ -109,7 +111,7 @@ impl Brain {
     /// An erase that wasn't recorded lets its fence go: turns, asks and network work start again.
     fn release_erase(&mut self) {
         self.coordinator.release_erase();
-        drop(self.account.release_rotations());
+        drop(self.account.release_issuing());
         let released = self.voice_op(Installer::release_fetches, None);
         debug_assert!(released.is_ok(), "applying without a shell can't fail");
     }

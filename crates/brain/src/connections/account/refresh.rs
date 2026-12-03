@@ -14,6 +14,7 @@ use zeroize::Zeroizing;
 use super::lane::{Flight, Lane, Queued, Save, Waiting};
 use super::{AccountState, Denied, Effect, Job, classify, identity_key};
 use crate::connections::error::{Recovery, VaultError};
+use crate::connections::issuing::Permit;
 use crate::connections::oauth::exchange::{ExchangeError, OAuthCode, TokenSet};
 use crate::connections::oauth::id_token::{IdentityError, permits_plan};
 use crate::connections::records::{Account, Origin, Record as _, Revocable, Tokens, entry_fits};
@@ -93,12 +94,16 @@ impl AccountState {
             })
         };
         let refused = self.refused == Some(self.generation);
+        // While an erase holds the gate no refresh is queued: a bearer still valid goes out
+        // unrenewed.
         if (refused || within(self.refresh_lead.as_secs()))
-            && !self.erase_fenced
             && !self.renewed
             && !self.tickets.is_empty()
+            && let Some(permit) = self.gate.permit()
         {
-            return self.waiting.push_back(Waiting::Refresh(self.generation));
+            return self
+                .waiting
+                .push_back(Waiting::Refresh(self.generation, permit));
         }
         if within(0) {
             return self.fail(error_of(ErrorKey::SignInFailed, Action::Retry), effects);
@@ -114,7 +119,13 @@ impl AccountState {
         result: Result<(), VaultError>,
         effects: &mut Vec<Effect>,
     ) {
-        self.lane = Lane::Free;
+        let Lane::Refreshing { permit, .. } = mem::replace(&mut self.lane, Lane::Free) else {
+            debug_assert!(
+                false,
+                "a refresh's pending flag was written with no refresh starting"
+            );
+            return;
+        };
         let Some(marked) = self.marked(generation) else {
             // Nothing was sent.
             return self.jobs.push_back(Queued::Finished {
@@ -132,6 +143,7 @@ impl AccountState {
         self.lane = Lane::Refreshing {
             generation,
             client: None,
+            permit,
         };
         self.jobs.push_back(Queued::Rotate(
             Secret::new(marked),
@@ -152,9 +164,13 @@ impl AccountState {
         Some(account)
     }
 
-    /// The token's mark is saved: the refresh goes out, unless its account was replaced.
+    /// The token's mark is saved: the refresh goes out with the gate's leave, unless its account
+    /// was replaced.
     fn send(&mut self, generation: u64, effects: &mut Vec<Effect>) {
-        self.lane = Lane::Free;
+        let Lane::Refreshing { permit, .. } = mem::replace(&mut self.lane, Lane::Free) else {
+            debug_assert!(false, "a refresh's mark was saved with no refresh starting");
+            return;
+        };
         let Some(account) = self.marked(generation) else {
             // Nothing was sent.
             return self.jobs.push_back(Queued::Finished {
@@ -176,10 +192,12 @@ impl AccountState {
             generation,
             client: client.clone(),
             refresh_token,
+            permit: permit.share(),
         });
         self.lane = Lane::Refreshing {
             generation,
             client: Some(client),
+            permit,
         };
     }
 
@@ -190,13 +208,14 @@ impl AccountState {
         now: Option<u64>,
         effects: &mut Vec<Effect>,
     ) {
-        if !matches!(&self.lane, Lane::Refreshing { generation: sent, client: Some(_) } if *sent == generation)
+        if !matches!(&self.lane, Lane::Refreshing { generation: sent, client: Some(_), .. } if *sent == generation)
         {
             tracing::warn!("a refresh result with no refresh outstanding for it was ignored");
             return;
         }
         let Lane::Refreshing {
             client: Some(client),
+            permit,
             ..
         } = mem::replace(&mut self.lane, Lane::Free)
         else {
@@ -233,7 +252,7 @@ impl AccountState {
                 if current {
                     self.end_session(effects);
                 }
-                return self.reject_successor(client.expose(), token.expose());
+                return self.reject_successor(client.expose(), token.expose(), permit);
             }
             Err(failure) => {
                 let (outcome_unknown, key) = classify(&failure);
@@ -280,7 +299,7 @@ impl AccountState {
             }
             if let Some(token) = successor {
                 self.end_session(effects);
-                return self.reject_successor(client.expose(), token.expose());
+                return self.reject_successor(client.expose(), token.expose(), permit);
             }
             // The token sent wasn't replaced, so it may go again; the access token issued with
             // it has no owner.
@@ -294,6 +313,7 @@ impl AccountState {
             attempt: self.attempt,
             save,
             held: None,
+            permit: Some(permit),
         };
         self.jobs.push_back(Queued::Save);
     }
@@ -565,7 +585,12 @@ impl AccountState {
     /// A successor Kumochi can't keep goes to the list, as an exchange's set, once the lane is
     /// free, and its request ends then; with no entry or slot for it, its outcome is unknown. The
     /// token it replaced stays in `chatgpt`, marked as sent, so it's never sent again.
-    fn reject_successor(&mut self, client: &Zeroizing<String>, token: &Zeroizing<String>) {
+    fn reject_successor(
+        &mut self,
+        client: &Zeroizing<String>,
+        token: &Zeroizing<String>,
+        permit: Permit,
+    ) {
         let entry = entry_fits(client, token).then(|| {
             Secret::new(Revocable {
                 client_id: client.clone(),
@@ -574,7 +599,7 @@ impl AccountState {
                 origin: Origin::Exchange,
             })
         });
-        self.waiting.push_front(Waiting::Discard(entry));
+        self.waiting.push_front(Waiting::Discard(entry, permit));
     }
 
     /// The account's token set is replaced or removed: anything for the old one is stale, and

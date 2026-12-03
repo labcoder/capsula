@@ -163,7 +163,7 @@ fn a_bearer_is_refreshed_once_it_has_sixty_seconds_left() {
 #[test]
 fn a_fenced_erase_sends_no_refresh() {
     let mut h = Harness::seeded("refresh-fenced", account_at(NOW + 30, None));
-    h.state.erase_fenced = true;
+    assert!(h.state.gate.fence());
     h.access(1, NOW);
     assert_eq!(h.answers, [(1, bearer("old-access"))]);
     h.access(2, NOW + 30);
@@ -176,6 +176,33 @@ fn a_fenced_erase_sends_no_refresh() {
         ],
         "answered, not waiting for a flight"
     );
+}
+
+/// A due refresh holds the issuing gate from its queue, through its mark and its request, until
+/// its rotated set is saved, so an erase can't fence anywhere along it.
+#[test]
+fn a_refresh_holds_the_gate_from_its_queue_until_its_rotated_set_is_saved() {
+    let mut h = Harness::seeded("refresh-gate", account_at(NOW + 30, None));
+    h.hold = true;
+    h.access(1, NOW);
+    assert!(h.held.is_some(), "the queued refresh's pending flag");
+    assert!(!h.state.gate.fence(), "queued");
+    h.release();
+    assert_eq!(
+        h.refreshes,
+        [(0, CLIENT.to_owned(), "refresh-old".to_owned())]
+    );
+    assert!(!h.state.gate.fence(), "out");
+    h.hold = true;
+    h.refreshed(rotated(None));
+    assert!(h.held.is_some(), "the rotated set's save");
+    assert!(
+        !h.state.gate.fence(),
+        "the rotated set has no durable owner yet"
+    );
+    h.release();
+    assert_eq!(h.answers, [(1, bearer("access-new"))]);
+    assert!(h.state.gate.fence(), "saved, nothing issuing is left");
 }
 
 #[test]

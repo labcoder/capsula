@@ -1035,9 +1035,12 @@ sequenceDiagram
 ```
 
 The live brain answers `Busy` while work owns the profile (a run, a lease held or failed closed,
-a delete, a Clear, the background job), while it would reach a provider (an issue filing, a token
-rotation, a voice download) or while a key paste runs, since a paste writes credentials outside
-the profile lock. It answers `Failed` only when the erase is definitely not recorded: this
+a delete, a Clear, the background job), while it would reach a provider (an issue filing, a voice
+download) or while a key paste runs, since a paste writes credentials outside the profile lock.
+Credential-issuing work (`ChatGPT`'s exchange and refresh, `GitHub`'s device code, poll and
+refresh) goes out only with a permit from one gate, taken where the work is queued and held until
+what it issued is saved; the erase is `Busy` while any permit is out, and once it fences the gate
+none is handed out. It answers `Failed` only when the erase is definitely not recorded: this
 platform's credential store can't name every entry, the profile's folders aren't the ones a start
 erases (the same check maintenance makes), or the marker's write failed and no marker is read
 back. A `Failed` lets the fence go and the shell carries on. `Restarting` follows a marker made
@@ -1045,11 +1048,14 @@ and flushed, or one whose write failed but may still exist; either way the next 
 
 From the fence on, the brain refuses unapplied every control that reaches a provider or makes
 credentials outside the coordinator (account, connection, GitHub and issue ops), live or drained
-after the pipe ends, and the owners hold what callbacks would start: `GitHub`'s automatic work,
-`ChatGPT`'s refresh (a bearer still valid goes out unrenewed) and the next voice download. Catalog
+after the pipe ends, and the owners hold what callbacks would start: `GitHub`'s automatic work
+and issuing requests until the erase lets go, `ChatGPT`'s refresh (a bearer still valid goes out
+unrenewed) and exchange (a callback ends its attempt), and the next voice download. Catalog
 reads and local-server probes create nothing remote and go on. Local writes go on too: the erasing
 start takes the profile lock before it reads the marker, and the old brain holds that lock until
-it exits, so whatever it writes is in the folder that start empties.
+it exits, so whatever it writes is in the folder that start empties. A write to the profile folder
+that runs off the brain's thread, a settings write or a voice model delete, holds a clone of that
+lock until it ends.
 
 Once the marker may exist the brain ends as Quit however the pair ended, even when the answer
 couldn't be queued. Its quit settles as any other, with the remote sign-outs beside it. Then the

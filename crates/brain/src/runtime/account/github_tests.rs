@@ -1813,6 +1813,35 @@ async fn closed_save_and_removal_replies_fail_closed_and_a_late_success_cannot_r
     accounts.close(Instant::now(), Instant::now()).await;
 }
 
+/// A polled set holds the issuing gate through its check until its save lands, so an erase
+/// can't fence while it has no durable owner.
+#[tokio::test]
+async fn a_polled_set_holds_the_issuing_gate_until_its_save_lands() {
+    let scratch = Scratch::new("github-owner-issued-gate");
+    let mut accounts = owner_accounts(
+        &scratch,
+        ObservedStore::default(),
+        crate::test_support::net(),
+    );
+    let (jobs, queued) = std_mpsc::channel();
+    accounts.jobs = Some(jobs);
+    accounts.github.enable();
+    accounts.github_session(Some(1));
+    let stamp = saving_owner(&mut accounts).await;
+    let Work::GitHub {
+        job: GitHubJob::Save { .. },
+        reply,
+    } = queued.recv().unwrap()
+    else {
+        panic!("the save")
+    };
+    assert!(!accounts.fence_issuing(), "the polled set isn't saved yet");
+    reply.send(Reply::Saved { stamp, saved: true }).unwrap();
+    one_reply(&mut accounts).await;
+    assert!(accounts.fence_issuing(), "saved, nothing issuing is left");
+    accounts.close(Instant::now(), Instant::now()).await;
+}
+
 #[tokio::test]
 async fn a_late_save_success_cannot_publish_a_new_attempt_that_is_still_saving() {
     let scratch = Scratch::new("github-owner-save-identity");

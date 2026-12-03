@@ -29,6 +29,7 @@ use crate::connections::catalog::{CatalogError, Listing, default_model, read};
 use crate::connections::clock::Clock;
 use crate::connections::error::VaultError;
 use crate::connections::http_client::{HttpError, SharedHttp};
+use crate::connections::issuing::Permit;
 use crate::connections::oauth::exchange::{ExchangeError, exchange};
 use crate::connections::oauth::id_token::{IdentityError, verify, verify_refreshed};
 use crate::connections::oauth::refresh::refresh;
@@ -313,6 +314,7 @@ impl Accounts {
             connections: Connections::default(),
             proofs: proof::Proofs::held(),
         };
+        accounts.github.gate = accounts.state.gate.clone();
         accounts.apply(started);
         let (done, key) = loaded
             .recv()
@@ -342,22 +344,22 @@ impl Accounts {
         }
     }
 
-    /// A token rotation is out, `ChatGPT`'s or `GitHub`'s, so an erase must wait for it.
-    pub(crate) fn rotating(&self) -> bool {
-        self.state.refresh_out() || self.github.rotating()
+    /// Fences credential-issuing work for an erase: false, with nothing fenced, while any is
+    /// queued or out.
+    pub(crate) fn fence_issuing(&self) -> bool {
+        self.state.gate.fence()
     }
 
-    /// Starts no rotation while an erase is fenced.
-    pub(crate) fn hold_rotations(&mut self) {
-        self.state.erase_fenced = true;
-        self.github.hold_automatic();
+    #[cfg(test)]
+    pub(crate) fn gate(&self) -> &crate::connections::issuing::Gate {
+        &self.state.gate
     }
 
-    /// The erase let go: `GitHub`'s held work resumes.
-    pub(crate) fn release_rotations(&mut self) -> Vec<ControlToShell> {
-        self.state.erase_fenced = false;
+    /// The erase let go: the gate hands out permits again and `GitHub`'s held work resumes.
+    pub(crate) fn release_issuing(&mut self) -> Vec<ControlToShell> {
+        self.state.gate.release();
         self.github
-            .release_automatic(self.jobs.as_ref(), &self.reads_tx, &self.net.http)
+            .resume_suspended(self.jobs.as_ref(), &self.reads_tx, &self.net.http)
     }
 
     /// Asks for the bearer, refreshed first when it's due; it comes on the receiver. Dropping the
@@ -746,7 +748,9 @@ impl Accounts {
                 Effect::Exchange {
                     attempt,
                     authorization,
+                    permit,
                 } => drop(tokio::spawn(exchange_task(
+                    permit,
                     attempt,
                     // The top bit keeps it apart from sets saved before connections, which read 0.
                     self.salt.wrapping_add(attempt) | 1 << 63,
@@ -766,7 +770,9 @@ impl Accounts {
                     generation,
                     client,
                     refresh_token,
+                    permit,
                 } => drop(tokio::spawn(refresh_task(
+                    permit,
                     generation,
                     client,
                     refresh_token,
@@ -1204,7 +1210,9 @@ async fn catalog_task(
     reads.send(Event::Read { epoch, result }).ok();
 }
 
+/// Holds `_permit` until the result is reported, so an erase stays Busy while it runs.
 async fn refresh_task(
+    _permit: Permit,
     generation: u64,
     client: Secret<Zeroizing<String>>,
     refresh_token: Secret<Zeroizing<String>>,
@@ -1272,7 +1280,9 @@ async fn validate_task(
         .ok();
 }
 
+/// Holds `_permit` until the result is reported, so an erase stays Busy while it runs.
 pub(super) async fn exchange_task(
+    _permit: Permit,
     attempt: u64,
     connection: u64,
     authorization: Authorization,

@@ -36,6 +36,7 @@ use sign_out::Leaving;
 use sweep::{Pass, Why};
 
 use super::http_client::HttpError;
+use super::issuing::{Gate, Permit};
 use super::marker::Disposition;
 use super::oauth::exchange::{ExchangeError, OAuthCode, TokenSet};
 use super::oauth::id_token::{IdentityError, VerifiedIdentity, check_subject, permits_plan};
@@ -169,6 +170,8 @@ pub enum Effect {
         attempt: u64,
         /// The callback to exchange.
         authorization: Authorization,
+        /// The gate's leave to send it, held until it ends.
+        permit: Permit,
     },
     /// Revoke these listed entries within one network budget, then report [`Input::Revoked`].
     Revoke(Vec<Secret<Revocable>>),
@@ -180,6 +183,8 @@ pub enum Effect {
         client: Secret<Zeroizing<String>>,
         /// The account's current refresh token.
         refresh_token: Secret<Zeroizing<String>>,
+        /// The gate's leave to send it, held until it ends.
+        permit: Permit,
     },
     /// Verify a rotated set's identity token, then report [`Input::Validated`].
     Validate {
@@ -271,8 +276,8 @@ pub struct AccountState {
     /// The wall time the latest timed input carried, for the expiry of a set saved since.
     now: Option<u64>,
     refresh_lead: Duration,
-    /// An erase is fenced: a bearer still valid is handed out unrenewed, so no refresh goes out.
-    pub(crate) erase_fenced: bool,
+    /// Lets a refresh or an exchange out, never while an erase is fenced.
+    pub(crate) gate: Gate,
     /// The generation a session ended in, and why: the registration and email stay, shown as
     /// `SignInAgain` until the account moves again.
     ended: Option<(u64, ErrorKey)>,
@@ -317,7 +322,7 @@ impl AccountState {
             refused: None,
             now: None,
             refresh_lead,
-            erase_fenced: false,
+            gate: Gate::default(),
             ended: None,
             jobs: VecDeque::new(),
             flight: None,
@@ -646,7 +651,7 @@ impl AccountState {
         };
         // Decided by the attempt: a replaced attempt's registration may have landed since.
         if !self.live.as_ref().is_some_and(|live| live.registers) {
-            return self.wait_for_lane(authorization);
+            return self.wait_for_lane(authorization, effects);
         }
         let registration = Secret::new(Account {
             client_id: authorization.client_id.expose().clone(),
@@ -678,7 +683,8 @@ impl AccountState {
             tracing::warn!("an exchange result with no request outstanding for it was ignored");
             return;
         }
-        let Lane::Outstanding { client, .. } = mem::replace(&mut self.lane, Lane::Free) else {
+        let Lane::Outstanding { client, permit, .. } = mem::replace(&mut self.lane, Lane::Free)
+        else {
             return;
         };
         let current = attempt == self.attempt;
@@ -695,6 +701,7 @@ impl AccountState {
                     attempt,
                     save: listed(client.expose().clone(), refresh_token.expose().clone()),
                     held: None,
+                    permit: Some(permit),
                 };
                 self.jobs.push_back(Queued::Save);
                 return;
@@ -777,6 +784,7 @@ impl AccountState {
             attempt,
             save,
             held: None,
+            permit: Some(permit),
         };
         self.jobs.push_back(Queued::Save);
     }

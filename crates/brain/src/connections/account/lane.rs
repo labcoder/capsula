@@ -11,6 +11,7 @@ use zeroize::Zeroizing;
 use super::refresh::{Rotation, error_of};
 use super::{AccountState, Done, Effect, Job, Live, Step, Why, error, exchanges};
 use crate::connections::error::VaultError;
+use crate::connections::issuing::Permit;
 use crate::connections::marker::MarkerUpdate;
 use crate::connections::oauth::{Authorization, Intent};
 use crate::connections::records::{Account, MAX_EXCHANGES, Origin, Revocable};
@@ -24,11 +25,13 @@ pub(super) enum Lane {
     Starting {
         attempt: u64,
         authorization: Authorization,
+        permit: Permit,
     },
     /// The request is out.
     Outstanding {
         attempt: u64,
         client: Secret<Zeroizing<String>>,
+        permit: Permit,
     },
     /// The received set waits for its save, or holds after a refused one.
     Owning {
@@ -37,12 +40,16 @@ pub(super) enum Lane {
         /// The attempt current when its save was refused: the save is tried again once the
         /// attempt moves, or on Retry, never on every pass.
         held: Option<u64>,
+        /// The gate's leave for the work that issued the set, until it's saved; a held set lets
+        /// it go, so a lasting refusal never keeps an erase Busy.
+        permit: Option<Permit>,
     },
     /// A refresh for `generation`: its pending flag is being written, then, with its client,
     /// it's out.
     Refreshing {
         generation: u64,
         client: Option<Secret<Zeroizing<String>>>,
+        permit: Permit,
     },
 }
 
@@ -119,22 +126,32 @@ pub(super) enum Deferred {
 /// A token request waiting for the lane, in arrival order.
 #[derive(Debug)]
 pub(super) enum Waiting {
-    /// An attempt's code.
-    Exchange(u64, Authorization),
-    /// The refresh for a generation.
-    Refresh(u64),
+    /// An attempt's code, with the gate's leave to exchange it.
+    Exchange(u64, Authorization, Permit),
+    /// The refresh for a generation, with the gate's leave to send it.
+    Refresh(u64, Permit),
     /// A refresh successor for the list, none when no entry could hold it; its request ends once
     /// it's listed or counted unknown.
-    Discard(Option<Secret<Revocable>>),
+    Discard(Option<Secret<Revocable>>, Permit),
 }
 
 impl AccountState {
-    pub(super) fn wait_for_lane(&mut self, authorization: Authorization) {
+    /// Queues the attempt's code for the lane, unless the gate holds credential-issuing work for
+    /// an erase: then the attempt ends with nothing sent.
+    pub(super) fn wait_for_lane(
+        &mut self,
+        authorization: Authorization,
+        effects: &mut Vec<Effect>,
+    ) {
+        let Some(permit) = self.gate.permit() else {
+            self.live = None;
+            return effects.push(error(ErrorKey::SignInFailed, Action::SignIn));
+        };
         if let Some(live) = &mut self.live {
             live.step = Step::Exchanging;
         }
         self.waiting
-            .push_back(Waiting::Exchange(self.attempt, authorization));
+            .push_back(Waiting::Exchange(self.attempt, authorization, permit));
     }
 
     pub(super) fn done(&mut self, done: Done, effects: &mut Vec<Effect>) {
@@ -165,7 +182,7 @@ impl AccountState {
                             && let Step::Registering(authorization) =
                                 mem::replace(&mut live.step, Step::Exchanging)
                         {
-                            self.wait_for_lane(authorization);
+                            self.wait_for_lane(authorization, effects);
                         }
                     }
                     SaveResult::NotCommitted(failure) => {
@@ -250,6 +267,7 @@ impl AccountState {
         let Lane::Starting {
             attempt,
             authorization,
+            permit,
         } = mem::replace(&mut self.lane, Lane::Free)
         else {
             debug_assert!(false, "a pending flag was written with no request starting");
@@ -260,10 +278,12 @@ impl AccountState {
                 self.lane = Lane::Outstanding {
                     attempt,
                     client: authorization.client_id.clone(),
+                    permit: permit.share(),
                 };
                 effects.push(Effect::Exchange {
                     attempt,
                     authorization,
+                    permit,
                 });
             }
             // The attempt moved on before its code was sent: nothing was issued.
@@ -314,8 +334,9 @@ impl AccountState {
     /// The lane's save was refused: the set stays in memory until Retry, or the next attempt,
     /// saves it. A live attempt ends, since its code could only wait behind the held set.
     pub(super) fn hold(&mut self, effects: &mut Vec<Effect>) {
-        if let Lane::Owning { held, .. } = &mut self.lane {
+        if let Lane::Owning { held, permit, .. } = &mut self.lane {
             *held = Some(self.attempt);
+            *permit = None;
         }
         if let Some(live) = self.live.take() {
             if matches!(live.step, Step::Listening) {
@@ -323,13 +344,13 @@ impl AccountState {
             }
             let current = self.attempt;
             self.waiting.retain(
-                |waiting| !matches!(waiting, Waiting::Exchange(attempt, _) if *attempt == current),
+                |waiting| !matches!(waiting, Waiting::Exchange(attempt, ..) if *attempt == current),
             );
         }
         effects.push(error(ErrorKey::CredentialsUnavailable, Action::Retry));
         // A refresh waiting behind the held set can't go out, so its callers are told now.
         self.waiting
-            .retain(|waiting| !matches!(waiting, Waiting::Refresh(_)));
+            .retain(|waiting| !matches!(waiting, Waiting::Refresh(..)));
         self.fail(
             error_of(ErrorKey::CredentialsUnavailable, Action::Retry),
             effects,
@@ -346,10 +367,12 @@ impl AccountState {
             self.jobs.push_back(Queued::Save);
         }
         while matches!(self.lane, Lane::Free) {
-            let (attempt, authorization) = match self.waiting.pop_front() {
+            let (attempt, authorization, permit) = match self.waiting.pop_front() {
                 None => break,
-                Some(Waiting::Exchange(attempt, authorization)) => (attempt, authorization),
-                Some(Waiting::Discard(entry)) => {
+                Some(Waiting::Exchange(attempt, authorization, permit)) => {
+                    (attempt, authorization, permit)
+                }
+                Some(Waiting::Discard(entry, permit)) => {
                     let Some(entry) = entry.filter(|_| self.loaded.exchanges < MAX_EXCHANGES)
                     else {
                         tracing::warn!(
@@ -364,16 +387,18 @@ impl AccountState {
                         attempt: self.attempt,
                         save: Save::Discard(entry),
                         held: None,
+                        permit: Some(permit),
                     };
                     self.jobs.push_back(Queued::Save);
                     continue;
                 }
                 // A replaced account's refresh is never sent.
-                Some(Waiting::Refresh(generation)) => {
+                Some(Waiting::Refresh(generation, permit)) => {
                     if generation == self.generation {
                         self.lane = Lane::Refreshing {
                             generation,
                             client: None,
+                            permit,
                         };
                         self.jobs.push_back(Queued::Started);
                     }
@@ -391,6 +416,7 @@ impl AccountState {
             self.lane = Lane::Starting {
                 attempt,
                 authorization,
+                permit,
             };
             self.jobs.push_back(Queued::Started);
         }

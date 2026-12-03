@@ -279,6 +279,34 @@ async fn an_unadopted_key_paste_keeps_an_erase_busy() {
     brain.close().await;
 }
 
+/// Credential-issuing work out keeps an erase Busy and fences nothing; once it's fenced, the
+/// gate lets none start.
+#[cfg(windows)]
+#[tokio::test]
+async fn credential_issuing_work_out_keeps_an_erase_busy() {
+    let scratch = Scratch::new("erase-issuing-busy");
+    let mut brain = erasable(&scratch);
+    let permit = brain.account.gate().permit().expect("unfenced");
+    assert_eq!(
+        brain.erase_profile(4, Models::Keep),
+        [Effect::Control(answered(4, EraseState::Busy))]
+    );
+    assert_eq!(brain.coordinator.erasing(), None);
+    brain.erase.asked = None;
+    drop(permit);
+    let key = EraseKey {
+        epoch: brain.epoch,
+        request: 4,
+        models: Models::Keep,
+    };
+    assert_eq!(
+        brain.erase_profile(4, Models::Keep),
+        [Effect::Store(StoreOp::EraseAdmits { key })]
+    );
+    assert!(brain.account.gate().permit().is_none());
+    brain.close().await;
+}
+
 /// Accepts an erase with no shell, as a shell's request and the store's answer would.
 async fn accept(brain: &mut Brain) {
     let effects = brain.erase_profile(2, Models::Keep);

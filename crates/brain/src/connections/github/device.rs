@@ -459,6 +459,15 @@ impl Machine {
         Some(&self.repo_ids)
     }
 
+    /// A set issued, or one being renewed, has no durable owner yet: from a poll's or a
+    /// refresh's answer through its check to its save, and a refresh from its mark on.
+    pub(crate) fn holds_issued(&self) -> bool {
+        matches!(
+            self.state,
+            State::Verifying { .. } | State::Saving { .. } | State::Refreshing(_)
+        )
+    }
+
     pub(crate) fn rotating(&self) -> bool {
         matches!(
             self.state,

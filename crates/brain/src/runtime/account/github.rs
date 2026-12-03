@@ -7,6 +7,7 @@ use crate::connections::github::{
     lane::{Job, LoadError, Reply},
 };
 use crate::connections::http_client::{Http, HttpError, Request, Response, SharedHttp};
+use crate::connections::issuing::{Gate, Permit};
 use kumochi_protocol::Secret;
 use kumochi_protocol::message::{ControlToShell, ErrorKey, GitHubOp, RepoName};
 use std::sync::{
@@ -86,6 +87,8 @@ struct Verification {
     cancelled: bool,
     connect_cut: Arc<crate::platform::ConnectCut>,
     operation: Option<Operation>,
+    /// The gate's leave for a credential-issuing request, until its answer is handled.
+    _permit: Option<Permit>,
     kind: OperationKind,
     phase: VerificationPhase,
 }
@@ -106,11 +109,13 @@ enum OperationKind {
     Repositories,
 }
 
+/// A request to GitHub. The ones that can issue a credential carry the gate's leave, held until
+/// the request ends.
 enum Operation {
     User(Secret<GitHubToken>),
-    Code,
-    Poll(Secret<DeviceCodeValue>),
-    Refresh(Secret<RefreshToken>),
+    Code(Permit),
+    Poll(Secret<DeviceCodeValue>, Permit),
+    Refresh(Secret<RefreshToken>, Permit),
     Repositories(Secret<GitHubToken>),
 }
 
@@ -118,10 +123,17 @@ impl Operation {
     fn kind(&self) -> OperationKind {
         match self {
             Self::User(_) => OperationKind::User,
-            Self::Code => OperationKind::Code,
-            Self::Poll(_) => OperationKind::Poll,
-            Self::Refresh(_) => OperationKind::Refresh,
+            Self::Code(_) => OperationKind::Code,
+            Self::Poll(..) => OperationKind::Poll,
+            Self::Refresh(..) => OperationKind::Refresh,
             Self::Repositories(_) => OperationKind::Repositories,
+        }
+    }
+
+    fn permit(&self) -> Option<&Permit> {
+        match self {
+            Self::Code(permit) | Self::Poll(_, permit) | Self::Refresh(_, permit) => Some(permit),
+            Self::User(_) | Self::Repositories(_) => None,
         }
     }
 }
@@ -196,8 +208,10 @@ pub(crate) struct GitHub {
     session: Option<u64>,
     closing: bool,
     rotation_stopped: bool,
-    /// An erase is fenced: no automatic work starts, and what would is held until it lets go.
-    erase_fenced: bool,
+    /// Lets a device code, a poll or a rotation out, never while an erase is fenced.
+    pub(super) gate: Gate,
+    /// The gate's leave while the machine holds a set with no durable owner yet.
+    issued: Option<Permit>,
     /// A rotation owned while closing ended in an error, so its set was never saved.
     rotation_failed: bool,
     outstanding: usize,
@@ -248,7 +262,8 @@ impl GitHub {
             session: None,
             closing: false,
             rotation_stopped: false,
-            erase_fenced: false,
+            gate: Gate::default(),
+            issued: None,
             rotation_failed: false,
             outstanding: 0,
             suspended: Vec::new(),
@@ -331,7 +346,14 @@ impl GitHub {
             {
                 return Vec::new();
             }
-            self.wake = None;
+            let at = self.wake.take().map(|wake| wake.at);
+            // A tick may start a rotation, so an erase holds it until it lets go.
+            if self.gate.fenced()
+                && let Some(at) = at
+            {
+                self.suspended.push((event.stamp, Effect::Wake(at)));
+                return Vec::new();
+            }
             return self.input(Input::Tick, event.session, jobs, events, http);
         }
         if !self.verification.as_ref().is_some_and(|verification| {
@@ -409,27 +431,11 @@ impl GitHub {
 
     fn automatic(&self) -> bool {
         #[cfg(test)]
-        return !self.erase_fenced && matches!(self.execution, Execution::Automatic);
+        return !self.gate.fenced() && matches!(self.execution, Execution::Automatic);
         #[cfg(not(test))]
         {
-            self.enabled && !self.erase_fenced
+            self.enabled && !self.gate.fenced()
         }
-    }
-
-    /// Holds automatic work, a rotation's included, while an erase is fenced.
-    pub(super) fn hold_automatic(&mut self) {
-        self.erase_fenced = true;
-    }
-
-    /// The erase let go: the automatic work it held resumes.
-    pub(super) fn release_automatic(
-        &mut self,
-        jobs: Option<&Sender<Work>>,
-        events: &mpsc::UnboundedSender<Event>,
-        http: &HttpFactory,
-    ) -> Vec<ControlToShell> {
-        self.erase_fenced = false;
-        self.resume_suspended(jobs, events, http)
     }
 
     fn verifies_loaded(&self) -> bool {
@@ -439,7 +445,7 @@ impl GitHub {
         self.enabled
     }
 
-    fn resume_suspended(
+    pub(super) fn resume_suspended(
         &mut self,
         jobs: Option<&Sender<Work>>,
         events: &mpsc::UnboundedSender<Event>,
@@ -731,6 +737,12 @@ impl GitHub {
             });
         let owned = self.closing && self.rotating();
         let effects = self.machine.on(input, Instant::now());
+        // Taken while a request's leave is still held, so an erase can't fence in between.
+        self.issued = if self.machine.holds_issued() {
+            self.issued.take().or_else(|| self.gate.permit())
+        } else {
+            None
+        };
         self.rotation_failed |= owned
             && effects
                 .iter()
@@ -833,16 +845,29 @@ impl GitHub {
         http: &HttpFactory,
     ) -> Vec<ControlToShell> {
         let user = matches!(effect, Effect::ReadUser { .. });
-        if self.verification.is_some() || !self.verifies_loaded() || (!user && !self.automatic()) {
+        let issuing = matches!(
+            effect,
+            Effect::RequestCode { .. } | Effect::Poll { .. } | Effect::RefreshToken { .. }
+        );
+        // Credential-issuing work an erase holds waits here, sent nothing, until it lets go.
+        let permit = issuing.then(|| self.gate.permit());
+        if self.verification.is_some()
+            || !self.verifies_loaded()
+            || (!user && !self.automatic())
+            || permit.as_ref().is_some_and(Option::is_none)
+        {
             self.suspended.push((self.machine.stamp(), effect));
             return Vec::new();
         }
-        let (stamp, operation) = match effect {
-            Effect::RequestCode { stamp } => (stamp, Operation::Code),
-            Effect::ReadUser { stamp, token } => (stamp, Operation::User(token)),
-            Effect::Poll { stamp, code } => (stamp, Operation::Poll(code)),
-            Effect::RefreshToken { stamp, token } => (stamp, Operation::Refresh(token)),
-            Effect::RefreshRepos { generation } => {
+        let permit = permit.flatten();
+        let (stamp, operation) = match (effect, permit) {
+            (Effect::RequestCode { stamp }, Some(permit)) => (stamp, Operation::Code(permit)),
+            (Effect::ReadUser { stamp, token }, _) => (stamp, Operation::User(token)),
+            (Effect::Poll { stamp, code }, Some(permit)) => (stamp, Operation::Poll(code, permit)),
+            (Effect::RefreshToken { stamp, token }, Some(permit)) => {
+                (stamp, Operation::Refresh(token, permit))
+            }
+            (Effect::RefreshRepos { generation }, _) => {
                 let Some(token) = self.machine.token() else {
                     return self.input(
                         Input::Repos {
@@ -871,6 +896,7 @@ impl GitHub {
             cancelled: false,
             connect_cut: Arc::default(),
             kind: operation.kind(),
+            _permit: operation.permit().map(Permit::share),
             operation: Some(operation),
             phase: VerificationPhase::Construction(tokio::task::spawn_blocking(move || build())),
         });
@@ -1049,13 +1075,13 @@ async fn execute(
         generation: stamp.generation,
     };
     Some(match operation {
-        Operation::Code => {
+        Operation::Code(_permit) => {
             VerificationOutcome::Code(api::request_device_code(&http, client_id).await)
         }
-        Operation::Poll(code) => {
+        Operation::Poll(code, _permit) => {
             VerificationOutcome::Poll(api::poll_device_token(&http, client_id, &code).await)
         }
-        Operation::Refresh(token) => {
+        Operation::Refresh(token, _permit) => {
             VerificationOutcome::Refreshed(api::refresh_user_token(&http, client_id, &token).await)
         }
         Operation::Repositories(token) => {

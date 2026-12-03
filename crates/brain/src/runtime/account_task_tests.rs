@@ -261,6 +261,9 @@ async fn refresh_and_revocation_time_out_before_a_held_factory_can_dispatch() {
                     ..crate::test_support::net()
                 };
                 refresh_task(
+                    crate::connections::issuing::Gate::default()
+                        .permit()
+                        .expect("unfenced"),
                     1,
                     Secret::new(Zeroizing::new("fixture-client".into())),
                     Secret::new(Zeroizing::new("fixture-refresh".into())),

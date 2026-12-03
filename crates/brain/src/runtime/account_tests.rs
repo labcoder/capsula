@@ -641,7 +641,10 @@ async fn a_token_set_is_stamped_when_it_arrives_not_after_its_identity_check() {
         redirect: "http://127.0.0.1:1/auth/callback".to_owned(),
     };
     let (events, mut results) = mpsc::unbounded_channel();
-    exchange_task(1, 1, authorization, net, events).await;
+    let permit = crate::connections::issuing::Gate::default()
+        .permit()
+        .expect("unfenced");
+    exchange_task(permit, 1, 1, authorization, net, events).await;
     let Some(Input::Exchanged {
         attempt: 1,
         result: Ok(received),
