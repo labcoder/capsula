@@ -283,13 +283,12 @@ impl Animator {
     }
 
     /// Eases toward `mood` after a gap of `dt` seconds and returns the seconds the next frame
-    /// steps. A gap that ends in a new mood was the last one's, which takes it here, so the new
-    /// mood eases from the pose on screen however late the frame came.
-    pub(super) fn retarget(&mut self, mood: Mood, dt: f32, level: f32) -> f32 {
+    /// steps: none when the mood is new, so it eases from the last pose drawn however late the
+    /// frame came, and nothing that was never shown is skipped.
+    pub(super) fn retarget(&mut self, mood: Mood, dt: f32) -> f32 {
         if mood == self.mood {
             return dt;
         }
-        self.tick(dt, level);
         self.set_mood(mood);
         0.0
     }

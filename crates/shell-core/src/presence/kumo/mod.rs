@@ -144,7 +144,7 @@ impl Animator {
             0.0
         };
         let full = motion == Motion::Full;
-        let dt = self.retarget(state, dt, level);
+        let dt = self.retarget(state, dt);
         let since = match facts.run {
             Run::Done(at) | Run::NeedsYou(at) | Run::Failed(at) => at,
             Run::None | Run::Thinking | Run::Working => now,
@@ -467,6 +467,17 @@ mod tests {
         let next = presenter.present(done, late + Duration::from_millis(16), Motion::Full, 0.0);
         let height = next.pose.eyes[0].half_h;
         assert!(0.06 < height && height < eye.half_h);
+        // An ease the late frame cut short isn't finished unseen: Working had drawn Ready's open
+        // lids once when Done came, and Done starts from those.
+        let mut presenter = Animator::new(Mood::Ready, 1);
+        presenter.present(Facts::READY, at, Motion::Full, 0.0);
+        let begun = presenter.present(run(Run::Working), at, Motion::Full, 0.0);
+        assert_eq!(
+            (begun.pose.eyes[0].lid, begun.next_wake),
+            (0.0, Wake::Frame)
+        );
+        let cut = presenter.present(done, late, Motion::Full, 0.0);
+        assert_eq!((cut.state, cut.pose.eyes[0].lid), (Mood::Done, 0.0));
     }
 
     #[test]
