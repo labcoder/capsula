@@ -19,7 +19,7 @@ struct Uniforms {
 }
 
 // The pose's words in `w`, as `Words::packed` orders them.
-const POSE: i32 = 0;   // stretch x, y; lift; alpha
+const POSE: i32 = 0;   // stretch x, y; lift; brightness
 const EYE_L: i32 = 1;  // centre x, y; half width, half height
 const LID_L: i32 = 2;  // lid, smile, droop
 const EYE_R: i32 = 3;
@@ -155,7 +155,7 @@ fn shade(uv: vec2f) -> vec4f {
       let mh = 0.012 + 0.035 * fx.y;
       let m = sd_box(p - vec2f(face.x * 0.5, 0.2 + (face.y - 0.4) * 0.5), vec2f(0.04, mh), min(0.04, mh));
       ink = max(ink, clamp(0.5 - m / aa, 0.0, 1.0) * min(fx.y * 6.0, 1.0));
-      acc = over(acc, mix(body, uniforms.ink.rgb, ink), cover * on);
+      acc = over(acc, mix(body, uniforms.ink.rgb, ink) * on, cover);
     }
   }
   // NativeShell takes straight colour and premultiplies it itself.

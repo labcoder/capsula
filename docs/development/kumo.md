@@ -285,7 +285,8 @@ GPUI feeds only its existing confirmed-listening edge into the same mood selecti
 existing engagement and frame pacing: no periodic idle blink, new notice or change to its shading.
 Its `Animator::tick` and the ten-state projection share the pose table and frame math.
 Each mood is a target pose, a set of eye, lid, gaze and inner-light numbers, and a mood change
-eases every number toward it, so any mood can follow any other.
+eases every number toward it, so any mood can follow any other. Listening opens both eyes
+further with the voice and keeps their centres on one baseline.
 
 In GPUI, Kumo is still unless something engages it. `engage` (hover, listening or speaking beginning)
 starts one blink, and `disengage` cuts a blink under way. Listening and speaking move
@@ -366,6 +367,9 @@ flowchart LR
   `Kumo's shader didn't compile; drawing the plain Kumo`), Kumo is plain views: the silhouette in
   one tone, the pose's eyes and the word, still, with the same one deadline. Availability is read
   after the mount too, since Windows learns it has no GPU when its first shader mounts.
+- **Dimmed states.** Offline and Quiet dim the body and eyes, not their coverage. The shader's
+  body stays opaque inside the antialiased edge, and the plain view darkens its fills rather
+  than fading the group, so the edge of the card can't show through the body in either look.
 - **Warm-up.** 500 ms after the placed dock's first frame, the program draws one transparent
   point for a second: the one time a closed peek holds a shader view. A hidden window's shader
   draws nothing, so it waits for the placement. It is best effort: it takes the GPU device's

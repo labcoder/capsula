@@ -250,7 +250,6 @@ fn mounted(
 fn plain(place: Memo<Option<Place>>, words: Signal<Words>) -> View {
     view()
         .size_full()
-        .opacity(move || words.get().pose[3])
         .children(SILHOUETTE.map(|shape| blob(place, words, Tone::KumoMid, move |_| shape)))
         .children([0, 1].map(|eye| blob(place, words, Tone::KumoEye, move |words| words.eyes[eye])))
 }
@@ -264,7 +263,10 @@ fn blob(
 ) -> View {
     view()
         .absolute()
-        .bg(move || tint(tone))
+        .bg(move || {
+            let darken = 1.0 - words.with(|words| words.pose[3]);
+            tint(tone).map(|shade| shade.darken(darken))
+        })
         .style_with(move |style| {
             let Some(place) = place.get() else {
                 return style.hidden();

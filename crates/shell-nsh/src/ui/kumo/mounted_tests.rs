@@ -129,6 +129,34 @@ fn texts(items: &[MountItem]) -> Vec<&str> {
 }
 
 #[test]
+fn the_dimmed_plain_kumo_has_darker_fills_and_stays_opaque() {
+    let fills = |preset| {
+        let (_, items) = mount(preset, None);
+        items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::ViewStyle { style, .. } => {
+                    assert_eq!(style.opacity.to_bits(), 1.0_f32.to_bits(), "{preset}");
+                    let fill = style.background_color.0.to_be_bytes();
+                    (fill[3] != 0).then_some(fill)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let ready = fills("ready:plain");
+    assert_eq!(ready.len(), 6);
+    for preset in ["offline:plain", "quiet:plain"] {
+        let dimmed = fills(preset);
+        assert_eq!(dimmed.len(), ready.len(), "{preset}");
+        for ([r, g, b, a], [rr, gg, bb, _]) in dimmed.into_iter().zip(&ready) {
+            assert_eq!(a, 255, "{preset}");
+            assert!(r < *rr && g < *gg && b < *bb, "{preset}");
+        }
+    }
+}
+
+#[test]
 fn a_moving_kumo_takes_a_frame_at_a_time_and_sends_the_renderer_one_new_layer_a_step() {
     let (mut peek, first) = mount("working", None);
     assert_eq!(texts(&first), ["Working"]);
