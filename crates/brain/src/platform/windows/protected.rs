@@ -147,17 +147,35 @@ pub(crate) fn marker(path: &Path) -> Result<Option<File>, Untrusted> {
 /// open no one can rename or delete the file, and a later open by path, SQLite's included, reaches
 /// the file this checked. Its parent must be held.
 pub(crate) fn hold_plain(path: &Path) -> Result<Option<File>, Untrusted> {
-    let file = match File::options()
-        .access_mode(FILE_READ_DATA | SYNCHRONIZE | READ_CONTROL | FILE_READ_ATTRIBUTES)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-    {
+    let file = match plain().open(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         opened => opened.map_err(|_| Untrusted::Io)?,
     };
     check_marker(&file, path)?;
     Ok(Some(file))
+}
+
+/// [`hold_plain`], making an empty file when nothing is there: the handle that creates it, or
+/// the one that opens the file already there, is the one checked and returned.
+pub(crate) fn hold_or_create_plain(path: &Path) -> Result<File, Untrusted> {
+    let file = match plain().write(true).create_new(true).open(path) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => plain().open(path),
+        opened => opened,
+    }
+    .map_err(|_| Untrusted::Io)?;
+    check_marker(&file, path)?;
+    Ok(file)
+}
+
+/// Opens a path itself, never a link's target, for reading, sharing reading and writing but never
+/// deleting. Asking to write only lets it create; the access stays read-only.
+fn plain() -> std::fs::OpenOptions {
+    let mut options = File::options();
+    options
+        .access_mode(FILE_READ_DATA | SYNCHRONIZE | READ_CONTROL | FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    options
 }
 
 /// Deletes the marker [`marker`] opened, through its handle.

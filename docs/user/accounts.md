@@ -172,3 +172,20 @@ its first words and its history can stay unshortened.
 **Remove key…** asks first. Confirming removes the key from Kumochi; it doesn't revoke the key at
 Anthropic. Removing the key or replacing it stops a reply that is still using it. Tasks and
 their history stay.
+
+## If Delete everything leaves connections behind
+
+Older versions of Kumochi saved sign-ins in a form that doesn't record whose they are. When
+Delete everything finds one, it can't be sure the sign-in is yours, so it leaves it in place and
+reports that connections were left behind. To remove those sign-ins yourself:
+
+1. Quit Kumochi.
+2. Open Control Panel → Credential Manager → Windows Credentials.
+3. Under **Generic Credentials**, find entries with one of these names:
+   - `Kumochi/host` or `Kumochi/signout`
+   - `Kumochi/chatgpt` or `Kumochi/revoke`, alone or followed by more, such as
+     `Kumochi/chatgpt/0/3`
+   - `anthropic-key.Kumochi` or `anthropic-key-staged.Kumochi`
+4. Expand each one and choose **Remove**. Leave every other entry alone, including those that
+   start with `Kumochi/gen/` and `Kumochi instance`.
+5. Start Kumochi and choose Delete everything again.
