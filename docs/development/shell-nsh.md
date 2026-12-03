@@ -342,8 +342,9 @@ Only the initiating release saves: clamp to the usable edge span, snap to a name
 loss of capture is never a release. A press on the card cannot move the dock.
 
 On Windows a nonactivating proxy can miss an up outside its window. Only during the pressed
-mouse gesture, a frame wait checks the initiating physical primary button, respecting swapped
-buttons. An up or unreadable state from that check cancels; it cannot save, since Windows also
+mouse gesture, a timer on the proxy checks the initiating physical primary button, respecting
+swapped buttons. It runs independently of drawing and lets a queued button-up dispatch first.
+An up or unreadable state from the check cancels; it cannot save, since Windows also
 returns zero when the desktop or foreground thread is inaccessible. Only the proxy's matching
 button-up is evidence for a drop. The watch ends with the press. The hit region never widens
 to cover another app, and the gesture neither installs a global hook nor uses the screen watch.

@@ -9,7 +9,7 @@ use crate::presence::geometry::{Position, permille};
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
     None,
-    Preview(Position),
+    Preview,
     Click,
     Save { stamp: u64, position: DockPosition },
     Lost,
@@ -137,7 +137,7 @@ impl BarDrag {
                 return Action::None;
             }
             self.preview = Preview::Moving(position);
-            Action::Preview(position)
+            Action::Preview
         }
     }
 }
@@ -173,9 +173,10 @@ mod tests {
     fn six_logical_pixels_latch_and_only_release_snaps() {
         let mut drag = pressed();
         assert_eq!(drag.handle(moved([-1072, -1344])), Action::None);
+        assert_eq!(drag.handle(moved([-1071, -1344])), Action::Preview);
         assert_eq!(
-            drag.handle(moved([-1071, -1344])),
-            Action::Preview(Position::Along {
+            drag.preview(),
+            Some(Position::Along {
                 edge: DockEdge::Top,
                 permille: 505
             })
@@ -189,9 +190,10 @@ mod tests {
         );
         assert_eq!(drag.handle(up([-1080, -1344])), Action::None);
         let mut drag = pressed();
+        assert_eq!(drag.handle(moved([-1073, -1338])), Action::Preview);
         assert_eq!(
-            drag.handle(moved([-1073, -1338])),
-            Action::Preview(Position::Along {
+            drag.preview(),
+            Some(Position::Along {
                 edge: DockEdge::Top,
                 permille: 504
             })
@@ -229,9 +231,10 @@ mod tests {
             },
         ] {
             let mut drag = pressed();
+            assert_eq!(drag.handle(moved([-1080, -4])), Action::Preview);
             assert_eq!(
-                drag.handle(moved([-1080, -4])),
-                Action::Preview(Position::Along {
+                drag.preview(),
+                Some(Position::Along {
                     edge: DockEdge::Bottom,
                     permille: 500
                 })

@@ -82,7 +82,6 @@ fn next_name(next: &Next) -> &'static str {
         Next::DockPlaced(_) => "placed",
         Next::Peek(_) => "peek",
         Next::SettleBar(_) => "settled bar",
-        Next::WatchBar(_) => "watch bar",
         Next::Kumo(_) => "kumo",
     }
 }

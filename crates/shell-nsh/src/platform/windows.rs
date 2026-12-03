@@ -171,7 +171,6 @@ impl Component for EmptyApp {
                 Next::Kumo(facts) => kumo.set(facts),
                 Next::Peek(want) => drop(run_on_main_thread(move || dock::peek(want))),
                 Next::SettleBar(id) => drop(run_on_main_thread(move || dock::preview(Some(id)))),
-                Next::WatchBar(id) => watch_bar(root, id),
                 Next::Post(next) => post(&next, &poster, root, marker),
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
@@ -280,19 +279,6 @@ fn exclude(asked: Ask, held: Option<Held>, natives: &Sender<NativeEvent>, root: 
             natives.try_send(NativeEvent::Exclusion(answer)).ok();
         },
     );
-}
-
-fn watch_bar(root: Owner, stamp: u64) {
-    root.run(|| {
-        spawn(async move {
-            while matches!(
-                run_on_main_thread(move || dock::poll_bar(stamp)).await,
-                Ok(true)
-            ) {
-                nsh_core::element::next_frame().await;
-            }
-        })
-    });
 }
 
 fn scheduled_typing(natives: &Sender<NativeEvent>) {

@@ -76,7 +76,7 @@ impl DockUi {
         let tray = Rc::new(TrayState::new());
         let keys = KeysUi::new().map(Rc::new);
         let display = Rc::new(Display::default());
-        let pointer = Rc::new(Pointer::new(keys.as_deref()));
+        let pointer = Rc::new(Pointer::new(surface, keys.as_deref()));
         let messages: presence::Messages = {
             let pointer = Rc::clone(&pointer);
             let display = Rc::clone(&display);
@@ -135,18 +135,6 @@ impl Drop for DockUi {
         // Only its own: a dock rebuilt for another surface names its new proxy before this drops.
         PROXY.with_borrow_mut(|proxy| proxy.take_if(|(hwnd, _)| *hwnd == self.proxy.hwnd()));
     }
-}
-
-pub(super) fn poll_bar(stamp: u64) -> bool {
-    if busy() {
-        return true;
-    }
-    let dock = DOCK.take();
-    let pointer = dock
-        .as_ref()
-        .map(|ui| (ui.proxy.hwnd(), Rc::clone(&ui.pointer)));
-    DOCK.set(dock);
-    pointer.is_some_and(|(hwnd, pointer)| pointer.poll(hwnd, stamp))
 }
 
 impl DockUi {
@@ -524,7 +512,7 @@ pub(super) mod tests {
     use super::*;
     use crate::platform::shell::KeyEffect;
 
-    const DOCK_SURFACE: SurfaceId = SurfaceId {
+    pub(super) const DOCK_SURFACE: SurfaceId = SurfaceId {
         slot: Slot::Dock,
         life: 1,
     };
@@ -681,6 +669,7 @@ pub(super) mod tests {
         empty();
 
         drag_from_hidden_proxy(&ui, &told);
+        watchdog_from_hidden_proxy(&ui, &told);
 
         send(WM_LBUTTONDOWN, card);
         inside(DOCK_SURFACE, proxy, Outcome::Done, || {
@@ -722,9 +711,9 @@ pub(super) mod tests {
             )
         };
         send(WM_LBUTTONDOWN, 202, 40); // the corridor
-        let Ok(NativeEvent::WatchBar(watch)) = told.try_recv() else {
-            panic!("only a held mouse press starts a watch")
-        };
+        let timer = pointer::native::TIMER
+            .get()
+            .expect("mouse press armed its timer");
         send(WM_MOUSEMOVE, 208, 40);
         assert_eq!(
             ui.pointer.preview(),
@@ -744,10 +733,10 @@ pub(super) mod tests {
         else {
             panic!("expected the initiating release")
         };
-        assert_eq!(stamp, watch);
-        assert!(
-            !ui.pointer.poll(ui.proxy.hwnd(), stamp),
-            "no samples after release"
+        assert_eq!(
+            pointer::native::TIMER.get(),
+            None,
+            "release disarmed its timer"
         );
         send(WM_CAPTURECHANGED, 0, 0);
         assert_eq!(
@@ -760,15 +749,17 @@ pub(super) mod tests {
         ui.pointer.settle(stamp);
         assert_eq!(ui.pointer.preview(), None);
         send(WM_LBUTTONDOWN, 202, 4);
-        let Ok(NativeEvent::WatchBar(watch)) = told.try_recv() else {
-            panic!("expected watch")
-        };
+        assert_ne!(
+            pointer::native::TIMER.get(),
+            Some(timer),
+            "a newer press never reuses the timer"
+        );
         send(WM_MOUSEMOVE, 208, 4);
         pointer::native::CANCEL_QUEUED.set(true);
         send(WM_LBUTTONUP, 202, 896);
         pointer::native::CANCEL_QUEUED.set(false);
         assert_eq!(ui.pointer.preview(), None);
-        assert!(!ui.pointer.poll(ui.proxy.hwnd(), watch));
+        assert_eq!(pointer::native::TIMER.get(), None);
         for loss in [
             WM_CANCELMODE,
             WM_CAPTURECHANGED,
@@ -778,13 +769,10 @@ pub(super) mod tests {
             kumochi_shell_core::platform::keys::dispatch::DESKTOP_SWITCHED,
         ] {
             send(WM_LBUTTONDOWN, 202, 4);
-            let Ok(NativeEvent::WatchBar(watch)) = told.try_recv() else {
-                panic!("expected watch")
-            };
             send(WM_MOUSEMOVE, 208, 4);
             send(loss, 0, 0);
             send(WM_LBUTTONUP, 202, 4);
-            assert!(!ui.pointer.poll(ui.proxy.hwnd(), watch));
+            assert_eq!(pointer::native::TIMER.get(), None);
             assert_eq!(ui.pointer.preview(), None);
         }
         assert_eq!(
@@ -792,6 +780,80 @@ pub(super) mod tests {
             Some(TryRecvError::Empty),
             "no click or lost save"
         );
+    }
+
+    fn watchdog_from_hidden_proxy(ui: &DockUi, told: &async_channel::Receiver<NativeEvent>) {
+        use pointer::native::{REAL_MOUSE, SAMPLE, TIMER};
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            MSG, PM_REMOVE, PeekMessageW, PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+            WM_TIMER,
+        };
+        let send = |msg, w, x: isize, y: isize| {
+            ui.pointer
+                .message(ui.proxy.hwnd(), msg, WPARAM(w), LPARAM(x | (y << 16)))
+        };
+        let tick = || send(WM_TIMER, TIMER.get().expect("timer armed"), 0, 0);
+        let proxy = ui.proxy.hwnd();
+        let queue_up = |x: isize, y: isize| {
+            // SAFETY: integer-only message queued to this test's hidden proxy, never desktop input.
+            unsafe { PostMessageW(Some(proxy), WM_LBUTTONUP, WPARAM(0), LPARAM(x | (y << 16))) }
+                .expect("queued");
+        };
+        let dispatch_up = || {
+            let mut msg = MSG::default();
+            // SAFETY: take only our queued up, which the watchdog must have left in the queue.
+            let found = unsafe {
+                PeekMessageW(
+                    &raw mut msg,
+                    Some(proxy),
+                    WM_LBUTTONUP,
+                    WM_LBUTTONUP,
+                    PM_REMOVE,
+                )
+            }
+            .as_bool();
+            assert!(found && msg.hwnd == proxy && msg.message == WM_LBUTTONUP);
+            ui.pointer
+                .message(proxy, msg.message, msg.wParam, msg.lParam)
+        };
+        SAMPLE.set(Some(false));
+        send(WM_LBUTTONDOWN, 1, 202, 40);
+        queue_up(202, 40);
+        tick();
+        dispatch_up();
+        assert!(
+            matches!(told.try_recv(), Ok(NativeEvent::OpenTyping)),
+            "the queued corridor up remains its original click"
+        );
+        assert_eq!(TIMER.get(), None);
+        for (queued, posted) in [(false, false), (true, false), (true, true)] {
+            send(WM_LBUTTONDOWN, 1, 202, 4);
+            send(WM_MOUSEMOVE, 1, 208, 4);
+            if queued {
+                queue_up(202, 896);
+            }
+            tick();
+            if queued {
+                if posted {
+                    REAL_MOUSE.set(false);
+                    dispatch_up();
+                    REAL_MOUSE.set(true);
+                } else {
+                    tick();
+                    dispatch_up();
+                }
+            }
+            assert_eq!(TIMER.get(), None, "no compositor frame needed to disarm");
+            assert_eq!(ui.pointer.preview(), None);
+            send(WM_LBUTTONUP, 0, 202, 896);
+        }
+        assert_eq!(
+            told.try_recv().err(),
+            Some(TryRecvError::Empty),
+            "no fabricated or late save"
+        );
+        SAMPLE.set(Some(true));
     }
 
     #[test]

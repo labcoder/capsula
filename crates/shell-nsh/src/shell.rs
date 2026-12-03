@@ -121,7 +121,6 @@ pub(crate) use peek::DockGeometry;
 pub(crate) enum NativeEvent {
     /// Physical placement read back by the UI thread, or no confirmed line.
     DockPlaced(Option<DockGeometry>),
-    WatchBar(u64),
     BarReleased {
         stamp: u64,
         from: Position,
@@ -285,7 +284,6 @@ pub(crate) enum Next {
     Peek(Option<Visibility>),
     /// Replay did not need a placement; return any released preview to its saved place.
     SettleBar(u64),
-    WatchBar(u64),
     /// A request for the UI thread.
     Post(Post),
     /// The bind's first final outcome, for its log line.
@@ -487,12 +485,6 @@ impl Shell {
                 self.dock.retire()
             }
             NativeEvent::Picked(pick) => self.picked(pick, now),
-            NativeEvent::WatchBar(stamp) => {
-                if !self.quit && !self.dock.settled() {
-                    self.owed.push(Owed::Next(Next::WatchBar(stamp)));
-                }
-                None
-            }
             NativeEvent::BarReleased {
                 from,
                 position,
