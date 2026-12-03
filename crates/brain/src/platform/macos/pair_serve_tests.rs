@@ -220,6 +220,21 @@ async fn holds_without_voice_or_screen_fail_not_loaded_and_a_quit_exits_cleanly(
                 greeter.hellos().await;
                 greeter.metrics().await;
                 let started = greeter.control_until(scenes).await;
+                assert_eq!(
+                    greeter
+                        .control_until(|frame| matches!(
+                            frame,
+                            ControlToShell::TaskAttention { .. }
+                        ))
+                        .await,
+                    [
+                        ControlToShell::HistoryCleanupPending(false),
+                        ControlToShell::TaskAttention {
+                            task: None,
+                            completed: None
+                        },
+                    ]
+                );
                 let mut answers = Vec::new();
                 for hold in &holds {
                     greeter.send_control(hold).await;
