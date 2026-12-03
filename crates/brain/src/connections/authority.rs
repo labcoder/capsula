@@ -721,6 +721,25 @@ impl Authority {
         .collect()
     }
 
+    /// Whether every generation this authority ever made is Swept: none current, pending or owed.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the maintenance start that erases lands in the next change"
+        )
+    )]
+    ///
+    /// # Errors
+    /// Fails on a SQLite failure.
+    pub(crate) fn all_swept(&self) -> Result<bool, AuthorityError> {
+        Ok(self.conn.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM generations WHERE state <> 'swept')",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn retired_kind(&self, kind: Kind) -> Result<Vec<Retired>, AuthorityError> {
         let mut statement = self.conn.prepare(
             "SELECT generation, chunks, bytes, store FROM generations

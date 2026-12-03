@@ -1220,3 +1220,23 @@ path and holds no handle, so an ancestor swapped for a junction between two look
 caught; that's a race. A removed volume mount point leaves a plain empty folder, which reads as
 a deleted profile. An offline target behind a reparse point that's still present stays
 protected.
+
+### Erasing every credential (OSC-917)
+
+Delete everything erases the profile's credentials with `Vault::erase`, at a start that has
+opened nothing else. It opens the authority without an ordinary open's legacy, generation or
+orphan sweeps, so it never judges another profile's names, and only after `credentials.db` and its
+SQLite side files are shown to be plain files with one name, held so while SQLite opens them and
+checked again once it has. One pass removes every kind, sweeps every Removed generation (not just
+the bounded batch), then lists `<service>/gen/*` and the 262 names earlier builds wrote: a listed
+name the authority knows, or one stamped with this authority's path, is deleted again and the pass
+isn't clean. An unstamped name earlier builds wrote may be any profile's or app's of this edition,
+since the authority records only how far an ordinary open's cleanup got, not whose names they are:
+it's never deleted and keeps the erase `Remains`. Because Credential Manager can bring back a confirmed delete, the erase
+reopens the authority and runs a verifying pass in that later lifetime: any name it finds before
+deleting, generation or legacy, keeps the erase `Remains`, and a generation it had to delete
+again stays owed. It is `Clean` only when that pass finds nothing and every generation is Swept;
+the caller records that proof before it deletes `credentials.db`. A missing authority is never
+recreated: only names stamped with its path are deleted, and an unstamped name, a generation or
+one earlier builds wrote, may be any profile's and keeps the erase `Remains` untouched. With an authority, such names are only
+counted (`unattributed`).

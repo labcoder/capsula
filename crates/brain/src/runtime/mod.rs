@@ -29,7 +29,7 @@ pub(crate) use issues::IssueEpochs;
 pub(crate) use store_thread::REFUSE_SPAWN;
 #[cfg(test)]
 mod tests;
-mod voice;
+pub(crate) mod voice;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
