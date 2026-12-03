@@ -532,6 +532,95 @@ fn settings_at(generation: u64, position: DockPosition) -> LinkEvent {
     }
 }
 
+#[test]
+fn task_attention_follows_the_pair_and_main_thread_without_any_submitted_turn() {
+    use kumochi_protocol::message::{
+        Phase, TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadKind, ThreadRow, WorkingTask,
+    };
+    use kumochi_shell_core::presence::kumo::{Facts, Run};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let mut shell = Shell::new(LinkHandle::detached());
+    let at = SystemTime::now();
+    let now = Instant::now();
+    let activity = i64::try_from(at.duration_since(UNIX_EPOCH).unwrap().as_millis()).unwrap();
+    let task = ThreadId(8);
+    let run = RunId(20);
+    let phase = |generation, thread, run, phase| LinkEvent::RunState {
+        generation,
+        run,
+        thread,
+        phase,
+        origin: None,
+        error: None,
+    };
+    let notice = |generation| LinkEvent::TaskAttention {
+        generation,
+        completed: None,
+        task: Some(Box::new(ThreadRow {
+            id: task,
+            title: "Task eight".into(),
+            updated_ms: activity,
+            kind: ThreadKind::Thread,
+            choice: None,
+            task: Some(TaskFact {
+                latest_run: Some(TaskRun {
+                    id: run,
+                    outcome: TaskRunOutcome::Done,
+                }),
+                last_activity_ms: activity,
+                state: TaskState::Done,
+            }),
+        })),
+    };
+
+    assert_eq!(
+        name(shell.apply(LinkEvent::Connected(session(1))).as_ref()),
+        "opened"
+    );
+    assert!(shell.apply(settings_at(1, DockPosition::Center)).is_none());
+    assert!(
+        shell
+            .apply(phase(1, ThreadId(1), RunId(19), Phase::Thinking))
+            .is_none()
+    );
+    assert_eq!(shell.attention.working(), None);
+    assert!(shell.apply(phase(1, task, run, Phase::Thinking)).is_none());
+    assert_eq!(
+        shell.attention.working(),
+        Some(WorkingTask { thread: task, run })
+    );
+    assert_eq!(
+        shell.attention.project(Facts::READY, now, at).facts.run,
+        Run::Working
+    );
+    assert!(shell.apply(phase(1, task, run, Phase::Done)).is_none());
+    assert_eq!(shell.attention.project(Facts::READY, now, at).notice, None);
+    assert!(shell.apply(notice(1)).is_none());
+    assert_eq!(
+        shell
+            .attention
+            .project(Facts::READY, now, at)
+            .notice
+            .map(|row| row.title.as_str()),
+        Some("Task eight")
+    );
+    assert_eq!(
+        name(
+            shell
+                .apply(LinkEvent::State(LinkState::Reconnecting))
+                .as_ref()
+        ),
+        "reconnecting"
+    );
+    assert_eq!(
+        name(shell.apply(LinkEvent::Connected(session(2))).as_ref()),
+        "opened"
+    );
+    assert!(shell.apply(notice(1)).is_none());
+    assert_eq!(shell.attention.project(Facts::READY, now, at).notice, None);
+}
+
 /// A shell with its dock bound and placed at the center, so a failed link asks the tray to offer
 /// Retry, and the dock's surface.
 fn placed(link: LinkHandle, now: Instant) -> (Shell, SurfaceId) {
