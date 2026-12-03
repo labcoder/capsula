@@ -27,7 +27,7 @@ const MAIN_MARK: &str = "oldmainprivatezkb";
 const TASK_MARK: &str = "kepttaskprivateklz";
 
 #[test]
-fn clear_refuses_active_main_sends_and_inflight_reads_but_not_an_active_task() {
+fn clear_refuses_main_work_but_leaves_an_active_task_and_its_send_alone() {
     let scratch = Scratch::new("clear-main-busy");
     let mut store = opened(&scratch);
     let task = thread(&mut store);
@@ -50,12 +50,6 @@ fn clear_refuses_active_main_sends_and_inflight_reads_but_not_an_active_task() {
         store.recover_sends().unwrap();
     }
 
-    let side = store.side();
-    side.read(|_| {
-        assert!(matches!(store.clear_main(MAIN), Err(StoreError::ClearBusy)));
-        Ok(())
-    })
-    .unwrap();
     assert!(!store.purge_pending());
     let read = Snapshot::begin(&store.conn).unwrap();
     assert_eq!(read.generation(MAIN).unwrap(), Some(Generation(0)));
@@ -73,6 +67,23 @@ fn clear_refuses_active_main_sends_and_inflight_reads_but_not_an_active_task() {
         Stage::Posting { .. }
     ));
     store.end_run(task, task_run, &[], RunEnd::Done).unwrap();
+}
+
+#[test]
+fn a_poisoned_card_registry_fails_clear_without_committing() {
+    let scratch = Scratch::new("clear-main-card-registry");
+    let mut store = opened(&scratch);
+    let side = store.side();
+    let panic = std::panic::catch_unwind(|| {
+        let _registry = side.cards.lock().unwrap();
+        std::panic::resume_unwind(Box::new(()));
+    });
+    assert!(panic.is_err());
+
+    assert!(matches!(store.clear_main(MAIN), Err(StoreError::Issue)));
+    assert!(!store.purge_pending());
+    let read = Snapshot::begin(&store.conn).unwrap();
+    assert_eq!(read.generation(MAIN).unwrap(), Some(Generation(0)));
 }
 
 #[test]

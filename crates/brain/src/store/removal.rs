@@ -10,8 +10,8 @@ impl Store {
     /// and its model choice in place. Returns the new generation and the newest run removed.
     ///
     /// # Errors
-    /// `NoThread` for any other target, `ClearBusy` while main has an active run, a filing send
-    /// can still write to main, or side work can't be fenced. A failure commits nothing.
+    /// `NoThread` for any other target, `ClearBusy` while main has an active run or filing send.
+    /// Fails without committing if the store or card registry is unavailable.
     pub(crate) fn clear_main(
         &mut self,
         thread: ThreadId,
@@ -37,15 +37,7 @@ impl Store {
             return Err(StoreError::ClearBusy);
         }
 
-        // No reader can take an old snapshot between collecting its card sources and committing.
-        let _held = self.side.try_hold_for_clear()?;
-        let retire_cards =
-            self.side
-                .prepare_card_removal(&tx, thread)
-                .map_err(|error| match error {
-                    StoreError::Issue => StoreError::ClearBusy,
-                    error => error,
-                })?;
+        let retire_cards = self.side.prepare_card_removal(&tx, thread)?;
         let generation = tx.query_row(
             "UPDATE threads SET deletion_generation = deletion_generation + 1
              WHERE id = ?1 RETURNING deletion_generation",

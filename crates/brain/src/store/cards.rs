@@ -23,6 +23,8 @@ impl Side {
         Ok(())
     }
 
+    /// Collects sources before the rows disappear. The writer barrier orders any card read
+    /// registered after removal starts behind that write, so it can't see the old rows.
     pub(super) fn prepare_card_removal(
         &self,
         conn: &Connection,
