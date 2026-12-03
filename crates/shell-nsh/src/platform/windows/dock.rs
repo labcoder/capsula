@@ -357,8 +357,13 @@ fn with_dock(
             binding::tell(NativeEvent::DockPlaced(after));
         }
         DOCK.set(held);
-    } else if held.take().is_some() && turn != Turn::Forgotten {
-        presence::hide(window).ok();
+    } else {
+        if before.is_some() && held.as_ref().is_some_and(|ui| ui.confirmed.is_none()) {
+            binding::tell(NativeEvent::DockPlaced(None));
+        }
+        if held.take().is_some() && turn != Turn::Forgotten {
+            presence::hide(window).ok();
+        }
     }
     outcome
 }
