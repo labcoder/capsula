@@ -8,6 +8,7 @@
     expect(dead_code, reason = "only the Windows x64 worker loads the voice")
 )]
 pub(crate) mod memory;
+mod numbers;
 pub(crate) mod supervisor;
 
 use std::io;
