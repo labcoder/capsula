@@ -53,7 +53,7 @@ fn attach(scratch: &Scratch, saved: &str, input_short: Option<u64>) -> Rig {
     brain.attach_voice(
         models.clone(),
         &[],
-        (Some(stt), Some(tts)),
+        (Some(stt), Some(tts), None),
         [stt_heard, tts_heard, Reports::new().1],
         Arc::<HeldFetch>::clone(&fetch),
     );

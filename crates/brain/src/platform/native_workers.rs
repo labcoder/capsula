@@ -8,6 +8,8 @@ use crate::{BrainError, config::Config, runtime::Brain};
 use crate::engines::claude_code::lane::{Host, Lane};
 use crate::{runtime::claude, speech, voice};
 
+const GPU_VOICE_ENABLED: bool = false;
+
 pub(crate) enum ClaudeSetting {
     Enabled,
     Disabled,
@@ -135,11 +137,13 @@ fn start_voice(
         ));
     }
     let fetcher = Arc::new(voice::download::Online(models.clone()));
-    let (_, gpu_heard) = Reports::new();
+    let (gpu_reports, gpu_heard) = Reports::new();
+    let gpu = (GPU_VOICE_ENABLED && cfg!(all(windows, target_arch = "x86_64")))
+        .then(|| voice::gpu::Gpu::start(exe.to_path_buf(), Arc::clone(jobs), gpu_reports));
     brain.attach_voice(
         models,
         stuck,
-        (stt, tts),
+        (stt, tts, gpu),
         [stt_heard, tts_heard, gpu_heard],
         fetcher,
     );
