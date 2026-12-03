@@ -101,6 +101,20 @@ pub enum Input {
         /// The durable action or a content-free store failure.
         reply: Result<crate::issues::Answer, ()>,
     },
+    /// One authoritative snapshot from the ordered store writer.
+    TaskAttentionRead {
+        /// The pair whose watch was active at the read.
+        session: u64,
+        /// The saved task that needs attention, if any.
+        task: Option<Box<kumochi_protocol::message::ThreadRow>>,
+        /// A newly committed Done run, never replayed as history.
+        completed: Option<Box<kumochi_protocol::message::ThreadRow>>,
+    },
+    /// A live task's exact Done run was acknowledged in the store.
+    TaskDoneAcknowledged {
+        /// The pair that requested the acknowledgement.
+        session: u64,
+    },
     /// Fence a run immediately and apply scene-wide activated cuts in control-pipe order.
     StopScenes {
         /// The locally fenced run.
@@ -1136,6 +1150,25 @@ impl Coordinator {
             | Input::IssueWritten { .. }
             | Input::ClearMainChat { .. }
             | Input::MainChatPurged { .. } => return Err(Stale),
+            Input::TaskAttentionRead {
+                session,
+                task,
+                completed,
+            } => {
+                if session != self.model_session() {
+                    return Err(Stale);
+                }
+                effects.push(Effect::Control(ControlToShell::TaskAttention {
+                    task,
+                    completed,
+                }));
+            }
+            Input::TaskDoneAcknowledged { session } => {
+                if session != self.model_session() {
+                    return Err(Stale);
+                }
+                effects.push(Effect::Control(ControlToShell::ThreadsChanged));
+            }
             Input::StopScenes { run, .. } if run < self.session_start || run > self.last_run => {
                 return Err(Stale);
             }

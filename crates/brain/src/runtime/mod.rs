@@ -1279,6 +1279,11 @@ impl Brain {
             Some(deadline) => Ended::Quit { deadline },
             None => ended,
         };
+        self.apply(
+            vec![Effect::Store(StoreOp::WatchTaskAttention { session: None })],
+            None,
+        )
+        .expect("offline effects cannot fill a shell queue");
         self.offline(Input::ShellLost);
         self.account.connections.stage_session(None);
         self.account.github_session(None);
@@ -1669,6 +1674,12 @@ impl Brain {
             }
         }
         link.recovery = self.describe(link).map_err(|Full| Ended::Lost)?;
+        if link.recovery.is_some() {
+            let watch = StoreOp::WatchTaskAttention {
+                session: Some(self.coordinator.model_session()),
+            };
+            self.apply(vec![Effect::Store(watch)], Some(link))?;
+        }
         Ok(())
     }
 

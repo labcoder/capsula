@@ -236,6 +236,7 @@ impl Presence {
                     thread,
                     outcome,
                     last_run,
+                    ..
                 } => self.thread_deleted(thread, outcome, last_run, cx),
                 LinkEvent::MainChatCleared { .. } | LinkEvent::HistoryCleanupPending { .. } => {}
                 LinkEvent::TurnRefused { turn, thread, .. } => {
@@ -243,6 +244,7 @@ impl Presence {
                     self.sync_deletes(cx);
                 }
                 LinkEvent::ThreadsChanged => self.threads_changed(cx),
+                LinkEvent::TaskAttention { .. } => {}
                 LinkEvent::Connections { generation, view } => {
                     self.connections_changed(generation, view, cx);
                 }

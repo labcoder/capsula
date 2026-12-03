@@ -937,6 +937,7 @@ impl Shell {
             | LinkEvent::GitHub { .. }
             | LinkEvent::ScreenHolds { .. }
             | LinkEvent::ThreadsChanged
+            | LinkEvent::TaskAttention { .. }
             // The rest answer flows this shell never starts: turns, holds, queued audio, requests.
             | LinkEvent::TurnRefused { .. }
             | LinkEvent::RunState { .. }

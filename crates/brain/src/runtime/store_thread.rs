@@ -4,6 +4,7 @@
 //! copy in, and a helper removes the purge's files. Page reads go to the page reader instead, and
 //! checkpoints to the checkpoint helper ([`page_reader`]).
 
+mod attention;
 mod page_reader;
 
 use std::collections::BTreeMap;
@@ -11,7 +12,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -29,6 +30,7 @@ use crate::store::{
     Cancel, Copied, Deletion, EventKind, NewEvent, Side, Store, StoreError, Swap, UnsentScreen,
     cleared_body,
 };
+use attention::Attention;
 use page_reader::{Barrier, Checkpoints, Exit, Read};
 
 /// How often the thread looks at a running helper.
@@ -469,38 +471,31 @@ impl StoreThread {
                 // shortcut: Quit before the correction commits leaves crash uncertainty; persist
                 // no retry state unless this must survive a restart.
                 let mut screen_repairs = BTreeMap::new();
+                let mut attention = Attention::new();
                 #[cfg(test)]
                 let mut gates: Vec<Gate> = Vec::new();
-                loop {
-                    let op = match purger.timeout() {
-                        None => ops.recv().map_err(|_| RecvTimeoutError::Disconnected),
-                        Some(timeout) => ops.recv_timeout(timeout),
-                    };
-                    match op {
-                        Ok(op) => {
-                            #[cfg(test)]
-                            {
-                                if let Some(observed) = &purger.schedule.observed {
-                                    observed.send(super::Seen::StoreOpStarted(op.clone())).ok();
-                                }
-                                if let Some(added) = &purger.schedule.gates {
-                                    gates.extend(added.try_iter());
-                                }
-                                if let Some(at) = gates.iter().position(|gate| (gate.matches)(&op))
-                                {
-                                    gates.remove(at).release.recv().ok();
-                                }
-                            }
-                            serve_op(&mut store, &mut purger, &acks, &mut screen_repairs, op);
-                            exit.barrier.complete();
-                            exit.checkpoints.raise();
-                            #[cfg(test)]
-                            if let Some(observed) = &purger.schedule.observed {
-                                observed.send(super::Seen::CheckpointOwed).ok();
-                            }
+                while let Some(op) = attention.next_op(&ops, &mut store, &mut purger, &acks) {
+                    #[cfg(test)]
+                    {
+                        if let Some(observed) = &purger.schedule.observed {
+                            observed.send(super::Seen::StoreOpStarted(op.clone())).ok();
                         }
-                        Err(RecvTimeoutError::Timeout) => purger.tick(&mut store),
-                        Err(RecvTimeoutError::Disconnected) => break,
+                        if let Some(added) = &purger.schedule.gates {
+                            gates.extend(added.try_iter());
+                        }
+                        if let Some(at) = gates.iter().position(|gate| (gate.matches)(&op)) {
+                            gates.remove(at).release.recv().ok();
+                        }
+                    }
+                    let write =
+                        attention.serve(&mut store, &mut purger, &acks, &mut screen_repairs, op);
+                    exit.barrier.complete();
+                    if write {
+                        exit.checkpoints.raise();
+                        #[cfg(test)]
+                        if let Some(observed) = &purger.schedule.observed {
+                            observed.send(super::Seen::CheckpointOwed).ok();
+                        }
                     }
                 }
                 let job = purger.stop();
@@ -590,7 +585,7 @@ fn serve_op(
     acks: &UnboundedSender<Input>,
     screen_repairs: &mut BTreeMap<RunId, UnsentScreen>,
     op: StoreOp,
-) {
+) -> bool {
     // A refused non-build authorization must not commit or announce unrelated repairs.
     if !screen_repairs.is_empty()
         && !matches!(&op, StoreOp::GrantScreen { lease }
@@ -626,8 +621,10 @@ fn serve_op(
             if reply.is_err() {
                 tracing::warn!("an issue store operation failed");
             }
+            let refresh = matches!(reply, Ok(crate::issues::Answer::Changed(_)));
             answer(acks, Input::IssueWritten { serial, reply });
             purger.op_arrived(store);
+            refresh
         }
         StoreOp::Drawing { serial, write } => {
             purger.op_arriving();
@@ -657,6 +654,7 @@ fn serve_op(
             }
             answer(acks, Input::DrawingWritten { serial, reply });
             purger.op_arrived(store);
+            false
         }
         StoreOp::ReadPage { .. }
         | StoreOp::ReadModel(_)
@@ -672,6 +670,7 @@ fn serve_op(
             purger.op_arriving();
             answer(acks, clear(store, scenes));
             purger.op_arrived(store);
+            false
         }
         StoreOp::KeepScene { scene, revealed } => {
             purger.op_arriving();
@@ -687,15 +686,24 @@ fn serve_op(
             };
             answer(acks, Input::SceneKept { scene, ok });
             purger.op_arrived(store);
+            false
         }
         StoreOp::Delete { thread } => {
             purger.op_arriving();
             let reply = delete(store, thread);
+            let refresh = !matches!(
+                reply,
+                Input::Deleted {
+                    outcome: Deleted::NotHidden,
+                    ..
+                }
+            );
             if store.purge_pending() {
                 purger.publish_cleanup(true);
             }
             answer(acks, reply);
             purger.op_arrived(store);
+            refresh
         }
         StoreOp::ClearMain { key, thread } => {
             purger.op_arriving();
@@ -715,6 +723,29 @@ fn serve_op(
             }
             answer(acks, Input::MainChatStored { key, outcome });
             purger.op_arrived(store);
+            false
+        }
+        StoreOp::WatchTaskAttention { .. } => {
+            unreachable!("the ordered writer owns the pair's attention watch")
+        }
+        StoreOp::AcknowledgeTaskDone {
+            session,
+            thread,
+            run,
+        } => {
+            purger.op_arriving();
+            let applied = store
+                .reconnect()
+                .and_then(|()| store.acknowledge_task_done(thread, run))
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "a Done acknowledgment wasn't stored");
+                    false
+                });
+            if applied {
+                answer(acks, Input::TaskDoneAcknowledged { session });
+            }
+            purger.op_arrived(store);
+            applied
         }
         StoreOp::SetTitle {
             thread,
@@ -735,6 +766,7 @@ fn serve_op(
             };
             answer(acks, Input::TitleSet { job, applied });
             purger.op_arrived(store);
+            applied
         }
         StoreOp::StoreSummary {
             owner,
@@ -756,6 +788,7 @@ fn serve_op(
             };
             answer(acks, Input::SummaryStored { owner, applied });
             purger.op_arrived(store);
+            false
         }
         StoreOp::CommitCall(call) => {
             purger.op_arriving();
@@ -766,6 +799,8 @@ fn serve_op(
                     tracing::warn!("a tool call wasn't stored");
                     Committed::Failed
                 });
+            let refresh = outcome == Committed::Done
+                && matches!(call.write, crate::dispatch::LocalWrite::DraftIssue { .. });
             answer(
                 acks,
                 Input::CallCommitted {
@@ -775,6 +810,7 @@ fn serve_op(
                 },
             );
             purger.op_arrived(store);
+            refresh
         }
         StoreOp::SetModel {
             session,
@@ -800,6 +836,7 @@ fn serve_op(
                 },
             );
             purger.op_arrived(store);
+            false
         }
         StoreOp::Heard { run, heard } => {
             purger.op_arriving();
@@ -813,6 +850,7 @@ fn serve_op(
                 tracing::warn!("a heard point wasn't stored");
             }
             purger.op_arrived(store);
+            false
         }
         StoreOp::GrantScreen { lease } => {
             let crate::coordinator::SendKey::Build(key) = lease.key else {
@@ -823,7 +861,7 @@ fn serve_op(
                         result: Err(ScreenGrantRefusal::NotBuild),
                     },
                 );
-                return;
+                return false;
             };
             // With an old correction still owed, no new picture can add to the in-flight cohort.
             let stored = screen_repairs.is_empty() && {
@@ -842,6 +880,7 @@ fn serve_op(
                     result: stored.then_some(()).ok_or(ScreenGrantRefusal::Store),
                 },
             );
+            false
         }
         StoreOp::RestoreScreen { run } => {
             purger.op_arriving();
@@ -853,6 +892,7 @@ fn serve_op(
                 tracing::warn!("an unsent picture's authorization wasn't cleared");
             }
             purger.op_arrived(store);
+            false
         }
         op @ (StoreOp::RepairScreen { run, .. }
         | StoreOp::WithdrawScreen { run }
@@ -877,6 +917,7 @@ fn serve_op(
                 screen_repairs.remove(&run);
             }
             purger.op_arrived(store);
+            false
         }
         StoreOp::SentScreen { run } => {
             purger.op_arriving();
@@ -888,6 +929,7 @@ fn serve_op(
                 tracing::warn!("a sent screen's mark wasn't stored");
             }
             purger.op_arrived(store);
+            false
         }
         StoreOp::BeginTurn {
             thread,
@@ -1061,7 +1103,7 @@ fn clear(store: &mut Store, scenes: Vec<SceneId>) -> Input {
 }
 
 /// Runs one write in one transaction and answers it, holding off the purge meanwhile. Errors are
-/// logged by classification only, never content.
+/// logged by classification only, never content. Only committed run boundaries change attention.
 fn write(
     store: &mut Store,
     purger: &mut Purger,
@@ -1069,7 +1111,7 @@ fn write(
     run: RunId,
     what: &'static str,
     op: impl FnOnce(&mut Store) -> Result<Input, StoreError>,
-) {
+) -> bool {
     purger.op_arriving();
     // After a swap's reopen failed: fails closed until the file opens again.
     let reply = match store.reconnect().map(|()| op(store)) {
@@ -1083,8 +1125,10 @@ fn write(
         }
         Ok(Ok(stored)) => stored,
     };
+    let refresh = matches!(reply, Input::TurnStored { .. } | Input::RunStored { .. });
     answer(acks, reply);
     purger.op_arrived(store);
+    refresh
 }
 
 fn answer(acks: &UnboundedSender<Input>, reply: Input) {

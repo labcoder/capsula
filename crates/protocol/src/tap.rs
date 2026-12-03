@@ -87,6 +87,7 @@ impl Tapped for ControlToBrain {
             Self::SceneSkipped { .. } => "SceneSkipped",
             Self::StepReady { .. } => "StepReady",
             Self::ReadModel { .. } => "ReadModel",
+            Self::TaskHoldRecognized { .. } => "TaskHoldRecognized",
             Self::ClearMainChat { .. } => "ClearMainChat",
         }
     }
@@ -168,6 +169,7 @@ impl Tapped for ControlToShell {
             Self::IssueUnavailable { .. } => "IssueUnavailable",
             Self::ThreadModelSet { .. } => "ThreadModelSet",
             Self::ThreadModelRead { .. } => "ThreadModelRead",
+            Self::TaskAttention { .. } => "TaskAttention",
             Self::MainChatCleared { .. } => "MainChatCleared",
             Self::HistoryCleanupPending(_) => "HistoryCleanupPending",
             Self::Voice(_) => "Voice",

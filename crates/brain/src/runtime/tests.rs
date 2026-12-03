@@ -486,7 +486,9 @@ impl<S: AsyncRead + AsyncWrite> Shell<S> {
     async fn next_control(&mut self) -> Result<Option<ControlToShell>, frame::FrameError> {
         loop {
             match self.next_wire_control().await? {
-                Some(ControlToShell::HistoryCleanupPending(_)) => {}
+                Some(
+                    ControlToShell::HistoryCleanupPending(_) | ControlToShell::TaskAttention { .. },
+                ) => {}
                 other => return Ok(other),
             }
         }
