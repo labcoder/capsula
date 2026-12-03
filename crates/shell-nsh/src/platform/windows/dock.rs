@@ -137,6 +137,18 @@ impl Drop for DockUi {
     }
 }
 
+pub(super) fn poll_bar(stamp: u64) -> bool {
+    if busy() {
+        return true;
+    }
+    let dock = DOCK.take();
+    let pointer = dock
+        .as_ref()
+        .map(|ui| (ui.proxy.hwnd(), Rc::clone(&ui.pointer)));
+    DOCK.set(dock);
+    pointer.is_some_and(|(hwnd, pointer)| pointer.poll(hwnd, stamp))
+}
+
 impl DockUi {
     fn upload(&mut self, g: DockGeometry) -> Result<(), WindowError> {
         let spans = |y| {
@@ -710,6 +722,9 @@ pub(super) mod tests {
             )
         };
         send(WM_LBUTTONDOWN, 202, 40); // the corridor
+        let Ok(NativeEvent::WatchBar(watch)) = told.try_recv() else {
+            panic!("only a held mouse press starts a watch")
+        };
         send(WM_MOUSEMOVE, 208, 40);
         assert_eq!(
             ui.pointer.preview(),
@@ -729,6 +744,11 @@ pub(super) mod tests {
         else {
             panic!("expected the initiating release")
         };
+        assert_eq!(stamp, watch);
+        assert!(
+            !ui.pointer.poll(ui.proxy.hwnd(), stamp),
+            "no samples after release"
+        );
         send(WM_CAPTURECHANGED, 0, 0);
         assert_eq!(
             ui.pointer.preview(),
@@ -739,16 +759,32 @@ pub(super) mod tests {
         );
         ui.pointer.settle(stamp);
         assert_eq!(ui.pointer.preview(), None);
+        send(WM_LBUTTONDOWN, 202, 4);
+        let Ok(NativeEvent::WatchBar(watch)) = told.try_recv() else {
+            panic!("expected watch")
+        };
+        send(WM_MOUSEMOVE, 208, 4);
+        pointer::native::CANCEL_QUEUED.set(true);
+        send(WM_LBUTTONUP, 202, 896);
+        pointer::native::CANCEL_QUEUED.set(false);
+        assert_eq!(ui.pointer.preview(), None);
+        assert!(!ui.pointer.poll(ui.proxy.hwnd(), watch));
         for loss in [
             WM_CANCELMODE,
             WM_CAPTURECHANGED,
             WM_DISPLAYCHANGE,
             WM_RBUTTONUP,
+            windows::Win32::UI::WindowsAndMessaging::WM_WTSSESSION_CHANGE,
+            kumochi_shell_core::platform::keys::dispatch::DESKTOP_SWITCHED,
         ] {
             send(WM_LBUTTONDOWN, 202, 4);
+            let Ok(NativeEvent::WatchBar(watch)) = told.try_recv() else {
+                panic!("expected watch")
+            };
             send(WM_MOUSEMOVE, 208, 4);
             send(loss, 0, 0);
             send(WM_LBUTTONUP, 202, 4);
+            assert!(!ui.pointer.poll(ui.proxy.hwnd(), watch));
             assert_eq!(ui.pointer.preview(), None);
         }
         assert_eq!(

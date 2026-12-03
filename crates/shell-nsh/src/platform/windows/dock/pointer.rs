@@ -4,11 +4,11 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use kumochi_shell_core::platform::input::{Button, Input, input};
-use kumochi_shell_core::platform::keys::dispatch::{EscapeHotkey, Keys};
+use kumochi_shell_core::platform::keys::dispatch::{DESKTOP_SWITCHED, EscapeHotkey, Keys};
 use kumochi_shell_core::platform::presence::{HoverBoundary, is_promoted_mouse, signed_words};
 use kumochi_shell_core::presence::drag::{
     Event,
-    bar::{Action, BarDrag},
+    bar::{Action, BarDrag, within_tap},
 };
 use kumochi_shell_core::presence::geometry::{
     Position,
@@ -19,7 +19,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::WindowsAndMessaging::{
     WM_CANCELMODE, WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_RBUTTONUP, WM_XBUTTONUP,
+    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    WM_WTSSESSION_CHANGE, WM_XBUTTONUP,
 };
 
 use super::{KeysUi, binding};
@@ -30,14 +31,13 @@ const MK_LBUTTON: usize = 1;
 
 pub(super) struct Pointer {
     geometry: Cell<Option<DockGeometry>>,
-    pressed: Cell<Option<Press>>,
+    pressed: Cell<Option<(Press, Option<[i32; 2]>)>>,
     tracked: HoverBoundary,
     // A promoted press also needs leave tracking, but doesn't hold the peek open.
     hovered: Cell<bool>,
     drag: RefCell<BarDrag>,
     keys: Rc<Keys>,
     lease: Cell<Option<(HWND, EscapeHotkey)>>,
-    promoted: Cell<bool>,
 }
 
 impl Pointer {
@@ -53,7 +53,6 @@ impl Pointer {
             hovered: Cell::default(),
             drag: RefCell::default(),
             lease: Cell::default(),
-            promoted: Cell::default(),
         }
     }
 
@@ -101,10 +100,10 @@ impl Pointer {
 
     fn button(&self, msg: u32, target: Option<Press>) -> Option<NativeEvent> {
         if msg == WM_LBUTTONDOWN {
-            self.pressed.set(target);
+            self.pressed.set(target.map(|press| (press, None)));
             return None;
         }
-        Some(match self.pressed.take()?.released_on(target)? {
+        Some(match self.pressed.take()?.0.released_on(target)? {
             Click::OpenTyping => NativeEvent::OpenTyping,
             Click::BarTapped => NativeEvent::Pointer(PeekEvent::BarTapped),
         })
@@ -146,22 +145,62 @@ impl Pointer {
     }
 
     fn begin(&self, hwnd: HWND, point: [i32; 2], g: DockGeometry, press: Press) {
-        let begun = self
-            .drag
-            .borrow_mut()
-            .press(point, g.area, g.scale, input(Input::stamp));
-        if begun
-            && native::owner().is_invalid()
-            && let Some(escape) = native::escape(hwnd, &self.keys)
-        {
-            self.promoted.set(press.touch_or_pen);
-            self.lease.set(Some((hwnd, escape)));
-            native::take(hwnd);
-            if native::owner() == hwnd && self.drag.borrow().held() {
-                return;
-            }
+        if !press.touch_or_pen && !native::mouse_message() {
+            self.pressed.set(None);
+            return;
+        }
+        self.pressed.set(Some((press, Some(point))));
+        if press.touch_or_pen || !native::admitted(&self.keys) || !native::owner().is_invalid() {
+            return;
+        }
+        let Some(escape) = native::escape(hwnd, &self.keys) else {
+            return;
+        };
+        let stamp = input(Input::stamp);
+        if !self.drag.borrow_mut().press(point, g.area, g.scale, stamp) {
+            return;
+        }
+        self.lease.set(Some((hwnd, escape)));
+        native::take(hwnd);
+        if self.drag.borrow().held_stamp() != Some(stamp) {
+            return;
+        }
+        if native::owner() != hwnd {
+            self.drag.borrow_mut().cancel();
+            self.release();
+        } else if !native::primary_down() || !binding::try_tell(NativeEvent::WatchBar(stamp)) {
+            self.interrupt();
+        }
+    }
+
+    pub(super) fn poll(&self, hwnd: HWND, stamp: u64) -> bool {
+        self.poll_with(stamp, || native::owner() == hwnd && native::primary_down())
+    }
+
+    fn poll_with(&self, stamp: u64, still_down: impl FnOnce() -> bool) -> bool {
+        if self.drag.borrow().held_stamp() != Some(stamp) {
+            return false;
+        }
+        let down = still_down();
+        if self.drag.borrow().held_stamp() != Some(stamp) {
+            return false;
+        }
+        if down {
+            return true;
         }
         self.interrupt();
+        false
+    }
+
+    fn retain_tap(&self, target: Option<Press>, point: [i32; 2], g: DockGeometry) {
+        if self.pressed.get().is_some_and(|(press, start)| {
+            Some(press) != target
+                || start.is_some_and(|at| {
+                    !g.shapes.bar_or_corridor(point) || !within_tap(at, point, g.scale)
+                })
+        }) {
+            self.pressed.set(None);
+        }
     }
 
     fn dragging(
@@ -185,12 +224,7 @@ impl Pointer {
         };
         let action = self.drag.borrow_mut().handle(event);
         let (effect, release) = match action {
-            Action::None => {
-                if self.pressed.get() != target {
-                    self.pressed.set(None);
-                }
-                return;
-            }
+            Action::None => return,
             Action::Preview(_) => {
                 self.pressed.set(None);
                 super::preview(None);
@@ -228,7 +262,8 @@ impl Pointer {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<LRESULT> {
-        let held = self.drag.borrow().held();
+        let stamp = self.drag.borrow().held_stamp();
+        let held = stamp.is_some();
         if held && self.keys.plain_escape(msg, wparam) {
             self.interrupt();
             return Some(LRESULT(0));
@@ -257,7 +292,8 @@ impl Pointer {
                 return None;
             }
             WM_CANCELMODE | WM_NCDESTROY | WM_DISPLAYCHANGE | WM_DPICHANGED | WM_MBUTTONUP
-            | WM_RBUTTONUP | WM_XBUTTONUP => {
+            | WM_WTSSESSION_CHANGE | DESKTOP_SWITCHED | WM_SETTINGCHANGE | WM_RBUTTONUP
+            | WM_XBUTTONUP => {
                 self.interrupt();
                 return None;
             }
@@ -288,8 +324,16 @@ impl Pointer {
             hit,
             touch_or_pen: promoted,
         });
+        if msg != WM_LBUTTONDOWN {
+            self.retain_tap(target, point, g);
+        }
         if held {
-            if native::owner() == hwnd && self.promoted.get() == promoted {
+            let current =
+                msg != WM_LBUTTONUP || (native::mouse_message() && native::can_release(hwnd));
+            if self.drag.borrow().held_stamp() != stamp || self.geometry.get() != Some(g) {
+                return Some(LRESULT(0));
+            }
+            if native::owner() == hwnd && !promoted && current {
                 self.dragging(msg, wparam, point, target, g);
             } else {
                 self.interrupt();
@@ -301,7 +345,7 @@ impl Pointer {
         let tracked = self.tracked.inside()
             || (needs_track && self.tracked.on_pointer(hwnd, WM_MOUSEMOVE) == Some(true));
         if msg == WM_MOUSEMOVE {
-            if self.pressed.get() != target || wparam.0 & MK_LBUTTON == 0 {
+            if wparam.0 & MK_LBUTTON == 0 {
                 self.pressed.set(None);
             }
             self.hover(tracked && !promoted && target.is_some());
@@ -321,11 +365,99 @@ impl Pointer {
 #[cfg(not(test))]
 #[expect(
     unsafe_code,
-    reason = "only the owning proxy may take, verify and release mouse capture"
+    reason = "capture, message provenance and drag-scoped desktop and physical primary-button checks"
 )]
 mod native {
-    use super::{EscapeHotkey, HWND, Keys};
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
+    use super::{DESKTOP_SWITCHED, EscapeHotkey, HWND, Keys, binding};
+    use kumochi_shell_core::platform::presence::{cursor_position, struct_size};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::StationsAndDesktops::{
+        GetThreadDesktop, GetUserObjectInformationW, UOI_IO,
+    };
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, VK_LBUTTON, VK_RBUTTON,
+    };
+    use windows::Win32::UI::Input::{
+        GetCurrentInputMessageSource, IMDT_MOUSE, IMDT_TOUCHPAD, IMO_HARDWARE, IMO_INJECTED,
+        INPUT_MESSAGE_SOURCE,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, MSG, PM_NOREMOVE, PeekMessageW, SM_SWAPBUTTON, WM_CANCELMODE,
+        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_SETTINGCHANGE, WM_WTSSESSION_CHANGE,
+    };
+    use windows::core::BOOL;
+
+    pub(super) fn mouse_message() -> bool {
+        let mut source = INPUT_MESSAGE_SOURCE::default();
+        // SAFETY: reads this dispatch's device class and origin into a local structure.
+        unsafe { GetCurrentInputMessageSource(&raw mut source) }.is_ok()
+            && matches!(source.deviceType, IMDT_MOUSE | IMDT_TOUCHPAD)
+            && matches!(source.originId, IMO_HARDWARE | IMO_INJECTED)
+    }
+
+    pub(super) fn admitted(keys: &Keys) -> bool {
+        keys.watches_desktop()
+    }
+
+    fn input_desktop() -> bool {
+        // SAFETY: identifies the calling UI thread, not another app's thread.
+        let tid = unsafe { GetCurrentThreadId() };
+        // SAFETY: this thread's desktop is borrowed, not opened or switched.
+        let Ok(desktop) = (unsafe { GetThreadDesktop(tid) }) else {
+            return false;
+        };
+        let mut active = BOOL::default();
+        // SAFETY: UOI_IO writes one BOOL: whether this desktop is receiving user input.
+        unsafe {
+            GetUserObjectInformationW(
+                HANDLE(desktop.0),
+                UOI_IO,
+                Some((&raw mut active).cast()),
+                struct_size::<BOOL>(),
+                None,
+            )
+        }
+        .is_ok()
+            && active.as_bool()
+    }
+
+    pub(super) fn primary_down() -> bool {
+        if !input_desktop() || cursor_position().is_err() {
+            return false;
+        }
+        // SAFETY: reads only the system's physical-to-logical primary-button mapping.
+        let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+        let primary = if swapped { VK_RBUTTON } else { VK_LBUTTON };
+        // SAFETY: one physical button during this press only. Zero cancels; it never certifies up.
+        unsafe { GetAsyncKeyState(i32::from(primary.0)) < 0 }
+    }
+
+    pub(super) fn can_release(hwnd: HWND) -> bool {
+        let pending = |window, kind| {
+            let mut message = MSG::default();
+            // SAFETY: inspect only the presence of the specified cancellation on our own window.
+            unsafe { PeekMessageW(&raw mut message, Some(window), kind, kind, PM_NOREMOVE) }
+                .as_bool()
+        };
+        ![
+            WM_CANCELMODE,
+            WM_HOTKEY,
+            WM_WTSSESSION_CHANGE,
+            DESKTOP_SWITCHED,
+            WM_SETTINGCHANGE,
+            WM_DISPLAYCHANGE,
+            WM_DPICHANGED,
+        ]
+        .into_iter()
+        .any(|kind| pending(hwnd, kind))
+            && binding::dock().is_some_and(|dock| {
+                ![WM_SETTINGCHANGE, WM_DISPLAYCHANGE, WM_DPICHANGED]
+                    .into_iter()
+                    .any(|kind| pending(dock, kind))
+            })
+            && input_desktop()
+    }
 
     pub(super) fn owner() -> HWND {
         // SAFETY: a plain query for the calling thread's own capture.
@@ -346,9 +478,22 @@ mod native {
 
 // Hidden-window tests dispatch their own messages; never divert the desktop's pointer or Esc.
 #[cfg(test)]
-mod native {
+pub(super) mod native {
     use super::{Cell, EscapeHotkey, HWND, Keys};
     thread_local! { static OWNER: Cell<HWND> = Cell::default(); }
+    thread_local! { pub(in crate::platform::windows::dock) static CANCEL_QUEUED: Cell<bool> = const { Cell::new(false) }; }
+    pub(super) fn mouse_message() -> bool {
+        true
+    }
+    pub(super) fn admitted(_: &Keys) -> bool {
+        true
+    }
+    pub(super) fn primary_down() -> bool {
+        true
+    }
+    pub(super) fn can_release(_: HWND) -> bool {
+        !CANCEL_QUEUED.get()
+    }
     pub(super) fn owner() -> HWND {
         OWNER.get()
     }
@@ -365,9 +510,107 @@ mod native {
 
 #[cfg(test)]
 mod tests {
+    use kumochi_shell_core::presence::geometry::peek::Hit;
     use kumochi_shell_core::presence::geometry::{Position, peek::Visibility};
 
     use super::*;
+
+    #[test]
+    fn an_unreadable_or_up_sample_only_cancels_and_stale_frames_never_sample() {
+        let pointer = Pointer::new(None);
+        let press = |stamp| {
+            pointer
+                .drag
+                .borrow_mut()
+                .press([300, 4], [0, 0, 800, 600], 1.0, stamp)
+        };
+        assert!(press(7));
+        pointer.drag.borrow_mut().handle(Event::Move {
+            at: [799, 310],
+            pressed: Some(Button::Left),
+        });
+        assert!(pointer.poll_with(7, || true));
+        assert!(!pointer.poll_with(7, || false));
+        assert_eq!(pointer.preview(), None);
+        assert_eq!(
+            pointer.drag.borrow_mut().handle(Event::Up {
+                button: Button::Left,
+                at: [799, 310]
+            }),
+            Action::None
+        );
+        assert!(!pointer.poll_with(7, || panic!("no input sampled at rest")));
+        assert!(press(8));
+        assert!(!pointer.poll_with(7, || panic!("the old frame cannot sample a newer press")));
+        assert_eq!(pointer.drag.borrow().held_stamp(), Some(8));
+        assert!(!pointer.poll_with(8, || {
+            pointer.cancel();
+            assert!(press(9));
+            false
+        }));
+        assert_eq!(pointer.drag.borrow().held_stamp(), Some(9));
+    }
+
+    #[test]
+    fn refused_drag_keeps_only_a_matching_stationary_click() {
+        let pointer = Pointer::new(None);
+        let g = DockGeometry::new(
+            Position::TopCenter,
+            [0, 0, 800, 600],
+            1.0,
+            Some(Visibility::Open),
+        )
+        .expect("fits");
+        pointer.set(Some(g));
+        let _taken = native::escape(HWND::default(), &pointer.keys).expect("test takes Esc first");
+        for (press, y, click) in [
+            (
+                Press {
+                    hit: Hit::Peek,
+                    touch_or_pen: false,
+                },
+                40,
+                Click::OpenTyping,
+            ),
+            (
+                Press {
+                    hit: Hit::Bar,
+                    touch_or_pen: true,
+                },
+                4,
+                Click::BarTapped,
+            ),
+        ] {
+            let start = [400, y];
+            pointer.begin(HWND::default(), start, g, press);
+            assert_eq!(pointer.drag.borrow().held_stamp(), None);
+            pointer.retain_tap(Some(press), [405, y], g);
+            assert!(matches!(
+                (pointer.button(WM_LBUTTONUP, Some(press)), click),
+                (Some(NativeEvent::OpenTyping), Click::OpenTyping)
+                    | (
+                        Some(NativeEvent::Pointer(PeekEvent::BarTapped)),
+                        Click::BarTapped
+                    )
+            ));
+            pointer.begin(HWND::default(), start, g, press);
+            pointer.retain_tap(Some(press), [406, y], g);
+            assert!(
+                pointer.button(WM_LBUTTONUP, Some(press)).is_none(),
+                "moving out and back is not a tap"
+            );
+        }
+        let corridor = Press {
+            hit: Hit::Peek,
+            touch_or_pen: false,
+        };
+        pointer.begin(HWND::default(), [400, 63], g, corridor);
+        pointer.retain_tap(Some(corridor), [400, 64], g);
+        assert!(
+            pointer.button(WM_LBUTTONUP, Some(corridor)).is_none(),
+            "the card is not the corridor"
+        );
+    }
 
     #[test]
     fn only_a_matching_click_on_the_confirmed_shape_acts() {

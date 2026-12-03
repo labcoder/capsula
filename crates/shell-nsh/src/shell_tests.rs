@@ -654,6 +654,7 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::DockPlaced(_)) => "placed".to_owned(),
             Owed::Next(Next::Peek(want)) => format!("peek {want:?}"),
             Owed::Next(Next::SettleBar(stamp)) => format!("settled bar {stamp}"),
+            Owed::Next(Next::WatchBar(stamp)) => format!("watch bar {stamp}"),
             Owed::Next(Next::Watch(_)) => "watch".to_owned(),
             Owed::Next(Next::Kumo(_)) => "kumo".to_owned(),
         })

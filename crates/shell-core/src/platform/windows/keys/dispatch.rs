@@ -54,7 +54,8 @@ const DEADLINE_TIMER: usize = 1;
 /// HID generic desktop page, keyboard usage.
 const KEYBOARD: (u16, u16) = (0x01, 0x06);
 /// Posted to the proxy when the input desktop changes.
-const DESKTOP_SWITCHED: u32 = WM_APP + 2;
+/// The existing desktop-switch watcher posts this to its proxy.
+pub const DESKTOP_SWITCHED: u32 = WM_APP + 2;
 /// How late an armed deadline may be at a chord key before the message queue is logged.
 const OVERDUE: Duration = Duration::from_millis(50);
 
@@ -403,6 +404,11 @@ impl Keys {
     /// False once an Esc hotkey couldn't be given back: no Esc lease is trusted after that.
     pub fn escape_trusted(&self) -> bool {
         !self.escapes.uncertain.get()
+    }
+
+    /// Both lifecycle sources must be armed before a non-activating drag can hold Esc.
+    pub fn watches_desktop(&self) -> bool {
+        self.sessions.get() && self.desktop.get().is_some()
     }
 
     /// True once per armed deadline, when a chord key arrives more than `OVERDUE` after it.

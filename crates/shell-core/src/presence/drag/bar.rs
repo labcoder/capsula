@@ -52,8 +52,8 @@ impl BarDrag {
         true
     }
 
-    pub fn held(&self) -> bool {
-        self.owner.live().is_some()
+    pub fn held_stamp(&self) -> Option<u64> {
+        self.owner.live.map(|live| live.start)
     }
 
     pub fn preview(&self) -> Option<Position> {
@@ -94,11 +94,8 @@ impl BarDrag {
             }
             Outcome::Ignored => return Action::None,
         };
-        let [px, py] = at.map(f64::from);
         let scale = f64::from(self.scale);
-        if self.preview().is_none()
-            && (px - f64::from(self.start[0])).hypot(py - f64::from(self.start[1])) < 6.0 * scale
-        {
+        if self.preview().is_none() && within_tap(self.start, at, self.scale) {
             return if released {
                 Action::Click
             } else {
@@ -143,6 +140,11 @@ impl BarDrag {
             Action::Preview(position)
         }
     }
+}
+
+pub fn within_tap(start: [i32; 2], at: [i32; 2], scale: f32) -> bool {
+    let [x, y] = at.map(f64::from);
+    (x - f64::from(start[0])).hypot(y - f64::from(start[1])) < 6.0 * f64::from(scale)
 }
 
 #[cfg(test)]
