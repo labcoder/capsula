@@ -126,23 +126,19 @@ impl Cards {
         *self = Self::default();
     }
 
-    pub(super) fn discard_thread(&mut self, thread: ThreadId) -> Vec<u32> {
+    /// Drops a thread's card content, but its batches still owe terminal replies.
+    pub(super) fn discard_thread(&mut self, thread: ThreadId) {
         for (owner, ids) in &mut self.displayed {
             if *owner == Some(thread) {
                 ids.clear();
             }
         }
         self.entries.retain(|_, entry| entry.thread != thread);
-        let mut removed = Vec::new();
-        self.pending.retain(|batch| {
+        for batch in &mut self.pending {
             if batch.thread == Some(thread) {
-                removed.push(batch.request);
-                false
-            } else {
-                true
+                batch.ids.clear();
             }
-        });
-        removed
+        }
     }
 
     pub(super) fn shown(&mut self, view: View, thread: Option<ThreadId>, ids: Vec<DraftId>) {

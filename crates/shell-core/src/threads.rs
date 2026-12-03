@@ -92,10 +92,17 @@ enum View {
     Chat,
 }
 
+#[derive(Debug)]
+struct ReadSlot {
+    request: u32,
+    view: View,
+    discard_page: bool,
+}
+
 #[derive(Debug, Default)]
 struct Reads {
     counter: u32,
-    pending: Vec<(u32, View)>,
+    pending: Vec<ReadSlot>,
     cards: cards::Cards,
     issue_confirmations: [Option<(DraftId, std::rc::Weak<std::cell::Cell<bool>>)>; 2],
     exhausted: bool,
@@ -111,8 +118,18 @@ impl Reads {
             return None;
         };
         self.counter = request;
-        self.pending.push((request, view));
+        self.pending.push(ReadSlot {
+            request,
+            view,
+            discard_page: false,
+        });
         Some(request)
+    }
+
+    fn slot(&self, request: u32, view: View) -> Option<usize> {
+        self.pending
+            .iter()
+            .position(|slot| slot.request == request && slot.view == view)
     }
 }
 
@@ -467,7 +484,7 @@ impl Threads {
     }
 
     pub fn owns_request(&self, request: u32) -> bool {
-        self.reads.borrow().pending.contains(&(request, self.view))
+        self.reads.borrow().slot(request, self.view).is_some()
     }
 
     pub(crate) fn selected_index(&self) -> Option<usize> {
@@ -704,18 +721,19 @@ impl Threads {
         self.sync_cards();
     }
 
-    /// Discards a main history cache and schedules a fresh tail read. Use on both history views
-    /// after a Clear commits, or if the connection is lost before the outcome arrives.
+    /// Discards a main history cache and schedules a fresh tail read when capacity allows.
+    /// Outstanding requests still owe their terminal replies. Use on both history views after
+    /// a Clear commits, or if the connection is lost before the outcome arrives.
     pub fn invalidate_main_history(&mut self, main: ThreadId) {
-        let pending = self
+        let mut reads = self.reads.borrow_mut();
+        reads.cards.discard_thread(main);
+        if let Some(pending) = self
             .event_pending
             .take_if(|pending| pending.thread == Some(main))
-            .map(|pending| pending.request);
-        let mut reads = self.reads.borrow_mut();
-        let cards = reads.cards.discard_thread(main);
-        reads
-            .pending
-            .retain(|(request, _)| Some(*request) != pending && !cards.contains(request));
+            && let Some(at) = reads.slot(pending.request, self.view)
+        {
+            reads.pending[at].discard_page = true;
+        }
         drop(reads);
         if self
             .screen_note
@@ -1001,8 +1019,10 @@ impl Threads {
         }
         if let DataToShell::IssueCardsDone { request, .. } = &message {
             let mut reads = self.reads.borrow_mut();
-            if reads.pending.contains(&(*request, self.view)) && reads.cards.pending(*request) {
-                reads.pending.retain(|(id, _)| id != request);
+            if let Some(at) = reads.slot(*request, self.view)
+                && reads.cards.pending(*request)
+            {
+                reads.pending.remove(at);
                 reads.cards.done(*request);
             }
             return;
@@ -1011,6 +1031,19 @@ impl Threads {
         | DataToShell::Page { request, .. }
         | DataToShell::PageFailed { request } = &message
         {
+            let mut reads = self.reads.borrow_mut();
+            let Some(at) = reads.slot(*request, self.view) else {
+                return;
+            };
+            if reads.pending[at].discard_page {
+                if matches!(
+                    &message,
+                    DataToShell::Page { .. } | DataToShell::PageFailed { .. }
+                ) {
+                    reads.pending.remove(at);
+                }
+                return;
+            }
             let pending = match &message {
                 DataToShell::ThreadList { .. } => self.list_pending,
                 DataToShell::Page { .. } => self.event_pending,
@@ -1020,15 +1053,10 @@ impl Threads {
                     .or(self.event_pending),
                 _ => None,
             };
-            if !self.owns_request(*request)
-                || pending.is_none_or(|pending| pending.request != *request)
-            {
+            if pending.is_none_or(|pending| pending.request != *request) {
                 return;
             }
-            self.reads
-                .borrow_mut()
-                .pending
-                .retain(|(id, _)| id != request);
+            reads.pending.remove(at);
         }
         match message {
             DataToShell::ThreadList {
