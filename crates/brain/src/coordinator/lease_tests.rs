@@ -156,7 +156,7 @@ fn clear_refuses_an_unsettled_main_lease_after_its_task_run_ends() {
         request: 1,
     };
     assert_eq!(
-        core.clear_main(clear, 2, false),
+        core.clear_main(clear, 2),
         [Effect::Control(ControlToShell::MainChatCleared {
             request: 1,
             thread: main,
@@ -165,7 +165,7 @@ fn clear_refuses_an_unsettled_main_lease_after_its_task_run_ends() {
     );
     core.handle(settled(lease(R, 1, 1))).unwrap();
     assert!(
-        core.clear_main(clear, 2, false)
+        core.clear_main(clear, 2)
             .contains(&Effect::Store(StoreOp::ClearMain {
                 key: clear,
                 thread: main
@@ -193,7 +193,7 @@ fn a_task_request_built_from_main_history_cannot_send_after_clear_commits() {
         epoch: 1,
         request: 1,
     };
-    core.clear_main(clear, 1, false);
+    core.clear_main(clear, 1);
     core.handle(Input::MainChatStored {
         key: clear,
         outcome: ClearChatOutcome::CleanupPending {

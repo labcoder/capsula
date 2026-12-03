@@ -451,6 +451,10 @@ impl StoreOp {
     }
 
     /// Answers an operation that couldn't reach the store; a heard point has no answer.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one exhaustive table of failure replies"
+    )]
     pub fn failed(&self) -> Option<Input> {
         Some(match self {
             Self::ReadHold(read) => Input::HoldPrepared {

@@ -34,21 +34,21 @@ fn clear_refuses_main_work_but_leaves_an_unrelated_task_running() {
     let mut core = Coordinator::new(MAIN, U, RunId(9), Vec::new());
     core.handle(turn(Some(MAIN))).unwrap();
     assert_eq!(
-        core.clear_main(CLEAR, 0, false),
+        core.clear_main(CLEAR, 0),
         [main_clear_answer(ClearChatOutcome::Busy)]
     );
     assert_eq!(core.current_run(), Some(R));
 
     core.handle(turn(Some(U))).unwrap();
     assert_eq!(
-        core.clear_main(CLEAR, 0, false),
+        core.clear_main(CLEAR, 0),
         [main_clear_answer(ClearChatOutcome::Busy)],
         "the displaced main run can still write its ending"
     );
     let mut task = Coordinator::new(MAIN, U, RunId(9), Vec::new());
     task.handle(turn(Some(U))).unwrap();
     assert!(
-        task.clear_main(CLEAR, 0, false)
+        task.clear_main(CLEAR, 0)
             .contains(&Effect::Store(StoreOp::ClearMain {
                 key: CLEAR,
                 thread: MAIN
@@ -65,7 +65,7 @@ fn clear_refuses_main_work_but_leaves_an_unrelated_task_running() {
 #[test]
 fn clear_fences_main_submits_that_cross_commit_without_spending_a_run_id() {
     let mut core = Coordinator::new(MAIN, U, RunId(9), Vec::new());
-    let request = core.clear_main(CLEAR, 2, false);
+    let request = core.clear_main(CLEAR, 2);
     assert!(request.contains(&Effect::Store(StoreOp::ClearMain {
         key: CLEAR,
         thread: MAIN

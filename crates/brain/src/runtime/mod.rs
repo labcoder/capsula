@@ -906,15 +906,18 @@ impl Brain {
                 after_turns,
             } => {
                 let thread = self.config.view().main_thread;
+                if self.filing.conflicts_with_clear(thread) {
+                    return Some(vec![Effect::Control(ControlToShell::MainChatCleared {
+                        request,
+                        thread,
+                        outcome: ClearChatOutcome::Busy,
+                    })]);
+                }
                 let key = crate::coordinator::ClearMainKey {
                     epoch: self.epoch,
                     request,
                 };
-                let effects = self.coordinator.clear_main(
-                    key,
-                    after_turns,
-                    self.filing.conflicts_with_clear(thread),
-                );
+                let effects = self.coordinator.clear_main(key, after_turns);
                 if effects
                     .iter()
                     .any(|effect| matches!(effect, Effect::Store(StoreOp::ClearMain { .. })))

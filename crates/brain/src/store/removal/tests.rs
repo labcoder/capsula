@@ -346,6 +346,10 @@ fn plant(store: &mut Store) -> (SceneId, SceneId, SceneId, ChoiceRead) {
     (protected, unknown, removed, pin)
 }
 
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the fixture supplies the stored protection bit"
+)]
 fn write_scene(
     store: &mut Store,
     thread: ThreadId,
@@ -376,7 +380,7 @@ fn write_scene(
         protected,
     })?
     else {
-        panic!("expected a scene step");
+        return Err(StoreError::Drawing);
     };
     Ok(scene)
 }

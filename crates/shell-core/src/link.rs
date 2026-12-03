@@ -584,6 +584,23 @@ fn changes_hold_consent(op: &SettingsOp) -> bool {
     )
 }
 
+impl Session {
+    fn revokes_input(&self, message: &ControlToBrain) -> bool {
+        matches!(
+            message,
+            ControlToBrain::ThreadOp(ThreadOp::SetModel { .. })
+                | ControlToBrain::Settings(
+                    SettingsOp::SetDefaultModel(_)
+                        | SettingsOp::SetHoldToTalk(false)
+                        | SettingsOp::RemoveVoice(VoicePart::SpeechInput)
+                )
+                | ControlToBrain::Connection(_)
+        ) || matches!(message, ControlToBrain::AccountOp(op) if op.changes_hold_route())
+            || self.io.queued
+                && matches!(message, ControlToBrain::Settings(op) if changes_hold_consent(op))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum QueuedHold {
     Recognized(GestureId),
@@ -1516,7 +1533,7 @@ impl LinkHandle {
     /// Queues a control message for `session`'s brain. False when the connection ended or the
     /// mailbox refused. Stop, drawing clears and scene refusals don't take the outbox lock.
     /// shortcut: control Debug prints physical points for assertions; use only redacted kinds if adding diagnostics here.
-    pub fn send_control(&self, session: &Session, message: ControlToBrain) -> bool {
+    pub fn send_control(&self, session: &Session, mut message: ControlToBrain) -> bool {
         if self.worker.is_none()
             || session.io.queued
                 && matches!(
@@ -1558,18 +1575,7 @@ impl LinkHandle {
                 .is_some_and(|out| session.open() && out.try_send(message).is_ok());
         }
         let shared = &self.shared;
-        let mutation = matches!(
-            &message,
-            ControlToBrain::ThreadOp(ThreadOp::SetModel { .. })
-                | ControlToBrain::Settings(
-                    SettingsOp::SetDefaultModel(_)
-                        | SettingsOp::SetHoldToTalk(false)
-                        | SettingsOp::RemoveVoice(VoicePart::SpeechInput)
-                )
-                | ControlToBrain::Connection(_)
-        ) || matches!(&message, ControlToBrain::AccountOp(op) if op.changes_hold_route())
-            || session.io.queued
-                && matches!(&message, ControlToBrain::Settings(op) if changes_hold_consent(op));
+        let mutation = session.revokes_input(&message);
         if session.io.queued
             && session.generation == self.link_generation()
             && let ControlToBrain::GestureCancel { gesture } = &message
@@ -1609,7 +1615,6 @@ impl LinkHandle {
         }
         shared
             .outbox(session, |outbox| {
-                let mut message = message;
                 if let ControlToBrain::ClearMainChat { after_turns, .. } = &mut message {
                     *after_turns = outbox.submits.load(Ordering::SeqCst);
                 }
