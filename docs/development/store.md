@@ -73,6 +73,7 @@ These primitives do not certify the real anchor or native races, make kernel ope
 | `tool_calls` | The tool-call ledger ([tools](tools.md)): one row per committed call, keyed by run, `route` (`model`, or `mcp:` and the launch id) and the caller's id, with the tool, a SHA-256 of the parsed arguments and the tagged result, capped at 65,536 bytes (not characters). Written in the same transaction as the call's own write, and only while the run's thread is live. A history result holds references, never text, and nothing here is indexed. A deleted task's rows go in the deletion's second transaction. Version 5 |
 | `actions` | Issue actions ([issues](issues.md)): thread, `version`, the `stage` as JSON tagged by `kind`, the bound `repo`, `account_id` (canonical decimal text) and `account_login`, the exact `title` and `body`, the offered `approval`, the last `consumed` revision, `uncertain` and `created_ms`. `AUTOINCREMENT`, so a draft id is never issued twice. A deleted thread's actions go in the deletion's second transaction. Version 7 |
 | `approval_mark` | One row: the highest approval revision ever issued. Deletion and purges never touch it, so no revision is issued twice. Version 7 |
+| `task_attention` | Sparse index of live task IDs, the priority of their saved mark, and last real activity; no titles, run results, or age state. Version 17 |
 
 The coordinator issues thread and run ids itself, above `high_water()` (the highest ids in
 `sqlite_sequence`, deleted ones included), and the store refuses any id that isn't new. A whole
@@ -85,13 +86,14 @@ Later slices add assets, sends and cleanup jobs, each as a
 new migration. Migrations are numbered by `PRAGMA user_version` and run forward only, and a
 brain refuses a file whose version is newer than it knows.
 
-The ordinary open migrates to version 16, all pending migrations in one transaction, so a crash
-leaves the file at the version it had. Version 16 changes no tables: older builds refuse a store
+The ordinary open migrates to version 17, all pending migrations in one transaction, so a crash
+leaves the file at the version it had. Version 17 adds the Done acknowledgement and task attention
+index (see below). Version 16 changes no tables: older builds refuse a store
 that can contain `note` events. Version 15 adds `threads.local_tag` (see below), so builds that
 know 14 refuse a file that may hold a bound local task. Version 14 adds
 `threads.model_choice_rev` (see below). Version 12 adds the `chatgpt_recovery_context` table, and
 13 changes no schema: builds from before the profile's writer lock know at most 12, so they
-refuse the file instead of writing history without the lock. A file at 12 moves through 13 to 16
+refuse the file instead of writing history without the lock. A file at 12 moves through 13 to 17
 in that one transaction. Nothing writes or reads that table, so it stays empty; a row an older file holds (a tag
 and two IDs, no conversation content) is kept and changes nothing. A compile-time assert keeps
 the current version above 12.
@@ -247,7 +249,24 @@ thread's queue, so it doesn't reset the quiet deadline an owed purge waits for.
 The plain task list and ranked search attach task facts after selecting their rows. In the same
 snapshot, an indexed lookup reads each selected task's latest run by ID. Activity is the latest
 of the stored thread update, run start and real terminal time; the time written by crash recovery
-is excluded. These reads do not update storage or affect the list's ordering keys.
+is excluded. A task falls asleep strictly after five days without real activity. Reading a page,
+renaming a task, or acknowledging Done does not change activity or the list's ordering keys.
+
+Pages and the saved bar candidate use the same facts. The latest interruption or failure needs
+attention, as does a filing review with an offered approval on a Draft or Failed action. The filing
+lookup uses a partial index by thread, so old and in-flight issue actions don't take part. Otherwise
+the latest completed run is Done until the thread's `opened_done_run` matches it. A single update
+compares that acknowledgement to the exact latest Done run of a live task; it never changes the
+saved outcome. Kumo's chat has no task fact or saved mark.
+
+Version 17 builds the bar index once from existing tasks. Writes that can change a mark refresh its
+index entry in the same transaction; hiding a task removes the entry before deleting its history.
+Reconnect and other bar refreshes seek the top awake Needs You task, then Done if none qualifies,
+breaking ties by most recent activity and highest thread ID. Both seeks constrain priority and
+activity before taking one row, so neither expired marks nor unrelated history have to be scanned.
+The winner's current title is read in the same statement and capped at the thread-title limit.
+A new completion can briefly take the bar ahead of that saved ordering. Its read targets the
+exact committed run and returns nothing if that run is no longer the latest awake Done.
 
 A page marks a user event as failed only if that event's own run is stored as failed.
 The existing run-end transaction can save a closed connection cause and delivery proof

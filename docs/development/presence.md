@@ -446,14 +446,16 @@ changing the setting. GPUI still uses its 56 × 3 `LineFrame` and places along-e
 the nearest named anchor. Settings and the tray check that same named anchor without resaving it.
 
 `PeekHolders` tracks hover and hold independently: ending either one leaves the peek open
-while the other is active. At rest only the bar's band owns input. When open, the mask also owns
+while the other is active. Leaving the owned rows gets 260 ms of grace; a touch or pen tap on
+the bar holds the peek for six seconds. At rest only the bar's band owns input. When open, the mask also owns
 the corridor from the band to the card and the card's rounded shape. Rows sample the card at pixel
 centres and keep any gap between a side corridor and a rounded corner click-through. Kumo and the
 trail add no input pixels. Hover opens the peek; a click on the band does nothing, and a click on
 the open corridor or card opens the panel.
 
-These are shared geometry and input decisions for the bare peek, not native window behavior.
-The adapter owns applying the mask and requesting panel activation. Dragging, voice linger and
+The bounding rectangle sizes the mask; it does not fill gaps. The padded envelope is clipped
+to the work area and stays fixed as the peek opens. The [NativeShell adapter](shell-nsh.md#the-dock)
+owns applying those rows and requesting panel activation. Dragging, voice linger and
 the general surface lifecycle are separate.
 
 ## Gate observer

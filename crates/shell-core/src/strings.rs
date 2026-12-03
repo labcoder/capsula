@@ -83,6 +83,7 @@ texts! {
     ChatLoading => "chat-loading",
     ChatHistoryFailed => "chat-history-failed",
     TurnBusy => "turn-busy",
+    AnotherTaskWorking => "another-task-working",
     TurnOffline => "turn-offline",
     TurnTooLong => "turn-too-long",
 

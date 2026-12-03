@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 use super::geometry::{Position, peek::Visibility};
 use super::surface::{Binding, Failure, Op, Outcome, Receipt, Request};
 
+const LEAVE_GRACE: Duration = Duration::from_millis(260);
+const BAR_TAP_LINGER: Duration = Duration::from_secs(6);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeekEvent {
     /// The pointer entered the current hit region (the corridor counts while open).
@@ -15,6 +18,8 @@ pub enum PeekEvent {
     HoverLeft,
     HoldBegan,
     HoldEnded,
+    /// A touch or pen tap on the bar opens the peek without opening the panel.
+    BarTapped,
 }
 
 /// What holds the bare peek open. This is intent, not a native visibility receipt.
@@ -22,20 +27,38 @@ pub enum PeekEvent {
 pub struct PeekHolders {
     hovered: bool,
     held: bool,
+    keep_open_until: Option<Instant>,
 }
 
 impl PeekHolders {
-    pub fn update(&mut self, event: PeekEvent) {
+    pub fn update(&mut self, event: PeekEvent, now: Instant) {
+        let mut linger = |duration| {
+            self.keep_open_until = self.keep_open_until.max(now.checked_add(duration));
+        };
         match event {
             PeekEvent::HoverEntered => self.hovered = true,
-            PeekEvent::HoverLeft => self.hovered = false,
+            PeekEvent::HoverLeft if self.hovered => {
+                self.hovered = false;
+                linger(LEAVE_GRACE);
+            }
+            PeekEvent::HoverLeft => {}
             PeekEvent::HoldBegan => self.held = true,
             PeekEvent::HoldEnded => self.held = false,
+            PeekEvent::BarTapped => linger(BAR_TAP_LINGER),
         }
     }
 
-    pub fn visibility(self) -> Visibility {
+    /// The next instant when the peek can close without an input event.
+    pub fn deadline(&self, now: Instant) -> Option<Instant> {
         if self.hovered || self.held {
+            None
+        } else {
+            self.keep_open_until.filter(|&end| end > now)
+        }
+    }
+
+    pub fn visibility(&self, now: Instant) -> Visibility {
+        if self.hovered || self.held || self.deadline(now).is_some() {
             Visibility::Open
         } else {
             Visibility::Rest
@@ -190,7 +213,7 @@ mod tests;
 
 #[cfg(test)]
 mod peek_tests {
-    use super::{PeekEvent::*, PeekHolders, Visibility};
+    use super::{Duration, Instant, PeekEvent::*, PeekHolders, Visibility};
 
     #[test]
     fn hover_and_hold_each_keep_the_peek_open() {
@@ -201,16 +224,69 @@ mod peek_tests {
             [HoldBegan, HoverEntered, HoverLeft, HoldEnded],
         ] {
             let mut peek = PeekHolders::default();
-            assert_eq!(peek.visibility(), Visibility::Rest);
+            let mut now = Instant::now();
+            assert_eq!(peek.visibility(now), Visibility::Rest);
             for (event, expected) in sequence.into_iter().zip([
                 Visibility::Open,
                 Visibility::Open,
                 Visibility::Open,
                 Visibility::Rest,
             ]) {
-                peek.update(event);
-                assert_eq!(peek.visibility(), expected, "{sequence:?} after {event:?}");
+                peek.update(event, now);
+                now += Duration::from_secs(1);
+                assert_eq!(
+                    peek.visibility(now),
+                    expected,
+                    "{sequence:?} after {event:?}"
+                );
             }
         }
+    }
+
+    #[test]
+    fn reentry_cancels_leave_and_a_duplicate_leave_does_not_restart_grace() {
+        let mut peek = PeekHolders::default();
+        let now = Instant::now();
+        let ms = |n| now + Duration::from_millis(n);
+        peek.update(HoverLeft, now);
+        assert_eq!(peek.visibility(now), Visibility::Rest);
+        peek.update(HoverEntered, now);
+        peek.update(HoverLeft, now);
+        assert_eq!(
+            peek.visibility(now),
+            Visibility::Open,
+            "crossing the corner"
+        );
+        assert_eq!(peek.deadline(now), Some(ms(260)));
+        peek.update(HoverEntered, ms(100));
+        assert_eq!(peek.deadline(ms(100)), None);
+        peek.update(HoverLeft, ms(200));
+        peek.update(HoverLeft, ms(250));
+        assert_eq!(peek.visibility(ms(260)), Visibility::Open);
+        assert_eq!(peek.deadline(ms(260)), Some(ms(460)));
+        assert_eq!(peek.visibility(ms(459)), Visibility::Open);
+        assert_eq!(peek.visibility(ms(460)), Visibility::Rest);
+        assert_eq!(peek.deadline(ms(460)), None);
+    }
+
+    #[test]
+    fn a_tap_renews_six_seconds_independently_of_hover_and_hold() {
+        let mut peek = PeekHolders::default();
+        let now = Instant::now();
+        let sec = |n| now + Duration::from_secs(n);
+        peek.update(BarTapped, now);
+        assert_eq!(peek.deadline(now), Some(sec(6)));
+        peek.update(BarTapped, sec(2));
+        peek.update(HoverEntered, sec(3));
+        peek.update(HoverLeft, sec(4));
+        assert_eq!(peek.visibility(sec(6)), Visibility::Open);
+        assert_eq!(peek.deadline(sec(6)), Some(sec(8)));
+        assert_eq!(peek.visibility(sec(8)), Visibility::Rest);
+        peek.update(HoldBegan, sec(8));
+        peek.update(BarTapped, sec(9));
+        assert_eq!(peek.deadline(sec(9)), None);
+        assert_eq!(peek.visibility(sec(15)), Visibility::Open);
+        peek.update(HoldEnded, sec(15));
+        assert_eq!(peek.visibility(sec(15)), Visibility::Rest);
     }
 }

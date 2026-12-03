@@ -6,9 +6,9 @@ use crate::coordinator::{BuildContext, BuildKey, Coordinator, Effect, StoreOp};
 use crate::runtime::DATA_CAP;
 
 /// The frames a connection opens with, before any run state.
-fn preamble(frame: &[u8]) -> bool {
+fn preamble(message: &ControlToShell) -> bool {
     matches!(
-        frame::decode::<ControlToShell>(&frame[frame::HEADER_LEN..]).expect("decode"),
+        message,
         ControlToShell::Scenes { .. }
             | ControlToShell::Settings { .. }
             | ControlToShell::Account(_)
@@ -16,6 +16,23 @@ fn preamble(frame: &[u8]) -> bool {
             | ControlToShell::ScreenHolds(_)
             | ControlToShell::HistoryCleanupPending(false)
     )
+}
+
+async fn next_page_test_control(
+    control: &mut mpsc::Receiver<Vec<u8>>,
+    skip: impl Fn(&ControlToShell) -> bool,
+) -> ControlToShell {
+    timeout(PATIENCE, async {
+        loop {
+            let bytes = control.recv().await.expect("open");
+            let message = frame::decode(&bytes[frame::HEADER_LEN..]).expect("decode");
+            if !matches!(message, ControlToShell::TaskAttention { .. }) && !skip(&message) {
+                return message;
+            }
+        }
+    })
+    .await
+    .expect("state arrives")
 }
 
 fn threads() -> PageOf {
@@ -774,18 +791,8 @@ async fn a_page_waits_for_credit_and_is_not_revoked_by_a_matching_run_id() {
             "without credit the reply stays queued"
         );
         queue_turn(&turns_tx, 1, "go").await;
-        let mut bytes = Vec::new();
-        for _ in 0..7 {
-            bytes = timeout(PATIENCE, control.recv())
-                .await
-                .expect("state")
-                .expect("open");
-            if !preamble(&bytes) {
-                break;
-            }
-        }
         assert!(matches!(
-            frame::decode::<ControlToShell>(&bytes[frame::HEADER_LEN..]).expect("decode"),
+            next_page_test_control(&mut control, preamble).await,
             ControlToShell::RunState {
                 origin: Some(kumochi_protocol::message::RunOrigin::Typed { turn: 1 }),
                 run: RunId(1),
@@ -940,13 +947,8 @@ async fn a_fixture_finishes_in_order_while_both_pages_wait_for_credit_and_a_late
         ready.notify_one();
         read_pages_and_text(&mut client, &title, &history, &expected).await;
         queue_turn(&turns_tx, 2, "later").await;
-        let bytes = timeout(PATIENCE, control.recv())
-            .await
-            .expect("state arrives")
-            .expect("open");
-        let state: ControlToShell = frame::decode(&bytes[frame::HEADER_LEN..]).expect("state");
         assert!(matches!(
-            state,
+            next_page_test_control(&mut control, |_| false).await,
             ControlToShell::RunState {
                 run: RunId(3),
                 phase: Phase::Thinking,

@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use kumochi_protocol::message::{
     ConnectionKind, Content, ControlToShell, GestureId, HeldScreen, HoldFailure, RunOrigin,
-    ScreenClass, ThreadId,
+    ScreenClass, ThreadId, WorkingTask,
 };
 
 use super::availability::Arrived;
@@ -42,6 +42,7 @@ impl Eq for HoldRead {}
 pub struct HoldSnapshot {
     pub(crate) key: HoldKey,
     pub(crate) thread: Option<ThreadId>,
+    working: Option<WorkingTask>,
     pub(crate) selection: u64,
     pub(crate) generation: Option<Generation>,
     pub(crate) defaults: RunSnapshot,
@@ -65,6 +66,7 @@ impl fmt::Debug for HoldSnapshot {
         f.debug_struct("HoldSnapshot")
             .field("key", &self.key)
             .field("thread", &self.thread)
+            .field("working", &self.working)
             .field("selection", &self.selection)
             .field("generation", &self.generation)
             .field("connection", &self.defaults.connection)
@@ -77,6 +79,7 @@ impl PartialEq for HoldSnapshot {
     fn eq(&self, other: &Self) -> bool {
         self.key == other.key
             && self.thread == other.thread
+            && self.working == other.working
             && self.selection == other.selection
             && self.generation == other.generation
             && self.defaults == other.defaults
@@ -241,6 +244,7 @@ impl Coordinator {
             snapshot: HoldSnapshot {
                 key,
                 thread,
+                working: self.replacement_for(thread),
                 selection,
                 generation: None,
                 defaults,
@@ -257,7 +261,10 @@ impl Coordinator {
         text: Content,
         screen: Option<crate::context::Screen>,
     ) -> Result<Vec<Effect>, ()> {
-        if text.trim().is_empty() || !self.admits_hold(&snapshot) {
+        if text.trim().is_empty()
+            || !self.admits_hold(&snapshot)
+            || self.replacement_for(snapshot.thread) != snapshot.working
+        {
             snapshot.cancel.store(true, Ordering::SeqCst);
             return Err(());
         }

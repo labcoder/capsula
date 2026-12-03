@@ -87,6 +87,7 @@ impl Tapped for ControlToBrain {
             Self::SceneSkipped { .. } => "SceneSkipped",
             Self::StepReady { .. } => "StepReady",
             Self::ReadModel { .. } => "ReadModel",
+            Self::TaskHoldRecognized { .. } => "TaskHoldRecognized",
             Self::ClearMainChat { .. } => "ClearMainChat",
             Self::EraseProfile { .. } => "EraseProfile",
         }
@@ -169,6 +170,7 @@ impl Tapped for ControlToShell {
             Self::IssueUnavailable { .. } => "IssueUnavailable",
             Self::ThreadModelSet { .. } => "ThreadModelSet",
             Self::ThreadModelRead { .. } => "ThreadModelRead",
+            Self::TaskAttention { .. } => "TaskAttention",
             Self::MainChatCleared { .. } => "MainChatCleared",
             Self::HistoryCleanupPending(_) => "HistoryCleanupPending",
             Self::ProfileErase { .. } => "ProfileErase",
@@ -231,6 +233,7 @@ impl Tapped for DataToBrain {
             Self::Hello(_) => "Hello",
             Self::QueuedHello(..) => "QueuedHello",
             Self::TextSubmit { .. } => "TextSubmit",
+            Self::ReplaceTask { .. } => "ReplaceTask",
             Self::TextMetrics(_) => "TextMetrics",
             Self::Credit { .. } => "Credit",
             Self::PageRequest { .. } => "PageRequest",

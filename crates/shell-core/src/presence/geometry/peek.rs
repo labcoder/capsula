@@ -15,10 +15,41 @@ pub struct RoundedRect {
 /// What a click in the proxy's hit region targets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
-    /// The band opens the peek on hover, but a click here does nothing.
+    /// The band opens the peek on hover or touch/pen tap, never the panel.
     Bar,
     /// A click in the open card or its corridor opens the panel.
     Peek,
+}
+
+/// The hit and input source at one end of a click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Press {
+    /// The shape that owns the point.
+    pub hit: Hit,
+    /// A touch or pen contact rather than an ordinary mouse button.
+    pub touch_or_pen: bool,
+}
+
+/// What the dock requests after a matching release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Click {
+    /// A contact on the bar keeps the peek open.
+    BarTapped,
+    /// A click on the card or corridor requests typing.
+    OpenTyping,
+}
+
+impl Press {
+    /// Both ends must belong to the same target and input source.
+    pub fn released_on(self, target: Option<Self>) -> Option<Click> {
+        if Some(self) != target {
+            return None;
+        }
+        match self.hit {
+            Hit::Bar => self.touch_or_pen.then_some(Click::BarTapped),
+            Hit::Peek => Some(Click::OpenTyping),
+        }
+    }
 }
 
 /// Which of the bare peek's shapes own input.
@@ -115,6 +146,32 @@ impl Shapes {
         self.card
     }
 
+    /// Bounding rectangle of the open corridor and card, in physical screen coordinates.
+    pub fn bounds(&self) -> [i32; 4] {
+        let [cx, cy, cw, ch] = self.card.rect;
+        let [x, y, w, h] = self.corridor;
+        let left = x.min(cx);
+        let top = y.min(cy);
+        [
+            left,
+            top,
+            (x + w).max(cx + cw) - left,
+            (y + h).max(cy + ch) - top,
+        ]
+    }
+
+    /// Pad the bounds by 32 logical pixels, clipped to the work area used for placement.
+    pub fn envelope(&self, area: [i32; 4], scale: f32) -> [i32; 4] {
+        let [ax, ay, aw, ah] = area;
+        let [x, y, w, h] = self.bounds();
+        let pad = rounded(32.0 * f64::from(scale));
+        let left = x.saturating_sub(pad).max(ax);
+        let top = y.saturating_sub(pad).max(ay);
+        let right = (x + w).saturating_add(pad).min(ax + aw);
+        let bottom = (y + h).saturating_add(pad).min(ay + ah);
+        [left, top, right - left, bottom - top]
+    }
+
     /// Sorted, disjoint, half-open spans in physical screen coordinates. Only the band is owned
     /// at rest. When open, the corridor already contains the band.
     pub fn row_spans(&self, y: i32, visibility: Visibility) -> RowSpans {
@@ -139,7 +196,7 @@ impl Shapes {
     }
 
     /// Classify a point using the same rows the proxy owns. The band takes precedence over the
-    /// corridor, so clicking the bar still does nothing while the peek is open.
+    /// corridor, so clicking the bar never opens the panel.
     pub fn hit(&self, [x, y]: [i32; 2], visibility: Visibility) -> Option<Hit> {
         let contains = |[left, right]: [i32; 2]| (left..right).contains(&x);
         if span(self.band, y).is_some_and(contains) {
@@ -185,7 +242,29 @@ fn span([x, y, width, height]: [i32; 4], row: i32) -> Option<[i32; 2]> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DockEdge, DockPosition, Hit, Position, RoundedRect, Visibility};
+    use super::{Click, DockEdge, DockPosition, Hit, Position, Press, RoundedRect, Visibility};
+
+    #[test]
+    fn a_click_requires_matching_ends_and_only_contact_taps_the_bar() {
+        let mouse = Press {
+            hit: Hit::Bar,
+            touch_or_pen: false,
+        };
+        let tap = Press {
+            touch_or_pen: true,
+            ..mouse
+        };
+        let peek = Press {
+            hit: Hit::Peek,
+            ..mouse
+        };
+        assert_eq!(mouse.released_on(Some(mouse)), None);
+        assert_eq!(tap.released_on(Some(tap)), Some(Click::BarTapped));
+        assert_eq!(peek.released_on(Some(peek)), Some(Click::OpenTyping));
+        assert_eq!(peek.released_on(Some(mouse)), None);
+        assert_eq!(tap.released_on(Some(mouse)), None);
+        assert_eq!(peek.released_on(None), None);
+    }
 
     #[test]
     fn saved_places_put_the_pill_on_an_edge_and_keep_the_card_inside() {
@@ -225,7 +304,7 @@ mod tests {
     #[test]
     fn fractional_side_edge_rows_leave_the_rounded_corner_gap_click_through() {
         let area = [-1800, -1125, 1800, 1125];
-        for (position, pill, card, corner, middle, band) in [
+        for (position, pill, card, corner, middle, band, bounds, envelope) in [
             (
                 Position::MiddleLeft,
                 [-1794, -602, 8, 80],
@@ -233,6 +312,8 @@ mod tests {
                 [Some([-1800, -1762]), Some([-1740, -1359]), None, None],
                 [-1800, -1337],
                 [-1800, -1770],
+                [-1800, -622, 463, 120],
+                [-1800, -662, 503, 200],
             ),
             (
                 Position::MiddleRight,
@@ -241,9 +322,13 @@ mod tests {
                 [Some([-441, -60]), Some([-38, 0]), None, None],
                 [-463, 0],
                 [-30, 0],
+                [-463, -622, 463, 120],
+                [-503, -662, 503, 200],
             ),
         ] {
             let shapes = position.peek_shapes(area, 1.25).expect("desktop fits");
+            assert_eq!(shapes.bounds(), bounds, "{position:?}");
+            assert_eq!(shapes.envelope(area, 1.25), envelope, "{position:?}");
             assert_eq!(
                 shapes.pill(),
                 RoundedRect {
@@ -368,6 +453,14 @@ mod tests {
                 radius: 17.0
             }
         );
+    }
+
+    #[test]
+    fn the_envelope_clips_padding_even_at_coordinate_limits() {
+        let area = [i32::MIN, i32::MAX - 110, 140, 110];
+        let shapes = Position::TopLeft.peek_shapes(area, 1.0).expect("fits");
+        assert_eq!(shapes.bounds(), [i32::MIN + 12, i32::MAX - 110, 116, 98]);
+        assert_eq!(shapes.envelope(area, 1.0), area);
     }
 
     #[test]

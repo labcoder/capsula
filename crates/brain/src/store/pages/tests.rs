@@ -123,7 +123,7 @@ fn events(store: &Store, thread: ThreadId, before: Option<EventId>) -> DataToShe
         .expect("page")
 }
 
-fn task_rows(store: &Store, search: Option<&str>, now: i64) -> Vec<ThreadRow> {
+pub(super) fn task_rows(store: &Store, search: Option<&str>, now: i64) -> Vec<ThreadRow> {
     let page = PageOf::Threads {
         search: search.map(str::to_owned),
         after: None,
@@ -140,29 +140,24 @@ fn task_rows(store: &Store, search: Option<&str>, now: i64) -> Vec<ThreadRow> {
 }
 
 #[test]
-fn task_age_uses_a_strict_five_day_boundary_and_keeps_saved_outcomes() {
-    use TaskRunOutcome::{Active, Done, Failed, Interrupted};
-
+fn task_age_uses_a_strict_five_day_boundary_for_all_saved_states() {
     let activity = 400;
     let five_days = 432_000_000;
-    for (outcome, expected) in [
-        (None, TaskState::Earlier),
-        (Some(Active), TaskState::Earlier),
-        (Some(Done), TaskState::Done),
-        (Some(Failed), TaskState::NeedsYou),
-        (Some(Interrupted), TaskState::NeedsYou),
-    ] {
+    for awake in [TaskState::Earlier, TaskState::Done, TaskState::NeedsYou] {
         for elapsed in [five_days - 1, five_days, -1] {
-            assert_eq!(task_state(activity + elapsed, activity, outcome), expected);
+            assert_eq!(task_state(activity + elapsed, activity, awake), awake);
         }
         assert_eq!(
-            task_state(activity + five_days + 1, activity, outcome),
+            task_state(activity + five_days + 1, activity, awake),
             TaskState::Sleeping
         );
     }
-    assert_eq!(task_state(i64::MIN, i64::MAX, Some(Done)), TaskState::Done);
     assert_eq!(
-        task_state(i64::MAX, i64::MIN, Some(Failed)),
+        task_state(i64::MIN, i64::MAX, TaskState::Done),
+        TaskState::Done
+    );
+    assert_eq!(
+        task_state(i64::MAX, i64::MIN, TaskState::NeedsYou),
         TaskState::Sleeping
     );
 }
@@ -305,6 +300,10 @@ fn recovery_projects_failure_without_restarting_the_task_clock() {
         ..earlier
     };
     assert_eq!(search(&store, 102), failed);
+    assert_eq!(
+        store.task_attention_at(102).unwrap().unwrap().task,
+        Some(failed)
+    );
     let after_five_days = 432_000_102;
     assert_eq!(
         search(&store, after_five_days),
@@ -313,6 +312,7 @@ fn recovery_projects_failure_without_restarting_the_task_clock() {
             ..failed
         }
     );
+    assert_eq!(store.task_attention_at(after_five_days).unwrap(), None);
 
     let new_run = RunId(2);
     store

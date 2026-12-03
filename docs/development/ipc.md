@@ -659,8 +659,8 @@ activity and a state derived at read time. None of those fields changes the page
 cursor. A stored active run does not establish live Working status; a run failure or
 interruption reads as Needs you.
 After strictly more than five quiet days, the state is Sleeping without discarding the saved
-outcome. A crash recovery timestamp does not count as activity. Done has no acknowledgement
-write, and these facts add no GPUI presentation.
+outcome. A crash recovery timestamp does not count as activity. Reads do not acknowledge
+Done; the separate compare-to-latest write is described under [thread ops](#thread-ops).
 
 - **Credit.** The brain may send 512 KiB of data frames, headers included, before the shell
   grants more with `Credit`. That holds the largest frame the pipe allows, so no frame is too
@@ -741,8 +741,21 @@ write, and these facts add no GPUI presentation.
 
 ## Thread ops
 
+The ordered store writer publishes one standing task mark, with Needs you ahead of
+Done. A separate optional field identifies a completion that just committed on this
+pair; reconnect restores the standing mark without replaying that completion. Titles
+stay out of diagnostics and pipe recordings. These are presentation inputs, not
+instructions to open a view.
+
+A consumer may acknowledge a Done run on explicit open, never on a list read or
+automatic focus. Only the store clears the standing mark: a stale acknowledgement
+cannot clear a newer run. Working comes from a live run announcement, not an Active
+database row or a pending shell turn.
+
 | Message | Pipe | Fields |
 |---|---|---|
+| `ThreadOp::AcknowledgeDone` | Control, shell to brain | The displayed `thread` and exact Done `run`; a committed change invalidates the list. |
+| `TaskAttention` | Control, brain to shell | Optional standing `task` and newly `completed` task. Both use bounded titles. |
 | `ThreadOp::Rename` | Control, shell to brain | `thread`, `title`: a `ThreadTitle`, trimmed, one line, 1–80 characters, checked on decode |
 | `ThreadOp::SetModel` | Control, shell to brain | `request`, `thread`, `choice`: a `ModelSlug` (1–64 bytes of `[a-z0-9._-]`) and an `Effort` (`Low` to `Max`, the documented vocabulary), or `None` to clear it so each later run uses the global default |
 | `ThreadModelSet` | Control, brain to shell | `request`, `thread`, and `result`: the committed `ChoiceRead` |
@@ -1106,6 +1119,19 @@ page request, `Stop` or grant meant for a connection that has ended does nothing
   as described in [runs](runs.md#the-shells-input-target).
 
 ## Hold and screen-choice wire contract
+
+One run owns admission. An ordinary typed turn, part click or unwarned hold cannot
+replace a task working in another conversation. `ReplaceTask` counts as a typed turn
+on the data pipe. Its confirmation binds the original draft and destination to the
+working thread and run; the brain checks that pair again before interrupting anything.
+`TaskHoldRecognized` adds the same authority for a warned hold. Its words still have to
+pass normal admission after release. The ordinary voice and screen hold frames retain
+their byte layouts; neither a greeting nor a recorded payload changes.
+
+Carry on is a new user turn in the selected interrupted task's saved history, using
+that task's model choice. It does not rerun a tool call, restore a canceled provider
+request or queue a turn behind another task. If another task is working, Carry on
+requires the same replacement confirmation as a new message.
 
 The hold variants are appended to the control enums, and `Listening` is appended to `Phase`.
 Existing handshake bytes stay unchanged; the build-id check still rejects mixed binaries.

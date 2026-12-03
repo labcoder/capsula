@@ -448,6 +448,30 @@ impl<S: AsyncRead + AsyncWrite> Shell<S> {
         self.data_out.write_all(&frame).await.expect("sent");
     }
 
+    fn replacement_frame(
+        &self,
+        turn: u32,
+        target: Option<ThreadId>,
+        run: RunId,
+        text: &str,
+    ) -> Vec<u8> {
+        let message = DataToBrain::ReplaceTask {
+            turn,
+            target,
+            working: kumochi_protocol::message::WorkingTask {
+                thread: self.thread.expect("the working task was named"),
+                run,
+            },
+            text: text.into(),
+        };
+        frame::encode(&message, Pipe::Data).expect("encodes")
+    }
+
+    async fn replace_task(&mut self, turn: u32, run: RunId, text: &str) {
+        let frame = self.replacement_frame(turn, None, run, text);
+        self.data_out.write_all(&frame).await.expect("sent");
+    }
+
     async fn credit(&mut self, bytes: usize) {
         let message = DataToBrain::Credit {
             bytes: u32::try_from(bytes).expect("small"),
@@ -488,7 +512,9 @@ impl<S: AsyncRead + AsyncWrite> Shell<S> {
     async fn next_control(&mut self) -> Result<Option<ControlToShell>, frame::FrameError> {
         loop {
             match self.next_wire_control().await? {
-                Some(ControlToShell::HistoryCleanupPending(_)) => {}
+                Some(
+                    ControlToShell::HistoryCleanupPending(_) | ControlToShell::TaskAttention { .. },
+                ) => {}
                 other => return Ok(other),
             }
         }
@@ -1071,7 +1097,7 @@ async fn new_turns_wait_while_the_shell_is_behind_on_data() {
         let (first, _) = shell.state().await;
         // Answering comes with the text, which leaves far more queued than the cap.
         assert_eq!(shell.state().await, (first, Phase::Answering));
-        shell.submit("two").await;
+        shell.replace_task(2, first, "two").await;
         // The replacement waits until reading drains the queue under the cap, so a good part
         // of the first run arrives before its RunEnd; taken at once, at most the frame already
         // being written would.
@@ -1095,9 +1121,17 @@ async fn turns_beyond_the_queue_while_the_store_is_behind_end_the_connection() {
     let client = async {
         // Each turn replaces the last, whose writes wait on the lock, until MAX_ENDING runs
         // wait on the store and turns stop being taken.
-        for _ in 0..=MAX_ENDING {
-            shell.submit("go").await;
-            while shell.state().await.1 != Phase::Thinking {}
+        shell.submit("go").await;
+        let (mut current, _) = shell.state().await;
+        for turn in 2..=u32::try_from(MAX_ENDING + 1).expect("bounded number of runs") {
+            shell.replace_task(turn, current, "go").await;
+            loop {
+                let (run, phase) = shell.state().await;
+                if phase == Phase::Thinking {
+                    current = run;
+                    break;
+                }
+            }
         }
         // The reader never waits for the core: a full turn queue ends the connection rather
         // than leaving credit unread behind it.
@@ -1176,7 +1210,7 @@ async fn lose_the_shell_mid_write(scratch: &Scratch) -> Brain {
     let client = async {
         shell.submit("one").await;
         let (first, _) = shell.state().await;
-        shell.submit("two").await;
+        shell.replace_task(2, first, "two").await;
         assert_eq!(shell.state().await, (first, Phase::Interrupted));
         assert_eq!(shell.state().await.1, Phase::Thinking);
         drop(shell);

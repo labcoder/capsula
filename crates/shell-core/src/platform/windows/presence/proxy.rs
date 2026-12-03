@@ -10,12 +10,14 @@ use windows::Win32::Foundation::{
     ERROR_SUCCESS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, SetLastError, WPARAM,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClassInfoExW,
-    GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, LoadCursorW, MA_NOACTIVATE, RegisterClassExW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos,
-    UnregisterClassW, WM_MOUSEACTIVATE, WM_NCDESTROY, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetMessageExtraInfo, GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, LoadCursorW, MA_NOACTIVATE,
+    RegisterClassExW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowLongPtrW,
+    SetWindowPos, UnregisterClassW, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY, WNDCLASSEXW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -29,6 +31,58 @@ use crate::presence::line::machine::{MaskUpdate, RowSpans};
 /// message to `DefWindowProcW`. A tray menu pumps messages, so it can be called again while it
 /// runs.
 pub type Messages = Box<dyn Fn(HWND, u32, WPARAM, LPARAM) -> Option<LRESULT>>;
+
+/// One window's pointer boundary, tracked on its UI thread.
+#[derive(Debug, Default)]
+pub struct HoverBoundary {
+    inside: Cell<bool>,
+}
+
+impl HoverBoundary {
+    /// Whether an entry was reported without a matching leave.
+    pub fn inside(&self) -> bool {
+        self.inside.get()
+    }
+
+    /// Forgets the entry when the surface is hidden and no longer accepts the pointer.
+    pub fn reset(&self) {
+        self.inside.set(false);
+    }
+
+    /// Reports each enter (`true`) or leave (`false`) once. An enter requires Windows
+    /// to accept leave tracking for this window; a later move retries a refused request.
+    pub fn on_pointer(&self, hwnd: HWND, message: u32) -> Option<bool> {
+        match message {
+            WM_MOUSEMOVE if !self.inside() => {
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: struct_size::<TRACKMOUSEEVENT>(),
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                // SAFETY: `track` describes this message's window and is writable for the call.
+                if let Err(error) = unsafe { TrackMouseEvent(&raw mut track) } {
+                    tracing::debug!(code = %os_code(&error), "can't watch for the pointer leaving");
+                    return None;
+                }
+                self.inside.set(true);
+                Some(true)
+            }
+            WM_MOUSELEAVE if self.inside.replace(false) => Some(false),
+            _ => None,
+        }
+    }
+}
+
+/// Whether the mouse message being dispatched carries Windows' [tablet pen or touch signature].
+/// Read it in the mouse handler, before dispatching any nested messages.
+///
+/// [tablet pen or touch signature]: https://learn.microsoft.com/windows/win32/tablet/system-events-and-mouse-messages
+pub fn is_promoted_mouse() -> bool {
+    // SAFETY: reads only this thread's current message metadata.
+    let extra = unsafe { GetMessageExtraInfo() };
+    extra.0.cast_unsigned() & 0xffff_ff00 == 0xff51_5700
+}
 
 /// What the proxy's window procedure reads. Only the UI thread touches it.
 struct Shared {

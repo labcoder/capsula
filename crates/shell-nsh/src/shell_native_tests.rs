@@ -19,36 +19,30 @@ const DOCK: SurfaceId = SurfaceId {
 
 #[test]
 fn the_visible_line_keeps_its_paint_and_placement_through_scale_changes() {
-    use kumochi_shell_core::presence::line::machine::{Attempt, Line, fixture::Fake};
-
     let mut shell = Shell::new(LinkHandle::detached());
-    let mut line = Line::default();
-    let mut desktop = Fake::default();
-    let first = (1.0, [-829, -900, 58, 21], [1., 9., 56., 3.]);
-    for (scale, overlay, paint) in [
+    let first = (1.0, [-1002, -900, 404, 188], [170., 5., 64., 6., 3.]);
+    for (scale, envelope, paint) in [
         first,
-        (1.25, [-836, -900, 72, 26], [0.8, 8.8, 56., 3.2]),
-        (
-            1.5,
-            [-843, -900, 86, 31],
-            [1. / 1.5, 13. / 1.5, 56., 5. / 1.5],
-        ),
+        (1.25, [-1052, -900, 505, 235], [169.6, 4.8, 64., 6.4, 3.]),
+        (1.5, [-1103, -900, 606, 282], [170., 8. / 1.5, 64., 6., 3.]),
         first,
     ] {
-        let geometry = DockGeometry::new(Position::TopCenter, [-1600, -900, 1600, 900], scale);
-        line.request(geometry.placement);
-        assert_eq!(
-            line.attempt(&mut desktop),
-            Attempt::Placed(geometry.placement)
-        );
-        assert_eq!((desktop.overlay, desktop.shown), (Some(overlay), Some(1)));
+        let geometry = DockGeometry::new(
+            Position::TopCenter,
+            [-1600, -900, 1600, 900],
+            scale,
+            Some(Visibility::Rest),
+        )
+        .expect("desktop fits the dock");
         shell.native(NativeEvent::DockPlaced(Some(geometry)), Instant::now());
         let Some(Owed::Next(Next::DockPlaced(Some(published)))) = shell.owed.pop() else {
-            panic!("the view receives the confirmed geometry");
+            panic!("the view receives confirmed geometry");
         };
-        assert_eq!(published.area, [-1600, -900, 1600, 900]);
+        assert_eq!(published.envelope, envelope);
         assert_eq!(
-            published.local_paint().map(f32::to_bits),
+            published
+                .local_shape(published.shapes.pill())
+                .map(f32::to_bits),
             paint.map(f32::to_bits)
         );
     }
@@ -86,6 +80,7 @@ fn next_name(next: &Next) -> &'static str {
         Next::Watch(_) => "watch",
         Next::Wake(_) => "wake",
         Next::DockPlaced(_) => "placed",
+        Next::Peek(_) => "peek",
     }
 }
 

@@ -307,6 +307,20 @@ pub enum StoreOp {
         /// The thread.
         thread: ThreadId,
     },
+    /// Start or stop publishing saved task attention for the pair.
+    WatchTaskAttention {
+        /// The pair served by the snapshot, or `None` when it is lost.
+        session: Option<u64>,
+    },
+    /// Acknowledge only the Done run the current pair actually opened.
+    AcknowledgeTaskDone {
+        /// The admitting pair, which alone receives the committed reply.
+        session: u64,
+        /// The opened task.
+        thread: ThreadId,
+        /// The Done run displayed for the task.
+        run: RunId,
+    },
     /// Empty the pinned chat and record the owed purge in one transaction.
     ClearMain {
         /// The originating connection and request.
@@ -441,6 +455,8 @@ impl StoreOp {
             | Self::ClearScenes { .. }
             | Self::KeepScene { .. }
             | Self::Delete { .. }
+            | Self::WatchTaskAttention { .. }
+            | Self::AcknowledgeTaskDone { .. }
             | Self::ClearMain { .. }
             | Self::EraseAdmits { .. }
             | Self::SetTitle { .. }
@@ -457,7 +473,7 @@ impl StoreOp {
         }
     }
 
-    /// Answers an operation that couldn't reach the store; a heard point has no answer.
+    /// Answers an operation that couldn't reach the store, when it has a reply.
     #[expect(
         clippy::too_many_lines,
         reason = "one exhaustive table of failure replies"
@@ -562,13 +578,13 @@ impl StoreOp {
                 result: Err(super::ScreenGrantRefusal::Store),
             },
             Self::Heard { .. }
+            | Self::WatchTaskAttention { .. }
+            | Self::AcknowledgeTaskDone { .. }
             | Self::RestoreScreen { .. }
             | Self::WithdrawScreen { .. }
             | Self::RepairScreen { .. }
             | Self::CantSeeScreen { .. }
-            | Self::SentScreen { .. } => {
-                return None;
-            }
+            | Self::SentScreen { .. } => return None,
         })
     }
 }

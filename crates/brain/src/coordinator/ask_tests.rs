@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use kumochi_protocol::message::{
-    ControlToShell, Deleted, MAX_PENDING_DELETES, Phase, RunId, SceneId, ThreadId,
+    ControlToShell, Deleted, MAX_PENDING_DELETES, Phase, RunId, SceneId, ThreadId, WorkingTask,
 };
 use kumochi_scene::Handle;
 
@@ -187,33 +187,13 @@ fn a_signed_out_ask_is_focused_before_it_fails() {
 }
 
 #[test]
-fn an_ask_replaces_the_current_run_in_another_thread_and_focuses_its_own() {
+fn an_ask_does_not_replace_a_working_task_in_another_thread() {
     let scratch = Scratch::new("ask-replaces");
     let (mut core, scene) = drawn(&scratch);
     core.handle(typed()).expect("a turn is never stale");
     assert_eq!(core.current_run(), Some(ASKED));
-    let effects = core.handle(ask(scene, handle(1))).expect("not stale");
-    let next = RunId(12);
-    assert!(
-        effects.contains(&state(ASKED, ThreadId(5), Phase::Interrupted)),
-        "{effects:?}"
-    );
-    assert!(
-        effects.iter().any(|effect| matches!(
-            effect,
-            Effect::Control(ControlToShell::RunState { run, thread: T, phase: Phase::Thinking, .. })
-                if *run == next
-        )),
-        "{effects:?}"
-    );
-    assert_eq!(
-        effects.last(),
-        Some(&Effect::Control(ControlToShell::Focus {
-            run: next,
-            thread: T
-        }))
-    );
-    assert_eq!(core.current_run(), Some(next));
+    assert_eq!(core.handle(ask(scene, handle(1))), Ok(refused()));
+    assert_eq!(core.current_run(), Some(ASKED));
 }
 
 #[test]
@@ -396,7 +376,15 @@ fn a_cut_at_each_stage_before_the_grant_leaves_the_ask_nothing_to_send() {
                     kumochi_protocol::message::ConnectionKind::ChatGpt,
                     Availability::Unavailable(sign_in_needed()),
                 ),
-                Cut::Replace => typed(),
+                Cut::Replace => Input::ReplaceTask {
+                    turn: after + 1,
+                    target: None,
+                    working: WorkingTask {
+                        thread: T,
+                        run: ASKED,
+                    },
+                    text: "something else".into(),
+                },
             });
             assert!(!advances(&effects), "{stage:?} {cut:?}");
             assert_ne!(core.current_run(), Some(ASKED), "{stage:?} {cut:?}");

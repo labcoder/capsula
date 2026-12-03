@@ -5,13 +5,15 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use kumochi_protocol::constants::OBJECT_PREFIX;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, GetClassInfoExW, IsWindow, RegisterClassExW, SendMessageW,
-    UnregisterClassW, WM_APP, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_QUERYOPEN, WNDCLASSEXW,
+    UnregisterClassW, WM_APP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY, WM_QUERYOPEN,
+    WNDCLASSEXW,
 };
 use windows::core::{HSTRING, PCWSTR};
 
-use super::{Messages, Proxy};
+use super::{HoverBoundary, Messages, Proxy};
 use crate::platform::presence::{WindowError, struct_size};
 use crate::presence::line::machine::{MaskUpdate, ROW_SPANS};
 
@@ -76,6 +78,30 @@ unsafe extern "system" fn plain(
 ) -> LRESULT {
     // SAFETY: forwards the unmodified message.
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}
+
+#[test]
+fn hover_reports_only_tracked_enters_and_their_matching_leaves() {
+    let _turn = turn();
+    let proxy = Proxy::new(
+        [1, 1],
+        Rc::new(Cell::new(false)),
+        Box::new(|_, _, _, _| None),
+    )
+    .expect("the test's hidden proxy");
+    let hwnd = proxy.hwnd();
+    let hover = HoverBoundary::default();
+    assert_eq!(hover.on_pointer(HWND::default(), WM_MOUSEMOVE), None);
+    assert_eq!(hover.on_pointer(hwnd, WM_MOUSELEAVE), None);
+    assert_eq!(hover.on_pointer(hwnd, WM_MOUSEMOVE), Some(true));
+    assert_eq!(hover.on_pointer(hwnd, WM_MOUSEMOVE), None);
+    assert_eq!(hover.on_pointer(hwnd, WM_QUERYOPEN), None);
+    assert_eq!(hover.on_pointer(hwnd, WM_MOUSELEAVE), Some(false));
+    assert_eq!(hover.on_pointer(hwnd, WM_MOUSELEAVE), None);
+    assert_eq!(hover.on_pointer(hwnd, WM_MOUSEMOVE), Some(true));
+    hover.reset();
+    assert_eq!(hover.on_pointer(hwnd, WM_MOUSELEAVE), None);
+    assert_eq!(hover.on_pointer(hwnd, WM_MOUSEMOVE), Some(true));
 }
 
 #[test]

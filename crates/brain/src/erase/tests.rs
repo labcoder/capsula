@@ -44,8 +44,9 @@ fn profile_in_use(name: &str) -> Fixture {
     .expect("vault");
     vault.host_id().expect("host");
     drop(vault);
+    // A real store at the current schema, task attention included, closed before the erase.
+    drop(crate::store::Store::open(&local.join(STORE_FILE)).expect("store"));
     for file in [
-        STORE_FILE,
         "kumochi.db-wal",
         "kumochi.db.purge-old",
         "stray.bin",

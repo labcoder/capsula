@@ -141,9 +141,8 @@ leaving something out, when a value in the file isn't text, when the file and th
 list the same names, or when Dusk and Day don't define the same names. They check a sample of
 values against the design, not every one.
 
-Not here yet: the type weights, Kumo's frame caps and the message width, any component or
-backdrop, keeping the person's look, and loading a custom theme. Nothing reads `Tone`, `Size`,
-Dusk, Day or the springs until the first surface lands.
+The dock uses Mark for its pill and the opaque `background` for the Solid card. It follows the
+system appearance. A saved look, backdrop choice, and animated Kumo are not yet wired.
 
 ## The link and the pump
 
@@ -315,9 +314,18 @@ nothing.
 The dock keeps its overlay attributes: no frame, never focusable or activated, `AboveDock`
 (topmost), click-through, transparent, without a shadow or a taskbar entry, and neither resizable,
 movable, minimizable nor maximizable. `closable` keeps its default: the quit's close route doesn't
-read it. The line and its hit band share a physical placement. After both windows confirm their
-bounds, the UI thread sends the engine the primary work area, layout, line frame and scale. The
-view subtracts the overlay's screen origin before converting the painted pixels to local points.
+read it. The settled 64 × 6 pill and 340 × 92 Solid card share one overlay. Both are drawn
+from the same physical `Position::peek_shapes` that classifies input. The dock envelope
+contains the corridor and card, with 32 logical pixels of room clipped to the work area.
+It stays the same size through hover and hold. The view receives only confirmed geometry;
+it subtracts the envelope origin before converting rectangles and radii to local points.
+
+At rest, only the 96 × 24 band against the edge takes input. Hover opens the peek; its
+corridor and rounded card then take input too. An ordinary click on the band does nothing.
+A touch or pen tap there holds the peek for six seconds. A click in the rest of the corridor
+or the card requests typing. Rounded-corner gaps pass through even during the 260 ms leave
+grace: crossing the gap needn't close the card. A recognized hold keeps it open
+independently. Only the explicit typing route can take the foreground.
 
 The connection's settings carry the saved `DockPosition`. The pump keeps the core's `Settings`,
 as the GPUI shell does: a settings event goes through `receive_and_replay_dock`, which also sends a
@@ -328,15 +336,23 @@ than a save still out doesn't move the dock back. The pump hands it to
 `Place` once the bind is confirmed. Nothing shows before both. One request is out at a time, a
 placement due by `ANSWER`; a newer position waits for its answer. On the UI thread, `Place` checks that the
 surface is still bound (else `Gone`), makes the core's hit proxy at the first placement, reads the
-primary monitor's work area and the window's DPI fresh, and lets the core's `Line` try up to three
-times in that one turn: the proxy's mask, then the window (`SetWindowPos` topmost, shown, not
-activated, on every placement), then the proxy. A placement counts only once Windows reads both
+primary monitor's work area and the window's DPI fresh, and tries up to three times in that
+turn: upload the settled mask, place the nonactivating overlay if its rectangle or visibility
+changed, then show the proxy above it. A placement counts only once Windows reads both
 windows back as shown and topmost at the requested rectangles; otherwise the line is closed and the answer is `Os`. A proxy
 that could be neither hidden nor emptied answers `Refused`, which stops the dock for good. The
 proxy's window destroyed from outside is told to the pump as the surface's `Destroyed`, and the next
 placement answers `Gone`.
 
-The bound window handles DPI, display and work-area changes. It re-places a visible line at its
+On Windows, NativeShell 0.8.0's `WindowPointerEvents::BoxNone` samples the cursor and switches
+transparency for the entire window. In a native point-ownership check, the clipped corner and
+clear margin belonged to the overlay while the cursor was over its child; with the cursor over
+the corner, even that child belonged to the window underneath. This is why the visual window
+remains click-through. The proxy's per-pixel mask instead uses the disjoint spans of each row
+from the same shapes that are drawn. While the typing panel is shown the mask is empty
+and neither pill nor card is painted.
+
+The bound window handles DPI, display and work-area changes. It re-places a visible dock at its
 current position, growing the proxy bitmap before moving the overlay; the proxy HWND, tray and
 key registrations stay live. NativeShell receives the resulting rectangle instead of first
 showing Windows' suggested DPI rectangle. A display change nested inside a move is reconciled
@@ -345,8 +361,8 @@ If Windows refuses the refresh, the line closes but keeps its tray, keys and wan
 for the next placement or display change. Only a proxy that cannot be hidden or emptied is retired.
 
 The window is shown by core's `SetWindowPos`, not by the framework's own first show, so the
-framework draws the line after it receives the confirmed geometry. The proxy can own the band
-before the engine has painted the line; window bounds do not confirm a rendered frame.
+framework draws after it receives the confirmed geometry. The proxy can own the settled shapes
+before the engine paints them; window bounds do not confirm a rendered frame.
 
 A placement that misses its deadline has failed, and a `Hide` goes out behind it unless a newer
 position is wanted. A `Hide` is an undo, so it has no deadline: it stays out until it is answered
@@ -395,8 +411,8 @@ out; the next failure asks a new offer. A refused re-add while waiting quits, so
 ## The typing panel
 
 The typing panel is the one window of this shell that takes the foreground. Only an explicit
-request to type opens it: a double tap of the hold keys ([the dock's keys](#the-docks-keys)) or the
-Gate opener (`NativeEvent::OpenTyping`); placements, the tray, the link and the settings never
+request to type opens it: a click in the open card or corridor, a double tap of the hold keys
+([the dock's keys](#the-docks-keys)), or the Gate opener. Hover, placements, the tray, the link and the settings never
 reach it. The pump's `Shell` owns core's
 `presence::typing::Typing` and the panel's state, `Closed`, `Asked(opening)`, `Shown(opening)`
 or `Ended` after the quit, where `opening` is `Typing::opening`. It opens only against a placed

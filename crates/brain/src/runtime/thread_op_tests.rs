@@ -5,7 +5,8 @@ use std::fs::File;
 
 use kumochi_protocol::constants::CONFIG_FILE;
 use kumochi_protocol::message::{
-    Effort, ModelChoice, ModelSlug, PageOf, ThreadKind, ThreadOp, ThreadTitle,
+    Effort, ModelChoice, ModelSlug, PageOf, TaskRun, TaskRunOutcome, TaskState, ThreadKind,
+    ThreadOp, ThreadTitle,
 };
 use kumochi_protocol::tap;
 
@@ -19,6 +20,106 @@ fn rename(thread: ThreadId, title: &str) -> ControlToBrain {
         thread,
         title: ThreadTitle::new(title).expect("valid"),
     })
+}
+
+async fn next_task_notice(shell: &mut Shell<DuplexStream>) -> ControlToShell {
+    timeout(PATIENCE, async {
+        loop {
+            match shell.next_wire_control().await.expect("readable") {
+                Some(
+                    frame @ (ControlToShell::TaskAttention { .. } | ControlToShell::ThreadsChanged),
+                ) => {
+                    return frame;
+                }
+                Some(_) => {}
+                None => panic!("the link closed before task attention arrived"),
+            }
+        }
+    })
+    .await
+    .expect("task attention in time")
+}
+
+#[tokio::test]
+async fn a_saved_done_notice_reconnects_and_only_its_exact_ack_clears_it() {
+    let scratch = Scratch::new("task-attention");
+    let (earlier, thread) = (ThreadId(1), ThreadId(2));
+    let (earlier_run, stale_run, run) = (RunId(1), RunId(2), RunId(3));
+    {
+        let mut store = Store::open(&scratch.db()).expect("store");
+        for (thread, title, run) in [
+            (earlier, Some("Old task"), earlier_run),
+            (thread, Some("Trip plan"), stale_run),
+            (thread, None, run),
+        ] {
+            store.begin_turn(thread, title, run, "hi").expect("turn");
+            store.end_run(thread, run, &[], RunEnd::Done).expect("end");
+        }
+    }
+    let mut brain = test_support::brain(&scratch, "");
+    let mut tap = Tap::from_env();
+    let ack = |thread, run| ControlToBrain::ThreadOp(ThreadOp::AcknowledgeDone { thread, run });
+    let expect_done = |frame, title: &str| {
+        let ControlToShell::TaskAttention {
+            task: Some(row),
+            completed: None,
+        } = frame
+        else {
+            panic!("expected a saved Done notice, got {frame:?}");
+        };
+        assert_eq!((row.id, row.title.as_str()), (thread, title));
+        let facts = row.task.expect("saved facts");
+        assert_eq!(facts.state, TaskState::Done);
+        assert_eq!(
+            facts.latest_run,
+            Some(TaskRun {
+                id: run,
+                outcome: TaskRunOutcome::Done,
+            })
+        );
+    };
+
+    let ((control, data), mut shell) = duplex();
+    let client = async {
+        shell.scenes().await;
+        expect_done(next_task_notice(&mut shell).await, "Trip plan");
+        shell.send(&ack(thread, stale_run)).await;
+        shell.send(&rename(thread, "Trip booked")).await;
+        assert_eq!(
+            next_task_notice(&mut shell).await,
+            ControlToShell::ThreadsChanged
+        );
+        expect_done(next_task_notice(&mut shell).await, "Trip booked");
+        drop(shell);
+    };
+    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    assert_eq!(ended, Ended::Lost);
+
+    let ((control, data), mut shell) = duplex();
+    let client = async {
+        shell.scenes().await;
+        expect_done(next_task_notice(&mut shell).await, "Trip booked");
+        for (thread, run) in [(earlier, earlier_run), (thread, run)] {
+            shell.send(&ack(thread, run)).await;
+            assert_eq!(
+                next_task_notice(&mut shell).await,
+                ControlToShell::ThreadsChanged
+            );
+        }
+        assert_eq!(
+            next_task_notice(&mut shell).await,
+            ControlToShell::TaskAttention {
+                task: None,
+                completed: None,
+            }
+        );
+        drop(shell);
+    };
+    let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
+    assert_eq!(ended, Ended::Lost);
+    brain.close().await;
+    let store = Store::open(&scratch.db()).expect("reopen");
+    assert_eq!(store.task_attention().expect("saved attention"), None);
 }
 
 #[tokio::test]

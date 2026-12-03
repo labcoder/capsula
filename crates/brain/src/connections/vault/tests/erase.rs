@@ -153,16 +153,25 @@ fn a_name_deleted_again_in_the_verifying_lifetime_is_not_yet_proved_gone() {
 
 #[test]
 fn an_authority_with_a_second_name_is_never_opened() {
-    let (scratch, path, service, store) = setup("erase-linked-authority");
-    signed_in(&store, &service, &path);
-    let held = lock(&path);
-    let own = held.authority_path().to_path_buf();
-    std::fs::hard_link(&own, scratch.dir().join("elsewhere.db")).expect("a second name");
+    for suffix in ["", "-journal"] {
+        let (scratch, path, service, store) = setup(&format!("erase-linked-authority{suffix}"));
+        signed_in(&store, &service, &path);
+        let held = lock(&path);
+        let mut file = held.authority_path().as_os_str().to_owned();
+        file.push(suffix);
+        if suffix.is_empty() {
+            std::fs::hard_link(&file, scratch.dir().join("elsewhere.db")).expect("a second name");
+        } else {
+            let outside = scratch.dir().join("elsewhere");
+            std::fs::write(&outside, b"").expect("a file outside");
+            std::fs::hard_link(&outside, &file).expect("a sidecar with a second name");
+        }
 
-    assert_eq!(Vault::erase(store.clone(), &service, held), Erased::Remains);
-    assert_eq!(
-        ours(&store, &service).len(),
-        5,
-        "nothing was retired or deleted"
-    );
+        assert_eq!(Vault::erase(store.clone(), &service, held), Erased::Remains);
+        assert_eq!(
+            ours(&store, &service).len(),
+            5,
+            "nothing was retired or deleted"
+        );
+    }
 }

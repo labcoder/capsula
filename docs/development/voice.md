@@ -1267,6 +1267,13 @@ delivery, not worker/native copies or physical retirement.
 
 ### Voice-only held turns
 
+A hold targeting a different conversation while a task works needs an explicit warning.
+The warning names the working task and run; `TaskHoldRecognized` carries those identities
+with the gesture and intended destination. Recognition alone doesn't stop that task. The
+brain checks again when nonblank, released words are admitted. A canceled, empty or
+refused hold does not replace a task. A host without the warning surface refuses the
+cross-task hold rather than treating recognition as consent.
+
 On a registered Plain queued pair with Talk-back unchanged,
 the Shell sends a speaking Hold's KeyUp only once both its Joined receipt and the successful
 retirement of that gesture's own capture inhibit have arrived, in either order. A screen hold's

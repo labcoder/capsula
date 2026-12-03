@@ -15,6 +15,7 @@ use kumochi_protocol::message::{
     CaptureFailure, CaptureFor, ConnectionKind, ControlToBrain, ControlToShell, DataToShell,
     HoldFailure, HoldStatus, MAX_HOLD_CHUNKS, MAX_TRANSCRIPT_BYTES, MicPcm, ModelChoice, ModelSlug,
     NoticeRevision, PartState, ScreenClass, ScreenHolds, ScreenOff, SettingsOp, ThreadId, ThreadOp,
+    WorkingTask,
 };
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::Instant;
@@ -429,9 +430,7 @@ impl Brain {
             return;
         };
         let status = match input {
-            Input::Turn { .. } | Input::Ask { .. } | Input::ShellLost => {
-                Some(HoldStatus::Cancelled)
-            }
+            Input::ShellLost => Some(HoldStatus::Cancelled),
             Input::Delete { thread, .. } | Input::ThreadOp(ThreadOp::SetModel { thread, .. })
                 if hold.thread == Some(*thread) =>
             {
@@ -470,7 +469,7 @@ impl Brain {
             ..
         } = message
         {
-            if self.admit_hold(key(*gesture), *thread, *selection, Kind::Voice, link)? {
+            if self.admit_hold(key(*gesture), *thread, *selection, Kind::Voice, None, link)? {
                 tracing::info!(hold = "voice", "hold taken");
             }
             link.control(&ControlToShell::CaptureFailed {
@@ -485,7 +484,7 @@ impl Brain {
                 thread,
                 selection,
             } => {
-                if self.admit_hold(key(*gesture), *thread, *selection, Kind::Voice, link)? {
+                if self.admit_hold(key(*gesture), *thread, *selection, Kind::Voice, None, link)? {
                     tracing::info!(hold = "voice", "hold taken");
                 }
             }
@@ -497,9 +496,31 @@ impl Brain {
                 ..
             } => {
                 let held = key(*gesture);
-                if self.admit_hold(held, *thread, *selection, Kind::Screen, link)? {
+                if self.admit_hold(held, *thread, *selection, Kind::Screen, None, link)? {
                     let screen = self.hold_arm(held, *notice);
                     tracing::info!(hold = "screen", ?screen, "hold taken");
+                }
+            }
+            ControlToBrain::TaskHoldRecognized {
+                gesture,
+                thread,
+                selection,
+                working,
+                screen,
+            } => {
+                let held = key(*gesture);
+                let kind = if screen.is_some() {
+                    Kind::Screen
+                } else {
+                    Kind::Voice
+                };
+                if self.admit_hold(held, *thread, *selection, kind, Some(*working), link)? {
+                    if let Some((_, notice)) = screen.as_deref() {
+                        let screen = self.hold_arm(held, *notice);
+                        tracing::info!(hold = "screen", ?screen, "hold taken");
+                    } else {
+                        tracing::info!(hold = "voice", "hold taken");
+                    }
                 }
             }
             ControlToBrain::ScreenRelease { gesture, .. } => {
@@ -608,6 +629,7 @@ impl Brain {
         thread: Option<ThreadId>,
         selection: u64,
         kind: Kind,
+        working: Option<WorkingTask>,
         link: &mut Link<'_, '_>,
     ) -> Result<bool, Full> {
         if key.gesture.0 <= self.holds.high {
@@ -615,7 +637,7 @@ impl Brain {
             return Ok(false);
         }
         self.holds.high = key.gesture.0;
-        if !self.hold_pair_supported(link) {
+        if !self.hold_pair_supported(link) || self.coordinator.replacement_for(thread) != working {
             Self::hold_status(key, HoldStatus::Failed(HoldFailure::ChoiceChanged), link)?;
             return Ok(false);
         }

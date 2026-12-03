@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use kumochi_protocol::message::{
     ClearChatOutcome, Content, ControlToShell, DataToShell, Deleted, MAX_PENDING_DELETES, RunId,
-    SceneId, ThreadId,
+    SceneId, ThreadId, WorkingTask,
 };
 
 use super::{Coordinator, Effect, Ending, Input, Notify, Stale, StoreOp};
@@ -120,18 +120,24 @@ impl Coordinator {
     }
 
     /// A typed turn, counted before it's classified: one naming a thread being deleted, or one
-    /// the shell sent before deleting it, or a blank one, is refused before it gets a run.
+    /// the shell sent before deleting it, a blank one, or one with the wrong replacement
+    /// authority is refused before it gets a run.
     pub(super) fn typed(
         &mut self,
         turn: u32,
         thread: Option<ThreadId>,
+        working: Option<WorkingTask>,
         text: Content,
         effects: &mut Vec<Effect>,
     ) {
         if !self.count(effects) {
             return;
         }
-        if self.admits(thread) && !text.trim().is_empty() {
+        if self.admits(thread)
+            && !text.trim().is_empty()
+            && self.replacement_for(thread) == working
+            && (working.is_none() || turn == self.turns_read)
+        {
             self.turn(turn, thread, text, effects);
         } else {
             let refused = ControlToShell::TurnRefused { turn, thread };
