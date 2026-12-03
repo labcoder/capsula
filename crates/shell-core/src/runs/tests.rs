@@ -120,6 +120,7 @@ fn carry_on_uses_the_displayed_interruption_and_needs_current_replacement_consen
     assert!(runs.select_thread(Some(task.id)));
     let stale = runs.offer_carry_on(&task, RunId(2)).unwrap();
     let action = runs.offer_carry_on(&task, RunId(2)).unwrap();
+    let duplicate = runs.offer_carry_on(&task, RunId(2)).unwrap();
     runs.apply_state(working.run, working.thread, Phase::Thinking, None);
     let unconfirmed = runs.offer_carry_on(&task, RunId(2)).unwrap();
     assert_eq!(
@@ -143,6 +144,13 @@ fn carry_on_uses_the_displayed_interruption_and_needs_current_replacement_consen
     })
     .unwrap();
 
+    let fresh_consent = runs.offer_task_replacement(text).unwrap().unwrap();
+    assert_eq!(
+        runs.carry_on(&task, duplicate, text, Some(fresh_consent), audio, |_| {
+            panic!("the stopped task already has an unanswered turn")
+        }),
+        Err(Refused::Busy),
+    );
     runs.apply_state(
         RunId(4),
         task.id,

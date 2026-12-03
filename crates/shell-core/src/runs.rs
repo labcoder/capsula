@@ -179,6 +179,8 @@ struct Submitted {
     turn: u32,
     /// The thread it continues; a New target's is the one its run names.
     thread: Option<ThreadId>,
+    /// Only a confirmed replacement can give its draft back on a pre-run refusal.
+    replaces: Option<RunId>,
     /// What was typed, until nothing may put it back.
     text: Option<Content>,
     answering: bool,
@@ -432,6 +434,22 @@ impl Runs {
         }
     }
 
+    /// The composer accepted a user edit. A later refusal must not put the confirmed draft back,
+    /// even if the user clears their new text again. Do not call for the clear after enqueue.
+    pub fn draft_edited(&mut self) {
+        self.forget_confirmed_draft(|_| true);
+    }
+
+    fn forget_confirmed_draft(&mut self, replaces: impl FnOnce(RunId) -> bool) {
+        if let Some(submitted) = self
+            .submitted
+            .back_mut()
+            .filter(|submitted| submitted.replaces.is_some_and(replaces))
+        {
+            submitted.text = None;
+        }
+    }
+
     pub fn thread(&self) -> Option<ThreadId> {
         match self.target {
             Target::Kumo => self.main,
@@ -541,6 +559,10 @@ impl Runs {
         self.connection.is_some()
             && self.target == Target::Task(task.id)
             && !self.holds(task.id)
+            && !self
+                .submitted
+                .iter()
+                .any(|turn| turn.thread == Some(task.id))
             && task.kind == ThreadKind::Thread
             && task.task.and_then(|fact| fact.latest_run)
                 == Some(TaskRun {
@@ -727,6 +749,7 @@ impl Runs {
         }
         self.named.take_if(|(run, _)| *run == tail.run);
         self.recovery.take_if(|(run, _)| *run == tail.run);
+        self.forget_confirmed_draft(|working| working == tail.run);
         stoppable.then(|| ControlToBrain::Stop {
             run: tail.run,
             revealed: self.drawing.revealed(tail.run),
@@ -772,6 +795,7 @@ impl Runs {
             return None;
         };
         self.recovery.take_if(|(owner, _)| *owner == run);
+        self.forget_confirmed_draft(|working| working == run);
         if let Some(stop) = stop {
             self.pending_stops.insert(run, stop);
         }
@@ -907,6 +931,7 @@ impl Runs {
             revision: self.revision,
             turn,
             thread: target,
+            replaces: working.map(|task| task.run),
             text: Some(text.into()),
             answering: false,
         });
@@ -1039,19 +1064,22 @@ impl Runs {
         credit
     }
 
-    /// The brain refused the identified pending turn before giving it a run. It settles only the
-    /// counts: nothing is shown, stopped, fenced or targeted.
-    pub fn refused(&mut self, turn: u32, thread: Option<ThreadId>) {
-        let Some(at) = self
+    /// Settles a refusal before a run was named. The latest confirmed input may give its
+    /// still-owned text back once, for an empty composer. No run or target changes.
+    pub fn refused(&mut self, turn: u32, thread: Option<ThreadId>) -> Option<Content> {
+        let at = self
             .submitted
             .iter()
-            .position(|submitted| submitted.turn == turn && submitted.thread == thread)
-        else {
-            return;
-        };
-        if self.submitted.remove(at).is_some() {
-            self.answered_one(at);
-        }
+            .position(|submitted| submitted.turn == turn && submitted.thread == thread)?;
+        let submitted = self.submitted.remove(at)?;
+        let restore = submitted.replaces.is_some()
+            && at >= self.cancelled
+            && turn == self.turns_sent
+            && submitted.revision == self.revision
+            && thread == self.thread()
+            && thread.is_none_or(|thread| !self.holds(thread));
+        self.answered_one(at);
+        if restore { submitted.text } else { None }
     }
 
     /// Only prefixes containing the removed pending entry wait on one fewer.

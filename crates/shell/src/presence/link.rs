@@ -18,8 +18,8 @@ use crate::link::policy::{self, GitHub, Models, Offered, RunStop, STOP_RETRY, Se
 use crate::link::{Batch, LinkEvent, LinkState};
 use crate::settings::Update;
 use kumochi_protocol::message::{
-    ConnectionsView, ControlToBrain, DataToShell, HeldScreen, PartState, Phase, RunId, RunOrigin,
-    ScreenHolds, ScreenOff, SettingsView, ThreadId, UserError,
+    ConnectionsView, Content, ControlToBrain, DataToShell, HeldScreen, PartState, Phase, RunId,
+    RunOrigin, ScreenHolds, ScreenOff, SettingsView, ThreadId, UserError,
 };
 use kumochi_scene::deferred::Deferred;
 use std::time::Instant;
@@ -239,7 +239,9 @@ impl Presence {
                     ..
                 } => self.thread_deleted(thread, outcome, last_run, cx),
                 LinkEvent::TurnRefused { turn, thread, .. } => {
-                    self.runs.refused(turn, thread);
+                    if let Some(restore) = self.runs.refused(turn, thread) {
+                        self.restore_submitted_draft(restore, cx);
+                    }
                     self.sync_deletes(cx);
                 }
                 LinkEvent::ThreadsChanged => self.threads_changed(cx),
@@ -371,6 +373,20 @@ impl Presence {
         }
     }
 
+    fn restore_submitted_draft(&self, restore: Content, cx: &mut Context<'_, Self>) {
+        if let Some(text) = &self.text
+            && text
+                .window
+                .update(cx, |_, window, cx| {
+                    text.view
+                        .update(cx, |view, cx| view.restore(restore, window, cx));
+                })
+                .is_err()
+        {
+            tracing::warn!("can't restore the submitted draft");
+        }
+    }
+
     /// A run's phase changed; a failure the brain explained shows its reason, unless Esc or a
     /// delete fenced the run off first.
     fn run_state(
@@ -386,17 +402,8 @@ impl Presence {
         self.marks_run(run, origin, &applied, cx);
         self.voice_run(run, thread, origin, phase, &applied, cx);
         diagnostics::record(cx, format_args!("run phase={phase:?}"));
-        if let Some(restore) = applied.restore.take()
-            && let Some(text) = &self.text
-            && text
-                .window
-                .update(cx, |_, window, cx| {
-                    text.view
-                        .update(cx, |view, cx| view.restore(restore, window, cx));
-                })
-                .is_err()
-        {
-            tracing::warn!("can't restore the submitted draft");
+        if let Some(restore) = applied.restore.take() {
+            self.restore_submitted_draft(restore, cx);
         }
         if let Some(error) = notice {
             self.show_error(&error, Source::Run(run), cx);
