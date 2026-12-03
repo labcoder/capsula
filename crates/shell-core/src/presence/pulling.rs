@@ -471,7 +471,7 @@ mod tests {
             area: [0, 0, 2560, 1400],
             scale: 1.0,
         };
-        let layout = Position::default().layout(space.area, line::slot(1.0), [380, 124], 0);
+        let layout = Position::default().layout(space.area, line::slot(1.0), [380, 124], 0, 1.0);
         let paint = line::LineFrame::in_slot(layout.dock, 1.0).paint;
         let pad = 12.0 + PEEK_SQUARE * 0.5;
         let home = space.point([layout.panel[0], layout.panel[1]], [pad, pad]);

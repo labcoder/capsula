@@ -2,9 +2,9 @@ use std::path::PathBuf;
 
 use kumochi_protocol::constants::{CONFIG_FILE, DEFAULT_ASSISTANT_NAME};
 use kumochi_protocol::message::{
-    AccountView, AssistantName, DockPosition, Effort, ErrorKey, MAX_SLUG_BYTES, MaxFrameRate,
-    ModelChoice, ModelSlug, OnboardingStep, PlanState, RepoName, RunId, SettingsOp, ShortcutChord,
-    ShortcutView, SttUnload, ThreadId, UserName,
+    AccountView, AssistantName, DockEdge, DockPosition, Effort, ErrorKey, MAX_SLUG_BYTES,
+    MaxFrameRate, ModelChoice, ModelSlug, OnboardingStep, PlanState, RepoName, RunId, SettingsOp,
+    ShortcutChord, ShortcutView, SttUnload, ThreadId, UserName,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -1170,11 +1170,67 @@ fn every_dock_position_and_taskbar_choice_persists() {
 }
 
 #[test]
+fn along_edge_dock_positions_persist_as_an_edge_and_integer() {
+    let scratch = Scratch::new("config-dock-along");
+    let dir = dir(&scratch);
+    let path = dir.join(CONFIG_FILE);
+    let load = || Config::load(Some(dir.clone()), ThreadId(1));
+    let mut config = load();
+    for (edge, literal, permille) in [
+        (DockEdge::Top, "top", 0),
+        (DockEdge::Bottom, "bottom", 237),
+        (DockEdge::Left, "left", 500),
+        (DockEdge::Right, "right", 1000),
+    ] {
+        let position = DockPosition::Along { edge, permille };
+        apply(&mut config, SettingsOp::SetDockPosition(position));
+        assert_eq!(
+            saved(&path)["dock_position"]["along"],
+            toml::Value::Table(toml::Table::from_iter([
+                ("edge".into(), toml::Value::String(literal.into())),
+                ("permille".into(), toml::Value::Integer(i64::from(permille))),
+            ]))
+        );
+        assert_eq!(config.view().dock_position, position);
+        assert_eq!(load().view().dock_position, position);
+    }
+
+    let original = std::fs::read_to_string(&path).expect("readable");
+    let refusal = config
+        .stage(SettingsOp::SetDockPosition(DockPosition::Along {
+            edge: DockEdge::Right,
+            permille: 1001,
+        }))
+        .expect_err("position past the end is refused");
+    assert!(matches!(refusal, ConfigError::InvalidDockPosition));
+    assert_eq!(refusal.key(), ErrorKey::SettingsRefused);
+    assert_eq!(
+        config.view().dock_position,
+        DockPosition::Along {
+            edge: DockEdge::Right,
+            permille: 1000,
+        }
+    );
+    assert_eq!(std::fs::read_to_string(&path).expect("readable"), original);
+}
+
+#[test]
 fn invalid_dock_and_taskbar_values_survive_unrelated_saves_until_explicitly_set() {
     let scratch = Scratch::new("config-invalid-dock");
     let dir = dir(&scratch);
     let path = dir.join(CONFIG_FILE);
-    for dock in ["\"unknown\"", "\"\"", "5", "true", "{}"] {
+    for dock in [
+        "\"unknown\"",
+        "\"\"",
+        "5",
+        "true",
+        "{}",
+        r#"{ along = { edge = "top", permille = -1 } }"#,
+        r#"{ along = { edge = "top", permille = 1001 } }"#,
+        r#"{ along = { edge = "top", permille = "500" } }"#,
+        r#"{ along = { edge = "top" } }"#,
+        r#"{ along = { edge = "center", permille = 500 } }"#,
+    ] {
         for taskbar in ["\"yes\"", "1"] {
             let text =
                 format!("dock_position = {dock}\nshow_in_taskbar = {taskbar}\nfuture_key = 7\n");

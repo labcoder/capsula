@@ -184,14 +184,11 @@ fn place_in(window: HWND, surface: SurfaceId, position: Position) -> Outcome {
         let Ok(area) = presence::primary_work_area() else {
             return Outcome::Failed(Failure::Os);
         };
-        let layout = position.layout(area, slot(scale), [0, 0], 0);
+        let layout = position.layout(area, slot(scale), [0, 0], 0, scale);
         ui.line.request(Placement {
             layout,
             frame: LineFrame::in_slot(layout.dock, scale),
-            index: Position::ALL
-                .iter()
-                .position(|&each| each == position)
-                .unwrap_or_default(),
+            index: position.standard_index(),
         });
         attempt(ui, window)
     })
@@ -421,7 +418,7 @@ pub(super) mod tests {
         let gone = hidden();
         destroy(gone);
         let mut ui = DockUi::new(DOCK_SURFACE, 1.0).expect("a hidden proxy");
-        let layout = Position::TopCenter.layout([0, 0, 800, 600], slot(1.0), [0, 0], 0);
+        let layout = Position::TopCenter.layout([0, 0, 800, 600], slot(1.0), [0, 0], 0, 1.0);
         ui.line.request(Placement {
             layout,
             frame: LineFrame::in_slot(layout.dock, 1.0),

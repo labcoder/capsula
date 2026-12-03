@@ -100,6 +100,20 @@ name! {
     UserName, MAX_NAME_CHARS
 }
 
+/// An edge of the work area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockEdge {
+    /// The upper horizontal edge.
+    Top,
+    /// The lower horizontal edge.
+    Bottom,
+    /// The left vertical edge.
+    Left,
+    /// The right vertical edge.
+    Right,
+}
+
 /// The dock's alignment within the screen's work area.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -123,10 +137,20 @@ pub enum DockPosition {
     BottomCenter,
     /// Bottom edge, right aligned.
     BottomRight,
+    /// A point along an edge: 0–1000 from left to right or top to bottom.
+    Along {
+        /// The edge the dock rests on.
+        edge: DockEdge,
+        /// Thousandths of the usable span, checked by the brain before saving.
+        permille: u16,
+    },
 }
 
 impl DockPosition {
-    /// All positions in the tray menu's row-major order.
+    /// The denominator of an along-edge position.
+    pub const MAX_PERMILLE: u16 = 1000;
+
+    /// The nine named positions in the tray menu's row-major order.
     pub const ALL: [Self; 9] = [
         Self::TopLeft,
         Self::TopCenter,
@@ -138,6 +162,12 @@ impl DockPosition {
         Self::BottomCenter,
         Self::BottomRight,
     ];
+
+    /// Whether this position can be saved.
+    #[must_use]
+    pub const fn is_valid(self) -> bool {
+        !matches!(self, Self::Along { permille, .. } if permille > Self::MAX_PERMILLE)
+    }
 }
 
 /// First-run onboarding's steps, in order.
@@ -330,10 +360,41 @@ impl From<MaxFrameRate> for Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AssistantName, DockPosition, MAX_NAME_CHARS, MaxFrameRate, NameError, NotACap, SettingsOp,
-        SettingsView, SttUnload, ThreadId, UserName,
+        AssistantName, DockEdge, DockPosition, MAX_NAME_CHARS, MaxFrameRate, NameError, NotACap,
+        SettingsOp, SettingsView, SttUnload, ThreadId, UserName,
     };
     use crate::voice::VoicePart;
+
+    const ALONG_POSITIONS: [(DockPosition, &[u8]); 4] = [
+        (
+            DockPosition::Along {
+                edge: DockEdge::Top,
+                permille: 0,
+            },
+            &[5, 9, 0, 0],
+        ),
+        (
+            DockPosition::Along {
+                edge: DockEdge::Bottom,
+                permille: 237,
+            },
+            &[5, 9, 1, 237, 1],
+        ),
+        (
+            DockPosition::Along {
+                edge: DockEdge::Left,
+                permille: 500,
+            },
+            &[5, 9, 2, 244, 3],
+        ),
+        (
+            DockPosition::Along {
+                edge: DockEdge::Right,
+                permille: 1000,
+            },
+            &[5, 9, 3, 232, 7],
+        ),
+    ];
 
     fn view() -> SettingsView {
         SettingsView {
@@ -559,7 +620,10 @@ mod tests {
         ];
         assert_eq!(DockPosition::ALL, positions);
         assert_eq!(DockPosition::default(), DockPosition::TopCenter);
-        for position in positions {
+        for position in positions
+            .into_iter()
+            .chain(ALONG_POSITIONS.map(|(position, _)| position))
+        {
             for shown in [true, false] {
                 for op in [
                     SettingsOp::SetDockPosition(position),
@@ -604,6 +668,32 @@ mod tests {
             assert!(!debug.contains(marker));
             assert!(!debug.contains(&format!("{:?}", marker.as_bytes())));
         }
+    }
+
+    #[test]
+    fn dock_position_tags_extend_the_nine_saved_values() {
+        let check = |position, bytes: &[u8]| {
+            let op = SettingsOp::SetDockPosition(position);
+            assert_eq!(
+                postcard::to_allocvec(&op).expect("encodes"),
+                bytes,
+                "{position:?}"
+            );
+            assert_eq!(
+                postcard::from_bytes::<SettingsOp>(bytes).expect("decodes"),
+                op
+            );
+        };
+        for (position, tag) in DockPosition::ALL.into_iter().zip(0..9) {
+            check(position, &[5, tag]);
+        }
+        for (position, bytes) in ALONG_POSITIONS {
+            check(position, bytes);
+        }
+        assert_eq!(
+            postcard::from_bytes::<SettingsOp>(&[5, 9, 3, 232]),
+            Err(postcard::Error::DeserializeUnexpectedEnd)
+        );
     }
 
     #[test]

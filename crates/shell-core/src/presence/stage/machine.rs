@@ -223,7 +223,7 @@ mod tests {
                 [1.8, 0.0, 0.0, 1.8, 32.0, 160.0],
             ),
         ] {
-            let layout = position.layout(area, [58, 21], [380, 124], 0);
+            let layout = position.layout(area, [58, 21], [380, 124], 0, 1.0);
             let fitted_stage = stage(area, layout, 1.0, panel);
             assert_eq!(fitted_stage, expected_stage);
             let placed = kumochi_scene::layout::place(canvas, fitted_stage, 2.0);
@@ -237,7 +237,7 @@ mod tests {
             }
         }
 
-        let wider_dock = Position::TopCenter.layout(area, [100, 24], [380, 124], 0);
+        let wider_dock = Position::TopCenter.layout(area, [100, 24], [380, 124], 0, 1.0);
         assert_eq!(
             stage(area, wider_dock, 1.0, None),
             Rect {
@@ -249,7 +249,8 @@ mod tests {
 
     #[test]
     fn stage_is_in_overlay_logical_pixels_at_different_dpi() {
-        let layout = Position::BottomRight.layout([80, 40, 1800, 1200], [150, 60], [570, 186], 0);
+        let layout =
+            Position::BottomRight.layout([80, 40, 1800, 1200], [150, 60], [570, 186], 0, 1.5);
         assert_eq!(
             stage([80, 40, 1800, 1200], layout, 1.5, None),
             Rect {
@@ -262,7 +263,7 @@ mod tests {
     #[test]
     fn a_full_panel_falls_back_to_the_dock_and_peek_stage() {
         let area = [0, 0, 640, 480];
-        let layout = Position::TopCenter.layout(area, [58, 21], [380, 124], 0);
+        let layout = Position::TopCenter.layout(area, [58, 21], [380, 124], 0, 1.0);
         let panel = layout.anchored_panel(area, [768, 544]);
         assert_eq!(panel, [0, 0, 640, 480]);
         assert_eq!(
@@ -277,7 +278,7 @@ mod tests {
     #[test]
     fn a_larger_raw_sliver_yields_to_a_usable_side_band() {
         let area = [0, 0, 1376, 788];
-        let layout = Position::TopCenter.layout(area, [58, 21], [380, 124], 0);
+        let layout = Position::TopCenter.layout(area, [58, 21], [380, 124], 0, 1.0);
         let panel = layout.anchored_panel(area, [768, 544]);
         assert_eq!(panel, [304, 21, 768, 544]);
         assert_eq!(
@@ -317,7 +318,7 @@ mod tests {
                 [1007.0, 431.0],
             ),
         ] {
-            let layout = position.layout(area, [58, 21], [380, 124], 0);
+            let layout = position.layout(area, [58, 21], [380, 124], 0, 1.0);
             let panel = layout.anchored_panel(area, [768, 544]);
             assert_eq!(
                 stage(area, layout, 1.0, Some(panel)),
@@ -334,7 +335,7 @@ mod tests {
     fn every_anchor_keeps_a_nonempty_stage_clear_of_the_footprint() {
         let area = [0, 0, 1200, 800];
         for position in Position::ALL {
-            let layout = position.layout(area, [100, 24], [380, 124], 0);
+            let layout = position.layout(area, [100, 24], [380, 124], 0, 1.0);
             let stage = stage(area, layout, 1.0, None);
             assert!(!stage.intersects(logical(layout.dock, 1.0)));
             assert!(!stage.intersects(logical(layout.panel, 1.0)));
@@ -347,7 +348,7 @@ mod tests {
     #[test]
     fn tiny_desktops_use_the_documented_last_resort() {
         let area = [0, 0, 20, 10];
-        let layout = Position::Center.layout(area, [100, 24], [380, 124], 0);
+        let layout = Position::Center.layout(area, [100, 24], [380, 124], 0, 1.0);
         let occupied = logical(layout.dock, 1.0).union(logical(layout.panel, 1.0));
         assert_eq!(free_stage(logical(area, 1.0), occupied, None), None);
         assert_eq!(
@@ -361,7 +362,7 @@ mod tests {
 
     fn right_of_work_area(shown: Option<Placed>, height: i32, panel_size: [i32; 2]) -> Placed {
         let area = [0, 0, 1536, height];
-        let layout = Position::TopRight.layout(area, [58, 21], [380, 124], 0);
+        let layout = Position::TopRight.layout(area, [58, 21], [380, 124], 0, 1.0);
         let panel = layout.anchored_panel(area, panel_size);
         settle(shown, area, layout, 1.0, Some(panel))
     }
@@ -387,7 +388,7 @@ mod tests {
     fn a_later_dock_reanchor_keeps_the_side_chosen_during_the_resize() {
         let original = [0, 0, 1536, 1130];
         let resized = [0, 0, 1536, 1129];
-        let layout = |area| Position::BottomRight.layout(area, [58, 21], [380, 124], 0);
+        let layout = |area| Position::BottomRight.layout(area, [58, 21], [380, 124], 0, 1.0);
         let panel = |area, layout: Layout| Some(layout.anchored_panel(area, [768, 544]));
         let old = layout(original);
         let shown = settle(None, original, old, 1.0, panel(original, old));
@@ -444,7 +445,7 @@ mod tests {
             (Position::TopLeft, at_100),
             (Position::TopLeft, at_150),
         ] {
-            let layout = position.layout(area, dock, peek, 0);
+            let layout = position.layout(area, dock, peek, 0, scale);
             let panel = Some(layout.anchored_panel(area, panel));
             let open = settle(None, area, layout, scale, panel);
             let closed = settle(Some(open), area, layout, scale, None);
@@ -478,7 +479,7 @@ mod tests {
             settle(Some(closed), AREA, layout, 1.0, panel).stage(),
             TYPING_STAGE
         );
-        let right = Position::TopRight.layout(AREA, [58, 21], [380, 124], 0);
+        let right = Position::TopRight.layout(AREA, [58, 21], [380, 124], 0, 1.0);
         assert_eq!(
             settle(Some(open), AREA, right, 1.0, None).stage(),
             PEEK_STAGE

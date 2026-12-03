@@ -156,6 +156,7 @@ mod tests {
             line::slot(1.0),
             [380, scaled(PEEK_HEIGHT, 1.0)],
             0,
+            1.0,
         );
         let frame = LineFrame::in_slot(layout.dock, 1.0);
         assert!(gap_contains(frame, layout.panel, [60, 16]));

@@ -224,7 +224,13 @@ fn frame(opening: u64, position: Position) -> Option<Result<[f32; 4], WindowErro
     let area = presence::primary_work_area().map_err(WindowError::from);
     let measured = scale.and_then(|scale| Ok((scale, area?)));
     Some(measured.map(|(scale, area)| {
-        let layout = position.layout(area, slot(scale), SIZE.map(|side| pixels(side, scale)), 0);
+        let layout = position.layout(
+            area,
+            slot(scale),
+            SIZE.map(|side| pixels(side, scale)),
+            0,
+            scale,
+        );
         let points = |pixel: i32| f32::from(i16::try_from(pixel).unwrap_or_default()) / scale;
         layout.panel.map(points)
     }))
