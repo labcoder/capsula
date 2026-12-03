@@ -16,6 +16,8 @@ use kumochi_shell_core::presence::kumo::{
 use crate::platform::shell::{DockGeometry, Told};
 use crate::ui::theme::{Look, Size};
 
+#[cfg(all(test, windows))]
+mod mounted_tests;
 #[cfg(test)]
 mod tests;
 #[cfg_attr(
