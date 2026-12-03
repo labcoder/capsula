@@ -118,6 +118,61 @@ impl Position {
     }
 }
 
+impl Position {
+    /// What a drag released with the bar's centre at `centre` saves. `centre` is in physical
+    /// screen pixels along `edge`. It is clamped to the edge's usable span first; then the nearest
+    /// named place within 24 logical pixels wins, a tie going to the lower permille; otherwise
+    /// the point itself is kept.
+    pub fn snapped(edge: DockEdge, centre: i32, area: [i32; 4], scale: f32) -> DockPosition {
+        const END: u16 = DockPosition::MAX_PERMILLE;
+        let [x, y, width, height] = area;
+        let (origin, span, named): (i32, i32, &[(u16, DockPosition)]) = match edge {
+            DockEdge::Top => (
+                x,
+                width,
+                &[
+                    (0, DockPosition::TopLeft),
+                    (END / 2, DockPosition::TopCenter),
+                    (END, DockPosition::TopRight),
+                ],
+            ),
+            DockEdge::Bottom => (
+                x,
+                width,
+                &[
+                    (0, DockPosition::BottomLeft),
+                    (END / 2, DockPosition::BottomCenter),
+                    (END, DockPosition::BottomRight),
+                ],
+            ),
+            DockEdge::Left => (y, height, &[(END / 2, DockPosition::MiddleLeft)]),
+            DockEdge::Right => (y, height, &[(END / 2, DockPosition::MiddleRight)]),
+        };
+        let scale = f64::from(scale);
+        let along = centre
+            .saturating_sub(origin)
+            .clamp(along_center(span, scale, 0), along_center(span, scale, END));
+        let nearest = named
+            .iter()
+            .map(|&(permille, place)| ((along - along_center(span, scale, permille)).abs(), place))
+            .min_by_key(|&(distance, _)| distance);
+        if let Some((distance, place)) = nearest
+            && distance <= rounded(24.0 * scale)
+        {
+            return place;
+        }
+        let end_margin = end_margin(span, scale);
+        let permille = rounded(
+            (f64::from(along) - end_margin) / (f64::from(span) - 2.0 * end_margin) * f64::from(END),
+        );
+        DockPosition::Along {
+            edge,
+            permille: u16::try_from(permille.clamp(0, i32::from(END)))
+                .expect("a clamped permille fits u16"),
+        }
+    }
+}
+
 impl From<DockPosition> for Position {
     fn from(position: DockPosition) -> Self {
         match position {
@@ -135,12 +190,17 @@ impl From<DockPosition> for Position {
     }
 }
 
+/// The bar's centre stays 76 logical pixels from each end of its edge, or at the middle of an
+/// edge too short for both.
+fn end_margin(span: i32, scale: f64) -> f64 {
+    (76.0 * scale).min(f64::from(span) / 2.0)
+}
+
 fn along_center(span: i32, scale: f64, permille: u16) -> i32 {
-    let span = f64::from(span);
-    let end_margin = (76.0 * scale).min(span / 2.0);
+    let end_margin = end_margin(span, scale);
     let along =
         f64::from(permille.min(DockPosition::MAX_PERMILLE)) / f64::from(DockPosition::MAX_PERMILLE);
-    rounded(end_margin + along * (span - 2.0 * end_margin))
+    rounded(end_margin + along * (f64::from(span) - 2.0 * end_margin))
 }
 
 #[expect(
@@ -310,6 +370,88 @@ mod tests {
                 .layout([0, 0, 170, 200], [80, 24], [0, 0], 0, 1.25)
                 .dock,
             [45, 176, 80, 24]
+        );
+    }
+
+    #[test]
+    fn a_release_is_clamped_then_snaps_within_24_and_keeps_the_point_one_past() {
+        use kumochi_protocol::message::DockPosition::{
+            self, BottomCenter, BottomLeft, BottomRight, MiddleLeft, MiddleRight, TopCenter,
+            TopLeft, TopRight,
+        };
+
+        let along = |edge, permille| DockPosition::Along { edge, permille };
+        let (top, bottom, left, right) = (
+            DockEdge::Top,
+            DockEdge::Bottom,
+            DockEdge::Left,
+            DockEdge::Right,
+        );
+        // Centres at 100%: 76, 720 and 1364 across, 450 down; 24 is the reach.
+        let desk = [0, 0, 1440, 900];
+        // At 150% from a negative origin: -2046, -1080 and -114 across, -675 down; 36 is the reach.
+        let above_left = [-2160, -1350, 2160, 1350];
+        for (edge, area, scale, centre, expected) in [
+            (top, desk, 1.0, -500, TopLeft),
+            (top, desk, 1.0, 100, TopLeft),
+            (top, desk, 1.0, 101, along(top, 19)),
+            (top, desk, 1.0, 696, TopCenter),
+            (top, desk, 1.0, 695, along(top, 481)),
+            (top, desk, 1.0, 744, TopCenter),
+            (top, desk, 1.0, 745, along(top, 519)),
+            (top, desk, 1.0, 1340, TopRight),
+            (top, desk, 1.0, 1339, along(top, 981)),
+            (bottom, desk, 1.0, 100, BottomLeft),
+            (bottom, desk, 1.0, 101, along(bottom, 19)),
+            (bottom, desk, 1.0, 696, BottomCenter),
+            (bottom, desk, 1.0, 695, along(bottom, 481)),
+            (bottom, desk, 1.0, 1340, BottomRight),
+            (bottom, desk, 1.0, 1339, along(bottom, 981)),
+            (bottom, desk, 1.0, 5000, BottomRight),
+            (left, desk, 1.0, 426, MiddleLeft),
+            (left, desk, 1.0, 425, along(left, 467)),
+            (left, desk, 1.0, 474, MiddleLeft),
+            (left, desk, 1.0, 475, along(left, 533)),
+            (right, desk, 1.0, 474, MiddleRight),
+            (right, desk, 1.0, 475, along(right, 533)),
+            (right, desk, 1.0, 0, along(right, 0)),
+            (top, above_left, 1.5, -2010, TopLeft),
+            (top, above_left, 1.5, -2009, along(top, 19)),
+            (top, above_left, 1.5, -1116, TopCenter),
+            (top, above_left, 1.5, -1117, along(top, 481)),
+            (bottom, above_left, 1.5, -1044, BottomCenter),
+            (bottom, above_left, 1.5, -1043, along(bottom, 519)),
+            (bottom, above_left, 1.5, -150, BottomRight),
+            (bottom, above_left, 1.5, -151, along(bottom, 981)),
+            (left, above_left, 1.5, -711, MiddleLeft),
+            (left, above_left, 1.5, -712, along(left, 467)),
+            (right, above_left, 1.5, -639, MiddleRight),
+            (right, above_left, 1.5, -638, along(right, 533)),
+        ] {
+            assert_eq!(
+                Position::snapped(edge, centre, area, scale),
+                expected,
+                "{edge:?} at {centre}, {scale}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_an_edge_of_248_or_less_puts_two_places_in_reach_and_the_lower_wins() {
+        use kumochi_protocol::message::DockPosition::{MiddleLeft, TopCenter, TopLeft};
+
+        // Neighbours are (248 - 152) / 2 = 48 apart, so their midpoint is 24 from both.
+        let snap =
+            |centre, width| Position::snapped(DockEdge::Top, centre, [0, 0, width, 900], 1.0);
+        assert_eq!(snap(100, 248), TopLeft);
+        assert_eq!(snap(148, 248), TopCenter);
+        assert_eq!(snap(100, 249), TopLeft);
+        assert_eq!(snap(101, 249), TopCenter);
+        // Too short for both margins: every place is the middle, so the lowest wins.
+        assert_eq!(snap(149, 150), TopLeft);
+        assert_eq!(
+            Position::snapped(DockEdge::Left, 0, [0, 0, 1440, 150], 1.0),
+            MiddleLeft
         );
     }
 

@@ -435,28 +435,59 @@ pixel and the first pass-through pixel on each side, check that the band fits it
 every scale, and check that only an accepted upload moves the line. Real click receipt on the
 band and pass-through beyond it are desk checks.
 
-## Bare peek geometry
+## Dock shapes
 
-Shell core supplies the bare peek's settled shapes. `Position::peek_shapes` takes the saved place,
-physical work area and current scale. The pill is 64 × 6 logical pixels (upright on the side edges);
-the 340 × 92 card stays upright and is pushed inside the work area. Along-edge positions run
-left to right or top to bottom between the 76 logical pixel centre insets; short edges use
-their midpoint. The bare peek shows the saved centre-of-screen position at top centre without
-changing the setting. GPUI still uses its 56 × 3 `LineFrame` and places along-edge choices at
-the nearest named anchor. Settings and the tray check that same named anchor without resaving it.
+Shell core places every shape of the dock from one edge. `Position::peek_shapes` takes the saved
+place, the physical work area and the current scale, and returns all the shapes or none: an area
+too small for any of them refuses the whole place. Centres are computed in physical pixels and
+rounded once. Sizes below are logical pixels.
+
+- **Bar.** The pill is 64 × 6, 5 from its edge, upright on the side edges. Along-edge positions run
+  left to right or top to bottom between the 76 centre insets, which keep the bar's ends 44 from
+  the corners; an edge too short for both insets puts the bar at its middle.
+- **Band and corridor.** The band is 96 × 24 against the edge around the bar. The corridor is the
+  band's width from the edge to the card.
+- **Peek.** The 340 × 92 card, radius 22, is 64 from a top edge and 30 from the others, centred on
+  the bar and pushed to stay 12 inside the work area. On a work area too small for it, the card
+  shrinks to what fits inside those margins (140 × 110 gives a 116 × 34 card) rather than leave it.
+- **Kumo.** A 64 square centred on the card's upper side. Kumo is a picture and owns no input pixels.
+  At the upper end of a side edge his square lies above the work area.
+- **Panel.** 520 wide, at most 600 tall and never taller than the work area less 48, radius 22,
+  24 from the edge, centred on the bar and kept 12 inside the work area.
+
+The bare peek shows the saved centre-of-screen position at top centre without changing the
+setting. GPUI still uses its 56 × 3 `LineFrame` and places along-edge choices at the nearest named
+anchor. Settings and the tray check that same named anchor without resaving it.
+
+`Position::snapped` turns a released drag into the place to save: the bar's centre is clamped to
+the edge's usable span, then the nearest named place within 24 wins, a tie going to the lower
+permille, and otherwise the point is saved as `Along`. Neighbouring places on a top or bottom edge
+are (L − 152) / 2 apart, so two are within reach of one release only on an edge of 248 or less.
 
 `PeekHolders` tracks hover and hold independently: ending either one leaves the peek open
 while the other is active. Leaving the owned rows gets 260 ms of grace; a touch or pen tap on
 the bar holds the peek for six seconds. At rest only the bar's band owns input. When open, the mask also owns
-the corridor from the band to the card and the card's rounded shape. Rows sample the card at pixel
-centres and keep any gap between a side corridor and a rounded corner click-through. Kumo and the
-trail add no input pixels. Hover opens the peek; a click on the band does nothing, and a click on
-the open corridor or card opens the panel.
+the corridor from the band to the card and the card's rounded shape. Rows are the exact union of
+those shapes, never their bounding interval: they sample the card at pixel centres, so a side-edge
+row at the card's rounded corner holds two spans, the corridor and the card, with the app's pixels
+between them. That is two of the mask's four spans a row. Hover opens the peek; a click on the band
+does nothing, and a click on the open corridor or card opens the panel.
 
-The bounding rectangle sizes the mask; it does not fill gaps. The padded envelope is clipped
-to the work area and stays fixed as the peek opens. The [NativeShell adapter](shell-nsh.md#the-dock)
-owns applying those rows and requesting panel activation. Dragging, voice linger and
-the general surface lifecycle are separate.
+```mermaid
+flowchart LR
+    P[Position + work area + scale] --> S[Shapes]
+    S --> R[mask rows: band, or corridor + card]
+    S --> D[Dock envelope]
+    S --> PE[Panel envelope]
+    D --> PE
+```
+
+Two envelopes size the overlay. The Dock envelope bounds the corridor and card, pads them by 32
+for shadow, squash and overshoot, and clips to the work area; the proxy's mask bitmap is sized from
+it too. The Panel envelope grows the Dock envelope out to the panel, padded the same way. The
+bounding rectangle only sizes things; it never fills gaps in the rows. The
+[NativeShell adapter](shell-nsh.md#the-dock) owns applying those rows and requesting panel
+activation. Dragging, voice linger and the general surface lifecycle are separate.
 
 ## Gate observer
 
@@ -499,501 +530,4 @@ Each record is one line:
   panel= qpc_frequency= row_cap=512 queue=256 repaint_message=0x8010 marker=0x43505331`. It
   follows the first position's commit and the paints GPUI makes while it opens each window.
   Rectangles are `x,y,width,height` in physical pixels.
-- `geometry id=G origin_y=Y rows=N trimmed=true|false spans=…`, sent the first time a mask
-  proposal's rows differ from the last one sent. Each of the `N` rows from `Y` is
-  two `drawn` spans and then four `owned` spans, comma-separated, rows separated by `;`, each
-  span `left:right` (half-open) or `-`. The drawn spans are one per shape: the line with its
-  drip, then the body with its stub. Four is `ROW_SPANS`, what a hit-mask row holds: two shapes,
-  each with a current and a previous snapshot. For the line, the first `drawn` is its `paint`
-  and the first `owned` the band's `row_spans` the mask is given, not a copy; the rest are `-`,
-  and `trimmed` is always `true`. Version 2 is this row; version 1 had one drawn and two owned.
-  The gate harness requires
-  each row to own what it draws, and a committed geometry to own exactly its `proxy` rectangle.
-  Taller than 512 rows, it's `… overflow` with no rows, never truncated.
-- `commit seq= begin_qpc= qpc= result=shape|moved|unchanged|failed proposal=G epoch=E
-  geometry=A proxy=…`, after every `UpdateLayeredWindow` call. `begin_qpc` is read right before
-  the call and `qpc` when it returned, so `[begin_qpc, qpc]` holds the whole upload; when Windows
-  starts routing by the new mask inside it isn't known. A gate excludes a click whose input
-  interval overlaps a changed-epoch upload's. Without the observer, no counter is read. `proposal` is the
-  uploaded geometry; `epoch` and `geometry` are the accepted state after it. Only an accepted
-  change of rows (initial, or a new position) advances the epoch; a failure logs its proposal
-  and leaves both.
-- `hover id=H qpc= visible=true|false click_qpc=`, on every status panel show or hide. The
-  legacy name and paint IDs are unchanged. `qpc` is state entry, before native placement;
-  `click_qpc` keeps its legacy name but carries the native pointer-entry counter when a pointer
-  entry opened the panel, and zero otherwise; older builds always log zero.
-- `paint frame=F qpc= kind=dock|panel hover= drawn_epoch= drawn_geometry= mask_epoch=`. A dock
-  frame is stamped by the dock's zero-size `Stamp` element with `hover=0`; `drawn_geometry`'s `drawn` spans
-  are the rows it paints, and `0` means no commit yet. A panel frame is stamped by a zero-size
-  element in the panel, present only with the observer, with the latest `hover` id and
-  `drawn_epoch=0 drawn_geometry=0`. Frame ids count across both.
-- `target frame=F qpc= kind=stop hover=H rect=x,y,w,h inside=true|false`, from the status
-  panel's Stop button each time it paints: its painted bounds in physical screen pixels (the
-  panel's client origin plus the bounds GPUI laid out, times the scale), not a guessed spot. A
-  wrapper hands every phase to the button, so its layout and handling are unchanged. The
-  panel's stamp is its first child, so `frame` is the panel frame this paint belongs to and
-  the paint lies in its `[paint qpc, drawn qpc]`; `inside` says the bounds lie within the
-  panel's client area. Only the status panel's Stop is recorded, not the typing panel's.
-- `drawn frame=F qpc=`: the paint posts its frame id to the proxy. GPUI on Windows draws and
-  calls `Present(0, 0)` synchronously inside the window's paint message, so the proxy, on the same
-  thread, dispatches the post only after that returns, for the panel as for the dock. A present
-  in `[paint qpc, drawn qpc]` on that surface's swap chain is that frame's; this bounds when it
-  was submitted, not when it was shown. `open_window` paints each window once before the proxy
-  exists, and presents it on a later frame. Up to 8 such frames are kept and posted from that
-  window's next frame after `startup`, ahead of its present, so the dock's cold first frame
-  keeps a wider but still bounding interval. A ninth counts as `post_failed`.
-- `click qpc= point=x,y mask_epoch= marker=0x43505331`: a left press on the proxy whose extra
-  info is `INPUT_SESSION_MARKER`. `point` is the press's physical screen point from
-  `GetMessagePos`, as Windows routed it, not the client point converted with the proxy's
-  origin at dispatch, which a move in between would shift. Other clicks are never read or
-  recorded.
-- `repaint qpc=`: the harness posted `OBSERVER_REPAINT_MESSAGE` to the proxy, and the dock is
-  asked to repaint with no input. Without the observer, the proxy ignores it.
-- `close commits= frames= dropped= overflow= post_failed= unposted=`, then the writer's `end
-  lines= write_errors=`. A missing close or end line, or any nonzero `dropped`, `overflow`,
-  `post_failed` or `write_errors`, makes the run invalid for the gate. `unposted` counts early
-  frames whose window never drew again, such as the hidden panel's; they have no `drawn` line,
-  so a gate that joins one of them is invalid. At Quit the observer stops before it takes these
-  counts: later frames, commits and proxy notes record nothing, so the counts match the lines
-  above them, and frames still in flight keep no `drawn` line. The writer then writes every
-  record it already accepted, then `close` and `end`.
-
-Records hold geometry, handles and times only: no text, prompts, screenshots or other apps'
-content. Unit tests cover the exact rows, the overflow, the epoch rule and every line's format;
-display timing and click receipt need an approved session.
-
-## The drawing
-
-`crates/shell-core/src/drawing.rs` holds what's drawn: at most four scenes by `SceneId`, each a
-list of steps, and the recovery that restores them on each connection. It's plain state, no
-GPUI, so its rules are unit-tested. `runs.rs`, beside it, keeps the runs, turns, the fence and
-the answer text, and hands it the steps it lets through.
-
-- A live step for a new scene admits it the way the brain does: the newest four, evicting the
-  oldest, so a `ClearDrawing` never names more than four.
-- `drawing()` is true while a scene is shown or a recovery Esc could cancel is awaiting or
-  receiving, so Esc with nothing moving clears, recovery included. A moving run still stops
-  first.
-- On a disconnect the shown scenes stay until the next `Scenes` reconciles them; recovery state
-  and held chunks go.
-- Scene ids, revisions and counts are the only things it reports; its errors never carry labels.
-
-An Esc press that revoked a pending hold's input belongs to that hold, and to the run the
-hold became, once the hold is torn down. It never goes on to the ordinary Esc action, so it
-leaves the drawing up. The teardown can be applied before the press is:
-
-- by the hold's cancelled `End`, at the raw Esc-down a delivery ahead of the hotkey's, or in
-  the hotkey's own delivery just before `native_escape`;
-- by the brain's reply to the press's `GestureCancel` or by the hold's own run, which arrive
-  on the link while the press still waits for a busy app: the hold's `Cancelled` status, or
-  its run's `Answering`, `Done`, `Failed` or `Interrupted`.
-
-So `Voice.ended` is a receipt for the pending hold torn down last, whichever road tore it
-down, with the run the hold became once a run state has named it. `end_voice` writes it
-where it takes the hold, and `voice_run` where the held run's state removes it.
-`native_escape` takes only the receipt matching the captured gesture. A press naming it does three
-things at most:
-
-1. It takes the marks that are up, as any press does.
-2. If the receipt's run is the run Esc's stop would stop at that moment, it stops that run
-   with a scoped `Stop` or `StopScenes`, without promoting its run id. Selection uses the
-   ordinary effective target, including its conditional promotion to newer Presenter work.
-   With no live run, only moving Presenter work supplies a target. A terminal `RunState` doesn't settle it:
-   the run's data can still be arriving, and its drawing can still be entering after its
-   end.
-3. It brings `Activity` up to date.
-
-It makes no other stop or clear decision and clears no ordinary drawing. When another run is
-what Esc would stop, or the hold's run has ended and nothing of it moves, the press stops
-nothing.
-
-The pending hold and ended receipt each retain one `RunTail`: run, thread, control closure
-and raw data end. Updates OR the two closure bits before teardown or suppressed feedback.
-Control closes on a terminal RunState or an accepted successful ThreadDeleted for that thread,
-even without last_run. Raw matching-session RunEnd closes data before credit is returned;
-an end held before the first naming state is reported by that state's Applied.input_ended.
-These stamps are not screen-watch completion and survive Answering until receipt consumption.
-
-Runs owns one pending-stop map for selected receipts and automatically cancelled holds still
-missing either closure. A rejected hold's genuinely new first naming folds uncredited held
-data before registration, so a prebind raw end is retained even after its voice receipt was
-consumed or replaced. Its original automatic stop remains owed and uses exact Presenter
-dispatch, without the direct key path's target-equality test: owned cuts use StopScenes;
-otherwise the original Stop is sent. Historical/repeated origins still receive exact local
-cancellation but cannot create a new input entry from closure knowledge no longer retained.
-Duplicate registration preserves observed bits; both closures retire the entry, and connection
-loss clears the map and stamps. Stopped disposition is captured before terminal retirement,
-so the retiring callback cannot show feedback or restore a retry. Already-received Presenter
-work keeps its own stopped tag after raw input retires. No completed-stop history is retained.
-
-The receipt cancels nothing itself, and one left behind takes no later press. A press names a
-gesture only when it revoked that hold's input itself: `cancel_input_gesture` hands a tracked
-id out once, a teardown clears it, and the fence never reuses an id. A hold that was never
-pending leaves no receipt, so the press after a refused hold is an ordinary one, and a lost
-session drops the receipt.
-
-Before owner effects and again before deferred intents, a named native Esc whose captured
-session is no longer live is consumed without touching the replacement session. A fresh
-unnamed Esc still follows the ordinary route. A consumed current-session receipt discards
-held-word recovery only for its own gesture, leaving a newer hold's copy recoverable.
-
-[ipc](ipc.md#scenes-and-recovery) has the recovery states and the install rules.
-
-### The drawing owner's sequencing
-
-`presenter/owner.rs` in shell-core holds the shell's sequencing of the presenter, with no GPUI
-import: the order a paint is acknowledged in (`ack_paint`: a failure's effects first, then each
-`StepShown` while the paint counts, then the first paint's start) and the scene watchdog's arming
-(`watchdog`, and `watchdog_fired`, which does nothing once the deadline or the session has changed).
-It also dispatches the presenter's effects in order (`scene_effects_at`: a broken stream or a
-refused control ends the connection, and a consumption that ends the session stops the dispatch),
-applies a worker's completion after the effects already ready (`completed`), routes a stop
-(`stop_run`) and ends or forgets the connection. It also runs the frame step (`frame_at`: the pacer
-first, then the scenes and the runs when the activity changed; `draw_current_at`: placement, the
-presenter's advance, narration, the sample, the overlay's sync, where a drawing that can't be shown
-is refused, then the watchdog). It drives the shell through `owner::Port`. The GPUI shell's port is
-`overlay::driver::Driver`, the presence and its context; it also runs the preparation workers, arms
-frame callbacks and syncs the overlay. `Presence` keeps thin wrappers named `paint_observed`,
-`scene_watchdog`, `scene_effects`, `end_scene_connection`, `stop_run`, `want_frames`, `frame_at`,
-`draw_changed`, `draw_changed_at` and `line_changed`, with `scene_effects_at` for tests only.
-`paint_observed` keeps the App-phase paint guard and the recovery tests' hooks around the call, and
-`frame_at` arms the window's next frame or idles the loop.
-
-Two port hooks serve a shell that paints through the renderer's `Painter`; the GPUI driver keeps
-both empty defaults. `Port::cut` runs once per dispatch that sends a `ClearDrawing`, `StopScenes`,
-`StepFailed` or `SceneFailed`, and when the connection is forgotten (`forget_scene_connection`,
-public so a shell's own link end can call it). Hooking the dispatch rather than its callers means
-every clear, stop and failed scene cuts, whichever path made it: `stop_run`, Esc's stop, a failed
-step or paint, a refusal or a refused send. A `StepFailed` always carries the scene's stop point,
-so it always cuts. A scene the brain removes sends nothing, so it doesn't cut; the next frame
-drops it. The frame step never cuts. A compound dispatch can cut twice, through a nested
-consumption or a refused send; the renderer holds a barrier sent while one is out and replaces any
-other that waits. `overdue` asks `Port::host_overdue`, which retires a host past one of its
-deadlines, and then refuses every drawing as failed. A shell asks it on a tick and at the painter's
-next deadline, never from the frame step.
-
-`presenter/text_profile.rs` in shell-core holds the drawing font's startup sample, with no GPUI
-import: the corpus, the weights and sizes it is measured at, the floors and the padding, behind a
-`Shaper` the shell supplies ([the brain's count](scene.md#the-brains-count) says what it
-measures). The GPUI shell's shaper and the cache that reuses a sample per family are in its own
-`presenter/text_profile.rs`.
-
-### The drawing host
-
-A shell that paints through the renderer's `Painter` decides when to open, count, hide and retire
-its window with `presence/drawing_host/machine.rs` in shell-core. The window lives on the stage
-thread, so every step is a control whose receipt comes later. The GPUI overlay keeps its own
-`Visibility` in crates/shell, and both follow the same rules: a host is never shown before its
-receipt says so, blank before hide, one window at a time, and a host whose show or hide is
-uncertain is never shown again. The two copies last until the GPUI shell is removed.
-
-`DrawingHost<H>` is generic over the renderer's host id and drives it through `HostPort`: `open`,
-`retire`, `shown` and `hidden` go to the painter, and `bind`, `revoke` and `gone` go to the
-capture lease. It writes `Frames::shown` itself, so that flag is true exactly while `counted()`.
-The lease comes in fresh on every call as `Terms`, built from the exclusion's `Stand` by
-`Lease::of`. The machine keeps only generations: the one each open was asked under, and the one
-an open host is kept out of capture under.
-
-```mermaid
-stateDiagram-v2
-    [*] --> Closed
-    Closed --> Opening: visible sample / open, bind if a lease is in force
-    Opening --> Open: Opened shown
-    Opening --> Closed: Opened failed, gone / revoke, gone
-    Opening --> Retiring: hidden sample, Ended or overdue / retire
-    Open --> Retiring: hidden sample, Ended or overdue / blank, hidden, retire
-    Retiring --> Closed: Retired gone / gone, then open if still wanted
-    Closed --> Lost: open refused
-    Opening --> Lost: Opened with a window left, retire refused
-    Open --> Lost: retire refused
-    Retiring --> Lost: Retired not gone
-```
-
-`stopped` sends every state to `Lost`; the diagram leaves those edges out.
-
-- **Counting.** Paints count while the host is `Open` and either no lease is live or the host is
-  kept out of capture under the live one, by its `Opened` or a later `Excluded`. A lease in force
-  but still acquiring isn't live. A newer live lease with no cover uncounts the host; it isn't
-  retired.
-- **The lease.** An open asked under a lease in force binds the drawing slot to the host, and a
-  failed open revokes that generation only. `gone` runs on every proof: `Retired { gone: true }`,
-  a failed open that left no window, or `Stopped { gone: true }` for the tracked host.
-- **Lost is final.** It comes only from render's final cases: a `gone: false` receipt, `open`
-  answering none, `retire` answering false, or `stopped`. A visible sample then fails every time
-  and nothing opens. A missed deadline isn't one of them: `overdue` retires an open or opening
-  host, names a late retire once, and the host reopens after the late proof, as render does.
-  A retire refused from `Opening` drops the lease that open was asked under, so a later failed
-  open revokes nothing; the bound slot still holds captures back until the host is proved gone,
-  so it fails closed.
-- **Order.** A retire can queue behind an open, so a failed open while retiring stays retiring
-  and the retire's receipt decides. No open is sent before the last host is proved gone. A
-  failed open that left no window returns to `Closed`, so each visible sample opens again with
-  no bound, as GPUI does, until a later rule bounds it.
-- **Departure from GPUI.** After a refused hide or a failed open that left a window, GPUI opens a
-  fresh window at the next show. The renderer admits no second window before the first is proved
-  gone, so the drawing host goes to `Lost` instead.
-
-What the callers owe:
-- The shell maps each `Report` for the current host into these calls, holds no `Ref<Frames>`
-  across them, refuses drawings when a call answers an error or `overdue` answers true, and calls
-  `stopped(None, false)` once when `Painter::closed()` turns true with no `Stopped`.
-- The lease's owner builds `Lease` only through `Lease::of`, routes `Excluded` to the host before
-  the exclusion, and calls `lease` after every change in liveness.
-- Every `Ended` reopens once (a `shortcut:` in the code). RB-4c's rule that a second `Ended`
-  before a present refuses all replaces it, and drawings don't switch on before it lands.
-
-## A screen hold's pointer line
-
-While a screen hold's keys are down, the shell draws where the pointer goes, in the drawing
-overlay, as the picture will show it. `presence/ink.rs` holds the three pieces.
-
-- **The sampler.** `Sampler` owns one hold's [path recorder](input.md#a-holds-pointer-path) and
-  the line as the overlay strokes it: the recorder's points and then the pointer's own place.
-  The kept points trail the pointer by the recorder's easing, so the last stretch is what makes
-  the stroke reach the pointer. The line is reserved once, for 2,048 points, and is copied from
-  the recorder only on a frame that changed it, so the sampler allocates nothing. Asking GPUI
-  for the next frame (`on_next_frame`) allocates twice a frame, pointer moving or not.
-- **The strokes.** `strokes` builds the line as two paths: a white edge, then a pink core to
-  paint over it. The brain paints the same path on the hold's image as one capsule per segment
-  (`crates/brain/src/screen/ink.rs`), so the strokes have round joins and round ends
-  (`Scratch::capsules`). The colours and half-widths are the painter's: pink `255, 20, 147`,
-  1.5 image pixels for the core and 2.5 with the edge. A width on screen is the picture's width
-  mapped back to the display: the brain shrinks a display to fit 1,280 by 720 and never enlarges
-  it, so on a 2,560 by 1,440 display the line is 6 physical pixels of pink inside 10 of white.
-  Neither crate sees the other's numbers; a test on each side pins the same literals.
-- **What a frame costs.** GPUI takes each path by value, so the line is two exactly sized
-  allocations per frame, handed to GPUI like every other stroke in the overlay. A line that
-  needs more vertices than the stroke scratch holds is refused, not grown.
-- **The stamp.** `Presence::acquire_stamped` takes the capture lease and then reads the
-  performance counter. Every surface was excluded before that reading, so the brain's capture
-  can refuse any frame drawn before it. A reading that isn't a positive number gives the lease
-  back and refuses.
-
-Points are physical desktop pixels, and the overlay covers the primary display from the
-desktop's origin, so a point needs only the display's scale to become the overlay's logical
-pixels. A point is drawn at its pixel's centre, where the painter puts it.
-
-**While the keys are down** (`presence/voice.rs`). A hold whose recognition went out as
-`ScreenHoldRecognized` starts a sampler from where the pointer was read at recognition. A hold
-whose pointer couldn't be read then still sends the screen, with no line.
-
-The pointer is read once on every frame, with no timer (`line_frame`), and each frame asks for
-the next (`want_line_frame`). Until the overlay shows, the frames are the dock's, because
-Windows paints no hidden window. Once it shows they are the overlay's own, so the pointer a
-frame reads is in that frame's paint. These frames come at the display's refresh and not at
-the [Max frame rate](frame-rate.md): the line follows a hand, and a capped line trails it. A
-frame ends the line when the pending hold is no longer this one, was released or has ended. It
-reads the pointer without blocking and skips a failed read. It repaints only when the line
-changed. So once the eased line has caught up with a pointer that rests, about 45 ms and up
-to 3 more points, a frame keeps no point and asks for no paint. The line also stops in
-`end_voice`, which every cancel and failure reaches, and as soon
-as the standing notice stops being `On` (`screen_changed`, after every batch of link events).
-That last stop is the gesture's one ask about its release, so the release sends nothing even
-if the notice comes back, and the hold's line says why.
-
-The overlay shows while a drawing is visible or the line has points (`sync_overlay`), so a line
-alone shows it and a line's end hides it when no drawing is up. The show opens the overlay's
-window and a successful hide closes it, so after a successful hide no overlay window exists
-until the next show. As before, a refused show keeps its window until a hide or the next show
-retires it, and a refused hide keeps its window until the next show replaces it. A line's
-first show waits for that open, about 20 ms on Rez and about 230 ms in a build with debug
-assertions, where the window backend compiles its shaders at run time; until the overlay
-shows, the line's frames are the dock's. If an open fails, the next show tries again.
-
-The overlay's window was once opened hidden at launch and again after every hide, to save that
-wait. Kept open hidden, it made the UI thread use a full core while the app was idle, mostly in
-kernel time, with nothing painting. The Windows-level reason was never found. Don't open the
-overlay ahead of a show again without an idle measurement (`cargo xtask bench idle`) that shows
-the idle CPU stays near zero.
-
-Both strokes are rebuilt on
-every overlay paint, about 1.2 ms at the 2,048-point cap on Rez. That isn't what costs a long
-line frames: a frame is shown only if its time to Present and its GPU work fit the compositor's
-pickup point together ([The present budget](frame-rate.md#the-present-budget)), so the
-`shortcut:` at the build, keeping the triangles between paints, wouldn't be enough alone.
-
-**At release** (`release_screen`), the line stops. If the release still owns its input,
-`Runs::releases_screen` checks consent and the pointer read with the release picks the
-display. A release without a pointer sends nothing. `acquire_stamped` takes the lease and
-the stamp; `Runs::screen_release` builds the one `ScreenRelease`. The owner checks input and
-lease ownership again before starting the watch and again before sending the message.
-`KeyUp` follows for an uncancelled hold. A stale release leaves the hold voice-only; a
-reset cancels it. Cleanup drops only the failed release's watch and lease. A release
-while the preceding capture still owns its lease is refused. A successful hide never opens
-a replacement: the next overlay window opens with its show. A release can still open one in one
-case: when the overlay isn't showing as the line stops (its line never drew, or its show
-failed), the line's stop (`stop_line`) resamples the drawings, and a different timed drawing
-that comes due at that instant opens its window before `acquire_stamped`, which then covers
-it. A window opened under a held lease joins it before it is shown, as every late surface does.
-A new window's show covers it itself, so `reach_overlay` checks the lease after every show and
-hide: if the cover was refused and revoked a sent lease, the brain hears `ExclusionLapsed`
-before the drawing's own recovery runs.
-
-The line is drawn on the primary display only, like every drawing. A release with the pointer
-on another display sends that display's picture with an empty path: what the model gets never
-shows a line the user didn't see on it.
-
-The line and the screen marks take the primary display's scale from the overlay's window when
-one is open, and from the dock's otherwise (`line_display`). The line's recorder keeps the scale
-it took at recognition for the line's geometry; the marks take theirs again at release. With no
-overlay window open, either can be the dock's, which is wrong when the dock sits on a display
-whose scale differs from the primary's. Rez has one display, so that case is untested.
-
-`measure_the_hold_line`, an ignored test beside the code, times building both paths for lines
-of 2, 256 and 2,048 points, and a sampler's worst case of a new point on every frame.
-
-## The screen watch's sources
-
-Screen marks stay up only while nothing may have changed the screen
-([Screen scenes in the shell](scene.md#screen-scenes-in-the-shell)). What tells the
-watch on Windows is shell-core's `platform/windows/screen_watch.rs`, beside the `Sources` trait
-it implements, so any shell can start it. The GPUI shell makes it with a wake (`Wake`, an
-`Arc<dyn Fn()>`) that queues a `PresenceEvent::ScreenWoke`, and `Presenter::watch_sources`
-installs it once when a Windows presence is created. The shell's keyboard arm, proxy and overlay
-call its `heard` and `changed`.
-The Windows platform guard stays: other platforms install no source, so the watch refuses
-and a screen scene is skipped. There is no evidence-only feature or launch switch. The
-former check-shipped task was removed with its now-empty evidence-feature list; clean builds
-still use the shell and brain packages with default features, with release validation separate
-from any external instrumented Dev build.
-
-Every build reports a hold's recognition, its run and its end to the watch, sources or not:
-where each report is made is in [The shell's reports](scene.md#the-shells-reports). A
-release is reported only when sources are installed. Without them no watch runs, and a
-screen scene that arrives all the same is skipped.
-
-Every source does one thing: it sets the watch's bit and calls the wake, which carries nothing.
-The call allocates nothing; what the wake queues is the shell's, and the GPUI shell's queues a
-`PresenceEvent::ScreenWoke`, which may allocate. The keys, the window in front and the proxy's
-messages queue at most one wake while a watch listens, because the presenter's read of a set
-bit ends the watch. The mouse thread queues at most one for each arm, however often its bit is
-read and set again, and that one can arrive after the watch has stopped. The event loop
-answers with `Presenter::source_woke`. Which key it was, where the pointer was and which
-window came forward stay inside the module and are never logged. An answer a source can't get
-counts as a change: a record that can't be read, a window that can't be named.
-
-| Source | Heard by | Registered | Counts when |
-|---|---|---|---|
-| Keys | The proxy's keyboard Raw Input, as `Keys::on_message` reduced it | Always; inert unless a watch is armed | A key goes down while another process's window is in front, unless it repeats a talk key the released hold still had down |
-| Lock, desktop switch, suspend, lost keys | The same adapter's `Reset` | Always; inert unless armed | Always |
-| Display and scaling | `WM_DISPLAYCHANGE` on the proxy, `WM_DPICHANGED` on the overlay's subclass | Always; inert unless armed | Always |
-| Window in front | One `EVENT_SYSTEM_FOREGROUND` hook, out of context, so on the UI thread | `start` to `stop` | The window is another process's |
-| Mouse | Raw Input to a message-only window on the `screen-watch` thread | `start` to `stop` | A button goes down or the wheel turns while the window under the pointer is another process's. A move ends after one read and one mask |
-
-- **The mouse thread** (`screen_watch/sources.rs`) is spawned once with the sources and lives
-  as long as the process. A mouse can report thousands of times a second, and with its own
-  window as the target none of those records reaches the UI's queue or the proxy. Arming and
-  disarming are messages on its own queue, so neither interrupts a record being handled. An
-  arm's bit waits in a queue the two threads share, under a lock held for one push or pop,
-  until the thread dispatches that arm's message. A record costs one `GetRawInputData` and
-  one mask; only a press or a wheel turn goes on to ask which window is under the pointer.
-  An arm's one wake is called without waiting; what it queues, and any allocation that
-  takes, is the shell's. No record takes a lock, and none logs.
-- **`start`**, on the UI thread, never joins the mouse thread or waits for its
-  acknowledgement. It and `stop` share one lock with that thread, held for a push or a pop
-  of a short queue; its contention was not measured. `start` first gives back
-  anything a failed `stop` left, and says no if that still fails. It says no, and takes
-  nothing, when the process already has a mouse registration it didn't make, or when the
-  registrations can't be read. Then it posts the arm for the new bit, registers the mouse to
-  the thread's window and sets the hook, in that order: the arm is queued before the
-  registration exists, so no record is handled ahead of it. A step that fails undoes the
-  steps before it. Last it arms the UI thread's half with the talk keys the hold still had
-  down.
-- **`stop`** makes the UI thread's half inert at once, posts the disarm, gives back the
-  registration and unhooks. The registration is removed only when it reads as still
-  targeting the mouse window. It is forgotten when it reads as gone or as another
-  component's, and it stays owed when it can't be read: nothing says it is gone. A second
-  `stop` does nothing. What is still owed is logged with a fixed word, and the next `stop`
-  or `start` tries again before anything is armed. A record the thread handles after `stop`
-  returned and before it reaches the disarm sets only the stopped watch's own bit, never a
-  newer watch's, and queues that arm's one wake if it hasn't been queued.
-- **The thread's end**, whether its window closed, a message couldn't be read or it unwound,
-  runs one guard. Nothing stays published, so a later `start` says no. The watch the thread
-  was armed for, and every watch whose arm it never dispatched, counts as changed and is
-  woken, the armed one only if its arm's one wake wasn't queued before, so no marks stay up
-  trusting a mouse source that is gone. The window is destroyed if it is still there, and
-  then its class is unregistered. A registration still standing goes with the window:
-  Windows drops a mouse registration when its target window is destroyed, which the ignored
-  test `a_mouse_registration_ends_with_the_worker_s_window` saw on build 10.0.26200. A
-  `stop` between the publication's clearing and that destruction reads the registration as
-  another component's and forgets it, and the destruction then removes it. The thread is
-  not started again: no marks show until Kumochi restarts.
-- **Quit** sets a flag and then posts the window a close. A thread that hasn't published its
-  window yet sees the flag, destroys the window and ends. The UI never joins it.
-
-Run natively so far: the two ignored tests in `sources_tests.rs`, once each on Windows build
-10.0.26200. One registers the mouse to the thread's own window, removes it and leaves
-nothing; the other sees the registration go with the window. An isolated native shell test
-also exercised watch start and stop and mark expiry. These tests did not use real input or
-run a normal product session.
-
-## Held words after a lost brain
-
-`Voice.recovery` is one slot, created when a hold is accepted and separate from the
-microphone hold's teardown. It records `Stamp.session`, the gesture, the target thread and
-selection revision, whether the hold asked for a picture, and the words once a matching
-`HoldWords` arrives on the same session.
-
-- A matching `HoldStored` consumes it. Thinking doesn't.
-- `end_voice` discards its pending gesture's copy before any cancel goes to the brain;
-  `cancel_voice` discards recovery as part of ordinary cancellation, so
-  Esc, a cancel, a typed submit, a target change, deleting the thread, quitting and the brain's
-  Empty, Cancelled and failures (Busy and ChoiceChanged included) all drop it. `escape` also
-  drops it when no hold is pending, for an Esc during the answer. A newer accepted hold
-  replaces it. Late words for a dropped slot have nothing to fill.
-- A held run's `Failed` or `Interrupted` drops it too, matched by the hold's gesture or by the
-  run its Thinking named, so a run that wasn't stored never gives its words back, even after
-  Answering ended the microphone hold. Another run's failure leaves a newer hold's slot alone.
-- Its lifetime is bounded by events, not time: a receipt that never comes keeps the one
-  bounded copy until the next accepted hold, Esc, cancel, quit, a failed or stopped run, or the
-  first loss.
-- At the first `LinkEvent::State` loss, `recover_hold` runs before `cancel_voice`, the session
-  is cleared and `Runs::disconnected` drops the main thread. It puts the words into the
-  composer only when the target is the same thread (not `None`) and selection revision, a
-  composer exists and it's empty. `TextView::restore` says whether it inserted. Nothing is
-  shown, focused or switched. Then the slot is gone, whether or not the words went in.
-- The notice is `Voice.lost`, outside `voice.status`, so the teardown, Connected and Retry
-  leave it. The status panel and composer show it before the voice status. "Not sent. Your words
-  are in the box." needs a real insertion; otherwise it's "Not sent. Hold to try again.", and a
-  hold with a picture adds "The picture wasn't kept." A newer hold attempt, accepted or
-  refused, a typed submit and the microphone owner's `HoldUnavailable` replace it, so a newer
-  reason always shows; the restored draft stays where it is.
-
-There is no composer until one has been created, by typing or by a voice answer's panel, so
-a loss before that shows the plain notice.
-
-## Perch hosts
-
-The perch (C2b) drops Kumo on another app's title bar. C2b-1 adds the reads and the geometry.
-C2b-2's carry calls them; kumo.md, "The carry", says how.
-
-- `platform::host` holds the plain data: `PhysicalRect`, `HostId`, `WatchGen`, `HostChange`,
-  the raw caption `Facts` and `Label`. A `Label` is another app's window title, so it's screen
-  text. It sits in an inline buffer of 64 UTF-16 units, cut at a unit boundary without half of a
-  surrogate pair, and its `Debug` prints only its length. Nothing logs it or sends it to the brain.
-- `platform::windows::host::host_at` walks the z-order under a point, skipping Kumochi's own
-  windows and any hidden, minimized, cloaked or click-through ones. The desktop and the
-  taskbars end the walk with no host. It reads the window rectangle, the DWM frame, the
-  monitor's work area and effective DPI, the host's own DPI, the title bar, DWM's caption-button
-  bounds, and the standard top inset and button width. A host without `WS_CAPTION` gets a
-  standard resizable window's metrics at its DPI instead of its own zero inset. The title comes
-  from `GetWindowTextW`, which for another process's window reads the copy the system keeps
-  and sends no message into that app's thread.
-- `watch_host` installs five out-of-context `SetWinEventHook`s (location change, minimize,
-  hide, cloak and destroy), filtered to the host's process and thread. They deliver
-  `PresenceEvent::HostChanged { w, change }` on the UI thread's message loop. If any hook fails,
-  the ones before it are removed in reverse order. Dropping the watch unhooks every hook before
-  its route is cleared. A hook that `UnhookWinEvent` refuses stays in its route, marked no
-  longer live so its callback sends nothing, and keeps that slot taken; the next `watch_host`
-  retries it, and the slot frees only once every hook is gone.
-- `presence::perch::caption` applies §10.4's caption rules. When the reported title bar and
-  buttons agree, the caption is the bar left of the leftmost exclusion. Otherwise it's the
-  standard band, scaled from host units by `monitor_dpi / layout_dpi` and rounded up, cut to the
-  frame and the work area. For a host without a caption, the band runs from the frame's top
-  (revision 12's guess). A usable reported button always stays an exclusion, and while the two
-  DPIs differ it's read both as physical pixels and as host units.
-- `presence::perch::place` sits the body above the title bar if the work area has room, and
-  otherwise just below the caption inside the frame, with the card beside the body. Sizes
-  convert at the host monitor's scale. A placement counts only if the body and the card stay
-  in the work area and 4 px clear of every exclusion along the whole straight settle from the
-  drop point.
+- `geometry id=G origin_y=Y rows=N trimmed=true|false spans=…`, sent the first time a mask
