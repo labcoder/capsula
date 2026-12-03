@@ -8,6 +8,7 @@ pub(super) struct Clear {
     request: u32,
     pending: Option<Receipt>,
     cleanup: Option<Receipt>,
+    history_cleanup_pending: Option<bool>,
     pub(super) last_run: Option<RunId>,
 }
 
@@ -37,6 +38,7 @@ impl Clear {
             self.request = 0;
             self.pending = None;
             self.cleanup = None;
+            self.history_cleanup_pending = None;
         }
     }
 
@@ -44,10 +46,27 @@ impl Clear {
         self.generation = None;
         self.pending = None;
         self.cleanup = None;
+        self.history_cleanup_pending = None;
     }
 }
 
 impl Runs {
+    /// The current brain's purge debt for all history, or `None` before it reports.
+    pub fn history_cleanup_pending(&self) -> Option<bool> {
+        self.clear.history_cleanup_pending
+    }
+
+    /// Updates the global purge readout, not any particular Clear receipt. True if it changed.
+    pub fn receive_history_cleanup_pending(&mut self, generation: u64, pending: bool) -> bool {
+        if self.clear.generation != Some(generation)
+            || self.clear.history_cleanup_pending == Some(pending)
+        {
+            return false;
+        }
+        self.clear.history_cleanup_pending = Some(pending);
+        true
+    }
+
     /// Sends a one-shot Clear after the user confirms it. Nothing is removed on enqueue.
     ///
     /// # Errors

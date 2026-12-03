@@ -19,7 +19,9 @@ Its `CleanupPending` effect drops main run recovery and stale output; the host r
 effect’s credit, calls `invalidate_main_history` on both history views and
 `discard_thread_recovery` on voice, and discards its main composer draft and cached preview.
 Task views and task drafts stay. A subsequent `Complete` settles only disk cleanup, never
-the newer chat. Neither shell exposes the Privacy control yet.
+the newer chat. `history_cleanup_pending` is the separate store-wide readout. It is unknown
+on disconnect until the new connection reports, and can also reflect a task deletion.
+Neither shell exposes the Privacy control yet.
 
 ## The shell's input target
 

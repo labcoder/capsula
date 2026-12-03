@@ -1,4 +1,6 @@
-use kumochi_protocol::message::{Action, DataToShell, ErrorKey, Phase, RunOrigin, UserError};
+use kumochi_protocol::message::{
+    Action, DataToShell, ErrorKey, Incarnation, Phase, RunOrigin, UserError,
+};
 
 use super::{ClearChatOutcome, ClearChatUpdate, ControlToBrain, Refused, RunId, Runs, ThreadId};
 
@@ -258,5 +260,69 @@ fn reconnect_does_not_replay_or_take_an_old_reply_for_a_fresh_request() {
     assert_eq!(
         runs.main_chat_cleared(5, 1, MAIN, ClearChatOutcome::Failed),
         Some(ClearChatUpdate::Failed)
+    );
+}
+
+#[test]
+fn cleanup_readout_waits_for_the_current_pair_after_loss_or_restart() {
+    let mut runs = Runs::default();
+    runs.met(Incarnation(1));
+    runs.connected(3);
+    assert_eq!(runs.history_cleanup_pending(), None);
+    assert!(!runs.receive_history_cleanup_pending(2, false));
+    assert_eq!(runs.history_cleanup_pending(), None);
+    assert!(runs.receive_history_cleanup_pending(3, true));
+    assert!(!runs.receive_history_cleanup_pending(3, true));
+    assert_eq!(runs.history_cleanup_pending(), Some(true));
+
+    runs.disconnected();
+    assert!(!runs.receive_history_cleanup_pending(3, false));
+    assert_eq!(runs.history_cleanup_pending(), None);
+    runs.met(Incarnation(1));
+    runs.connected(4);
+    assert_eq!(runs.history_cleanup_pending(), None);
+    assert!(runs.receive_history_cleanup_pending(4, true));
+    assert!(!runs.receive_history_cleanup_pending(3, false));
+    assert_eq!(runs.history_cleanup_pending(), Some(true));
+
+    runs.met(Incarnation(2));
+    assert!(!runs.receive_history_cleanup_pending(4, false));
+    assert_eq!(runs.history_cleanup_pending(), None);
+    runs.connected(5);
+    assert_eq!(runs.history_cleanup_pending(), None);
+    assert!(runs.receive_history_cleanup_pending(5, false));
+    assert_eq!(runs.history_cleanup_pending(), Some(false));
+}
+
+#[test]
+fn global_cleanup_readout_neither_confirms_a_clear_nor_discards_fresh_chat() {
+    let mut runs = ready();
+    runs.confirm_clear_main_chat(|_| true).unwrap();
+    assert!(runs.receive_history_cleanup_pending(3, false));
+    assert_eq!(runs.unconfirmed_main_chat_clear(), Some(MAIN));
+    assert_eq!(
+        runs.main_chat_cleared(
+            3,
+            1,
+            MAIN,
+            ClearChatOutcome::CleanupPending { last_run: None },
+        ),
+        Some(ClearChatUpdate::CleanupPending {
+            thread: MAIN,
+            credit: 0,
+        })
+    );
+
+    runs.apply_state(RunId(4), MAIN, Phase::Answering, None);
+    assert_eq!(runs.apply_data(text(4, "fresh preview"), 17), 17);
+    assert!(runs.receive_history_cleanup_pending(3, true));
+    assert!(runs.receive_history_cleanup_pending(3, false));
+    assert_eq!(
+        runs.shown().map(|shown| shown.text.as_str()),
+        Some("fresh preview")
+    );
+    assert_eq!(
+        runs.main_chat_cleared(3, 1, MAIN, ClearChatOutcome::Complete),
+        Some(ClearChatUpdate::Complete)
     );
 }
