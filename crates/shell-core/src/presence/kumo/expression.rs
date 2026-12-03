@@ -246,7 +246,7 @@ pub struct Animator {
 
 impl Animator {
     pub fn new(mood: Mood, seed: u32) -> Self {
-        Self {
+        let mut animator = Self {
             sampled_at: None,
             blink_at: None,
             framed: false,
@@ -260,7 +260,12 @@ impl Animator {
             until_blink: f32::INFINITY,
             level: 0.0,
             stale: false,
+        };
+        // A voice mood it starts in blinks like one it changed to.
+        if mood.live() {
+            animator.until_blink = animator.blink_gap();
         }
+        animator
     }
 
     /// Eases toward `mood`; a voice mood starts its blink schedule.
@@ -275,6 +280,18 @@ impl Animator {
         } else {
             f32::INFINITY
         };
+    }
+
+    /// Eases toward `mood` after a gap of `dt` seconds and returns the seconds the next frame
+    /// steps. A gap that ends in a new mood was the last one's, which takes it here, so the new
+    /// mood eases from the pose on screen however late the frame came.
+    pub(super) fn retarget(&mut self, mood: Mood, dt: f32, level: f32) -> f32 {
+        if mood == self.mood {
+            return dt;
+        }
+        self.tick(dt, level);
+        self.set_mood(mood);
+        0.0
     }
 
     /// Follows the operating system's reduced-motion setting: when it's reduced, Kumo shows
@@ -702,6 +719,17 @@ mod tests {
             "the light orbits"
         );
         assert!(blinks_over(&mut a, 20.0) >= 2, "a long turn still blinks");
+    }
+
+    #[test]
+    fn a_kumo_that_starts_in_a_voice_mood_blinks_and_opens_its_eyes_again() {
+        let mut a = Animator::new(Mood::Listening, 7);
+        let wait = until_blink(&mut a);
+        assert!(
+            (0.32 - FRAME..=7.5 + FRAME).contains(&wait),
+            "first blink {wait} s in"
+        );
+        assert!(blinks_over(&mut a, 20.0) >= 2, "and it keeps blinking");
     }
 
     #[test]

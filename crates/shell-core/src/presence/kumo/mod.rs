@@ -138,8 +138,13 @@ impl Animator {
         // Rest moves nothing: only a gap the last presentation asked a frame for steps motion.
         let last = self.sampled_at.replace(now).filter(|_| self.framed);
         let dt = last.map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f32());
+        let level = if voice_level.is_finite() {
+            voice_level.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let full = motion == Motion::Full;
-        self.set_mood(state);
+        let dt = self.retarget(state, dt, level);
         let since = match facts.run {
             Run::Done(at) | Run::NeedsYou(at) | Run::Failed(at) => at,
             Run::None | Run::Thinking | Run::Working => now,
@@ -165,11 +170,6 @@ impl Animator {
         } else {
             self.blink_at = None;
         }
-        let level = if voice_level.is_finite() {
-            voice_level.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
         let mut pose = self.tick(dt, level);
         if self.is_animating() {
             next_wake = Wake::Frame;
@@ -443,6 +443,30 @@ mod tests {
         let next = presenter.present(held, later + Duration::from_millis(16), Motion::Full, 0.0);
         let height = next.pose.eyes[0].half_h;
         assert!(rest.pose.eyes[0].half_h < height && height < 0.118);
+    }
+
+    #[test]
+    fn a_state_that_arrives_on_a_late_frame_eases_from_the_pose_on_screen() {
+        let at = Instant::now();
+        let mut presenter = Animator::new(Mood::Working, 1);
+        let run = |run| Facts {
+            run,
+            ..Facts::READY
+        };
+        let working = presenter.present(run(Run::Working), at, Motion::Full, 0.0);
+        assert_eq!(working.next_wake, Wake::Frame);
+        // The frame it asked for comes two seconds late and brings Done: the wait was Working's.
+        let late = at + Duration::from_secs(2);
+        let done = run(Run::Done(late));
+        let first = presenter.present(done, late, Motion::Full, 0.0);
+        let eye = first.pose.eyes[0];
+        assert_eq!(
+            (first.state, eye.half_h, eye.lid),
+            (Mood::Done, working.pose.eyes[0].half_h, 0.5)
+        );
+        let next = presenter.present(done, late + Duration::from_millis(16), Motion::Full, 0.0);
+        let height = next.pose.eyes[0].half_h;
+        assert!(0.06 < height && height < eye.half_h);
     }
 
     #[test]

@@ -71,9 +71,9 @@ the cap. They're short or occasional, so they're left until a profile shows them
 ## Kumo's rate
 
 The NativeShell shell's Kumo ([kumo.md](kumo.md#the-shader-kumo)) has a rate of its own,
-`KumoRate`: Balanced steps it 60 times a second where Kumo is what the person looks at
-(`Focus::Main`: the peek, onboarding, About) and 30 where it's small beside other content
-(`Focus::Ambient`), and Uncapped steps it on every refresh. `KumoRate::cap` gives the same
+`KumoRate`: Balanced steps it at most 60 times a second where Kumo is what the person looks at
+(`Focus::Main`: the peek, onboarding, About) and at most 30 where it's small beside other
+content (`Focus::Ambient`), and Uncapped steps it on every refresh. Both numbers are caps. `KumoRate::cap` gives the same
 `Pacer` its cap, so the divisor rule above holds: at 144 Hz, Balanced draws 48 a second in focus
 and 28.8 ambient. No setting picks Uncapped yet and no surface is ambient yet; a Gate preset
 reaches both. A Kumo at rest asks for no frame at any rate.

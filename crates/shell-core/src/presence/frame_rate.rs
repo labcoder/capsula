@@ -266,6 +266,8 @@ mod tests {
                 .map_or(288, |cap| drawn_in_two_seconds(cap, refresh))
         };
         assert_eq!(KumoRate::default(), KumoRate::Balanced);
+        assert_eq!(KumoRate::Balanced.cap(Focus::Main), Some(cap(60)));
+        assert_eq!(KumoRate::Balanced.cap(Focus::Ambient), Some(cap(30)));
         // The caps land on 48 and 28.8 a second at 144 Hz.
         assert_eq!(drawn(KumoRate::Balanced, Focus::Main), 96);
         assert_eq!(drawn(KumoRate::Balanced, Focus::Ambient), 58);
