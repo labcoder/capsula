@@ -98,6 +98,15 @@ impl fmt::Debug for ThreadRow {
     }
 }
 
+/// The task and exact run named by an admission or replacement warning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkingTask {
+    /// The working task, never Kumo's chat.
+    pub thread: ThreadId,
+    /// The exact admitted run.
+    pub run: RunId,
+}
+
 /// The latest saved facts for a task, independent of any live run announcement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskFact {
@@ -107,6 +116,11 @@ pub struct TaskFact {
     pub last_activity_ms: i64,
     /// Derived on the read, never written as task state.
     pub state: TaskState,
+}
+
+impl TaskFact {
+    /// A task sleeps strictly after this many milliseconds without real activity.
+    pub const QUIET_MS: i64 = 5 * 24 * 60 * 60 * 1_000;
 }
 
 /// A saved run reference and its stored outcome.

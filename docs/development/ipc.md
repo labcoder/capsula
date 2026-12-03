@@ -659,8 +659,8 @@ activity and a state derived at read time. None of those fields changes the page
 cursor. A stored active run does not establish live Working status; a run failure or
 interruption reads as Needs you.
 After strictly more than five quiet days, the state is Sleeping without discarding the saved
-outcome. A crash recovery timestamp does not count as activity. Done has no acknowledgement
-write, and these facts add no GPUI presentation.
+outcome. A crash recovery timestamp does not count as activity. Only explicitly opening
+the exact Done run acknowledges it, as described under [thread ops](#thread-ops).
 
 - **Credit.** The brain may send 512 KiB of data frames, headers included, before the shell
   grants more with `Credit`. That holds the largest frame the pipe allows, so no frame is too
@@ -740,6 +740,18 @@ write, and these facts add no GPUI presentation.
   both come with the first urgent brain-to-shell message.
 
 ## Thread ops
+
+The ordered store writer publishes `TaskAttention` on control: one standing task mark
+and, only on a live completion, the task whose Done animation just started. Needs you
+outranks Done for the standing mark. A new completion takes the bar for 1.5 seconds,
+then the standing mark returns. Reconnecting restores the standing mark without
+replaying the hop. Titles stay out of diagnostics and pipe recordings.
+
+Opening a displayed Done sends `ThreadOp::AcknowledgeDone { thread, run }`; neither
+a list read nor an automatic focus change acknowledges it. The write compares against
+the latest completed run of that task. A stale acknowledgement cannot clear a newer
+mark. Working comes from the brain's live run, not an Active database row or a pending
+turn on the shell.
 
 | Message | Pipe | Fields |
 |---|---|---|

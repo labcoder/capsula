@@ -18,6 +18,92 @@ const RECT: PhysicalRect = PhysicalRect {
 };
 
 #[test]
+fn task_fences_append_without_changing_ordinary_hold_frames() {
+    let working = super::WorkingTask {
+        thread: ThreadId(2),
+        run: RunId(3),
+    };
+    for (message, bytes) in [
+        (
+            ControlToBrain::VoiceHoldRecognized {
+                gesture: GestureId(5),
+                thread: Some(ThreadId(7)),
+                selection: 1,
+            },
+            &[27, 5, 1, 7, 1][..],
+        ),
+        (
+            ControlToBrain::ScreenHoldRecognized {
+                gesture: GestureId(5),
+                thread: Some(ThreadId(7)),
+                selection: 1,
+                t_qpc: 8,
+                notice: None,
+            },
+            &[29, 5, 1, 7, 1, 8, 0],
+        ),
+        (
+            ControlToBrain::TaskHoldRecognized {
+                gesture: GestureId(5),
+                thread: Some(ThreadId(7)),
+                selection: 1,
+                working,
+                screen: Some(Box::new((8, None))),
+            },
+            &[40, 5, 1, 7, 1, 2, 3, 1, 8, 0],
+        ),
+    ] {
+        assert_eq!(postcard::to_allocvec(&message).unwrap(), bytes);
+        assert_eq!(frame::decode::<ControlToBrain>(bytes).unwrap(), message);
+    }
+}
+
+#[test]
+fn done_ack_and_attention_append_their_wire_tags() {
+    let op = ControlToBrain::ThreadOp(super::ThreadOp::AcknowledgeDone {
+        thread: ThreadId(2),
+        run: RunId(3),
+    });
+    assert_eq!(postcard::to_allocvec(&op).unwrap(), [7, 2, 2, 3]);
+    assert_eq!(frame::decode::<ControlToBrain>(&[7, 2, 2, 3]).unwrap(), op);
+    let cleared = ControlToShell::TaskAttention {
+        task: None,
+        completed: None,
+    };
+    assert_eq!(postcard::to_allocvec(&cleared).unwrap(), [41, 0, 0]);
+    assert_eq!(
+        frame::decode::<ControlToShell>(&[41, 0, 0]).unwrap(),
+        cleared
+    );
+}
+
+#[test]
+fn task_titles_stay_out_of_control_diagnostics_and_recordings() {
+    let title = "private-task-title";
+    let message = ControlToShell::TaskAttention {
+        completed: None,
+        task: Some(Box::new(super::ThreadRow {
+            id: ThreadId(2),
+            title: title.to_owned(),
+            updated_ms: 10,
+            kind: super::ThreadKind::Thread,
+            choice: None,
+            task: Some(super::TaskFact {
+                latest_run: None,
+                last_activity_ms: 10,
+                state: super::TaskState::NeedsYou,
+            }),
+        })),
+    };
+    let payload = postcard::to_allocvec(&message).unwrap();
+    redacted(&message, Direction::ToShell, "TaskAttention", payload.len());
+    round_trip(&message, Pipe::Control, payload.len());
+    let debug = format!("{message:?}");
+    assert!(!debug.contains(title));
+    assert!(!debug.contains(&format!("{:?}", title.as_bytes())));
+}
+
+#[test]
 fn voice_only_hold_controls_append_tags_without_screen_authority() {
     let recognized = ControlToBrain::VoiceHoldRecognized {
         gesture: GESTURE,

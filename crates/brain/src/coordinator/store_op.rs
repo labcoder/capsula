@@ -307,6 +307,20 @@ pub enum StoreOp {
         /// The thread.
         thread: ThreadId,
     },
+    /// Start or stop publishing saved task attention for the pair.
+    WatchTaskAttention {
+        /// The pair served by the snapshot, or `None` when it is lost.
+        session: Option<u64>,
+    },
+    /// Acknowledge only the Done run the current pair actually opened.
+    AcknowledgeTaskDone {
+        /// The pair that opened the task.
+        session: u64,
+        /// The opened task.
+        thread: ThreadId,
+        /// The Done run displayed for the task.
+        run: RunId,
+    },
     /// Retitle a live task. A user title always applies; a model title only over first words,
     /// and only in the deletion generation it names. `TitleSet` answers it.
     SetTitle {
@@ -428,6 +442,8 @@ impl StoreOp {
             | Self::ClearScenes { .. }
             | Self::KeepScene { .. }
             | Self::Delete { .. }
+            | Self::WatchTaskAttention { .. }
+            | Self::AcknowledgeTaskDone { .. }
             | Self::SetTitle { .. }
             | Self::StoreSummary { .. }
             | Self::SetModel { .. }
@@ -442,7 +458,7 @@ impl StoreOp {
         }
     }
 
-    /// Answers an operation that couldn't reach the store; a heard point has no answer.
+    /// Answers an operation that couldn't reach the store, when it has a reply.
     pub fn failed(&self) -> Option<Input> {
         Some(match self {
             Self::ReadHold(read) => Input::HoldPrepared {
@@ -535,13 +551,13 @@ impl StoreOp {
                 result: Err(super::ScreenGrantRefusal::Store),
             },
             Self::Heard { .. }
+            | Self::WatchTaskAttention { .. }
+            | Self::AcknowledgeTaskDone { .. }
             | Self::RestoreScreen { .. }
             | Self::WithdrawScreen { .. }
             | Self::RepairScreen { .. }
             | Self::CantSeeScreen { .. }
-            | Self::SentScreen { .. } => {
-                return None;
-            }
+            | Self::SentScreen { .. } => return None,
         })
     }
 }

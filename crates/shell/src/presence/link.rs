@@ -236,12 +236,14 @@ impl Presence {
                     thread,
                     outcome,
                     last_run,
+                    ..
                 } => self.thread_deleted(thread, outcome, last_run, cx),
                 LinkEvent::TurnRefused { turn, thread, .. } => {
                     self.runs.refused(turn, thread);
                     self.sync_deletes(cx);
                 }
                 LinkEvent::ThreadsChanged => self.threads_changed(cx),
+                LinkEvent::TaskAttention { .. } => {}
                 LinkEvent::Connections { generation, view } => {
                     self.connections_changed(generation, view, cx);
                 }

@@ -484,6 +484,17 @@ impl<S: AsyncRead + AsyncWrite> Shell<S> {
 
     /// The next control frame: one held while it waited on data, or the next one read.
     async fn next_control(&mut self) -> Result<Option<ControlToShell>, frame::FrameError> {
+        loop {
+            let next = self.next_control_with_attention().await?;
+            if !matches!(next, Some(ControlToShell::TaskAttention { .. })) {
+                return Ok(next);
+            }
+        }
+    }
+
+    async fn next_control_with_attention(
+        &mut self,
+    ) -> Result<Option<ControlToShell>, frame::FrameError> {
         match self.held.pop_front() {
             Some(held) => Ok(Some(held)),
             None => ipc::read(&mut self.control_in, Pipe::Control).await,

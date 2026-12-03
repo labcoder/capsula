@@ -20,7 +20,6 @@ use tokio::io::AsyncRead;
 use super::{Ended, Shell, duplex};
 use crate::context::{Origin, RunSnapshot};
 use crate::coordinator::{BuildContext, BuildKey};
-use crate::ipc;
 #[cfg(windows)]
 use crate::platform::{
     set_dacl,
@@ -371,7 +370,10 @@ async fn names_never_reach_the_tap_in_either_direction() {
     tap::dump(&mut recorded.as_slice(), &mut dumped).expect("dumps");
     let dumped = String::from_utf8(dumped).expect("utf-8");
     assert!(!dumped.contains(NAME), "{dumped}");
-    let lines: Vec<_> = dumped.lines().collect();
+    let lines: Vec<_> = dumped
+        .lines()
+        .filter(|line| !line.contains("brain -> shell  TaskAttention ("))
+        .collect();
     assert!(lines[0].contains("brain -> shell  Settings ("), "{dumped}");
     assert!(lines[1].contains("brain -> shell  Account ("), "{dumped}");
     assert!(lines[2].contains("brain -> shell  Connections(ConnectionsView { anthropic: Missing, anthropic_revision: None, claude_code: NotFound })"), "{dumped}");
@@ -541,7 +543,7 @@ async fn a_failed_write_is_answered_unchanged_and_the_next_change_still_saves() 
         // The watchdog keeps pinging and hearing pongs while the write is held.
         let mut pings = 0;
         while pings < 2 {
-            let next = ipc::read::<ControlToShell>(&mut shell.control_in, Pipe::Control);
+            let next = shell.next_control();
             match tokio::time::timeout(super::PATIENCE, next).await {
                 Ok(Ok(Some(ControlToShell::Ping))) => {
                     pings += 1;

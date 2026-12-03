@@ -1518,6 +1518,17 @@ async fn an_idle_connection_with_nothing_owed_pings_and_writes_nothing() {
     let mut tap = Tap::from_env();
     let client = async {
         assert_eq!(shell.scenes().await, []);
+        let opening = timeout(PATIENCE, shell.next_control_with_attention())
+            .await
+            .expect("in time")
+            .expect("readable");
+        assert_eq!(
+            opening,
+            Some(ControlToShell::TaskAttention {
+                task: None,
+                completed: None,
+            })
+        );
         // A deadline to outlast: two ping intervals and the first retry wait.
         let read = crate::ipc::read::<ControlToShell>(&mut shell.control_in, Pipe::Control);
         let read = timeout(Duration::from_millis(1200), read).await;
@@ -1527,7 +1538,8 @@ async fn an_idle_connection_with_nothing_owed_pings_and_writes_nothing() {
     let (ended, ()) = tokio::join!(brain.serve(control, data, &mut tap), client);
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
-    let ops = std::iter::from_fn(|| observed.try_recv().ok())
-        .filter(|seen| matches!(seen, Seen::StoreOpQueued(_) | Seen::StoreOpStarted(_)));
-    assert_eq!(ops.count(), 0, "no store op");
+    let writes = std::iter::from_fn(|| observed.try_recv().ok()).filter(|seen| {
+        matches!(seen, Seen::StoreOpQueued(op) if !matches!(op, StoreOp::WatchTaskAttention { .. }))
+    });
+    assert_eq!(writes.count(), 0, "no write");
 }

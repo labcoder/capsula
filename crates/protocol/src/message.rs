@@ -50,7 +50,7 @@ pub use issues::{
 };
 pub use pages::{
     DeliveryProof, EventId, HistoryFailure, HistoryFailureCause, PageEvent, PageEventKind, PageOf,
-    TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadCursor, ThreadRow,
+    TaskFact, TaskRun, TaskRunOutcome, TaskState, ThreadCursor, ThreadRow, WorkingTask,
 };
 pub use scenes::{
     MAX_SCENE_LOG_ENTRIES, MAX_SCENE_SNAPSHOT_BYTES, MAX_SCENE_STAGING_BYTES, SceneCut, SceneCuts,
@@ -590,6 +590,20 @@ pub enum ControlToBrain {
         /// The thread.
         thread: ThreadId,
     },
+    /// A hold whose warning named the task it would interrupt. Ordinary holds never
+    /// authorize stopping another task. The brain rechecks the identity at admission.
+    TaskHoldRecognized {
+        /// The connection-local gesture.
+        gesture: GestureId,
+        /// The conversation the words are for.
+        thread: Option<ThreadId>,
+        /// The selection revision at recognition.
+        selection: u64,
+        /// The task named by the warning.
+        working: WorkingTask,
+        /// Screen recognition time and offer revision; absent for a voice-only hold.
+        screen: Option<Box<(u64, Option<NoticeRevision>)>>,
+    },
 }
 
 /// What a thread's delete came to.
@@ -864,6 +878,13 @@ pub enum ControlToShell {
         thread: ThreadId,
         /// The committed choice, `Missing` for no live thread, or `Failed`.
         result: ChoiceRead,
+    },
+    /// The highest-priority saved task notice, independent of pending shell turns.
+    TaskAttention {
+        /// The committed task, or none when no task needs a mark.
+        task: Option<Box<ThreadRow>>,
+        /// The newly committed Done to announce on this pair; never replayed on reconnect.
+        completed: Option<Box<ThreadRow>>,
     },
 }
 

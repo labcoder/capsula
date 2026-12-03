@@ -26,6 +26,8 @@ impl LinkEvent {
     pub fn stale(&self, current: Option<u64>) -> bool {
         match self {
             Self::RunState { generation, .. }
+            | Self::TaskAttention { generation, .. }
+            | Self::ThreadDeleted { generation, .. }
             | Self::TurnRefused { generation, .. }
             | Self::VoiceHold { generation, .. }
             | Self::CaptureDone { generation, .. }
