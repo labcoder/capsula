@@ -88,6 +88,7 @@ impl Tapped for ControlToBrain {
             Self::StepReady { .. } => "StepReady",
             Self::ReadModel { .. } => "ReadModel",
             Self::ClearMainChat { .. } => "ClearMainChat",
+            Self::EraseProfile { .. } => "EraseProfile",
         }
     }
 
@@ -170,6 +171,7 @@ impl Tapped for ControlToShell {
             Self::ThreadModelRead { .. } => "ThreadModelRead",
             Self::MainChatCleared { .. } => "MainChatCleared",
             Self::HistoryCleanupPending(_) => "HistoryCleanupPending",
+            Self::ProfileErase { .. } => "ProfileErase",
             Self::Voice(_) => "Voice",
             Self::GitHubError(_) => "GitHubError",
             Self::DrawingReplacementFailed { .. } => "DrawingReplacementFailed",

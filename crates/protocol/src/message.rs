@@ -13,6 +13,7 @@ pub use kumochi_scene::display::TextMetricsV1;
 mod account;
 mod connections;
 mod content;
+mod erase;
 mod error;
 #[macro_use]
 mod github;
@@ -35,6 +36,7 @@ pub use connections::{
     KeyStagePlan, KeyView, Unsupported, VersionError, validate_anthropic_key,
 };
 pub use content::Content;
+pub use erase::{Category, EraseState, Remaining};
 pub use error::{
     Action, ErrorArg, ErrorKey, MAX_ERROR_ACTIONS, MAX_ERROR_ARGS, TooMany, UserError,
 };
@@ -597,6 +599,15 @@ pub enum ControlToBrain {
         /// Number of turns submitted on this connection before confirmation.
         after_turns: u32,
     },
+    /// Delete everything: chats, tasks, drawings, connections, settings and logs, and the speech
+    /// models when `remove_models`. Answered by [`ControlToShell::ProfileErase`] on this
+    /// connection. Never replay this command on a later connection. Appended.
+    EraseProfile {
+        /// This connection's request number.
+        request: u32,
+        /// Also delete the downloaded speech models.
+        remove_models: bool,
+    },
 }
 
 /// A main chat clear distinguishes the logical commit from removal of old disk copies.
@@ -900,6 +911,15 @@ pub enum ControlToShell {
     /// Whether deletion of chat or task history still owes physical disk cleanup.
     /// Current on connect and on change; not a receipt for any user command.
     HistoryCleanupPending(bool),
+    /// Where a Delete everything stands: the answer to [`ControlToBrain::EraseProfile`] with its
+    /// `request`, and, while an erase is owed, the first message on every connection with none.
+    /// Appended.
+    ProfileErase {
+        /// The request it answers; `None` from a start that found the erase owed.
+        request: Option<u32>,
+        /// Where the erase stands.
+        state: EraseState,
+    },
 }
 
 /// What a screen hold carried into its turn. It never says the window was sent: a run can end

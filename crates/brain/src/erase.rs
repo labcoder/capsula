@@ -16,7 +16,7 @@ use kumochi_protocol::constants::{
     AUTHORITY_FILE, CLAUDE_CODE_DIR, CLAUDE_CODE_LOCK, CONFIG_FILE, LOGS_DIR, SESSION_LOCK,
     SHELL_LOCK, STORE_FILE,
 };
-use kumochi_protocol::message::ThreadId;
+use kumochi_protocol::message::{Category, Remaining, ThreadId};
 use kumochi_protocol::voice::{MODELS_DIR, VoicePart};
 
 use crate::config::Config;
