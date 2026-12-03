@@ -451,8 +451,10 @@ rounded once. Sizes below are logical pixels.
   the bar and pushed to stay 12 inside the work area. On a work area too small for it, the card
   shrinks to what fits inside those margins (140 × 110 gives a 116 × 34 card) rather than leave it.
 - **Kumo.** A 64 square centred on the card's upper side. Kumo is a picture and owns no input pixels.
-  At the upper end of a side edge his square lies above the work area. A place whose Kumo square
-  would leave the coordinate range is refused.
+  On a side edge, the card moves down only as far as needed to make room for Kumo above it,
+  stopping at the card's lower margin if the work area is too short for both. The bar stays put,
+  and Kumo keeps the same place on the card at either end. A place whose Kumo square would
+  leave the coordinate range is refused.
 - **Panel.** 520 wide, at most 600 tall and never taller than the work area less 48, radius 22,
   24 from the edge, centred on the bar and kept 12 inside the work area.
 
