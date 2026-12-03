@@ -590,6 +590,29 @@ pub enum ControlToBrain {
         /// The thread.
         thread: ThreadId,
     },
+    /// Clear only the main chat. Never replay this command on a later connection.
+    ClearMainChat {
+        /// This connection's request number.
+        request: u32,
+        /// Number of turns submitted on this connection before confirmation.
+        after_turns: u32,
+    },
+}
+
+/// A main chat clear distinguishes the logical commit from removal of old disk copies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClearChatOutcome {
+    /// Work still owns the chat; nothing was erased.
+    Busy,
+    /// The transaction did not commit.
+    Failed,
+    /// Invalidate the old chat now. Disk cleanup is still owed.
+    CleanupPending {
+        /// Newest removed run, so late frames from its generation can be discarded.
+        last_run: Option<RunId>,
+    },
+    /// The clean copy is installed and leftover files have been removed.
+    Complete,
 }
 
 /// What a thread's delete came to.
@@ -865,6 +888,18 @@ pub enum ControlToShell {
         /// The committed choice, `Missing` for no live thread, or `Failed`.
         result: ChoiceRead,
     },
+    /// Status of a confirmed clear on the requesting connection.
+    MainChatCleared {
+        /// The request number of the confirmed clear.
+        request: u32,
+        /// The main thread, whose identity survives the clear.
+        thread: ThreadId,
+        /// Only the logical commit invalidates the chat.
+        outcome: ClearChatOutcome,
+    },
+    /// Whether deletion of chat or task history still owes physical disk cleanup.
+    /// Current on connect and on change; not a receipt for any user command.
+    HistoryCleanupPending(bool),
 }
 
 /// What a screen hold carried into its turn. It never says the window was sent: a run can end

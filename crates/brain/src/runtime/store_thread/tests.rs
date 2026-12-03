@@ -10,12 +10,14 @@ use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::constants::SESSION_LOCK;
-use kumochi_protocol::message::{DataToShell, Deleted, PageOf, RunId, Step, ThreadId};
+use kumochi_protocol::message::{
+    ClearChatOutcome, DataToShell, Deleted, PageOf, RunId, Step, ThreadId,
+};
 use rusqlite::Connection;
 use tokio::sync::mpsc;
 
 use super::{Attempt, Purger, Schedule, StoreThread};
-use crate::coordinator::{Input, StoreOp};
+use crate::coordinator::{ClearMainKey, Input, StoreOp};
 use crate::platform::{SessionLock, SessionLockError};
 use crate::store::{Cancel, Pause, Pauses, Point, RunEnd, SceneTarget, Store, Swap, UnsentScreen};
 use crate::test_support::Scratch;
@@ -262,9 +264,13 @@ fn an_old_store_that_cant_be_removed_is_retried_in_session_and_at_the_next_start
     let store = Store::open(&scratch.db()).expect("reopen");
     assert!(!store.purge_pending());
     let (thread, attempts) = spawn(store);
+    let cleanup = thread.history_cleanup();
+    assert!(*cleanup.borrow(), "the leftover alone owes cleanup");
     assert_eq!(next(&attempts), Attempt::Failed);
+    assert!(*cleanup.borrow(), "a blocked removal still owes cleanup");
     drop(holder);
     done_after(&attempts, &[Attempt::Failed]);
+    assert!(!*cleanup.borrow(), "the leftover has now been removed");
     thread.close().blocking_recv().expect("closed");
     assert_eq!(purge_files(&scratch), Vec::<PathBuf>::new());
 }
@@ -961,6 +967,66 @@ fn copies_made_stale_back_off_until_one_finishes() {
     let first = Duration::from_secs(60);
     let timeout = purger.timeout().expect("fresh retry after completion");
     assert!((first.saturating_sub(before.elapsed())..=first).contains(&timeout));
+}
+
+#[test]
+fn main_clear_reports_its_commit_before_a_blocked_purge_and_completion_after_retry() {
+    let scratch = Scratch::new("main-clear-purge");
+    let mut store = Store::open(&scratch.db()).unwrap();
+    store.recover().unwrap();
+    let thread = store.main_thread().unwrap();
+    let key = ClearMainKey {
+        epoch: 2,
+        request: 3,
+    };
+    let (acks, mut replies) = mpsc::unbounded_channel();
+    let (heard, attempts) = std_mpsc::channel();
+    let schedule = Schedule {
+        free_space: |_| Ok(0),
+        attempts: Some(heard),
+        ..Schedule::default()
+    };
+    let mut purger = Purger::new(schedule, &store);
+    let mut cleanup = purger.history_cleanup.subscribe();
+    assert!(!*cleanup.borrow_and_update());
+    super::serve_op(
+        &mut store,
+        &mut purger,
+        &acks,
+        &mut BTreeMap::new(),
+        StoreOp::ClearMain { key, thread },
+    );
+    assert_eq!(
+        replies.try_recv().unwrap(),
+        Input::MainChatStored {
+            key,
+            outcome: ClearChatOutcome::CleanupPending { last_run: None },
+        }
+    );
+    assert!(*cleanup.borrow_and_update());
+    purger.start(&mut store);
+    assert_eq!(next(&attempts), Attempt::NoRoom);
+    assert_eq!(replies.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+    assert!(*cleanup.borrow_and_update());
+    assert!(!cleanup.has_changed().unwrap());
+
+    purger.schedule.free_space = |_| Ok(u64::MAX);
+    purger.next = Some(Instant::now());
+    let end = Instant::now() + PATIENCE;
+    while purger.timeout().is_some() {
+        purger.tick(&mut store);
+        assert!(Instant::now() < end, "the purge retry finishes");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(next(&attempts), Attempt::Done);
+    assert!(!store.purge_pending());
+    assert!(purge_files(&scratch).is_empty());
+    assert_eq!(
+        replies.try_recv().unwrap(),
+        Input::MainChatPurged { key, thread }
+    );
+    assert!(cleanup.has_changed().unwrap());
+    assert!(!*cleanup.borrow_and_update());
 }
 
 #[test]

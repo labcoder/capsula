@@ -41,15 +41,15 @@ use std::time::Duration;
 use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::message::DataToBrain::{Hello, QueuedHello, TextMetrics};
 use kumochi_protocol::message::{
-    AudioSession, ConnectionKind, ControlToBrain, ControlToShell, DATA_WINDOW, DataToBrain,
-    DataToShell, Deleted, MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, RunId, SceneDescriptor, SceneId,
-    SegmentStart, SpeechPcm, ThreadId, Transcript,
+    AudioSession, ClearChatOutcome, ConnectionKind, ControlToBrain, ControlToShell, DATA_WINDOW,
+    DataToBrain, DataToShell, Deleted, MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, RunId,
+    SceneDescriptor, SceneId, SegmentStart, SpeechPcm, ThreadId, Transcript,
 };
 use kumochi_protocol::tap::{Direction, Tapped as _};
 use kumochi_scene::display::TextMetricsV1;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::mpsc::error::TrySendError;
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::Instant;
 
 use crate::config::Config;
@@ -695,6 +695,9 @@ impl Brain {
                     Input::Deleted {
                         outcome: Deleted::NotHidden,
                         ..
+                    } | Input::MainChatStored {
+                        outcome: ClearChatOutcome::Busy | ClearChatOutcome::Failed,
+                        ..
                     }
                 );
                 self.offline(input);
@@ -898,6 +901,45 @@ impl Brain {
     fn handle(&mut self, input: Input) -> Option<Vec<Effect>> {
         self.hold_fence(&input);
         let input = match input {
+            Input::ClearMainChat {
+                request,
+                after_turns,
+            } => {
+                let thread = self.config.view().main_thread;
+                if self.filing.conflicts_with_clear(thread) {
+                    return Some(vec![Effect::Control(ControlToShell::MainChatCleared {
+                        request,
+                        thread,
+                        outcome: ClearChatOutcome::Busy,
+                    })]);
+                }
+                let key = crate::coordinator::ClearMainKey {
+                    epoch: self.epoch,
+                    request,
+                };
+                let effects = self.coordinator.clear_main(key, after_turns);
+                if effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::Store(StoreOp::ClearMain { .. })))
+                {
+                    self.hold_fence(&Input::Delete {
+                        thread,
+                        after_turns,
+                        resend: false,
+                    });
+                }
+                self.settle_mcp();
+                return Some(effects);
+            }
+            Input::MainChatPurged { key, thread } => {
+                return (key.epoch == self.epoch).then(|| {
+                    vec![Effect::Control(ControlToShell::MainChatCleared {
+                        request: key.request,
+                        thread,
+                        outcome: ClearChatOutcome::Complete,
+                    })]
+                });
+            }
             Input::IssueWritten { serial, reply } => {
                 return Some(self.issue_written(serial, reply));
             }
@@ -926,6 +968,15 @@ impl Brain {
             }
             other => other,
         };
+        if matches!(
+            input,
+            Input::MainChatStored {
+                outcome: ClearChatOutcome::CleanupPending { .. },
+                ..
+            }
+        ) {
+            self.filing.retire_offers(self.config.view().main_thread);
+        }
         if matches!(input, Input::ShellLost) {
             self.filing.cancel();
         }
@@ -1311,6 +1362,8 @@ impl Brain {
         if let Err(ended) = self.open(&mut link) {
             return ended;
         }
+        let mut history_cleanup = self.store.as_ref().map(StoreThread::history_cleanup);
+        let mut reported_cleanup = None;
         loop {
             if !turns.is_empty() {
                 self.holds
@@ -1323,6 +1376,19 @@ impl Brain {
                 return ended;
             }
             let described = link.recovery.is_some();
+            if described
+                && reported_cleanup.is_none()
+                && let Some(history) = &mut history_cleanup
+            {
+                let pending = *history.borrow_and_update();
+                if link
+                    .control(&ControlToShell::HistoryCleanupPending(pending))
+                    .is_err()
+                {
+                    return Ended::Lost;
+                }
+                reported_cleanup = Some(pending);
+            }
             let running = self.coordinator.current_run();
             let deadline = self.deadline;
             let first_pcm = self.pump.as_ref().and_then(Pump::first_pcm_deadline);
@@ -1392,6 +1458,17 @@ impl Brain {
                     continue;
                 }
                 Some(input) = self.inputs.recv() => input,
+                pending = cleanup_changed(&mut history_cleanup), if described => {
+                    if let Some(pending) = pending
+                        && reported_cleanup != Some(pending)
+                    {
+                        if link.control(&ControlToShell::HistoryCleanupPending(pending)).is_err() {
+                            return Ended::Lost;
+                        }
+                        reported_cleanup = Some(pending);
+                    }
+                    continue;
+                }
                 receipt = recovery::reaccounted(&mut self.drawing_reaccount) => {
                     if !described && let Some(receipt) = receipt {
                         self.receive_reaccount(barrier.deadline, receipt);
@@ -1568,7 +1645,7 @@ impl Brain {
         if link.recovery.is_some() {
             return Ok(());
         }
-        let settled = self.coordinator.settled();
+        let settled = !self.coordinator.main_clearing() && self.coordinator.settled();
         if Instant::now() >= barrier.deadline {
             if !barrier.settled || !settled {
                 tracing::warn!("the visible scenes didn't settle in time; ending the connection");
@@ -1975,6 +2052,17 @@ impl Brain {
                         shell.queue.borrow_mut().revoke_scenes(&scenes);
                     }
                 }
+                Effect::RevokeMainReads { thread } => {
+                    if let Some(shell) = link.as_deref_mut() {
+                        let revoked = shell.queue.borrow_mut().revoke_thread_reads(thread).is_ok();
+                        if revoked {
+                            shell.ready.notify_one();
+                        } else {
+                            full = true;
+                            link = None;
+                        }
+                    }
+                }
                 Effect::RetireScenes { scenes, successor } => {
                     if let Some(shell) = link.as_deref_mut()
                         && shell.retire_scenes(scenes, successor).is_err()
@@ -2190,7 +2278,14 @@ async fn read_data<const WATCH_FATAL: bool>(
                 }
             }
             Ok(Some(DataToBrain::PageRequest { request, page })) => {
-                let Some(key) = queue.borrow_mut().admit_page(epoch, request) else {
+                let thread = match &page {
+                    kumochi_protocol::message::PageOf::Events { thread, .. }
+                    | kumochi_protocol::message::PageOf::EventsAfter { thread, .. } => {
+                        Some(*thread)
+                    }
+                    kumochi_protocol::message::PageOf::Threads { .. } => None,
+                };
+                let Some(key) = queue.borrow_mut().admit_thread_page(epoch, request, thread) else {
                     return Ended::Broken("too many unanswered page requests");
                 };
                 ready.notify_one();
@@ -2482,9 +2577,10 @@ impl<'a, 't> Link<'a, 't> {
                 Owner::Presentation
             }
             DataToShell::SceneCutApplied { cut, .. } if cut.activated == 0 => Owner::Marker,
+            DataToShell::IssueCard(card) | DataToShell::IssueReview { card, .. } => {
+                Owner::IssueDraft(card.thread)
+            }
             DataToShell::Models { .. }
-            | DataToShell::IssueCard(_)
-            | DataToShell::IssueReview { .. }
             | DataToShell::HoldWords { .. }
             | DataToShell::HoldStored { .. }
             | DataToShell::EventsChanged { .. } => Owner::Marker,
@@ -2500,7 +2596,7 @@ impl<'a, 't> Link<'a, 't> {
             return Err(Full);
         };
         if matches!(message, DataToShell::IssueReview { .. }) {
-            self.queue.borrow_mut().push_review(frame)?;
+            self.queue.borrow_mut().push_review(owner, frame)?;
         } else if matches!(
             message,
             DataToShell::SceneSnapshot { .. } | DataToShell::SceneSnapshotV1 { .. }
@@ -2574,4 +2670,15 @@ async fn sleep_until(at: Option<Instant>) {
         Some(at) => tokio::time::sleep_until(at).await,
         None => std::future::pending().await,
     }
+}
+
+async fn cleanup_changed(history: &mut Option<watch::Receiver<bool>>) -> Option<bool> {
+    let Some(receiver) = history else {
+        return std::future::pending().await;
+    };
+    if receiver.changed().await.is_err() {
+        *history = None;
+        return None;
+    }
+    Some(*receiver.borrow_and_update())
 }

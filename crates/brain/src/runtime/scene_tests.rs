@@ -1518,6 +1518,10 @@ async fn an_idle_connection_with_nothing_owed_pings_and_writes_nothing() {
     let mut tap = Tap::from_env();
     let client = async {
         assert_eq!(shell.scenes().await, []);
+        assert_eq!(
+            shell.next_wire_control().await.unwrap(),
+            Some(ControlToShell::HistoryCleanupPending(false))
+        );
         // A deadline to outlast: two ping intervals and the first retry wait.
         let read = crate::ipc::read::<ControlToShell>(&mut shell.control_in, Pipe::Control);
         let read = timeout(Duration::from_millis(1200), read).await;

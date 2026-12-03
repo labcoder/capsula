@@ -12,7 +12,9 @@ use std::fmt;
 use std::time::Instant;
 
 mod choice;
+mod clear;
 pub use choice::{Choice, MODEL_READ_RETRY, MODEL_WRITE_TIME};
+pub use clear::ClearChatUpdate;
 mod hold;
 use hold::Hold;
 pub use hold::{HoldRelease, ScreenLine, ScreenNotice};
@@ -199,6 +201,7 @@ pub struct Runs {
     replaced: Option<Live>,
     /// The highest run Esc stopped; anything of it or older is dropped when applied.
     fence: RunId,
+    clear: clear::Clear,
     /// The highest run any `RunState` named; only its first state can bind a typed turn.
     answered: RunId,
     /// The run whose two endings came in last, until the caller takes it.
@@ -221,6 +224,7 @@ pub struct Runs {
     /// starts only once its turn is stored.
     durable: bool,
     shown: Option<Shown>,
+    detached_shown_thread: Option<ThreadId>,
     drawing: Drawing,
     /// The brain the last connection reached.
     incarnation: Option<Incarnation>,
@@ -406,6 +410,9 @@ impl Runs {
         if !self.connected || self.main.is_none() {
             return Err(Refused::Offline);
         }
+        if self.main_chat_write_blocked() {
+            return Err(Refused::Busy);
+        }
         if self.target == Target::New
             && self
                 .submitted
@@ -519,6 +526,9 @@ impl Runs {
         draft: &str,
         send: impl FnOnce(DataToBrain) -> bool,
     ) -> Result<(), Refused> {
+        if self.main_chat_write_blocked() {
+            return Err(Refused::Busy);
+        }
         let Some((_, submitted)) = self.recovery.take_if(|(owner, _)| *owner == run) else {
             return Err(Refused::Busy);
         };
@@ -697,6 +707,9 @@ impl Runs {
         audio: AudioSession,
         send: impl FnOnce(DataToBrain) -> bool,
     ) -> Result<(), Refused> {
+        if self.main_chat_write_blocked() {
+            return Err(Refused::Busy);
+        }
         self.cancel_hold();
         if audio == AudioSession::Legacy {
             self.forget_texts(|_| true);
@@ -746,6 +759,7 @@ impl Runs {
         self.hold_cancel = None;
         self.answered = RunId(0);
         self.fence = RunId(0);
+        self.clear = clear::Clear::default();
         self.pending_stops.clear();
         self.forget_texts(|_| true);
         // A new thread whose first turn the last brain never stored doesn't exist for this one.
@@ -757,6 +771,7 @@ impl Runs {
         // The answer stays on screen, but run 0 is none of the new brain's runs.
         if let Some(shown) = &mut self.shown {
             shown.run = RunId(0);
+            self.detached_shown_thread = shown.thread.or(self.detached_shown_thread);
             shown.thread = None;
             shown.done = false;
         }
@@ -888,6 +903,7 @@ impl Runs {
     pub fn connected(&mut self, generation: u64) {
         self.choice.connected(generation);
         self.connected = true;
+        self.clear.connected(generation);
         self.screen_holds = None;
         self.turns_sent = 0;
         self.drawing.connected(generation);
@@ -900,8 +916,13 @@ impl Runs {
         self.cancel_hold();
         self.hold_cancel = None;
         self.connected = false;
+        if let Some(main) = self.unconfirmed_main_chat_clear() {
+            let _ = self.discard_main_preview(main);
+        }
+        self.clear.disconnected();
         self.screen_holds = None;
         if let Some(shown) = &mut self.shown {
+            self.detached_shown_thread = shown.thread.or(self.detached_shown_thread);
             shown.thread = None;
             shown.done = false;
         }
@@ -963,6 +984,9 @@ impl Runs {
         error: Option<&UserError>,
         origin: Option<RunOrigin>,
     ) -> Applied {
+        if self.main_run_cleared(run, thread) {
+            return Applied::default();
+        }
         let mut applied = Applied::default();
         let newly_named = run > self.answered;
         let stopped = self.owned_disposition(run) == RunDisposition::Stopped;
@@ -1112,13 +1136,17 @@ impl Runs {
     /// A data frame of `bytes` on the pipe. Returns the credit to grant for it now: none while
     /// it's held for its run's first `RunState`.
     pub fn apply_data(&mut self, message: DataToShell, bytes: u32) -> u32 {
+        let run = run_of(&message);
+        if run.is_some_and(|run| self.cleared_run_data(run)) {
+            return bytes;
+        }
         if let DataToShell::RunEnd { run } = &message
             && let Some(pending) = self.pending_stops.get_mut(run)
         {
             pending.data_ended = true;
             self.retire_stop(*run);
         }
-        if run_of(&message).is_some_and(|run| run > self.answered) {
+        if run.is_some_and(|run| run > self.answered) {
             self.held.push((message, bytes));
             return 0;
         }
@@ -1241,6 +1269,7 @@ impl Runs {
                 thread,
                 ..Shown::default()
             });
+            self.detached_shown_thread = None;
         }
         self.shown.as_mut()
     }

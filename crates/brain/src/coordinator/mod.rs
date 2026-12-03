@@ -43,9 +43,9 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::message::{
-    ConnectionKind, Content, ControlToShell, Cursor, DataToShell, Deleted, Narration,
-    OutputGeneration, PageOf, Phase, RunId, SceneId, SegmentId, SpeechDecision, SpeechDispatch,
-    SpeechRetirement, Step, ThreadId, ThreadOp, UserError,
+    ClearChatOutcome, ConnectionKind, Content, ControlToShell, Cursor, DataToShell, Deleted,
+    Narration, OutputGeneration, PageOf, Phase, RunId, SceneId, SegmentId, SpeechDecision,
+    SpeechDispatch, SpeechRetirement, Step, ThreadId, ThreadOp, UserError,
 };
 
 use crate::engines::{RunRequest, TurnEvent};
@@ -58,6 +58,7 @@ pub(crate) use availability::PictureRoutes;
 pub(crate) use availability::{Arrived, model_unavailable};
 pub use availability::{Availability, Ready, RefusedKey};
 pub use cards::{CardRead, Cards};
+pub use delete::ClearMainKey;
 pub use hold::{HoldKey, HoldRead, HoldSnapshot};
 pub use inline::{CompactBuilt, CompactContext};
 pub(crate) use job::JobAsk;
@@ -369,6 +370,27 @@ pub enum Input {
         /// The thread's newest stored run, read before its rows went.
         last_run: Option<RunId>,
     },
+    /// The shell confirmed clearing the pinned chat.
+    ClearMainChat {
+        /// The connection-local request.
+        request: u32,
+        /// The submits sent before confirmation.
+        after_turns: u32,
+    },
+    /// The writer settled the logical clear.
+    MainChatStored {
+        /// The originating connection and request.
+        key: ClearMainKey,
+        /// Busy, failed, or committed with cleanup pending.
+        outcome: ClearChatOutcome,
+    },
+    /// The clean copy is installed and no disk copies remain.
+    MainChatPurged {
+        /// The originating connection and request.
+        key: ClearMainKey,
+        /// The cleared chat.
+        thread: ThreadId,
+    },
     /// The shell renamed a task or set a thread's model.
     ThreadOp(ThreadOp),
     /// Whether runs on a connection kind can be answered changed.
@@ -558,6 +580,11 @@ pub enum Effect {
     RevokeScenes {
         /// The scenes.
         scenes: Vec<SceneId>,
+    },
+    /// Retire reads for the cleared chat before reporting its commit.
+    RevokeMainReads {
+        /// The cleared chat.
+        thread: ThreadId,
     },
     /// Publish the v1 drawing reducer's single ordered retirement, preserving narration debt.
     RetireScenes {
@@ -924,6 +951,8 @@ pub struct Coordinator {
     ready_armed: bool,
     /// Deletes sent to the store and not answered yet, from any connection.
     deleting: Vec<delete::Deleting>,
+    /// The main chat keeps its identity but shares the pending deletion fence.
+    clearing_main: Option<delete::ClearingMain>,
     /// Threads hidden or removed on this connection while a submit sent before their delete is
     /// still unread, with how many submits came before it.
     fenced: Vec<(ThreadId, u32)>,
@@ -1010,6 +1039,7 @@ impl Coordinator {
             retry_armed: None,
             ready_armed: false,
             deleting: Vec::new(),
+            clearing_main: None,
             fenced: Vec::new(),
             crossed: Vec::new(),
             model_choices: model_choice::ModelChoices::default(),
@@ -1102,7 +1132,10 @@ impl Coordinator {
     fn route(&mut self, input: Input) -> Result<Vec<Effect>, Stale> {
         let mut effects = Vec::new();
         match input {
-            Input::HoldPrepared { .. } | Input::IssueWritten { .. } => return Err(Stale),
+            Input::HoldPrepared { .. }
+            | Input::IssueWritten { .. }
+            | Input::ClearMainChat { .. }
+            | Input::MainChatPurged { .. } => return Err(Stale),
             Input::StopScenes { run, .. } if run < self.session_start || run > self.last_run => {
                 return Err(Stale);
             }
@@ -1301,6 +1334,10 @@ impl Coordinator {
             }
             input @ (Input::Delete { .. } | Input::Deleted { .. }) => {
                 self.deletion(&input, &mut effects)?;
+                self.provider_sources_changed(&mut effects);
+            }
+            Input::MainChatStored { key, outcome } => {
+                self.main_chat_stored(key, outcome, &mut effects)?;
                 self.provider_sources_changed(&mut effects);
             }
             Input::ThreadOp(op) => self.thread_op(op, &mut effects),

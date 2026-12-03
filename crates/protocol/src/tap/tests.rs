@@ -11,6 +11,64 @@ const NAME: &str = "Zqxassistant";
 const USER: &str = "Zqxuser";
 
 #[test]
+fn main_chat_clear_appends_wire_tags_without_adding_recorded_payloads() {
+    use crate::message::{ClearChatOutcome, RunId};
+
+    let clear = ControlToBrain::ClearMainChat {
+        request: 7,
+        after_turns: 2,
+    };
+    assert_eq!(postcard::to_allocvec(&clear).unwrap(), [40, 7, 2]);
+    assert_eq!(
+        crate::frame::decode::<ControlToBrain>(&[40, 7, 2]).unwrap(),
+        clear
+    );
+    let command = record(Direction::ToBrain, &clear);
+    for (pending, field) in [(false, 0), (true, 1)] {
+        let state = ControlToShell::HistoryCleanupPending(pending);
+        assert_eq!(postcard::to_allocvec(&state).unwrap(), [42, field]);
+        assert_eq!(
+            crate::frame::decode::<ControlToShell>(&[42, field]).unwrap(),
+            state
+        );
+        assert_eq!(record(Direction::ToShell, &state).payload, None);
+    }
+    assert_eq!(
+        (command.op.as_str(), command.payload),
+        ("ClearMainChat", None)
+    );
+    for (outcome, fields) in [
+        (ClearChatOutcome::Busy, &[0][..]),
+        (ClearChatOutcome::Failed, &[1]),
+        (ClearChatOutcome::CleanupPending { last_run: None }, &[2, 0]),
+        (
+            ClearChatOutcome::CleanupPending {
+                last_run: Some(RunId(9)),
+            },
+            &[2, 1, 9],
+        ),
+        (ClearChatOutcome::Complete, &[3]),
+    ] {
+        let reply = ControlToShell::MainChatCleared {
+            request: 7,
+            thread: ThreadId(1),
+            outcome,
+        };
+        let bytes = [&[41, 7, 1][..], fields].concat();
+        assert_eq!(postcard::to_allocvec(&reply).unwrap(), bytes);
+        assert_eq!(
+            crate::frame::decode::<ControlToShell>(&bytes).unwrap(),
+            reply
+        );
+        let result = record(Direction::ToShell, &reply);
+        assert_eq!(
+            (result.op.as_str(), result.payload),
+            ("MainChatCleared", None)
+        );
+    }
+}
+
+#[test]
 fn drawing_failure_controls_record_only_their_closed_kinds() {
     use crate::message::{RunId, SceneId};
     let failed = ControlToBrain::SceneFailed { scene: SceneId(9) };
