@@ -166,10 +166,10 @@ fn scripted(
         ))
     });
     let states = patient(states);
-    assert!(matches!(
-        next(&states),
-        LinkEvent::State(LinkState::Connecting)
-    ));
+    assert!(
+        matches!(next(&states), LinkEvent::State(LinkState::Connecting)),
+        "the link connects first"
+    );
     (link, states, ends)
 }
 
@@ -231,11 +231,16 @@ fn an_erase_s_connection_ending_unanswered_restarts_the_shell_but_not_after_busy
             );
         }
         drop((control, data));
+        let after = if state.is_some() {
+            LinkState::Reconnecting
+        } else {
+            LinkState::Restarting
+        };
+        assert!(
+            matches!(next(&states), LinkEvent::State(loss) if loss == after),
+            "Busy makes the loss an ordinary one; unanswered, it restarts"
+        );
     }
-    assert!(matches!(
-        next(&states),
-        LinkEvent::State(LinkState::Restarting)
-    ));
     assert!(link.restarting());
     assert!(ended(&states));
 }

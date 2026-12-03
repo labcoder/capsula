@@ -800,6 +800,11 @@ fn a_full_store_reveals_the_status(cx: &mut TestAppContext) {
 #[gpui::test]
 fn restarting_quits_the_shell(cx: &mut TestAppContext) {
     let owner = test_fixture::presence(cx);
+    cx.update(|cx| {
+        cx.set_global(super::PresenceApp {
+            _owner: owner.clone(),
+        });
+    });
     owner.update(cx, |this, cx| {
         assert!(!this.link.is_quitting());
         this.link_state(crate::link::LinkState::Restarting, cx);
