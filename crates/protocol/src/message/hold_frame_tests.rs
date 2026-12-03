@@ -50,7 +50,7 @@ fn task_fences_append_without_changing_ordinary_hold_frames() {
                 working,
                 screen: Some(Box::new((8, None))),
             },
-            &[40, 5, 1, 7, 1, 2, 3, 1, 8, 0],
+            &[41, 5, 1, 7, 1, 2, 3, 1, 8, 0],
         ),
     ] {
         assert_eq!(postcard::to_allocvec(&message).unwrap(), bytes);
@@ -70,9 +70,9 @@ fn done_ack_and_attention_append_their_wire_tags() {
         task: None,
         completed: None,
     };
-    assert_eq!(postcard::to_allocvec(&cleared).unwrap(), [41, 0, 0]);
+    assert_eq!(postcard::to_allocvec(&cleared).unwrap(), [43, 0, 0]);
     assert_eq!(
-        frame::decode::<ControlToShell>(&[41, 0, 0]).unwrap(),
+        frame::decode::<ControlToShell>(&[43, 0, 0]).unwrap(),
         cleared
     );
 }

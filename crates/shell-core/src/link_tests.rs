@@ -2075,6 +2075,61 @@ fn connections_reach_the_shell_with_their_session() {
 }
 
 #[test]
+fn clear_carries_the_transport_submit_frontier_and_echoes_the_originating_session() {
+    use kumochi_protocol::message::ClearChatOutcome;
+
+    let link = attended("clear-main-frontier");
+    let events = patient(link.events);
+    let session = connected(next(&events));
+    let main = ThreadId(1);
+    let submit = submit_message(1, main, "queued before Clear");
+    assert!(link.handle.send_data(&session, submit.clone()));
+    let mut runs = ready_runs(&session);
+    runs.confirm_clear_main_chat(|message| link.handle.send_control(&session, message))
+        .unwrap();
+    assert_eq!(
+        frame::read::<ControlToBrain>(&mut &link.control, Pipe::Control).unwrap(),
+        Some(ControlToBrain::ClearMainChat {
+            request: 1,
+            after_turns: 1,
+        })
+    );
+    assert_eq!(
+        frame::read::<DataToBrain>(&mut &*link.data, Pipe::Data).unwrap(),
+        Some(submit)
+    );
+    frame::write(
+        &mut &link.control,
+        &ControlToShell::MainChatCleared {
+            request: 1,
+            thread: main,
+            outcome: ClearChatOutcome::Busy,
+        },
+        Pipe::Control,
+    )
+    .unwrap();
+    let reply = next(&events);
+    assert!(!reply.stale(Some(session.generation())));
+    assert!(reply.stale(None));
+    let LinkEvent::MainChatCleared {
+        generation,
+        request,
+        thread,
+        outcome,
+    } = reply
+    else {
+        panic!("Clear reply")
+    };
+    assert_eq!(generation, session.generation());
+    assert_eq!(
+        (request, thread, outcome),
+        (1, main, ClearChatOutcome::Busy)
+    );
+    drop(link.control);
+    assert!(link.link.join().expect("joined"));
+}
+
+#[test]
 fn a_delete_counts_the_turns_queued_before_it_and_runs_settle_the_brain_s_answers() {
     let (t, u, v) = (ThreadId(9), ThreadId(3), ThreadId(5));
     let link = attended("delete-history");

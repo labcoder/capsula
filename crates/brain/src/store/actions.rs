@@ -571,6 +571,15 @@ fn stage_json(stage: &Stage) -> Result<String, StoreError> {
     serde_json::to_string(stage).map_err(|_| StoreError::Issue)
 }
 
+pub(super) fn has_pending_send(conn: &Connection, thread: i64) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM actions WHERE thread = ?1
+         AND json_extract(stage, '$.kind') IN ('preflight', 'posting'))",
+        [thread],
+        |row| row.get(0),
+    )?)
+}
+
 /// The action while its thread is live.
 pub(super) fn load(conn: &Connection, id: i64) -> Result<Option<Action>, StoreError> {
     conn.query_row(

@@ -68,7 +68,7 @@ These primitives do not certify the real anchor or native races, make kernel ope
 | `runs` | One per user turn: thread, `state` (`active`, `done`, `interrupted`, `failed`), reason, timestamps. `AUTOINCREMENT`, so a run id is never issued twice, even after the thread holding the highest one is deleted. Since version 6, a spoken run's heard point ([voice](voice.md#a-spoken-run)): `heard_segment`, `heard_sample` and `heard_text`, all NULL (unknown) or all set. Since version 8, `screen` records only a screen hold's outcome, never picture bytes or the recipient. A held picture starts as `pending_attached` (window) or `pending_screen` (screen). Neither shows a mark, even in an ended run. Before the first send carrying that picture gets a transport grant, the store commits the corresponding `granted_*` class and the coordinator rechecks admission. A write attempt settles it as `attached` or `screen`; those marks never change. A send proved unsent restores pending if the same picture may still go, or clears it or records the applicable omission (`withdrawn` or `model_cant_see`). Other omissions (`not_ready`, `nothing_there`, `cant_share`, `unreadable`, `too_large`, `changed`) are written with the turn. If an authorization is still unsettled, terminal history shows a conservative mark and recovery converts it to the sent class. Recovery clears all pending classes instead. This can over-report if Kumochi exits after the authorization commits but before the first write or its unsent settlement commits. Unknown or NULL values show no mark; older builds also don't recognize the new authorization classes. Since version 10, `protected`: set in the transaction of each scene step the run writes, 1 once a step came from a run whose request carried a picture or a protected digest, 0 while every step was public. NULL for a run that wrote no step and every older run; NULL and 1 keep its scenes from every model after a restart |
 | `events` | Thread, run, kind (`user`, `assistant_text`, `scene_step`, `revealed`, `scene_begin`, `scene_cleared`, `scene_cut`, `task_deleted`, and a model round's `output_item` and `tool_result`, whose JSON `body` holds the native item with its connection, or the call id and its result, with no searchable text), searchable `text`, JSON `body`. A trigger refuses updates. An event's run must be an active run of the same thread, so a late completion after a run ends is refused; scene clears, v1 cuts and the `revealed` of a late Stop are written without one. A `task_deleted` note goes in Kumo's thread with no run and no text: it keeps no title, so a deleted task's name still leaves the files with it |
 | `events_fts` | FTS5 over `events.text`, kept by triggers, with FTS5's `secure-delete` on so a deleted row's entries leave the index at once. A deleted term can still survive whole as an `events_fts_idx` separator key until the purge rebuilds the index (see below) |
-| `purge_pending` | One row while a deletion's purge is owed, written in its second transaction and cleared only after the purge finishes |
+| `purge_pending` | One row while deleted contents owe a purge, written with the content removal and cleared in the clean copy. Leftover files still count as owed cleanup after the swap |
 | `summaries` | Compaction's summaries: thread, `first_event`, `last_event`, `text`, the nullable `model` (none for the fixture), `created_ms`. Derived, so no full-text index: search finds the raw events, which stay. Inserted only while the thread is live in the deletion generation the summary was read in, so a delete during compaction stores nothing; the builder reads the newest. A deleted task's summaries go in the deletion's second transaction, and the purge clears their leftover copies like the events'. Version 4 |
 | `tool_calls` | The tool-call ledger ([tools](tools.md)): one row per committed call, keyed by run, `route` (`model`, or `mcp:` and the launch id) and the caller's id, with the tool, a SHA-256 of the parsed arguments and the tagged result, capped at 65,536 bytes (not characters). Written in the same transaction as the call's own write, and only while the run's thread is live. A history result holds references, never text, and nothing here is indexed. A deleted task's rows go in the deletion's second transaction. Version 5 |
 | `actions` | Issue actions ([issues](issues.md)): thread, `version`, the `stage` as JSON tagged by `kind`, the bound `repo`, `account_id` (canonical decimal text) and `account_login`, the exact `title` and `body`, the offered `approval`, the last `consumed` revision, `uncertain` and `created_ms`. `AUTOINCREMENT`, so a draft id is never issued twice. A deleted thread's actions go in the deletion's second transaction. Version 7 |
@@ -321,6 +321,31 @@ brain stopped waiting for, or a start that failed after the thread began, never 
 while the thread still has work on the store or its purge files. A test holds the thread after
 close and finds the lock still Busy with no other reference left. If the store thread
 panics, waiting reads fail and both side connections close for good.
+
+## Clearing main chat
+
+`Store::clear_main` keeps the live main thread row, its identity, model pin and choice
+revision. It refuses any other thread. It returns `ClearBusy` without committing if main
+has an active run or a main issue action is in Preflight or Posting. The caller fences
+in-memory work that SQLite can't see, including submits and filing jobs whose target
+isn't yet known, before calling the store. Readers and passive checkpoints don't block
+this transaction. An unavailable card registry is a store failure, not `ClearBusy`.
+
+Clear advances main's deletion generation, removes its events (including drawings, native
+items and FTS entries), runs with their heard and protection marks, call ledger, summaries,
+and local issue actions, and records purge debt in one transaction. Nothing deletes an issue
+on GitHub. Task deletion uses the same content removal but also deletes the thread row. Clear
+leaves tasks and their scene authors unchanged, including unknown and protected authors,
+and keeps all ID and approval high-water marks. On commit it returns the new generation and
+highest removed run, and invalidates registered cards for removed drafts only. The store
+thread registers each card batch before queuing its read: batches that could see the
+old snapshot are already registered when Clear runs, and later reads wait for the
+accepted write to finish. If the transaction fails, the generation, contents, purge
+debt and cards stay as they were.
+
+The commit removes the history from new reads; it isn't a disk cleanup receipt. The same
+purge and restart recovery used by task deletion rebuild FTS, replace the store and remove
+leftover copies. Cleanup is pending until the purge's files are gone.
 
 ## Deleting a thread
 

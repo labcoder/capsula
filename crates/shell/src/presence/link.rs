@@ -238,6 +238,7 @@ impl Presence {
                     last_run,
                     ..
                 } => self.thread_deleted(thread, outcome, last_run, cx),
+                LinkEvent::MainChatCleared { .. } | LinkEvent::HistoryCleanupPending { .. } => {}
                 LinkEvent::TurnRefused { turn, thread, .. } => {
                     self.runs.refused(turn, thread);
                     self.sync_deletes(cx);
