@@ -812,6 +812,17 @@ flowchart LR
   - `Superseded` by any other request but a stale Speak, which runs next. Requests arrive on their own thread, so
     the worker checks before every window.
 
+  Before sending a Speak, the GPU handle spells standalone numbers in its copy of the text.
+  The segmenter, heard offsets, chat and CPU voice still use the original text. The portable
+  speller supports English, Spanish, French and Brazilian Portuguese; other languages pass
+  through. It uses CLDR rules for cardinals (including years) and ordinals, and preserves
+  precision by reading fractional digits, leading zeroes and numbers too large for the
+  spell-out rules one digit at a time. It handles localized decimal and grouping marks,
+  percentages and 24-hour clock notation without treating dotted versions, dates or
+  alphanumeric identifiers as numbers. The worker still only accepts English. One Speak
+  must fit the same escaped limit both before and after spelling; the GPU reply route must
+  handle expanded-text splitting before it connects the dormant worker to replies.
+
   A Speak whose `seq` isn't above every earlier one gets `Refused(Stale)`, and one that arrives
   while another speaks leaves that one speaking; one with no voice
   loaded, `Refused(NotLoaded)`; text out of bounds, `Refused(Text)`. A native failure while
