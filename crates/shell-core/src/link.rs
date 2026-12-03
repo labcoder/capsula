@@ -122,6 +122,10 @@ pub enum LinkEvent {
         thread: ThreadId,
         outcome: ClearChatOutcome,
     },
+    HistoryCleanupPending {
+        generation: u64,
+        pending: bool,
+    },
     KeyStage {
         generation: u64,
         reply: ControlToShell,
@@ -2839,6 +2843,17 @@ fn watch(
                         request,
                         thread,
                         outcome,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Ok(Some(ControlToShell::HistoryCleanupPending(pending))) => {
+                if events
+                    .send_blocking(LinkEvent::HistoryCleanupPending {
+                        generation,
+                        pending,
                     })
                     .is_err()
                 {

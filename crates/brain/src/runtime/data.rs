@@ -83,7 +83,7 @@ impl std::fmt::Debug for DataQueue {
 #[derive(Debug)]
 struct Admitted {
     key: PageKey,
-    _owner: CancelOnDrop,
+    cancel: CancelOnDrop,
     queued: bool,
     cards: Option<Arc<Cards>>,
     thread: Option<ThreadId>,
@@ -216,7 +216,7 @@ impl DataQueue {
         };
         self.pages.push(Admitted {
             key: key.clone(),
-            _owner: CancelOnDrop(control),
+            cancel: CancelOnDrop(control),
             queued: false,
             cards: None,
             thread,
@@ -391,20 +391,39 @@ impl DataQueue {
         self.retain(|owner| !matches!(owner, Owner::Scene(scene) if scenes.contains(scene)));
     }
 
-    pub(super) fn revoke_thread_reads(&mut self, thread: ThreadId) {
-        let mut pages = Vec::new();
-        self.pages.retain(|page| {
-            if page.thread == Some(thread) {
-                pages.push(page.key.token);
-                return false;
+    pub(super) fn revoke_thread_reads(&mut self, thread: ThreadId) -> Result<(), super::Full> {
+        let mut terminals = Vec::new();
+        for page in self
+            .pages
+            .iter_mut()
+            .filter(|page| page.thread == Some(thread))
+        {
+            let owner = Owner::Page(page.key.token);
+            if self.writing == Some(owner) {
+                continue;
             }
-            true
-        });
+            let frame = kumochi_protocol::frame::encode(
+                &DataToShell::PageFailed {
+                    request: page.key.request,
+                },
+                kumochi_protocol::frame::Pipe::Data,
+            )
+            .map_err(|_| super::Full)?;
+            let terminal = Control::new(page.key.control.end);
+            page.key.control = terminal.clone();
+            drop(std::mem::replace(&mut page.cancel, CancelOnDrop(terminal)));
+            page.queued = true;
+            terminals.push((owner, frame));
+        }
         self.retain(|owner| match owner {
-            Owner::Page(token) => !pages.contains(token),
+            Owner::Page(_) => !terminals.iter().any(|(retired, _)| retired == owner),
             Owner::Card { thread: owner, .. } | Owner::IssueDraft(owner) => *owner != thread,
             _ => true,
         });
+        for (owner, frame) in terminals {
+            self.push(owner, frame);
+        }
+        Ok(())
     }
 
     pub(super) fn retire_scenes(&mut self, victims: &[SceneId], frame: Vec<u8>) {
@@ -491,7 +510,8 @@ impl DataQueue {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use kumochi_protocol::message::{RunId, SceneId, ThreadId};
+    use kumochi_protocol::frame::{self, Pipe};
+    use kumochi_protocol::message::{DataToShell, RunId, SceneId, ThreadId};
 
     use super::{DataQueue, ENTRY, Owner, STALL};
 
@@ -499,10 +519,13 @@ mod tests {
     const B: Owner = Owner::Run(RunId(2));
 
     #[test]
-    fn clearing_main_drops_its_queued_page_and_review_but_not_a_task_page() {
+    fn clearing_main_cancels_old_reads_and_delivers_each_one_terminal() {
         let main = ThreadId(1);
         let task = ThreadId(2);
-        let mut queue = DataQueue::new(64);
+        let mut queue = DataQueue::new(1024);
+        let writing = queue.admit_thread_page(1, 4, Some(main)).unwrap();
+        queue.push_page(&writing, vec![0]);
+        assert_eq!(queue.pop(Instant::now()), Some(vec![0]));
         let old = queue.admit_thread_page(1, 1, Some(main)).unwrap();
         let late = queue.admit_thread_page(1, 2, Some(main)).unwrap();
         let kept = queue.admit_thread_page(1, 3, Some(task)).unwrap();
@@ -510,11 +533,30 @@ mod tests {
         queue.push_review(Owner::IssueDraft(main), vec![2]).unwrap();
         queue.push_page(&kept, vec![3]);
 
-        queue.revoke_thread_reads(main);
+        queue.revoke_thread_reads(main).unwrap();
         queue.push_page(&late, vec![4]);
         assert!(late.control.check().is_err());
+        assert!(!queue.reads_ended(), "the terminal has its own live lease");
+        assert!(
+            writing.control.check().is_ok(),
+            "writing pages are not retired twice"
+        );
+        assert_eq!(
+            queue.admit_page(1, 1),
+            None,
+            "the old slot is still occupied"
+        );
+        queue.wrote();
         assert_eq!(queue.pop(Instant::now()), Some(vec![3]));
         queue.wrote();
+        for request in [1, 2] {
+            let terminal = queue.pop(Instant::now()).unwrap();
+            assert_eq!(
+                frame::read::<DataToShell>(&mut terminal.as_slice(), Pipe::Data).unwrap(),
+                Some(DataToShell::PageFailed { request }),
+            );
+            queue.wrote();
+        }
         assert_eq!(queue.pop(Instant::now()), None);
         assert!(!queue.has_reads());
     }

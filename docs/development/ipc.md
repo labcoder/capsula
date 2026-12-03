@@ -923,7 +923,9 @@ deletion, the shell never resends a Clear after reconnect: a replay could erase 
 `Busy` and `Failed` leave the old chat intact. `CleanupPending` is the commit: invalidate
 old pages and run frames now, without waiting for a clean copy. `Complete` follows on the
 requesting connection only after disk cleanup; it does not invalidate the new chat.
-The tap records only the operation name and length for both messages, so old and new recording
+`HistoryCleanupPending` (control to shell, tag 42) reports the store’s physical cleanup
+debt, including task deletion, on reconnect and on change. It is never a Clear receipt.
+The tap records only the operation name and length for these messages, so old and new recording
 readers can skip their fields. Neither bootstrap messages nor existing recorded tags change.
 
 | Message | Pipe | Fields |

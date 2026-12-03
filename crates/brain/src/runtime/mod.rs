@@ -49,7 +49,7 @@ use kumochi_protocol::tap::{Direction, Tapped as _};
 use kumochi_scene::display::TextMetricsV1;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::mpsc::error::TrySendError;
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::Instant;
 
 use crate::config::Config;
@@ -1362,6 +1362,8 @@ impl Brain {
         if let Err(ended) = self.open(&mut link) {
             return ended;
         }
+        let mut history_cleanup = self.store.as_ref().map(StoreThread::history_cleanup);
+        let mut reported_cleanup = None;
         loop {
             if !turns.is_empty() {
                 self.holds
@@ -1374,6 +1376,19 @@ impl Brain {
                 return ended;
             }
             let described = link.recovery.is_some();
+            if described
+                && reported_cleanup.is_none()
+                && let Some(history) = &mut history_cleanup
+            {
+                let pending = *history.borrow_and_update();
+                if link
+                    .control(&ControlToShell::HistoryCleanupPending(pending))
+                    .is_err()
+                {
+                    return Ended::Lost;
+                }
+                reported_cleanup = Some(pending);
+            }
             let running = self.coordinator.current_run();
             let deadline = self.deadline;
             let first_pcm = self.pump.as_ref().and_then(Pump::first_pcm_deadline);
@@ -1443,6 +1458,17 @@ impl Brain {
                     continue;
                 }
                 Some(input) = self.inputs.recv() => input,
+                pending = cleanup_changed(&mut history_cleanup), if described => {
+                    if let Some(pending) = pending
+                        && reported_cleanup != Some(pending)
+                    {
+                        if link.control(&ControlToShell::HistoryCleanupPending(pending)).is_err() {
+                            return Ended::Lost;
+                        }
+                        reported_cleanup = Some(pending);
+                    }
+                    continue;
+                }
                 receipt = recovery::reaccounted(&mut self.drawing_reaccount) => {
                     if !described && let Some(receipt) = receipt {
                         self.receive_reaccount(barrier.deadline, receipt);
@@ -2028,8 +2054,13 @@ impl Brain {
                 }
                 Effect::RevokeMainReads { thread } => {
                     if let Some(shell) = link.as_deref_mut() {
-                        shell.queue.borrow_mut().revoke_thread_reads(thread);
-                        shell.ready.notify_one();
+                        let revoked = shell.queue.borrow_mut().revoke_thread_reads(thread).is_ok();
+                        if revoked {
+                            shell.ready.notify_one();
+                        } else {
+                            full = true;
+                            link = None;
+                        }
                     }
                 }
                 Effect::RetireScenes { scenes, successor } => {
@@ -2638,4 +2669,15 @@ async fn sleep_until(at: Option<Instant>) {
         Some(at) => tokio::time::sleep_until(at).await,
         None => std::future::pending().await,
     }
+}
+
+async fn cleanup_changed(history: &mut Option<watch::Receiver<bool>>) -> Option<bool> {
+    let Some(receiver) = history else {
+        return std::future::pending().await;
+    };
+    if receiver.changed().await.is_err() {
+        *history = None;
+        return None;
+    }
+    Some(*receiver.borrow_and_update())
 }

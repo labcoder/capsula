@@ -482,8 +482,18 @@ impl<S: AsyncRead + AsyncWrite> Shell<S> {
         self.control_out.write_all(&frame).await.expect("sent");
     }
 
-    /// The next control frame: one held while it waited on data, or the next one read.
+    /// The next control frame for tests unrelated to the global cleanup indicator.
     async fn next_control(&mut self) -> Result<Option<ControlToShell>, frame::FrameError> {
+        loop {
+            match self.next_wire_control().await? {
+                Some(ControlToShell::HistoryCleanupPending(_)) => {}
+                other => return Ok(other),
+            }
+        }
+    }
+
+    /// The next wire frame: one held while it waited on data, or the next one read.
+    async fn next_wire_control(&mut self) -> Result<Option<ControlToShell>, frame::FrameError> {
         match self.held.pop_front() {
             Some(held) => Ok(Some(held)),
             None => ipc::read(&mut self.control_in, Pipe::Control).await,

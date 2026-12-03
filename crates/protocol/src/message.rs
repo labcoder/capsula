@@ -897,6 +897,9 @@ pub enum ControlToShell {
         /// Only the logical commit invalidates the chat.
         outcome: ClearChatOutcome,
     },
+    /// Whether deletion of chat or task history still owes physical disk cleanup.
+    /// Current on connect and on change; not a receipt for any user command.
+    HistoryCleanupPending(bool),
 }
 
 /// What a screen hold carried into its turn. It never says the window was sent: a run can end
