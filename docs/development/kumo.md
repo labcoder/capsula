@@ -3,6 +3,8 @@
 Kumo is the presence's character: a soft 3D cloud with eyes, shaded live on the CPU and drawn by
 GPUI as straight-alpha images. It lives in `crates/shell-core/src/presence/kumo/`: plain Rust,
 with no GPUI, no platform code and no dependencies, so it runs the same on Windows and macOS.
+The NativeShell shell draws the same presenter's pose with a shader instead
+([The shader Kumo](#the-shader-kumo)).
 
 ```mermaid
 flowchart LR
@@ -254,6 +256,18 @@ after four and five seconds respectively. These intervals start with the event, 
 surface first draws it, so a hold can't restart them. Reduced motion still wakes once to retire
 Done. With full motion a Ready presenter sleeps between short blinks.
 
+A presentation steps motion only across a gap the one before it asked a frame for. After a rest,
+whether a deadline's wake or new facts after no wake at all, it steps nothing, so a state that
+changes after any rest eases from the pose on screen instead of landing on its target at once.
+A notice's age is still read from `now`. A gap that ends in a new state steps nothing: the
+new state starts easing from the last pose drawn, however late the frame came, and an ease the
+late frame cut short isn't finished unseen. An animator made in a voice mood starts that
+mood's blink schedule, as one that changes to it does. Tests hold the rules: Listening after
+three seconds of rest starts from Ready's eyes, which failed while the first frame stepped the
+whole rest; Done arriving on a frame two seconds late starts from Working's eyes, or from
+Ready's lids when Working had drawn only its first frame; a Working whose
+pose has settled keeps bobbing; and a Kumo that starts in Listening blinks.
+
 `presence::kumo::task::Attention` follows the NativeShell reducer's link events. Settings
 identify Kumo's main thread; only the brain's latest live run on another thread contributes
 Working, whether or not this shell sent the turn. A matching thread row may supply its title.
@@ -292,3 +306,127 @@ frame, exactly one 13-frame blink per engagement, disengaging and re-engaging, r
 switched on mid-blink and during a mood change, a voice mood's squash, orbit and blinks, a late
 switch between voice moods waiting a whole gap, an ease's halfway value and exact landing, a
 mood change mid-blink, and a huge, zero, negative and non-finite step.
+
+## The shader Kumo
+
+The NativeShell shell ([shell-nsh.md](shell-nsh.md)) draws Kumo on the open peek with one WGSL
+program, `crates/shell-nsh/src/ui/kumo.wgsl`, in NativeShell's shader view. The program is only
+the drawing. It reads no clock, so the view redraws when a uniform changes and never on its own.
+Kumo's state, its word, its pose and when it next moves all come from `Animator::present`, which
+projects the ten states onto the animator, pose table and frame math the GPUI shell drives
+through `Animator::tick`; `ui/kumo.rs` holds what sits between the presenter and the program.
+
+```mermaid
+flowchart LR
+    P["the pump: Told<br/>facts, and what follows a hop"] --> S["Stage<br/>Animator and FrameLoop"]
+    R["reduced motion,<br/>shaders available"] --> S
+    S -->|"Shown: state, Words, Wake"| V["the view"]
+    V -->|"uniforms"| G["kumo.wgsl"]
+    V -->|"the state's word"| T["text"]
+    V -->|"Frame: a paced frame<br/>At: one timer<br/>None: nothing"| S
+```
+
+- **Words.** `words` turns a `FrameState` into the program's uniforms. A place is its rest in
+  the drawing plus the pose's offset from `FrameState::IDLE`, scaled by the two bodies' widths
+  (1.82 drawn units to the presenter's 1.6), and a size is its rest times the pose's ratio to it.
+  So the idle pose is exactly the approved rest face, and no second table of states exists. The
+  rain's clock is a word only while it rains, so a settled dry pose's words are equal from step
+  to step and a settled Kumo writes no uniform. The eight words go to the program as one uniform,
+  `w`, in `Words::packed`'s order, because NativeShell copies every uniform at each write. Blush
+  and sparkle have no word: the presenter never sets them. The light's strength passes 1 in Needs
+  you's pulse and with a voice; the program keeps it whole and clamps only what it covers. The
+  five colours are the theme's `kumo-top`, `kumo-mid`, `kumo-floor`, `kumo-eye` and
+  `kumo-shadow`, with Day's own mid, floor and shadow. The inner light's colour is the
+  presenter's for the state, the same in both looks.
+- **Placement.** `place` stands Kumo on the dock's square for it (`Shapes::kumo`,
+  [presence.md](presence.md#dock-shapes)): as wide as the square, on its middle, with its floor
+  6 points under the square's foot, in the card, and three still puffs from its crown,
+  or from the card's side nearest the bar, to where the bar was. The program draws in one box
+  around them, clipped to the overlay window, which keeps 78 points above the card for it
+  ([shell-nsh.md](shell-nsh.md#the-dock)). Where the work area leaves less (a top dock, or a side
+  dock at its upper end), Kumo sits deeper in the card and its light fades before the window's
+  edge, so nothing is cut. A window too small to hold the body at its widest and lowest pose
+  shows the word alone, still. A change of placement redraws, and steps the presenter only when
+  it changes whether the cloud fits.
+- **The stage and its clock.** `Stage` holds the mounted Kumo's `Animator` and `FrameLoop`.
+  The view steps it when its input changes and when the wake it last asked for comes:
+  `Wake::Frame` awaits NativeShell's `next_frame` and steps on the frames the rate admits,
+  `Wake::At` awaits one timer, and `Wake::None` awaits nothing. One task holds the pending wake.
+  It ends when the input changes and when the peek closes, so a closed peek has no clock, and a
+  resting Kumo (Offline, Quiet, a settled notice, Ready between blinks) draws nothing.
+- **Rate.** Kumo steps at most 60 times a second in focus and 30 ambient, or on every refresh
+  uncapped
+  ([frame-rate.md](frame-rate.md#kumos-rate)).
+- **A hop's end.** A completion's hop ends with no event. The pump tells the hop's facts together
+  with the facts that follow it and when (`Told`), and the stage reads the facts for the instant
+  it presents. So the presenter's deadline is the only one, the pump arms no wake for Kumo, and
+  the word never passes through Ready on its way to a standing notice.
+- **Without the shader.** Reduced motion shows each state's still pose, and only Done's end
+  wakes it. When `shaders_available()` is false, or the program doesn't compile (the shell logs
+  `Kumo's shader didn't compile; drawing the plain Kumo`), Kumo is plain views: the silhouette in
+  one tone, the pose's eyes and the word, still, with the same one deadline. Availability is read
+  after the mount too, since Windows learns it has no GPU when its first shader mounts.
+- **Warm-up.** 500 ms after the placed dock's first frame, the program draws one transparent
+  point for a second: the one time a closed peek holds a shader view. A hidden window's shader
+  draws nothing, so it waits for the placement. It is best effort: it takes the GPU device's
+  opening and the pipeline's build off the first peek, and a peek opened sooner pays them
+  itself.
+- **Presets.** A Gate build takes `--kumo-preset=<state>[:<option>]...`, which holds the peek
+  open on that state in place of the live facts. The states are `ready`, `listening`,
+  `speaking`, `thinking`, `working`, `done`, `needs-you`, `failed`, `offline` and `quiet`;
+  the options are `32` and `48` (the width, 64 without), `day` and `dusk`, `ambient`,
+  `uncapped`, `still` (as reduced motion) and `plain` (as a machine whose shaders don't draw);
+  the last of a repeated kind wins. A pointer that leaves a preset's peek doesn't close it.
+  Any other build refuses the flag as unknown. It exists for captures and measurements of states,
+  sizes and rates that nothing in this shell reaches yet.
+
+Measured on Rez (a Gate release build of 7c53d2a0, 2,560 by 1,440 at 144 Hz and 100%, under the
+measuring lock, 2026-12-03; two 38-second launches a case, the last 30 seconds counted):
+
+| Kumo on the peek | Presents a second | Longest gap | GPU 3D engine, this process |
+| --- | --- | --- | --- |
+| Working, in focus (60 cap) | 48.0 | 22.4 ms | 0.32 to 0.34% |
+| Working, ambient (30 cap) | 28.8 | 35.7 ms | 0.19 to 0.20% |
+| Working, uncapped | 144.0 | 7.4 ms | 1.01 to 1.02% |
+| Ready | 2.5, around its blinks | 3.4 s | 0.02% |
+| Quiet, and the plain Kumo | none after the first 5 s | | 0.00% |
+
+Private memory is 138 to 140 MB with the shader Kumo on the peek, 135 to 136 MB with the plain
+one and 131 MB with the peek closed. The UI thread stopped answering for 72 to 88 ms when the
+first shader view mounted, in each of 13 launches. Uncapped, the process used 0.96 to 1.38 ms of
+CPU a step; at the capped rates Windows' process times, sampled on a tick the frames nearly
+keep step with, can't count so short a burst, so CPU there is not measured. Nor are the time to
+the first shader pixels, the first paint after a reopen, or allocations.
+
+Known limits:
+
+- No voice level reaches this shell yet, so Listening and Speaking breathe and blink without
+  following the voice.
+- A hold, Kumo's own voice and voice-off have no source in this shell yet. Live, Kumo shows
+  Offline, Ready, Working, a completion's Done and the standing notices; the other states are
+  seen only through a preset.
+- The pin doesn't tell a view when the renderer refuses a compiled program's pipeline. Kumo
+  would then be blank beside its word; the plain views cover only a program that doesn't compile
+  and a machine that reports no shaders.
+- The pin's Windows backend opens the GPU device on the UI thread when a window's first shader
+  view mounts, which blocks that thread once, for 72 to 88 ms as measured above. The warm-up
+  puts that moment after the dock's first frame instead of at the first peek; it doesn't remove
+  it. The pin has an opening that doesn't block (`Renderer::open`); its Windows backend doesn't
+  use it yet.
+- A moving Kumo allocates on each step inside NativeShell: the frame request, the signal writes
+  and the copy of the uniforms. The shell's own stepping allocates only the lists that one
+  uniform takes, nine a step, and skips a write whose value is the one already shown.
+- Round 3's lean, Working's sweep, its variable halo and its moving puffs have no channel in the
+  presenter, so the shader doesn't draw them; they wait for the presenter, not a second table.
+
+Tests, with no window: the idle pose against the rest face, each channel's word in the drawing's
+units, each of the ten states' word and channels, a settled state holding equal words and asking
+no frame, an ease over frames and a loop that keeps moving, reduced motion and the plain Kumo
+keeping only Done's deadline (shaders lost mid-hop included), a hop giving way to what follows it
+at its own end, a peek reopened after Done ended, 96, 58 and 288 steps in two seconds of a 144 Hz
+display, the preset's grammar, Kumo and its trail inside the window at every saved place, at
+1.0, 1.25 and 1.5 scale and 32, 48 and 64 points, the square's width and middle without a preset,
+and the smallest windows that hold the body, 66 points across and 46 down, where one point
+less shows the word alone. On Windows one more compiles the program and checks that it reads no
+clock and declares exactly the uniforms the view sets, with their types. The mounted view,
+its first shader pixels and its presents are native rows.
