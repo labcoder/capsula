@@ -565,6 +565,43 @@ Exits 10–17 mean the same as the catalog capture's and send nothing; 18 means 
 couldn't be built; 20 means the session went stale or a line couldn't be written, and 21 that
 the provider refused the account, each with the rest unspent.
 
+## `screen-focus`
+
+`cargo xtask live screen-focus` is dry by default, even if `KUMOCHI_LIVE_BUDGET` is set.
+It builds the Dev brain offline and builds all 14 first-round bodies without opening the vault,
+initializing TLS, or sending a request. Set `CARGO_NET_OFFLINE=true` for the outer Cargo invocation
+too if it must not fetch dependencies; both builds need their dependencies cached in that mode.
+After the owner and Captain approve a live allowance, run
+`cargo xtask live screen-focus --budget 30` from the reviewed head on Rez. A smaller nonnegative
+allowance is accepted; anything over 30 is refused. This is one shared cap for both arms and all
+continuations. The harness plans 14 first rounds and at most two continuations, with no retry,
+catalog fetch or session renewal. A reservation is charged before connecting; a request that may
+not have reached the provider still consumes it. Rows past the cap, including a case whose
+continuation did not fit, are marked `not-run`.
+
+The copied Dev brain uses the same process, location and account preflight as `marks` and sends
+only to its own ChatGPT connection, on the default model at low effort. It generates a 1280×720
+picture for each pair, using the marks layouts and painted pointer path, not a real screen. Each
+pair sends the old and the production screen lines in that order with the same question, picture,
+short identification instruction and production draw tool. The mark case checks the complete
+draw, stamps the picture geometry, admits the steps and requires one box overlapping the first row
+by at least half (intersection over union). A validated draw gets one continuation with the
+synthetic tool result. It does not draw on the desktop.
+
+The seven rows check the named target, the error text with and without a distracting pointer, the
+unrelated answer `108` as a standalone number, a whole-screen answer naming at least three labels,
+the requested box, and an app answer that does not use the product name. Only the mark case gets
+a tool continuation. Matching uses case-insensitive literal terms, so an unlabelled tour or a
+wrong app name can still pass. The owner's desk check remains the acceptance gate.
+
+Output is fixed case and arm names, result words, booleans, and counts: no images, replies,
+transcripts, stream records, tool arguments or account data. The mark row counts labels in the
+reply and committed drawing lines. `reserved` counts debits, not confirmed uploads. A live run
+returns success only when every pair was measured and all after rows pass. Preflight exits 10–18
+sent nothing; 20 stops on a stale session, unreadable reply, timeout, or output failure; 21 stops
+on an account refusal; 22 means a missing or unsuccessful measurement. The copied brain has a
+90-second bound per request and the runner has a 30-minute bound overall.
+
 ## `draw`
 
 `cargo xtask live draw` checks that the model's drawings pass the brain's checks. Both live drawing

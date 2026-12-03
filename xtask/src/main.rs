@@ -149,6 +149,10 @@ tasks:
                     renewing it; writes target\\live\\<time>\\catalog-provenance.json with
                     only approved keys and closed words; exits 10-19 having sent nothing;
                     refuses while any product process runs
+  live screen-focus [--budget N]
+                    compare seven synthetic screen questions on the Dev ChatGPT connection;
+                    dry by default, at most 30 requests with explicit approval and budget;
+                    metrics only, no captured screen; refuses while any product process runs
   slice2-gate       the slice 2 gate: the real brain with fixture scripts, driven
                     over its real pipes by a scripted client; no input; refuses while
                     any product process runs

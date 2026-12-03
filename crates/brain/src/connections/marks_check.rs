@@ -5,8 +5,11 @@
 //! words only: never the model's text, labels or boxes. No screen, file or log is touched.
 
 mod picture;
+mod screen_focus;
 #[cfg(test)]
 mod tests;
+
+pub use screen_focus::run as run_screen_focus;
 
 use std::collections::BTreeSet;
 use std::io::Write as _;
@@ -17,7 +20,8 @@ use kumochi_protocol::constants::{CREDENTIAL_SERVICE, DATA_DIR, LIVE_BUDGET_ENV}
 use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice, ModelSlug};
 use kumochi_scene::record::{HighlightStyle, ScreenDisplay, Target};
 use kumochi_scene::{
-    Admission, GlobalBudget, Op, Record, SceneState, parse_screen_draw_record, screen,
+    Admission, GlobalBudget, Op, Record, SceneState, Step, StepError, parse_screen_draw_record,
+    screen,
 };
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -220,23 +224,35 @@ enum Verdict {
 /// Checks a `draw` call's arguments as the screen surface will: the format's parser, the
 /// brain's stamp for a picture of `size`, and admission of every step.
 fn check(arguments: &str, size: [u32; 2]) -> Verdict {
-    let refused = |error: kumochi_scene::StepError| {
-        Verdict::Refused(format!("{:?}", error.code), error.path.as_str().to_owned())
-    };
     let Ok(value) = serde_json::from_str::<Value>(arguments) else {
         return Verdict::Malformed;
     };
     let Some(records) = value["records"].as_array() else {
         return Verdict::Malformed;
     };
+    let records = records.iter().map(|record| {
+        let bytes = serde_json::to_vec(record).ok()?;
+        Some(parse_screen_draw_record(&bytes))
+    });
+    check_records(records, size, |_| {})
+}
+
+fn check_records(
+    records: impl IntoIterator<Item = Option<Result<Record, StepError>>>,
+    size: [u32; 2],
+    mut committed: impl FnMut(&Step),
+) -> Verdict {
+    let refused = |error: StepError| {
+        Verdict::Refused(format!("{:?}", error.code), error.path.as_str().to_owned())
+    };
     let mut scene: Option<SceneState> = None;
     let mut budget = GlobalBudget::default();
     let mut marks = Vec::new();
     for record in records {
-        let Ok(bytes) = serde_json::to_vec(record) else {
+        let Some(record) = record else {
             return Verdict::Malformed;
         };
-        match (parse_screen_draw_record(&bytes), scene.as_mut()) {
+        match (record, scene.as_mut()) {
             (Err(error), _) => return refused(error),
             (Ok(Record::Begin(mut begin)), None) => {
                 if let Err(error) = screen::stamp(&mut begin, size, DISPLAY) {
@@ -253,6 +269,7 @@ fn check(arguments: &str, size: [u32; 2]) -> Verdict {
                         if scene.commit(candidate, &mut budget).is_err() {
                             return Verdict::Malformed;
                         }
+                        committed(&step);
                     }
                     Ok(Admission::Duplicate) => {}
                     Err(error) => return refused(error),

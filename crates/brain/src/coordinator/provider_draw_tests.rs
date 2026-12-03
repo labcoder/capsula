@@ -150,6 +150,80 @@ fn assert_prefix(store: &Store, expected: &[&str]) {
 }
 
 #[test]
+fn pictured_answer_replay_marks_only_when_called_and_keeps_text_and_say() {
+    const QUESTION_ANSWER: &str = "The error says the file is locked.";
+    const SAY: &str = "Here is the first item.";
+    const MARK: &str = r#"{"records":[{"begin":{"scene":"marks","surface":"screen","alt":"first item"}},{"step":{"id":"first","say":"Here is the first item.","put":[{"highlight":{"id":"item","target":{"box":[186,598,450,78]},"style":"box"}}]}},{"end":{}}]}"#;
+    for mark in [false, true] {
+        let scratch = Scratch::new("pictured-answer");
+        let (mut core, mut store, _, _) = pictured_run(&scratch, ConnectionKind::ChatGpt);
+        let mut effects = Vec::new();
+        if mark {
+            start(&mut core, "mark-first");
+            let mut streamed = delta(&mut core, "mark-first", MARK);
+            streamed.extend(ready(&mut core, "mark-first", MARK));
+            effects.extend(drain(&mut core, &mut store, streamed));
+        } else {
+            effects.extend(send(
+                &mut core,
+                TurnEvent::TextDelta(QUESTION_ANSWER.into()),
+            ));
+            effects.extend(send(&mut core, TurnEvent::TextClosed));
+        }
+        effects.extend(send(&mut core, TurnEvent::Finished(Finish::Completed)));
+        let commits: Vec<_> = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Data(DataToShell::SceneStepCommit { step, .. }) => Some(step),
+                _ => None,
+            })
+            .collect();
+        let reply: String = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Data(DataToShell::AssistantText { delta, .. }) => Some(delta.as_str()),
+                _ => None,
+            })
+            .collect();
+        if mark {
+            let [step] = commits.as_slice() else {
+                panic!("one committed mark");
+            };
+            let [kumochi_scene::Op::Highlight(highlight)] = step.put.as_ref() else {
+                panic!("a box highlight");
+            };
+            let kumochi_scene::record::Target::Box(bounds) = &highlight.target else {
+                panic!("a screen rectangle");
+            };
+            assert_eq!(
+                *bounds,
+                [186., 598., 450., 78.]
+                    .map(|value| kumochi_scene::Finite::try_from(value).expect("finite fixture"))
+            );
+            assert_eq!(
+                step.say.as_ref().map(kumochi_scene::Text::as_str),
+                Some(SAY)
+            );
+            assert_eq!(
+                reply, SAY,
+                "with speech off the say is written into the reply"
+            );
+            assert_prefix(&store, &["first"]);
+        } else {
+            assert!(commits.is_empty());
+            assert!(
+                store
+                    .drawing_scenes()
+                    .expect("reopened scenes")
+                    .scenes
+                    .is_empty()
+            );
+            assert_eq!(reply, QUESTION_ANSWER);
+        }
+    }
+}
+
+#[test]
 fn a_closed_provider_step_is_durable_before_ready_but_an_open_object_has_no_effect() {
     let scratch = Scratch::new("provider-draw-open-step");
     let mut store = store(&scratch);

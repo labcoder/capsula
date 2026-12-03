@@ -1,5 +1,12 @@
 # Screen worker
 
+The developer line beside an attached screenshot tells the model that it was attached
+automatically, to answer only what the user asked, and that Kumochi's windows are excluded.
+The pointer trail is a hint, not a substitute for the question. When the screenshot is
+unavailable, the request says why without giving screenshot instructions. These lines are
+inserted after the history context budget is settled; the full request still has its wire size
+limit.
+
 `kumochid --screen` installs its separate screen log and location-only panic hook before serving
 stdin/stdout. It runs the hold protocol's loop (`screen/actor.rs`, below). Request contents and panic payloads never enter logs;
 transport failures and foreign errors are numeric codes, not foreign error strings.

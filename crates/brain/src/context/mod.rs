@@ -479,30 +479,30 @@ impl ModelRequest {
         screen: &Screen,
         pictured: bool,
     ) -> Result<(), ImageRefused> {
-        let id = match screen {
-            Screen::Picture(..) => "screen-picture",
-            Screen::PictureNotIncluded(ScreenClass::TooLarge) => "screen-picture-too-large",
-            Screen::PictureNotIncluded(ScreenClass::Changed) => "screen-display-changed",
+        let line = match screen {
+            Screen::Picture(_, _, geometry) => {
+                let [width, height] = geometry.picture;
+                screen_picture_line(width, height)
+            }
+            Screen::PictureNotIncluded(ScreenClass::TooLarge) => {
+                screen_line("screen-picture-too-large", None)
+            }
+            Screen::PictureNotIncluded(ScreenClass::Changed) => {
+                screen_line("screen-display-changed", None)
+            }
             // A screen hold never closes with the last three, which describe one window.
             Screen::PictureNotIncluded(
                 ScreenClass::NotReady
                 | ScreenClass::NothingThere
                 | ScreenClass::CantShare
                 | ScreenClass::Unreadable,
-            ) => "screen-not-ready",
-            Screen::PictureNotIncluded(ScreenClass::ModelCantSee) => "screen-model-cant-see",
+            ) => screen_line("screen-not-ready", None),
+            Screen::PictureNotIncluded(ScreenClass::ModelCantSee) => {
+                screen_line("screen-model-cant-see", None)
+            }
             Screen::Withdrawn => return Err(ImageRefused::Withdrawn),
         };
-        let size = match screen {
-            Screen::Picture(_, _, geometry) => {
-                let mut args = fluent_bundle::FluentArgs::new();
-                args.set("width", geometry.picture[0]);
-                args.set("height", geometry.picture[1]);
-                Some(args)
-            }
-            _ => None,
-        };
-        let mut lines = vec![screen_line(id, size.as_ref()).ok_or(ImageRefused::Unbundled)?];
+        let mut lines = vec![line.ok_or(ImageRefused::Unbundled)?];
         if let Screen::Picture(_, Some(ink), _) = screen {
             let mut args = fluent_bundle::FluentArgs::new();
             for (name, value) in [
@@ -667,6 +667,15 @@ impl fmt::Debug for Screen {
             Self::Withdrawn => f.write_str("Withdrawn"),
         }
     }
+}
+
+/// The developer line that travels with an automatically attached screenshot.
+pub(crate) fn screen_picture_line(width: u32, height: u32) -> Option<String> {
+    let mut args = fluent_bundle::FluentArgs::new();
+    args.set("width", width);
+    args.set("height", height);
+    args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
+    screen_line("screen-picture", Some(&args))
 }
 
 /// A fixed developer line from `locales/en/brain.ftl`; `None` only if the bundled messages are
