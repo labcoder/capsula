@@ -66,8 +66,7 @@ struct Mounted {
 /// Mounts the peek on a clock that moves only with `step`: the mount and what it committed.
 fn mount(preset: &str, close_after_ms: Option<u64>) -> (Mounted, Vec<MountItem>) {
     let clock = Clock::manual(SystemTime::UNIX_EPOCH);
-    // An hour ahead of the system's clock: a step that read that one would come an hour before
-    // the mount, and no deadline of Kumo's would ever be reached.
+    // An hour ahead of the system's clock, so a step that read that one comes before the mount.
     clock.advance_to(clock.now() + Duration::from_secs(3600));
     let time = clock.enter();
     let mut core = Core::new(ApproxTextEngine, Size::new(Points(404.0), Points(188.0)));

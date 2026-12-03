@@ -32,7 +32,7 @@ const WARM_FOR: Duration = Duration::from_secs(1);
 const WORD_TOP: f32 = 27.0;
 
 /// One of the shader's words from the placement: its name in `kumo.wgsl` and its value.
-type Placed = (&'static str, fn(&Place) -> [f32; 4]);
+type Placed = (&'static str, fn(Place) -> [f32; 4]);
 
 const PLACED: [Placed; 4] = [
     ("k", |place| place.k),
@@ -183,7 +183,9 @@ fn mounted(
                     },
                     Wake::At(at) => {
                         timer_until(at).await;
-                        now()
+                        let now = now();
+                        debug_assert!(now >= at, "the wake came on another clock than its timer's");
+                        now
                     }
                     Wake::None => return,
                 };
@@ -203,9 +205,7 @@ fn mounted(
                 UniformValue::List(Vec::from(words.get().packed().map(UniformValue::from)))
             });
             for (name, word) in PLACED {
-                cloud = cloud.uniform(name, move || {
-                    place.get().map_or([0.0; 4], |place| word(&place))
-                });
+                cloud = cloud.uniform(name, move || place.get().map_or([0.0; 4], word));
             }
             for (name, tone) in PALETTE {
                 cloud = cloud.uniform(name, move || color(tint(tone)));
