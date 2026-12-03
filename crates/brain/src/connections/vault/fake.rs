@@ -50,6 +50,8 @@ pub(crate) struct FakeState {
     pub(crate) note_markers: Option<(PathBuf, Vec<String>)>,
     /// Each written name's comment, as Credential Manager keeps it beside the bytes.
     pub(crate) comments: BTreeMap<String, String>,
+    /// Runs once, before the next mutation, as another process acting mid-operation does.
+    pub(crate) before_mutation: Option<Box<dyn FnOnce() + Send>>,
     written: BTreeSet<String>,
 }
 
@@ -123,6 +125,10 @@ impl FakeStore {
         target: &str,
         value: Option<&SecretBytes>,
     ) -> Result<(), CredentialStoreError> {
+        let hook = self.0.lock().expect("fake lock").before_mutation.take();
+        if let Some(hook) = hook {
+            hook();
+        }
         let fault = {
             let mut state = self.0.lock().expect("fake lock");
             if value.is_some() && state.write_once {

@@ -617,8 +617,10 @@ Each category goes through the code that already owns its deletion: the store's 
 checked delete, logs and models through the model storage's unlink (a file another process still
 has open loses its name at once), credentials through `Vault::erase`. Once the credentials are
 proved gone, `erase-<choice>.proved` is made before their authority is deleted; a resume that
-finds it never asks the credential store again. Claude Code's own lock is taken before its folder
-goes, so no lane starts inside it. The voice worker's container is outside these folders and is
+finds it never asks the credential store again. Claude Code's own lock, opened without following a
+link, is held while its folder goes, so no lane starts inside it; with no lock file, no lane has
+one to take. The lock file holds no data, so it stays, like the profile lock, and is never
+reported: the erase reports Claude Code only when something of its folder survives. The voice worker's container is outside these folders and is
 deleted by the start that runs the erase.
 
 When models are kept, the old `config.toml` is first replaced with one holding only
@@ -626,10 +628,13 @@ When models are kept, the old `config.toml` is first replaced with one holding o
 keep. If the settings or a part can't be read, or the settings have a second name, nothing about
 the models is believed: the models and the settings stay, reported, and the erase stays owed.
 The settings, the authority and SQLite's side files must be plain files with one name before
-they're read or opened. Names compare without case, as the file system does, and a roaming folder
+they're read or opened, and stay open while they are, so no one can put another file at that name
+in between: the settings are read through the handle that checked them, and the authority's files
+are checked again once SQLite holds them, which covers a side file it made or found since. Names compare without case, as the file system does, and a roaming folder
 inside the local one, or the reverse, is refused before anything goes.
 
 A complete erase leaves only the profile lock and a running shell's instance lock, both empty and
-held, and, when the models are kept, the kept parts' manifest files with that one-key
-`config.toml`. Passes repeat until one finds nothing to delete, for a bounded settle (2 s); what
+held, Claude Code's lock file if a lane ever made one, and, when the models are kept, the kept
+parts' manifest files with that one-key `config.toml`. Passes repeat until one finds nothing to
+delete, for a bounded settle (2 s) after which no pass starts; what
 won't go is reported by category (`Remaining`), and the markers stay for the next start.

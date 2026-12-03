@@ -182,14 +182,7 @@ fn a_file_held_without_delete_sharing_remains_and_the_erase_stays_owed() {
 
     assert_eq!(
         names(&fixture.local),
-        [
-            CLAUDE_CODE_LOCK,
-            REMOVE_PENDING,
-            REMOVE_PROVED,
-            STORE_FILE,
-            SESSION_LOCK
-        ],
-        "Claude Code's lock goes only with the last of the rest"
+        [REMOVE_PENDING, REMOVE_PROVED, STORE_FILE, SESSION_LOCK]
     );
     assert_eq!(
         owed(&fixture.local),
@@ -456,4 +449,34 @@ fn a_marker_for_both_choices_is_refused_not_ignored() {
     fs::remove_file(fixture.local.join(KEEP_PENDING)).expect("one choice left");
     fs::create_dir(fixture.local.join(KEEP_PENDING)).expect("a folder at its name");
     assert!(owed(&fixture.local).is_err(), "a folder isn't a marker");
+}
+
+#[test]
+fn claude_codes_lock_file_stays_released_and_unreported() {
+    let fixture = profile_in_use("erase-claude-lock");
+    let lock = fixture.local.join(CLAUDE_CODE_LOCK);
+    fs::write(&lock, b"").expect("a lane's lock file");
+    mark(&fixture.local, Models::Remove).expect("owed");
+
+    assert_eq!(erase(&fixture), Remaining::default());
+
+    assert_eq!(names(&fixture.local), [CLAUDE_CODE_LOCK, SESSION_LOCK]);
+    drop(SessionLock::try_acquire(&lock).expect("released"));
+}
+
+#[test]
+fn no_pass_starts_once_the_settle_deadline_has_passed() {
+    let deadline = Instant::now() + POLL * 3 / 2;
+    let mut starts = Vec::new();
+
+    settle(deadline, || {
+        starts.push(Instant::now());
+        Pass {
+            remaining: Remaining::default(),
+            attempted: true,
+        }
+    });
+
+    assert!(!starts.is_empty());
+    assert!(starts.iter().all(|start| *start < deadline));
 }
