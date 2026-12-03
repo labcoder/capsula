@@ -39,7 +39,8 @@ pub fn input<R>(f: impl FnOnce(&Input) -> R) -> R {
 }
 
 impl Input {
-    fn next(&self) -> u64 {
+    /// A new stamp for a native event handled directly on this UI thread.
+    pub fn stamp(&self) -> u64 {
         let seq = self.last.get() + 1;
         self.last.set(seq);
         seq
@@ -48,7 +49,7 @@ impl Input {
     /// Forwards a button press inside `forward`, with a new stamp that [`Input::pressed`] reads
     /// meanwhile. A press forwarded inside it gets its own stamp and gives this one back.
     pub fn press<R>(&self, forward: impl FnOnce() -> R) -> R {
-        let outer = self.press.replace(Some(self.next()));
+        let outer = self.press.replace(Some(self.stamp()));
         let result = forward();
         self.press.set(outer);
         result
@@ -74,12 +75,12 @@ impl Input {
 
     /// Capture changed now: its stamp, and the button whose forwarded release caused it.
     pub fn capture_changed(&self) -> (u64, Option<Button>) {
-        (self.next(), self.released.get())
+        (self.stamp(), self.released.get())
     }
 
     /// A cancel mode now: its stamp. Never a release's, whatever is being forwarded.
     pub fn cancelled(&self) -> u64 {
-        self.next()
+        self.stamp()
     }
 
     /// A capture loss was drained. Returns whether its reconcile may be scheduled now; otherwise

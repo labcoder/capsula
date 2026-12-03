@@ -5,6 +5,9 @@
 
 use nsh_core::element::Spring;
 
+/// Settling the bar's state light, in milliseconds.
+pub(crate) const LIGHT_MS: f32 = 120.0;
+
 /// Opening a surface: 0.34 s, 0.80.
 pub(crate) fn open() -> Spring {
     Spring::new(340.0).damping_ratio(0.80)

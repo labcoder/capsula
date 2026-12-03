@@ -293,6 +293,28 @@ fn explorer_restart_adds_the_icon_back_once() {
 }
 
 #[test]
+fn explorer_restores_the_last_status_word_not_the_initial_tooltip() {
+    use windows::Win32::UI::Shell::NIM_MODIFY;
+
+    fn notify(message: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> bool {
+        if message == NIM_MODIFY || message == NIM_ADD {
+            let tip = data.szTip;
+            let end = tip.iter().position(|&u| u == 0).expect("terminated");
+            TIPS.with_borrow_mut(|tips| tips.push(String::from_utf16(&tip[..end]).expect("text")));
+        }
+        true
+    }
+    thread_local! { static TIPS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) }; }
+    let tray = TrayIcon::add_with(owner(), HICON::default(), "Ready", notify).expect("installed");
+    tray.set_tooltip("Needs you").expect("updated");
+    assert!(matches!(
+        send(&tray, tray.taskbar_created),
+        TrayMessage::ReAdded(Ok(()))
+    ));
+    assert_eq!(TIPS.take(), ["Ready", "Needs you", "Needs you"]);
+}
+
+#[test]
 fn the_tray_kind_formats_as_fixed_text() {
     let error = WindowError::Tray;
     assert_eq!(
