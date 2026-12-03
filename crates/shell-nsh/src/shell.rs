@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use async_channel::{Receiver, RecvError, Sender};
 use kumochi_protocol::message::{
@@ -21,6 +21,7 @@ use kumochi_shell_core::platform::screen_watch::Changed;
 use kumochi_shell_core::presence::dock::{Dock, Shown};
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::geometry::Position;
+use kumochi_shell_core::presence::kumo::task::Attention;
 use kumochi_shell_core::presence::line::machine::{LineFrame, Placement, slot};
 use kumochi_shell_core::presence::role::{Capability, Report, Role};
 use kumochi_shell_core::presence::surface::{
@@ -340,6 +341,7 @@ pub(crate) struct Shell {
     ended: bool,
     /// The brain's settings as the shell last heard them, and the position saves it sent.
     prefs: Settings,
+    attention: Attention,
     offer: Offer,
     /// The last offer's id.
     offers: u64,
@@ -368,6 +370,7 @@ impl Shell {
             decided: None,
             ended: false,
             prefs: Settings::default(),
+            attention: Attention::default(),
             offer: Offer::None,
             offers: 0,
             typing: Typing::default(),
@@ -811,6 +814,7 @@ impl Shell {
         if let Some(session) = self.session.take() {
             session.close();
             self.scenes.disconnected();
+            self.attention.disconnected();
             self.owed
                 .push(Owed::Act(Act::End(self.link.clone(), session)));
         }
@@ -854,6 +858,8 @@ impl Shell {
             self.excluding(Instant::now());
             return None;
         }
+        self.attention
+            .apply(&event, || (Instant::now(), SystemTime::now()));
         let act = match event {
             LinkEvent::Connected(session) => {
                 self.scenes.connected(session.generation());
@@ -973,6 +979,7 @@ impl Shell {
 
     fn ask_quit(&mut self) -> Option<Act> {
         self.offer = Offer::None;
+        self.attention.disconnected();
         (!std::mem::replace(&mut self.quit, true)).then_some(Act::Quit)
     }
 
@@ -994,6 +1001,7 @@ impl Shell {
         let session = self.session.take()?;
         session.close();
         self.scenes.disconnected();
+        self.attention.disconnected();
         Some(Act::End(self.link.clone(), session))
     }
 }
