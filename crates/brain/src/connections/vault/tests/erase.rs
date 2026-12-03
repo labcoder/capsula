@@ -1,7 +1,9 @@
 //! OSC-917: Delete everything removes every name this profile wrote, proved in a later
 //! authority lifetime, and never a name another profile may own.
 
-use super::orphans::{plant, present};
+use kumochi_protocol::constants::account_targets;
+
+use super::orphans::{plant, plant_named, present};
 use super::*;
 use crate::connections::vault::erase::Erased;
 
@@ -174,4 +176,54 @@ fn an_authority_with_a_second_name_is_never_opened() {
             "nothing was retired or deleted"
         );
     }
+}
+
+#[test]
+fn an_earlier_builds_name_goes_only_when_its_stamp_says_its_ours() {
+    let (_scratch, path, service, store) = setup("erase-legacy");
+    open(&store, &service, &path).host_id().expect("host");
+    let mut legacy = account_targets(&service);
+    let anyones = legacy.next().expect("a legacy name");
+    let mine = legacy.next().expect("another");
+    let held = lock(&path);
+    plant_named(&store, &anyones, None);
+    plant_named(&store, &mine, Some(held.authority_path()));
+
+    assert_eq!(Vault::erase(store.clone(), &service, held), Erased::Remains);
+    assert!(
+        present(&store, &anyones),
+        "another profile of this edition may own it"
+    );
+    assert!(!present(&store, &mine));
+}
+
+#[test]
+fn with_no_authority_an_earlier_builds_name_still_remains() {
+    let (_scratch, path, service, store) = setup("erase-legacy-no-authority");
+    let staging = account_targets(&service)
+        .last()
+        .expect("the old staging name");
+    plant_named(&store, &staging, None);
+
+    assert_eq!(
+        Vault::erase(store.clone(), &service, lock(&path)),
+        Erased::Remains
+    );
+    assert!(present(&store, &staging), "and it's never touched");
+}
+
+#[test]
+fn a_side_file_that_appears_after_the_check_stops_the_erase() {
+    let (scratch, path, service, store) = setup("erase-late-journal");
+    signed_in(&store, &service, &path);
+    let held = lock(&path);
+    let mut journal = held.authority_path().as_os_str().to_owned();
+    journal.push("-journal");
+    let outside = scratch.dir().join("elsewhere");
+    std::fs::write(&outside, b"").expect("a file outside");
+    store.0.lock().expect("fake lock").before_mutation = Some(Box::new(move || {
+        std::fs::hard_link(&outside, &journal).expect("a side file with a second name");
+    }));
+
+    assert_eq!(Vault::erase(store, &service, held), Erased::Remains);
 }

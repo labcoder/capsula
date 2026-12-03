@@ -188,23 +188,25 @@ pub(crate) fn run<S: CredentialStore>(
     if forget_container().is_err() {
         remaining.add(Category::Logs);
     }
-    // Holding Claude Code's own lock keeps any lane out while its folder goes.
-    let claude = SessionLock::try_acquire(&local.join(CLAUDE_CODE_LOCK)).ok();
+    // Holding Claude Code's own lock, opened without following a link, keeps any lane out while
+    // its folder goes. With no lock file, no lane has one to take. The lock file itself holds no
+    // data: it stays, like the profile's lock, and is never reported.
+    let claude_lock = platform::hold_plain(&local.join(CLAUDE_CODE_LOCK));
     let rules = Rules {
         proved,
-        claude: claude.is_some(),
+        claude: match &claude_lock {
+            Ok(None) => true,
+            Ok(Some(lock)) => lock.try_lock().is_ok(),
+            Err(_) => false,
+        },
         kept: kept.as_deref(),
     };
-    let deadline = Instant::now() + SETTLE;
-    let pass = loop {
+    let pass = settle(Instant::now() + SETTLE, || {
         let mut pass = Pass::default();
         sweep_local(local, &rules, &mut pass);
         sweep_roaming(&profile.roaming, rules.kept, &mut pass);
-        if !pass.attempted || Instant::now() >= deadline {
-            break pass;
-        }
-        std::thread::sleep(POLL.min(deadline.saturating_duration_since(Instant::now())));
-    };
+        pass
+    });
     for category in Category::ALL {
         if pass.remaining.contains(category) {
             remaining.add(category);
@@ -213,13 +215,6 @@ pub(crate) fn run<S: CredentialStore>(
     if pass.attempted && pass.remaining.is_empty() {
         // Nothing was left to see, but no pass found nothing to do.
         remaining.add(Category::Other);
-    }
-    if let Some(claude) = claude {
-        drop(claude);
-        let path = local.join(CLAUDE_CODE_LOCK);
-        if remaining.is_empty() && (platform::remove_tree(&path).is_err() || !absent(&path)) {
-            remaining.add(Category::ClaudeSignIn);
-        }
     }
     if remaining.is_empty() {
         let unmarked = [owed.models.pending(), owed.models.proved()]
@@ -236,6 +231,21 @@ pub(crate) fn run<S: CredentialStore>(
     remaining
 }
 
+/// Sweeps until a pass finds nothing to delete, starting no pass once `deadline` has passed,
+/// and returns the last pass.
+fn settle(deadline: Instant, mut sweep: impl FnMut() -> Pass) -> Pass {
+    loop {
+        let pass = sweep();
+        if !pass.attempted {
+            return pass;
+        }
+        std::thread::sleep(POLL.min(deadline.saturating_duration_since(Instant::now())));
+        if Instant::now() >= deadline {
+            return pass;
+        }
+    }
+}
+
 /// The speech parts to keep: those the settings list as installed, which were verified when they
 /// were, and whose files are all still there. Nothing unlisted is adopted. None when the
 /// settings or a part can't be read.
@@ -244,16 +254,17 @@ fn kept_parts(local: &Path, roaming: &Path) -> Option<Vec<VoicePart>> {
         Err(Untrusted::Missing) => return Some(Vec::new()),
         held => held.ok()?,
     };
-    // The settings must be a plain file of their own before what they list is believed.
-    match platform::marker(&roaming.join(CONFIG_FILE)) {
-        Ok(Some(_)) => {}
-        Ok(None) => return Some(Vec::new()),
-        Err(_) => return None,
-    }
-    let config = Config::load(Some(roaming.to_owned()), ThreadId(0));
-    if !config.readable() {
-        return None;
-    }
+    // The settings must be a plain file of their own before what they list is believed, and are
+    // read through the handle that checked them.
+    let Some(text) = platform::hold_plain(&roaming.join(CONFIG_FILE))
+        .ok()?
+        .map(std::io::read_to_string)
+        .transpose()
+        .ok()?
+    else {
+        return Some(Vec::new());
+    };
+    let config = Config::parse(&text, ThreadId(0))?;
     let models = local.join(MODELS_DIR);
     let mut kept = Vec::new();
     for part in config.installed() {
@@ -449,8 +460,7 @@ fn listing(kept: &[VoicePart]) -> String {
 }
 
 fn only_listing(path: &Path, kept: &[VoicePart]) -> bool {
-    matches!(platform::marker(path), Ok(Some(_)))
-        && std::fs::read_to_string(path).is_ok_and(|text| text == listing(kept))
+    matches!(platform::hold_plain(path), Ok(Some(file)) if std::io::read_to_string(&file).is_ok_and(|text| text == listing(kept)))
 }
 
 /// Whether `name` is a shell's instance lock that a running shell holds: an empty file it needs

@@ -18,7 +18,7 @@ fn elsewhere(name: &str) -> PathBuf {
 }
 
 /// Plants one chunk of a generation no authority has under `name`, stamped for `authority`.
-fn plant_named(store: &FakeStore, name: &str, authority: Option<&Path>) {
+pub(super) fn plant_named(store: &FakeStore, name: &str, authority: Option<&Path>) {
     let mut state = store.0.lock().expect("fake lock");
     state
         .values

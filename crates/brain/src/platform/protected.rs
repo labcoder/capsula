@@ -179,6 +179,10 @@ mod unsupported {
         Err(Untrusted::Unsupported)
     }
 
+    pub(crate) fn hold_plain(_: &Path) -> Result<Option<File>, Untrusted> {
+        Err(Untrusted::Unsupported)
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -245,8 +249,9 @@ mod unsupported {
 #[cfg(not(windows))]
 pub(crate) use unsupported::{
     check_model_final, create_model_dir, create_model_write, discard_model, hold_model_chain,
-    hold_model_creation, keep_model_final, mark, marker, model_file, model_final, open_model_write,
-    publish_model, remove_model_tree, remove_tree, resume_model_write, unmark, validate_model_path,
+    hold_model_creation, hold_plain, keep_model_final, mark, marker, model_file, model_final,
+    open_model_write, publish_model, remove_model_tree, remove_tree, resume_model_write, unmark,
+    validate_model_path,
 };
 
 #[cfg(target_os = "macos")]
