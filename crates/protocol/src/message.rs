@@ -13,6 +13,7 @@ pub use kumochi_scene::display::TextMetricsV1;
 mod account;
 mod connections;
 mod content;
+mod erase;
 mod error;
 #[macro_use]
 mod github;
@@ -35,6 +36,7 @@ pub use connections::{
     KeyStagePlan, KeyView, Unsupported, VersionError, validate_anthropic_key,
 };
 pub use content::Content;
+pub use erase::{Category, EraseState, Remaining};
 pub use error::{
     Action, ErrorArg, ErrorKey, MAX_ERROR_ACTIONS, MAX_ERROR_ARGS, TooMany, UserError,
 };

@@ -588,3 +588,54 @@ recovery scan before it serves any shell:
 
 The "store recovered" log line carries only counts and flags: crashed runs, finished and failed
 deletions, failed and unknown issue sends, and whether the purge is still owed.
+
+## Delete everything
+
+Delete everything (`brain::erase`) removes the store's files rather than its rows, at a start
+that has opened nothing. The running brain only records that an erase is owed: a marker in the
+local product folder, `erase-keep-models.pending` or `erase-remove-models.pending`, so the
+speech-model choice survives a crash. Every start reads the markers under the profile lock before
+the store, the settings or the vault open. A marker that can't be read or trusted, or markers for
+both choices, refuse the start; they never read as "nothing owed".
+
+```mermaid
+flowchart TD
+    A[Profile lock held] --> B{Marker?}
+    B -- none --> S[Ordinary start]
+    B -- owed --> K[Keep: write the scrubbed model listing first]
+    K --> C[Vault::erase: two passes, two authority lifetimes]
+    C -- clean --> P[make .proved beside .pending]
+    P --> D[Delete every other entry in the local and roaming folders]
+    C -- remains --> D
+    D --> E{A pass found nothing to delete?}
+    E -- yes, nothing left --> F[Remove .pending, then .proved] --> S
+    E -- no --> G[Markers stay: Remaining reported, retried at the next start]
+```
+
+Each category goes through the code that already owns its deletion: the store's files
+(`kumochi.db` and its side files, the purge's copies) and Claude Code's folder through the
+checked delete, logs and models through the model storage's unlink (a file another process still
+has open loses its name at once), credentials through `Vault::erase`. Once the credentials are
+proved gone, `erase-<choice>.proved` is made before their authority is deleted; a resume that
+finds it never asks the credential store again. Claude Code's own lock, opened or made without following a
+link, is held while its folder goes, so no lane or other brain starts inside it. An empty lock
+file holds no data, so it stays, like the profile lock, and is never reported; one with anything
+in it is Claude Code's data and is reported until it's gone. The voice worker's container is outside these folders and is
+deleted by the start that runs the erase.
+
+When models are kept, the old `config.toml` is first replaced with one holding only
+`[voice] installed` for parts it lists that pass `whole()`, so a crash later still knows what to
+keep. If the settings or a part can't be read, or the settings have a second name, nothing about
+the models is believed: the models and the settings stay, reported, and the erase stays owed.
+The settings, the authority and SQLite's side files must be plain files with one name before
+they're read or opened, and stay open while they are, so no one can put another file at that name
+in between: the settings are read through the handle that checked them, and the authority's files
+are checked again once SQLite holds them, which covers a side file it made or found since. Names compare without case, as the file system does, and a roaming folder
+inside the local one, or the reverse, is refused before anything goes.
+
+A complete erase keeps the admitted roaming root in place. It must be readable and empty except
+for the one-key `config.toml` when there are models to keep. The local folder retains only the
+profile lock and a running shell's instance lock, both empty and held, Claude Code's empty lock
+file, and any kept parts' manifest files. Passes repeat until one finds nothing to
+delete, for a bounded settle (2 s) after which no pass starts; what
+won't go is reported by category (`Remaining`), and the markers stay for the next start.
