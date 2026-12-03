@@ -41,7 +41,7 @@ const EYE: [f32; 4] = [0.2, 0.4, 0.052, 0.101];
 /// Where the presenter's resting light falls in the drawn body, and its radius.
 const LIGHT: [f32; 3] = [0.08, 0.62, 0.59];
 
-/// The presenter's pose as `kumo.wgsl`'s uniforms, each named as the shader names it.
+/// The presenter's pose as `kumo.wgsl`'s words.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Words {
     /// Stretch across and up, lift off the floor, and alpha.
@@ -59,7 +59,7 @@ pub(crate) struct Words {
 }
 
 impl Words {
-    /// The words in the order `kumo.wgsl` indexes them, so a step writes one uniform.
+    /// The words in the order `kumo.wgsl` indexes them, first in its one uniform.
     pub(crate) fn packed(self) -> [[f32; 4]; 8] {
         let ([left, right], [left_lid, right_lid]) = (self.eyes, self.lids);
         [
@@ -145,6 +145,12 @@ impl Place {
     /// Whether the cloud has a box to draw in.
     pub(crate) fn drawn(self) -> bool {
         self.frame[2] > 0.0
+    }
+
+    /// The words the shader places by, in the order `kumo.wgsl` indexes them after the pose's.
+    pub(crate) fn packed(self) -> [[f32; 4]; 5] {
+        let [near, mid, far] = self.puffs;
+        [self.k, [self.reach, 0.0, 0.0, 0.0], near, mid, far]
     }
 }
 
