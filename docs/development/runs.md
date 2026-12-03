@@ -1,5 +1,11 @@
 # Runs and the coordinator
 
+A **run** is one user turn: a typed message, a voice hold or an ask-about. The
+brain's **coordinator** (`crates/brain/src/coordinator/`) is its core loop, written sans I/O: it
+takes inputs and returns effects, and the systems around it (the store, the engine, the pipes,
+timers) do the work and report back. So the order of Esc, late completions and interruption is
+tested as plain unit tests.
+
 ## Clearing Kumo’s chat
 
 The confirmation belongs to Settings → Privacy. After confirmation,
@@ -14,12 +20,6 @@ effect’s credit, calls `invalidate_main_history` on both history views and
 `discard_thread_recovery` on voice, and discards its main composer draft and cached preview.
 Task views and task drafts stay. A subsequent `Complete` settles only disk cleanup, never
 the newer chat. Neither shell exposes the Privacy control yet.
-
-A **run** is one user turn: a typed message, a voice hold or an ask-about. The
-brain's **coordinator** (`crates/brain/src/coordinator/`) is its core loop, written sans I/O: it
-takes inputs and returns effects, and the systems around it (the store, the engine, the pipes,
-timers) do the work and report back. So the order of Esc, late completions and interruption is
-tested as plain unit tests.
 
 ## The shell's input target
 

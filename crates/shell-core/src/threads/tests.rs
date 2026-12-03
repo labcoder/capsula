@@ -300,7 +300,7 @@ fn live_review_fills_shared_content_without_releasing_the_history_batch() {
     let mut cards = cards::Cards::default();
     cards.shown(View::Browse, Some(ThreadId(3)), vec![DraftId(9)]);
     cards.shown(View::Chat, Some(ThreadId(3)), vec![DraftId(9)]);
-    cards.start(5, &[DraftId(9)]);
+    cards.start(5, Some(ThreadId(3)), &[DraftId(9)]);
     let DataToShell::IssueCardRead {
         card: mut first, ..
     } = full_issue(5, 1, ActionState::Draft)
@@ -345,7 +345,7 @@ fn a_possible_handoff_lock_survives_queue_failures_and_clear_only_on_new_authori
     use kumochi_protocol::message::{ActionState, IssueUnavailableKind, StateVersion};
     let mut cards = cards::Cards::default();
     cards.shown(View::Browse, Some(ThreadId(3)), vec![DraftId(9)]);
-    cards.start(5, &[DraftId(9)]);
+    cards.start(5, Some(ThreadId(3)), &[DraftId(9)]);
     let DataToShell::IssueCardRead { card, .. } = full_issue(5, 1, ActionState::Draft) else {
         panic!("card fixture");
     };
