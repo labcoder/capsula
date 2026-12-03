@@ -827,6 +827,23 @@ pub(super) mod tests {
             "the queued corridor up remains its original click"
         );
         assert_eq!(TIMER.get(), None);
+        send(WM_LBUTTONDOWN, 1, 202, 4);
+        send(WM_MOUSEMOVE, 1, 208, 4);
+        queue_up(202, 896);
+        tick();
+        dispatch_up();
+        let Ok(NativeEvent::BarReleased {
+            from: Position::TopCenter,
+            position: kumochi_protocol::message::DockPosition::BottomCenter,
+            stamp,
+        }) = told.try_recv()
+        else {
+            panic!("a queued captured up saves its exact drop");
+        };
+        assert_eq!(TIMER.get(), None);
+        ui.pointer.settle(stamp);
+        send(WM_LBUTTONUP, 0, 202, 896);
+        assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
         for (queued, posted) in [(false, false), (true, false), (true, true)] {
             send(WM_LBUTTONDOWN, 1, 202, 4);
             send(WM_MOUSEMOVE, 1, 208, 4);
