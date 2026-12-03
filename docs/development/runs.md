@@ -226,8 +226,9 @@ None }`. That takes no run id, and the debug log names only whether the ask was 
 Otherwise the ask becomes the turn text from `ask-about-part`, `ask-about-part-info` and
 `ask-about-part-alt` in `locales/en/brain.ftl`, which quote the drawing's own text as
 descriptive data. It runs in the scene's thread, never the shell's selected one, as a typed
-turn would: it replaces the current run, uses that thread's model and history, and gets the
-builder's local-time suffix. Right after its first state, and before the immediate failure of
+turn would: it uses that thread's model and history and gets the builder's local-time
+suffix. A part click has no replacement consent, so it is refused if another task is
+working. Right after its first state, and before the immediate failure of
 an ask sent while signed out, the brain sends `Focus { run, thread }` so the shell follows it.
 A delete, a sign-out or a newer turn that cuts the run before its turn is stored, while its
 build is held, or before its send is granted leaves it nothing to send. A granted send follows
@@ -641,10 +642,11 @@ flowchart LR
 
 The builder replays stored rounds per run (engines.md, "What a request holds").
 
-**One run at a time.** The coordinator keeps one current run, and a new turn replaces it,
-whatever its thread. That's a limit of slice 3, not of the seam: engines, and everything new that
-works for a run, take the run id from the request and never ask for "the current run", so runs
-keyed by id (OSC-56) need no rework.
+**One run at a time.** The coordinator keeps one current run. Replacing work in a different
+task requires consent for that exact working task and run at admission. When consent
+is stale, the coordinator refuses the turn and leaves the current run alone. Otherwise
+the stopped run is recorded as interrupted. Engines continue to take their run id from
+the request; they do not own replacement policy.
 
 ## The fixture engine
 
