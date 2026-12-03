@@ -262,7 +262,11 @@ impl Coordinator {
     pub fn drawing_snapshot(
         &self,
     ) -> Result<crate::drawing::Snapshot, kumochi_protocol::message::SceneDataError> {
-        if !self.drawing.settled() || !self.clearing.is_empty() || !self.keeping.is_empty() {
+        if self.main_clearing()
+            || !self.drawing.settled()
+            || !self.clearing.is_empty()
+            || !self.keeping.is_empty()
+        {
             return Err(kumochi_protocol::message::SceneDataError::Descriptor);
         }
         Ok(self.drawing.snapshot())

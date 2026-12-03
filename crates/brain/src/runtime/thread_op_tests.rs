@@ -25,7 +25,7 @@ fn rename(thread: ThreadId, title: &str) -> ControlToBrain {
 async fn next_task_notice(shell: &mut Shell<DuplexStream>) -> ControlToShell {
     timeout(PATIENCE, async {
         loop {
-            match shell.next_control_with_attention().await.expect("readable") {
+            match shell.next_wire_control().await.expect("readable") {
                 Some(
                     frame @ (ControlToShell::TaskAttention { .. } | ControlToShell::ThreadsChanged),
                 ) => {

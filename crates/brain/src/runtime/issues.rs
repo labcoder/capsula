@@ -6,7 +6,7 @@ use kumochi_protocol::{
     Secret,
     message::{
         ControlToShell, Decision, DraftId, FailReason, Incarnation, IssueOp, IssueRefused,
-        IssueSession, IssueUnavailableKind,
+        IssueSession, IssueUnavailableKind, ThreadId,
     },
 };
 use tokio::{task::JoinHandle, time::Instant};
@@ -156,6 +156,18 @@ impl fmt::Debug for Event {
 }
 
 impl Filing {
+    pub(super) fn conflicts_with_clear(&self, thread: ThreadId) -> bool {
+        self.job.as_ref().is_some_and(|job| {
+            job.action
+                .as_ref()
+                .is_none_or(|action| action.thread == thread)
+        })
+    }
+
+    pub(super) fn retire_offers(&mut self, thread: ThreadId) {
+        self.offers.retain(|offer| offer.thread != thread);
+    }
+
     pub(super) fn new() -> Self {
         Self {
             #[cfg(debug_assertions)]
@@ -386,6 +398,7 @@ impl Brain {
                     || offered.draft != *draft
                     || offered.hash != *hash
                     || *decision != Decision::File
+                    || self.clearing_issue_chat(offered.thread)
                 {
                     return Some(self.issue_unavailable(self.epoch, request, *draft));
                 }
@@ -850,6 +863,10 @@ impl Brain {
             }));
         }
         effects
+    }
+
+    pub(super) fn clearing_issue_chat(&self, thread: ThreadId) -> bool {
+        self.coordinator.main_clearing() && thread == self.config.view().main_thread
     }
 
     pub(super) async fn finish_filing(&mut self, deadline: Instant) -> bool {

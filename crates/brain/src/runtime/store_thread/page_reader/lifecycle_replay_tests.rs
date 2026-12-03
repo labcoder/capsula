@@ -248,6 +248,61 @@ fn lifecycle_hook_failures_refuse_the_whole_build() {
 }
 
 #[test]
+fn the_first_request_after_clear_contains_only_the_new_turn() {
+    use kumochi_protocol::message::{ConnectionKind, Effort, ModelChoice, ModelSlug};
+
+    let scratch = Scratch::new("clear-main-replay");
+    let main = ThreadId(1);
+    let mut store = replay_store(&scratch);
+    store.end_run(main, RunId(2), &[], RunEnd::Done).unwrap();
+    assert!(
+        store
+            .store_summary(
+                main,
+                Generation(0),
+                (EventId(2), EventId(2)),
+                "old summary",
+                None
+            )
+            .unwrap()
+    );
+    store
+        .set_model(
+            main,
+            Some(&ModelChoice {
+                model: ModelSlug::new("fixture").unwrap(),
+                effort: Effort::Low,
+                connection: ConnectionKind::ChatGpt,
+            }),
+        )
+        .unwrap();
+    store.clear_main(main).unwrap();
+    drop(store);
+
+    let mut store = Store::open(&scratch.db()).unwrap();
+    store.recover().unwrap();
+    store.begin_turn(main, None, RunId(3), "fresh ask").unwrap();
+    let mut job = build(Control::new(Instant::now() + Duration::from_secs(60)));
+    job.key.run = RunId(3);
+    job.key.round = 1;
+    job.first = true;
+    let built = super::context::read(Some(&store.side()), job, ContextTuning::default(), || ());
+    let body = crate::engines::responses::body(&built.result.unwrap().request).unwrap();
+    let input = body["input"].as_array().unwrap();
+    assert_eq!(
+        input.len(),
+        1,
+        "no previous messages, summaries or tool replay"
+    );
+    assert_eq!(input[0]["role"], "user");
+    assert_eq!(input[0]["type"], "message");
+    let content = input[0]["content"].as_str().unwrap();
+    assert_eq!(content.lines().next(), Some("fresh ask"));
+    assert!(!content.contains("private-replay-marker"));
+    assert!(!content.contains("old summary"));
+}
+
+#[test]
 fn lifecycle_replayed_content_is_redacted_at_the_outer_reply() {
     let scratch = Scratch::new("recall-lifecycle-debug");
     let store = replay_store(&scratch);

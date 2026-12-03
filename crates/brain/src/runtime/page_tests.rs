@@ -14,6 +14,7 @@ fn preamble(message: &ControlToShell) -> bool {
             | ControlToShell::Account(_)
             | ControlToShell::Connections(_)
             | ControlToShell::ScreenHolds(_)
+            | ControlToShell::HistoryCleanupPending(false)
     )
 }
 

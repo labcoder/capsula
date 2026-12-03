@@ -1,8 +1,19 @@
 use super::*;
 use kumochi_protocol::message::{PageEventKind, RunId, ThreadKind};
 
+mod clear;
 #[cfg(windows)]
 mod history_window;
+
+fn pending_requests(state: &Threads) -> Vec<(u32, View)> {
+    state
+        .reads
+        .borrow()
+        .pending
+        .iter()
+        .map(|slot| (slot.request, slot.view))
+        .collect()
+}
 
 fn issue_page(request: u32, thread: u64) -> DataToShell {
     DataToShell::Page {
@@ -211,7 +222,7 @@ fn displayed_issue_pages_use_one_shared_watermarked_card_and_terminal_pacing() {
             .state,
         ActionState::Sending
     );
-    assert!(browse.reads.borrow().pending.contains(&(6, View::Browse)));
+    assert!(browse.owns_request(6));
     let debug = format!("{:?}", browse.reads.borrow().cards);
     assert!(!debug.contains("private-card-marker"));
     assert!(!debug.contains(&format!("{:?}", b"private-card-marker")));
@@ -299,7 +310,7 @@ fn live_review_fills_shared_content_without_releasing_the_history_batch() {
     let mut cards = cards::Cards::default();
     cards.shown(View::Browse, Some(ThreadId(3)), vec![DraftId(9)]);
     cards.shown(View::Chat, Some(ThreadId(3)), vec![DraftId(9)]);
-    cards.start(5, &[DraftId(9)]);
+    cards.start(5, Some(ThreadId(3)), &[DraftId(9)]);
     let DataToShell::IssueCardRead {
         card: mut first, ..
     } = full_issue(5, 1, ActionState::Draft)
@@ -344,7 +355,7 @@ fn a_possible_handoff_lock_survives_queue_failures_and_clear_only_on_new_authori
     use kumochi_protocol::message::{ActionState, IssueUnavailableKind, StateVersion};
     let mut cards = cards::Cards::default();
     cards.shown(View::Browse, Some(ThreadId(3)), vec![DraftId(9)]);
-    cards.start(5, &[DraftId(9)]);
+    cards.start(5, Some(ThreadId(3)), &[DraftId(9)]);
     let DataToShell::IssueCardRead { card, .. } = full_issue(5, 1, ActionState::Draft) else {
         panic!("card fixture");
     };
@@ -683,7 +694,7 @@ fn cards_and_pages_share_capacity_but_only_their_matching_terminals_release_it()
         status: IssueCardsStatus::Failed,
     });
     assert_eq!(
-        browse.reads.borrow().pending,
+        pending_requests(&browse),
         [
             (1, View::Browse),
             (2, View::Chat),
@@ -740,7 +751,7 @@ fn terminal_kind_must_match_before_either_pending_page_slot_is_released() {
             next: None,
         });
         assert_eq!(
-            state.reads.borrow().pending,
+            pending_requests(&state),
             [(1, View::Browse), (2, View::Browse)]
         );
         assert_eq!(state.list_pending.map(|pending| pending.request), Some(1));
@@ -765,7 +776,7 @@ fn terminal_kind_must_match_before_either_pending_page_slot_is_released() {
         for terminal in &terminals {
             state.apply(terminal.clone());
         }
-        assert_eq!(state.reads.borrow().pending, []);
+        assert!(state.reads.borrow().pending.is_empty());
         assert_eq!(state.list_pending.map(|pending| pending.request), None);
         assert_eq!(state.event_pending.map(|pending| pending.request), None);
         assert_eq!(state.rows, [row(3)]);
@@ -778,11 +789,11 @@ fn terminal_kind_must_match_before_either_pending_page_slot_is_released() {
             state.apply(terminal);
         }
         state.apply(DataToShell::PageFailed { request: 2 });
-        assert_eq!(state.reads.borrow().pending, [(3, View::Browse)]);
+        assert_eq!(pending_requests(&state), [(3, View::Browse)]);
         assert!(!state.failed);
         state.apply(DataToShell::PageFailed { request: 3 });
         state.apply(DataToShell::PageFailed { request: 3 });
-        assert_eq!(state.reads.borrow().pending, []);
+        assert!(state.reads.borrow().pending.is_empty());
         assert!(state.failed);
         assert_eq!(state.requests(), []);
     }
