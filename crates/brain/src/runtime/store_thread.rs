@@ -198,6 +198,10 @@ impl Purger {
         }
     }
 
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "publishes the durable purge marker as a single bit"
+    )]
     fn publish_cleanup(&self, owed: bool) {
         self.history_cleanup
             .send_if_modified(|pending| std::mem::replace(pending, owed) != owed);

@@ -7,6 +7,7 @@
 mod tests;
 
 use std::future;
+use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -14,6 +15,7 @@ use kumochi_protocol::message::{RunId, SegmentId};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
+use super::gpu::Resident;
 use super::tts::{Speak, TtsError, TtsEvent, TtsHandle};
 
 /// TTS events one Speak's channel holds before the TTS thread parks [guess].
@@ -21,6 +23,7 @@ const CHANNEL: usize = 4;
 
 // shortcut: five seconds is provisional until first PCM is measured on the current build.
 const FIRST_PCM_LIMIT: Duration = Duration::from_secs(5);
+const GPU_FIRST_PCM_LIMIT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OutputMode {
@@ -48,6 +51,7 @@ pub(crate) struct Pump {
     output: OutputMode,
     /// The run whose speech the pump serves; only a Speak changes it.
     run: Option<RunId>,
+    gpu: Option<Arc<Resident>>,
     /// Samples the pump may still read: granted minus read. A frame may overshoot it.
     credit: u64,
     active: Option<Active>,
@@ -75,6 +79,7 @@ impl Pump {
             tts,
             output: OutputMode::Legacy,
             run: None,
+            gpu: None,
             credit: 0,
             active: None,
             held: None,
@@ -91,8 +96,15 @@ impl Pump {
     }
 
     /// Hands TTS one segment of `run` at the output `rate`, ending any Speak still held.
-    pub(crate) fn speak(&mut self, run: RunId, segment: SegmentId, rate: u32, text: String) {
-        self.serve(run);
+    pub(crate) fn speak(
+        &mut self,
+        run: RunId,
+        segment: SegmentId,
+        rate: u32,
+        text: String,
+        available_gpu: Option<Arc<Resident>>,
+    ) {
+        self.serve(run, available_gpu);
         self.stop();
         let (out, events) = mpsc::channel(CHANNEL);
         let generation = self.tts.generation();
@@ -102,6 +114,7 @@ impl Pump {
             rate,
             text,
             out,
+            gpu: self.gpu.clone(),
         };
         // A busy owner drops the Speak, which closes `events`: the segment fails like any
         // stream that ends early.
@@ -113,8 +126,14 @@ impl Pump {
             segment,
             generation,
             events,
-            first_pcm: (dispatched && self.output == OutputMode::Conducted)
-                .then(|| Instant::now() + FIRST_PCM_LIMIT),
+            first_pcm: (dispatched && self.output == OutputMode::Conducted).then(|| {
+                Instant::now()
+                    + if self.gpu.is_some() {
+                        GPU_FIRST_PCM_LIMIT
+                    } else {
+                        FIRST_PCM_LIMIT
+                    }
+            }),
         });
     }
 
@@ -207,10 +226,11 @@ impl Pump {
         (run, event)
     }
 
-    fn serve(&mut self, run: RunId) {
+    fn serve(&mut self, run: RunId, available_gpu: Option<Arc<Resident>>) {
         if self.run != Some(run) {
             self.stop();
             self.run = Some(run);
+            self.gpu = available_gpu.filter(|gpu| gpu.usable());
             self.credit = 0;
         }
     }

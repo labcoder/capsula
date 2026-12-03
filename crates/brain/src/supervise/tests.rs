@@ -662,7 +662,7 @@ fn a_start_into_a_shut_down_job_is_a_shutdown() {
     let job = Job::new().expect("job");
     job.shut_down().expect("an empty job ends");
     assert!(matches!(
-        Worker::<Test>::spawn(Path::new("unused.exe"), &job, None),
+        Worker::<Test>::spawn(Path::new("unused.exe"), &job, None, None),
         Err(SpawnFailure::ShutDown)
     ));
 }

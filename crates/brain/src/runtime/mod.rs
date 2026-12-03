@@ -2120,7 +2120,8 @@ impl Brain {
             } => {
                 if let Some(pump) = &mut self.pump {
                     pump.set_output(self.coordinator.output_mode());
-                    pump.speak(run, segment, rate, text.into_string());
+                    let gpu = self.voice.as_ref().and_then(voice::Voice::gpu_ready);
+                    pump.speak(run, segment, rate, text.into_string(), gpu);
                 } else {
                     let made = Synthesized::Failed { run: true };
                     let failed = self.inputs_tx.send(Input::Tts { run, segment, made });
