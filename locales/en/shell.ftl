@@ -16,6 +16,7 @@ action-chat = Chat…
 # Dock
 
 dock-position = Dock position
+# The position grid and tray reuse these captions for the nearest named position.
 position-top-left = Top left
 position-top-center = Top center
 position-top-right = Top right

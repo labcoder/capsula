@@ -532,7 +532,7 @@ pub(super) mod tests {
         let gone = hidden();
         destroy(gone);
         let mut ui = DockUi::new(DOCK_SURFACE, 1.0).expect("a hidden proxy");
-        let layout = Position::TopCenter.layout([0, 0, 800, 600], slot(1.0), [0, 0], 0);
+        let layout = Position::TopCenter.layout([0, 0, 800, 600], slot(1.0), [0, 0], 0, 1.0);
         ui.line.request(Placement {
             layout,
             frame: LineFrame::in_slot(layout.dock, 1.0),

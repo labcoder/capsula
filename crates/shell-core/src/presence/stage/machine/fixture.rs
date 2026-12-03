@@ -21,5 +21,5 @@ pub const TYPING_STAGE: Rect = Rect {
 };
 
 pub fn top_center(area: [i32; 4]) -> Layout {
-    Position::TopCenter.layout(area, [58, 21], [380, 124], 0)
+    Position::TopCenter.layout(area, [58, 21], [380, 124], 0, 1.0)
 }

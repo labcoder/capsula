@@ -85,7 +85,7 @@ pub(crate) struct DockGeometry {
 
 impl DockGeometry {
     pub(crate) fn new(position: Position, area: [i32; 4], scale: f32) -> Self {
-        let layout = position.layout(area, slot(scale), [0, 0], 0);
+        let layout = position.layout(area, slot(scale), [0, 0], 0, scale);
         Self {
             position,
             area,
@@ -93,10 +93,7 @@ impl DockGeometry {
             placement: Placement {
                 layout,
                 frame: LineFrame::in_slot(layout.dock, scale),
-                index: Position::ALL
-                    .iter()
-                    .position(|&p| p == position)
-                    .expect("every position is listed"),
+                index: position.standard_index(),
             },
         }
     }
