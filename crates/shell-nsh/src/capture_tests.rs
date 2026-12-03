@@ -9,6 +9,7 @@ use super::*;
 use crate::platform::capture::{Op, Reply, Stand};
 
 const HOLD: CaptureFor = CaptureFor::Gesture(GestureId(7));
+const ADMITTED: Admission = Admission::Screen(TalkHeld([None; 2]));
 /// The acquire's bound and the lease's lifetime, written out so a change shows here.
 const BOUND: Duration = Duration::from_millis(250);
 const LIFETIME: Duration = Duration::from_secs(3);
@@ -22,12 +23,13 @@ fn connected(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
     let mut link = LinkHandle::detached();
     let heard = link.record_controls();
     let mut shell = Shell::new(link);
-    let wired = Report::wired(&[Role::Surfaces, Role::Keys]);
+    let wired = Report::wired(&[Role::Surfaces, Role::Keys, Role::Pointer]);
     let bind = shell.start(wired, now).expect("wired");
     let done = |post: &Post| NativeEvent::Receipt(post.request.answer(Outcome::Done));
     assert!(shell.native(done(&bind), now).is_none());
     let place = shell.settings(Position::Center, now).expect("asked");
     assert!(shell.native(done(&place), now).is_none());
+    shell.native(NativeEvent::Display(Changed::default()), now);
     assert!(
         shell
             .apply(LinkEvent::Connected(Session::detached(1, Incarnation(1))))
@@ -86,7 +88,7 @@ fn land(shell: &mut Shell, outs: Vec<Out>, now: Instant) {
 
 /// Begins `HOLD`'s lease and answers every snapshot, then hands back its excludes.
 fn excluding(shell: &mut Shell, base: u64, now: Instant) -> Vec<Out> {
-    assert_eq!(shell.request_capture(HOLD, Admission::Screen, now), Ok(()));
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
     let snapshots = asks(shell);
     assert_eq!(ops(&snapshots).len(), 8, "every slot's snapshot");
     read(shell, snapshots, base, now);
@@ -103,6 +105,126 @@ fn granted(shell: &mut Shell, base: u64, now: Instant) {
 
 fn tick(shell: &mut Shell, at: Instant) {
     assert!(shell.native(NativeEvent::Tick, at).is_none());
+}
+
+fn starting(shell: &mut Shell, base: u64, now: Instant) -> (LeaseGeneration, Changed) {
+    granted(shell, base, now);
+    shell
+        .owed
+        .drain(..)
+        .find_map(|owed| match owed {
+            Owed::Next(Next::Watch(WatchAsk::Start { lease, changed, .. })) => {
+                Some((lease, changed))
+            }
+            _ => None,
+        })
+        .expect("only the covered lease asks the UI to start listening")
+}
+
+#[test]
+fn a_watch_denial_is_final_for_screen_release_but_leaves_the_dock_placed() {
+    let now = Instant::now();
+    let (mut shell, heard) = connected(now);
+    let (lease, _) = starting(&mut shell, 0, now);
+    shell.native(
+        NativeEvent::WatchStarted {
+            lease,
+            started: false,
+        },
+        now,
+    );
+    assert_eq!(shell.capture.stand(), Stand::Restoring);
+    let restore = asks(&mut shell);
+    assert_eq!(ops(&restore), each(Op::Restore, &COVERED));
+    land(&mut shell, restore, now);
+    shell.native(
+        NativeEvent::WatchStarted {
+            lease,
+            started: true,
+        },
+        now,
+    );
+    assert!(!shell.ready_to_release(lease, now));
+    assert_eq!(
+        shell.request_capture(HOLD, ADMITTED, now),
+        Err(Refusal::NoWatch)
+    );
+    assert_eq!(shell.placing.shown(), Shown::At(Position::Center));
+    assert!(sent(&heard).is_empty());
+}
+
+#[test]
+fn a_revoked_start_cannot_acknowledge_a_later_lease() {
+    let now = Instant::now();
+    let (mut shell, heard) = connected(now);
+    let (old, old_bit) = starting(&mut shell, 0, now);
+    shell.apply(done(1, HOLD));
+    assert!(
+        old_bit.is_set(),
+        "a start still in the UI queue is cancelled"
+    );
+    let restore = asks(&mut shell);
+    land(&mut shell, restore, now);
+    let (new, _) = starting(&mut shell, 10, now);
+    for started in [true, false] {
+        shell.native(
+            NativeEvent::WatchStarted {
+                lease: old,
+                started,
+            },
+            now,
+        );
+        assert!(!shell.ready_to_release(new, now));
+    }
+    shell.native(
+        NativeEvent::WatchStarted {
+            lease: new,
+            started: true,
+        },
+        now,
+    );
+    shell.native(NativeEvent::ScreenWoke, now);
+    assert!(
+        shell.ready_to_release(new, now),
+        "an old wake carries no change"
+    );
+    assert!(!shell.ready_to_release(old, now));
+    assert!(
+        !shell.ready_to_release(new, now + LIFETIME),
+        "even before the tick"
+    );
+    shell.session.as_ref().expect("connected").close();
+    assert!(
+        !shell.ready_to_release(new, now),
+        "even before the disconnect"
+    );
+    assert!(sent(&heard).is_empty());
+}
+
+#[test]
+fn a_screen_or_display_change_during_start_refuses_even_before_its_wake() {
+    let now = Instant::now();
+    for display_change in [false, true] {
+        let (mut shell, heard) = connected(now);
+        let (lease, bit) = starting(&mut shell, 0, now);
+        let changed = if display_change {
+            shell.display.as_ref().expect("placed")
+        } else {
+            &bit
+        };
+        changed.set();
+        shell.native(
+            NativeEvent::WatchStarted {
+                lease,
+                started: true,
+            },
+            now,
+        );
+        assert!(!shell.ready_to_release(lease, now));
+        assert_eq!(shell.capture.stand(), Stand::Restoring);
+        assert_eq!(ops(&asks(&mut shell)), each(Op::Restore, &COVERED));
+        assert!(sent(&heard).is_empty());
+    }
 }
 
 /// What the shell sent; a `ScreenRelease` among it fails the test.
@@ -148,7 +270,7 @@ fn a_hold_s_end_is_refused_without_admission_and_asks_nothing() {
 fn an_exclude_unanswered_at_the_bound_restores_and_grants_nothing() {
     let now = Instant::now();
     let (mut shell, heard) = connected(now);
-    assert_eq!(shell.request_capture(HOLD, Admission::Screen, now), Ok(()));
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
     assert!(
         matches!(shell.owed.last(), Some(Owed::Next(Next::Wake(at))) if *at == now + BOUND),
         "the pump wakes at the acquire's bound"
@@ -274,7 +396,7 @@ fn a_failed_restore_is_debt_until_a_late_one_lands() {
     land(&mut shell, restores, now);
     assert_eq!(shell.capture.stand(), Stand::Debt);
     assert_eq!(
-        shell.request_capture(HOLD, Admission::Screen, now),
+        shell.request_capture(HOLD, ADMITTED, now),
         Err(Refusal::Busy)
     );
     tick(&mut shell, now + LIFETIME);
@@ -283,7 +405,7 @@ fn a_failed_restore_is_debt_until_a_late_one_lands() {
     land(&mut shell, again, now + LIFETIME);
     assert_eq!(shell.capture.stand(), Stand::Idle);
     assert_eq!(
-        shell.request_capture(HOLD, Admission::Screen, now + LIFETIME),
+        shell.request_capture(HOLD, ADMITTED, now + LIFETIME),
         Ok(())
     );
     assert!(sent(&heard).is_empty());
@@ -302,7 +424,7 @@ fn a_lost_route_revokes_and_refuses_every_later_request() {
     land(&mut shell, restores, now);
     assert_eq!(shell.capture.stand(), Stand::Idle);
     assert_eq!(
-        shell.request_capture(HOLD, Admission::Screen, now),
+        shell.request_capture(HOLD, ADMITTED, now),
         Err(Refusal::RouteLost)
     );
     assert!(asks(&mut shell).is_empty());
@@ -316,7 +438,7 @@ fn a_typing_open_only_asked_refuses_and_a_shown_panel_is_covered_first() {
     assert!(shell.native(NativeEvent::OpenTyping, now).is_none());
     shell.owed.clear();
     assert_eq!(
-        shell.request_capture(HOLD, Admission::Screen, now),
+        shell.request_capture(HOLD, ADMITTED, now),
         Err(Refusal::TypingAsked)
     );
     assert!(asks(&mut shell).is_empty());
@@ -375,7 +497,7 @@ fn a_published_lease_tells_its_lapse_once_and_its_capture_s_end_tells_nothing() 
 fn the_pump_wakes_once_at_the_bound_then_at_the_deadline_and_again_after_an_early_tick() {
     let now = Instant::now();
     let (mut shell, heard) = connected(now);
-    assert_eq!(shell.request_capture(HOLD, Admission::Screen, now), Ok(()));
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
     let (snapshots, wakes) = owed(&mut shell);
     assert_eq!(wakes, [now + BOUND]);
     read(&mut shell, snapshots, 0, now);
@@ -421,7 +543,7 @@ fn a_quit_revokes_an_acquire_or_a_grant_and_refuses_every_later_request() {
         assert_eq!(shell.capture.stand(), Stand::Restoring);
         assert_eq!(ops(&asks(&mut shell)), each(Op::Restore, &COVERED));
         assert_eq!(
-            shell.request_capture(HOLD, Admission::Screen, now),
+            shell.request_capture(HOLD, ADMITTED, now),
             Err(Refusal::Quitting)
         );
         assert!(sent(&heard).is_empty());
@@ -436,7 +558,7 @@ fn a_failed_snapshot_or_a_shown_panel_s_missing_window_grants_nothing() {
     let shown = NativeEvent::Typing(TypingEvent::Shown(1));
     assert!(shell.native(shown, now).is_none());
     for (slot, failure) in [(Slot::Dock, Reply::Failed), (Slot::Text, Reply::Read(None))] {
-        assert_eq!(shell.request_capture(HOLD, Admission::Screen, now), Ok(()));
+        assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
         let mut snapshots = asks(&mut shell);
         let at = snapshots
             .iter()

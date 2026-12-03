@@ -558,6 +558,7 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Typing(ask)) => format!("{ask:?}"),
             Owed::Next(Next::Exclusion(ask, _)) => format!("{:?} {:?}", ask.op, ask.slot),
             Owed::Next(Next::Wake(_)) => "wake".to_owned(),
+            Owed::Next(Next::Watch(_)) => "watch".to_owned(),
         })
         .collect()
 }

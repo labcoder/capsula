@@ -44,6 +44,8 @@ pub(crate) struct Answer {
 pub(crate) enum Refusal {
     /// The hold wasn't admitted as a screen hold.
     NoAdmission,
+    /// The screen watch or its display evidence is unavailable.
+    NoWatch,
     /// The typing panel is asked to open and not yet seen.
     TypingAsked,
     /// The UI thread stopped answering: final.
@@ -88,7 +90,7 @@ impl Capture {
         session: Option<u64>,
         input: CaptureFor,
         now: Instant,
-    ) -> Result<(), Refusal> {
+    ) -> Result<LeaseGeneration, Refusal> {
         if self.lost {
             return Err(Refusal::RouteLost);
         }
@@ -98,7 +100,19 @@ impl Capture {
             .begin(session, input, now)
             .map_err(|_| Refusal::Busy)?;
         self.key = Some(key);
-        Ok(())
+        Ok(key.generation())
+    }
+
+    pub(crate) fn live(
+        &self,
+        session: u64,
+        input: CaptureFor,
+        generation: LeaseGeneration,
+        now: Instant,
+    ) -> bool {
+        self.exclusion.matches(session, input)
+            && self.exclusion.live(generation)
+            && self.exclusion.deadline().is_some_and(|until| now < until)
     }
 
     /// The next ask for the UI thread, with the receipt its slot holds as it goes.
