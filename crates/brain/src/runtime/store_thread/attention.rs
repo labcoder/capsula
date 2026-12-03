@@ -9,20 +9,28 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use super::{Purger, answer, serve_op};
 use crate::coordinator::{Input, StoreOp};
-use crate::store::{RunEnd, Store, UnsentScreen, now_ms};
+use crate::store::{RunEnd, Store, StoreError, UnsentScreen, now_ms};
+
+const READ_RETRY: Duration = Duration::from_secs(1);
+
+enum Published {
+    Unsent,
+    Unavailable,
+    Saved(Option<ThreadRow>),
+}
 
 pub(super) struct Attention {
     session: Option<u64>,
-    published: Result<Option<ThreadRow>, ()>,
-    expires: Option<Instant>,
+    published: Published,
+    refresh_at: Option<Instant>,
 }
 
 impl Attention {
     pub(super) const fn new() -> Self {
         Self {
             session: None,
-            published: Err(()),
-            expires: None,
+            published: Published::Unsent,
+            refresh_at: None,
         }
     }
 
@@ -34,14 +42,14 @@ impl Attention {
         acks: &UnboundedSender<Input>,
     ) -> Option<StoreOp> {
         loop {
-            if self.expires.is_some() && self.take_expiry(Instant::now()) {
+            if self.refresh_at.is_some() && self.take_refresh(Instant::now()) {
                 self.publish(store, acks, None);
             }
             let purge_timeout = purger.timeout();
             let timeout = purge_timeout
                 .into_iter()
                 .chain(
-                    self.expires
+                    self.refresh_at
                         .map(|at| at.saturating_duration_since(Instant::now())),
                 )
                 .min();
@@ -69,12 +77,13 @@ impl Attention {
     ) -> bool {
         if let StoreOp::WatchTaskAttention { session } = op {
             self.session = session;
-            self.published = Err(());
-            self.expires = None;
+            self.published = Published::Unsent;
+            self.refresh_at = None;
             self.publish(store, acks, None);
             return false;
         }
-        if matches!(op, StoreOp::AcknowledgeTaskDone { session, .. } if self.session != Some(session))
+        if let StoreOp::AcknowledgeTaskDone { session, .. } = op
+            && self.session.is_some_and(|watch| session != watch)
         {
             return false;
         }
@@ -93,8 +102,8 @@ impl Attention {
         true
     }
 
-    fn take_expiry(&mut self, now: Instant) -> bool {
-        self.expires.take_if(|at| *at <= now).is_some()
+    fn take_refresh(&mut self, now: Instant) -> bool {
+        self.refresh_at.take_if(|at| *at <= now).is_some()
     }
 
     fn publish(
@@ -113,7 +122,7 @@ impl Attention {
         {
             Ok(task) => task,
             Err(error) => {
-                tracing::warn!(%error, "task attention couldn't be read");
+                self.read_failed(session, error, acks);
                 return;
             }
         };
@@ -126,6 +135,23 @@ impl Attention {
         self.snapshot(session, task, completed, clock, acks);
     }
 
+    fn read_failed(&mut self, session: u64, error: StoreError, acks: &UnboundedSender<Input>) {
+        self.refresh_at = Some(Instant::now() + READ_RETRY);
+        if matches!(self.published, Published::Unavailable) {
+            return;
+        }
+        tracing::warn!(%error, "task attention couldn't be read");
+        self.published = Published::Unavailable;
+        answer(
+            acks,
+            Input::TaskAttentionRead {
+                session,
+                task: None,
+                completed: None,
+            },
+        );
+    }
+
     fn snapshot(
         &mut self,
         session: u64,
@@ -134,7 +160,7 @@ impl Attention {
         (now, now_ms): (Instant, i64),
         acks: &UnboundedSender<Input>,
     ) {
-        self.expires = task.as_ref().and_then(|row| {
+        self.refresh_at = task.as_ref().and_then(|row| {
             let expires_ms = row
                 .task?
                 .last_activity_ms
@@ -142,10 +168,12 @@ impl Attention {
             let delay = u64::try_from(expires_ms.saturating_sub(now_ms)).unwrap_or(0);
             now.checked_add(Duration::from_millis(delay))
         });
-        if self.published.as_ref() == Ok(&task) && completed.is_none() {
+        if matches!(&self.published, Published::Saved(previous) if *previous == task)
+            && completed.is_none()
+        {
             return;
         }
-        self.published = Ok(task.clone());
+        self.published = Published::Saved(task.clone());
         answer(
             acks,
             Input::TaskAttentionRead {

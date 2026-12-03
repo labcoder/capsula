@@ -659,8 +659,8 @@ activity and a state derived at read time. None of those fields changes the page
 cursor. A stored active run does not establish live Working status; a run failure or
 interruption reads as Needs you.
 After strictly more than five quiet days, the state is Sleeping without discarding the saved
-outcome. A crash recovery timestamp does not count as activity. Only explicitly opening
-the exact Done run acknowledges it, as described under [thread ops](#thread-ops).
+outcome. A crash recovery timestamp does not count as activity. Reads do not acknowledge
+Done; the separate compare-to-latest write is described under [thread ops](#thread-ops).
 
 - **Credit.** The brain may send 512 KiB of data frames, headers included, before the shell
   grants more with `Credit`. That holds the largest frame the pipe allows, so no frame is too
@@ -741,20 +741,21 @@ the exact Done run acknowledges it, as described under [thread ops](#thread-ops)
 
 ## Thread ops
 
-The ordered store writer publishes `TaskAttention` on control: one standing task mark
-and, only on a live completion, the task whose Done animation just started. Needs you
-outranks Done for the standing mark. A new completion takes the bar for 1.5 seconds,
-then the standing mark returns. Reconnecting restores the standing mark without
-replaying the hop. Titles stay out of diagnostics and pipe recordings.
+The ordered store writer publishes one standing task mark, with Needs you ahead of
+Done. A separate optional field identifies a completion that just committed on this
+pair; reconnect restores the standing mark without replaying that completion. Titles
+stay out of diagnostics and pipe recordings. These are presentation inputs, not
+instructions to open a view.
 
-Opening a displayed Done sends `ThreadOp::AcknowledgeDone { thread, run }`; neither
-a list read nor an automatic focus change acknowledges it. The write compares against
-the latest completed run of that task. A stale acknowledgement cannot clear a newer
-mark. Working comes from the brain's live run, not an Active database row or a pending
-turn on the shell.
+A consumer may acknowledge a Done run on explicit open, never on a list read or
+automatic focus. Only the store clears the standing mark: a stale acknowledgement
+cannot clear a newer run. Working comes from a live run announcement, not an Active
+database row or a pending shell turn.
 
 | Message | Pipe | Fields |
 |---|---|---|
+| `ThreadOp::AcknowledgeDone` | Control, shell to brain | The displayed `thread` and exact Done `run`; a committed change invalidates the list. |
+| `TaskAttention` | Control, brain to shell | Optional standing `task` and newly `completed` task. Both use bounded titles. |
 | `ThreadOp::Rename` | Control, shell to brain | `thread`, `title`: a `ThreadTitle`, trimmed, one line, 1–80 characters, checked on decode |
 | `ThreadOp::SetModel` | Control, shell to brain | `request`, `thread`, `choice`: a `ModelSlug` (1–64 bytes of `[a-z0-9._-]`) and an `Effort` (`Low` to `Max`, the documented vocabulary), or `None` to clear it so each later run uses the global default |
 | `ThreadModelSet` | Control, brain to shell | `request`, `thread`, and `result`: the committed `ChoiceRead` |
