@@ -70,16 +70,14 @@ impl Presence {
             crate::presenter::overlay_input::ExitCause::DisplayChanged,
             cx,
         );
-        let layout = position.layout(
+        let index = position.standard_index();
+        let layout = Position::ALL[index].layout(
             area,
             line::slot(self.scale),
             [scaled(380.0, self.scale), scaled(PEEK_HEIGHT, self.scale)],
             0,
+            self.scale,
         );
-        let index = Position::ALL
-            .iter()
-            .position(|candidate| *candidate == position)
-            .expect("every dock position has a menu entry");
         self.request_line(
             Placement {
                 layout,
@@ -152,12 +150,8 @@ fn restored_position(
     if matches!(mode, RestoreMode::ObserverSeed) {
         return None;
     }
-    let position = position?;
-    let index = DockPosition::ALL
-        .iter()
-        .position(|value| *value == position)
-        .expect("every position has a tray entry");
-    (current != Some(index)).then(|| position.into())
+    let index = Position::from(position?).standard_index();
+    (current != Some(index)).then_some(Position::ALL[index])
 }
 
 fn panel_bounds(bounds: Option<[i32; 4]>, layout: Layout, area: [i32; 4]) -> Option<[i32; 4]> {
@@ -198,9 +192,22 @@ mod tests {
     }
 
     #[test]
+    fn legacy_gpui_restores_the_named_position_nearest_an_along_choice() {
+        let choice = Some(DockPosition::Along {
+            edge: kumochi_protocol::message::DockEdge::Bottom,
+            permille: 827,
+        });
+        assert_eq!(
+            restored_position(choice, Some(7), RestoreMode::Saved),
+            Some(Position::BottomRight)
+        );
+        assert_eq!(restored_position(choice, Some(8), RestoreMode::Saved), None);
+    }
+
+    #[test]
     fn open_surfaces_follow_a_landed_anchor_without_resizing_or_showing_closed_ones() {
         let area = [0, 0, 1000, 800];
-        let layout = Position::BottomRight.layout(area, [100, 20], [300, 120], 0);
+        let layout = Position::BottomRight.layout(area, [100, 20], [300, 120], 0, 1.0);
         for (old, expected) in [
             ([0, 20, 600, 400], [400, 380, 600, 400]),
             ([0, 20, 768, 544], [232, 236, 768, 544]),
