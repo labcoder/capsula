@@ -230,7 +230,37 @@ fn reread_and_rename_preserve_notice_time_until_strict_sleep_expiry() {
 }
 
 #[test]
-fn newer_run_blocks_older_mark_and_foreground_feedback_wins_over_a_committed_notice() {
+fn an_unstored_follow_up_leaves_the_previous_done_visible_and_openable() {
+    let now = Instant::now();
+    let mut attention = Attention::default();
+    pair(&mut attention, 1, now);
+    let done = row(TASK, 2, TaskState::Done, TaskRunOutcome::Done);
+    snapshot(&mut attention, 1, Some(done.clone()), now, AT);
+
+    phase(&mut attention, 1, TASK, 3, Phase::Thinking, None);
+    let stale = row(TASK, 1, TaskState::Done, TaskRunOutcome::Done);
+    snapshot(&mut attention, 1, Some(stale), now, AT);
+    assert_eq!(view(&attention, now, AT).facts.run, Run::Working);
+    assert_eq!(view(&attention, now, AT).notice, None);
+    assert_eq!(attention.acknowledge_open(1, &done, wall(AT)), None);
+
+    phase(&mut attention, 1, TASK, 3, Phase::Failed, None);
+    assert_eq!(view(&attention, now, AT).notice, Some(&done));
+    assert_eq!(
+        attention.state(1, &done, wall(AT)),
+        Some(Status::Saved(TaskState::Done))
+    );
+    assert_eq!(
+        attention.acknowledge_open(1, &done, wall(AT)),
+        Some(ThreadOp::AcknowledgeDone {
+            thread: TASK,
+            run: RunId(2)
+        })
+    );
+}
+
+#[test]
+fn a_committed_follow_up_retires_the_old_done_and_respects_foreground_feedback() {
     let now = Instant::now();
     let mut attention = Attention::default();
     pair(&mut attention, 1, now);
@@ -244,12 +274,14 @@ fn newer_run_blocks_older_mark_and_foreground_feedback_wins_over_a_committed_not
         Phase::Thinking,
         Some(RunOrigin::Typed { turn: 4 }),
     );
+    snapshot(&mut attention, 1, None, now, AT);
     snapshot(&mut attention, 1, Some(done.clone()), now, AT);
     assert_eq!(view(&attention, now, AT).notice, None);
     assert_eq!(attention.acknowledge_open(1, &done, wall(AT)), None);
     assert_eq!(view(&attention, now, AT).facts.mood(now), Mood::Working);
-    phase(&mut attention, 1, TASK, 3, Phase::Done, None);
+    phase(&mut attention, 1, TASK, 3, Phase::Interrupted, None);
     assert_eq!(view(&attention, now, AT).facts, Facts::READY);
+    assert_eq!(view(&attention, now, AT).notice, None);
 
     let needs_you = row(TASK, 3, TaskState::NeedsYou, TaskRunOutcome::Interrupted);
     snapshot(&mut attention, 1, Some(needs_you.clone()), now, AT);

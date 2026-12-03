@@ -125,11 +125,6 @@ impl Attention {
                 live: true,
                 completion: Completion::Unseen,
             });
-            if let Some(notice) = &self.notice
-                && self.superseded(&notice.row)
-            {
-                self.notice = None;
-            }
         } else if matches!(phase, Phase::Done | Phase::Interrupted | Phase::Failed)
             && let Some(last) = self.last_run.as_mut()
             && last.matches(thread, run)
@@ -139,7 +134,7 @@ impl Attention {
     }
 
     fn snapshot(&mut self, task: Option<&ThreadRow>, now: Instant, wall: SystemTime) {
-        if task.is_some_and(|row| self.superseded(row)) {
+        if task.is_some_and(|row| self.blocks_row(row)) {
             return;
         }
         self.notice = task.and_then(|row| {
@@ -201,11 +196,14 @@ impl Attention {
         }
     }
 
-    fn superseded(&self, row: &ThreadRow) -> bool {
+    fn blocks_row(&self, row: &ThreadRow) -> bool {
         self.last_run.as_ref().is_some_and(|last| {
             row.id == last.thread
-                && (matches!(last.completion, Completion::Deleted)
-                    || row_run(row).is_some_and(|run| run < last.run))
+                && match last.completion {
+                    Completion::Deleted => true,
+                    Completion::Unseen if !last.live => false,
+                    _ => row_run(row).is_some_and(|run| run < last.run),
+                }
         })
     }
 
@@ -229,7 +227,7 @@ impl Attention {
         let fact = row.task?;
         let state = if sleeping(fact, wall) {
             TaskState::Sleeping
-        } else if self.superseded(row) {
+        } else if self.blocks_row(row) {
             TaskState::Earlier
         } else {
             fact.state
@@ -244,7 +242,7 @@ impl Attention {
         row: &ThreadRow,
         wall: SystemTime,
     ) -> Option<ThreadOp> {
-        if self.generation != Some(generation) || self.superseded(row) {
+        if self.generation != Some(generation) || self.blocks_row(row) {
             return None;
         }
         let op = done_opened(row, wall)?;
