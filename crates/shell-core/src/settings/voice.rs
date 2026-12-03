@@ -261,6 +261,12 @@ impl Settings {
             && self.voice_part_state(part) == Some(PartState::Ready)
     }
 
+    /// The speech input state reported on this exact session, before or after its settings.
+    pub fn speech_input(&self, generation: u64) -> Option<PartState> {
+        let (pair, voice) = self.voice?;
+        (pair == generation).then_some(voice.speech_input)
+    }
+
     pub fn voice_setup_intent(&self, part: VoicePart) -> Option<VoiceIntent> {
         self.view.as_ref()?;
         let action = match self.voice_part_state(part)? {

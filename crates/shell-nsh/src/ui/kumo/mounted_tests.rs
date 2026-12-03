@@ -10,19 +10,20 @@ use nsh_core::element::{
     Component, IntoElement, NoEvent, ParentElement, Props, Root, Scope, signal, spawn, timer, view,
 };
 use nsh_core::time::{Clock, ClockGuard, FRAME, Instant};
-use nsh_core::{ApproxTextEngine, Core, MountItem, Points, Size};
+use nsh_core::{AccessibilityRole, ApproxTextEngine, Core, LiveRegion, MountItem, Points, Size};
 
 use super::Preset;
 use super::view::on_peek;
 use crate::platform::counting;
-use crate::platform::shell::{DockGeometry, Told};
-use crate::ui::theme;
+use crate::platform::shell::{DockGeometry, PeekCopy, Told};
+use crate::ui::motion::Reveal;
+use crate::ui::{card, theme};
 
-/// A preset's name and, if the peek closes, the milliseconds until it does.
+/// A preset's name and the visibility changes after mounting, in milliseconds.
 #[derive(Clone, PartialEq, Props)]
 struct PeekProps {
     preset: String,
-    close_after_ms: Option<u64>,
+    changes: Vec<u64>,
 }
 
 /// The open peek on a placed dock, as the dock's view mounts it.
@@ -35,17 +36,32 @@ impl Component for Peek {
     fn view(props: PeekProps, _: Scope<NoEvent>) -> impl IntoElement {
         let open = open();
         let geometry = signal(Some(open));
-        if let Some(after) = props.close_after_ms {
+        for (i, after) in props.changes.into_iter().enumerate() {
             spawn(async move {
                 timer(Duration::from_millis(after)).await;
                 geometry.set(Some(DockGeometry {
-                    visibility: Some(Visibility::Rest),
+                    visibility: Some(if i % 2 == 1 {
+                        Visibility::Open
+                    } else {
+                        Visibility::Rest
+                    }),
                     ..open
                 }));
             });
         }
         let facts = signal(Told::only(Facts::READY));
-        view().children(on_peek(facts, geometry, Preset::parse(&props.preset)))
+        let preset = Preset::parse(&props.preset);
+        let reveal = Reveal::new(geometry, preset);
+        let copy = signal(PeekCopy {
+            first: "Test failure".into(),
+            state_end: None,
+            second: "Retry".into(),
+            retry: Some(7),
+            destructive: true,
+        });
+        view()
+            .child(card::solid(reveal))
+            .children(on_peek(facts, geometry, preset, reveal, copy))
     }
 }
 
@@ -65,7 +81,7 @@ struct Mounted {
 }
 
 /// Mounts the peek on a clock that moves only with `step`: the mount and what it committed.
-fn mount(preset: &str, close_after_ms: Option<u64>) -> (Mounted, Vec<MountItem>) {
+fn mount(preset: &str, changes: &[u64]) -> (Mounted, Vec<MountItem>) {
     let clock = Clock::manual(SystemTime::UNIX_EPOCH);
     // An hour ahead of the system's clock, so a step that read that one comes before the mount.
     clock.advance_to(clock.now() + Duration::from_secs(3600));
@@ -73,9 +89,10 @@ fn mount(preset: &str, close_after_ms: Option<u64>) -> (Mounted, Vec<MountItem>)
     let mut core = Core::new(ApproxTextEngine, Size::new(Points(404.0), Points(188.0)));
     core.set_tokens(theme::tokens().expect("the theme reads"));
     let preset = preset.to_owned();
+    let changes = changes.to_vec();
     core.mount_root(&Root::new::<Peek>(move || PeekProps {
         preset: preset.clone(),
-        close_after_ms,
+        changes: changes.clone(),
     }));
     let items = core.commit().map(|batch| batch.items).unwrap_or_default();
     let at = clock.now();
@@ -131,8 +148,11 @@ fn texts(items: &[MountItem]) -> Vec<&str> {
 
 #[test]
 fn a_moving_kumo_takes_a_frame_at_a_time_and_sends_the_renderer_one_new_layer_a_step() {
-    let (mut peek, first) = mount("working", None);
-    assert_eq!(texts(&first), ["Working"]);
+    let (mut peek, first) = mount("working", &[]);
+    assert_eq!(
+        texts(&first),
+        ["Working", "Voice configured · Default: Example model"]
+    );
     let [Some(mut shown)] = <[_; 1]>::try_from(layers(&first)).expect("one shader view") else {
         panic!("the cloud has a layer to draw");
     };
@@ -152,13 +172,13 @@ fn a_moving_kumo_takes_a_frame_at_a_time_and_sends_the_renderer_one_new_layer_a_
 
 #[test]
 fn the_renderer_gets_the_placement_words_at_the_expected_offsets() {
-    let (_, first) = mount("working", None);
+    let (_, first) = mount("working", &[]);
     let [Some(sent)] = <[_; 1]>::try_from(layers(&first)).expect("one shader view") else {
         panic!("the cloud has a layer to draw");
     };
     // `kumo.wgsl` reads 18 words of four numbers: the pose's eight, then `K`, `REACH` and the
     // three of `PUFF`, then the palette's five. The peek's Kumo is 64 points wide.
-    let place = super::place(open(), Some(64.0)).expect("the peek holds Kumo");
+    let place = super::place(open(), Some(64.0), 1.0).expect("the peek holds Kumo");
     let [near, mid, far] = place.puffs;
     let placed = [place.k, [place.reach, 0.0, 0.0, 0.0], near, mid, far];
     assert_eq!(sent.len(), 4 * 18);
@@ -175,8 +195,11 @@ fn the_renderer_gets_the_placement_words_at_the_expected_offsets() {
 #[test]
 fn the_warm_up_draws_its_point_after_half_a_second_for_one_second_and_a_settled_kumo_has_no_clock()
 {
-    let (mut peek, first) = mount("quiet", None);
-    assert_eq!(texts(&first), ["Quiet"]);
+    let (mut peek, first) = mount("quiet", &[]);
+    assert_eq!(
+        texts(&first),
+        ["Quiet", "Voice off · Default: Example model"]
+    );
     let drawn: Vec<(usize, Vec<bool>)> = (0..120)
         .filter_map(|step| {
             let items = peek.step();
@@ -193,15 +216,18 @@ fn the_warm_up_draws_its_point_after_half_a_second_for_one_second_and_a_settled_
 
 #[test]
 fn a_closed_peek_leaves_no_frame_and_no_timer_behind() {
-    let (mut peek, _) = mount("working", Some(2000));
+    let (mut peek, _) = mount("working", &[2000]);
     // The close's timer starts on the first step, so two seconds on is the 121st: moving until
     // then, and past the warm-up.
     for _ in 0..120 {
         peek.step();
     }
     assert!(peek.core.wants_frame());
-    let closing = peek.step();
-    assert!(!closing.is_empty() && layers(&closing).iter().all(Option::is_none));
+    peek.step();
+    assert!(peek.core.wants_frame(), "the return is visible");
+    for _ in 0..40 {
+        peek.step();
+    }
     assert!(!peek.core.wants_frame());
     assert_eq!(peek.core.next_task_timer(), None);
     assert!(peek.step().is_empty());
@@ -209,8 +235,34 @@ fn a_closed_peek_leaves_no_frame_and_no_timer_behind() {
 
 #[test]
 fn a_still_done_turns_ready_at_its_deadline_and_a_peek_closed_before_it_drops_the_timer() {
-    let (mut peek, first) = mount("done:still", None);
-    assert_eq!(texts(&first), ["Done"]);
+    let (mut peek, first) = mount("done:still", &[]);
+    assert_eq!(
+        texts(&first),
+        [
+            "Done · Example task",
+            "Voice configured · Default: Example model"
+        ]
+    );
+    let sentence = first
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Text { text, .. } if text.text == "Done · Example task" => Some(text),
+            _ => None,
+        })
+        .expect("one sentence for the live region");
+    let [state, detail] = sentence.spans.as_slice() else {
+        panic!("the state and notice have their own ink");
+    };
+    assert_eq!(
+        (
+            state.end,
+            detail.start,
+            state.style.font_weight,
+            detail.style.font_weight
+        ),
+        (4, 4, 600, 400)
+    );
+    assert_ne!(state.style.color, detail.style.color);
     // Done lasts a second and a half from the mount, and the 90th frame is the first past it.
     let ends = peek.at + Duration::from_millis(1500);
     for step in 0..89 {
@@ -218,18 +270,114 @@ fn a_still_done_turns_ready_at_its_deadline_and_a_peek_closed_before_it_drops_th
     }
     assert_eq!(peek.core.next_task_timer(), Some(ends));
     assert_eq!(texts(&peek.step()), ["Ready"]);
-    // A peek closed a second in, on its 61st step, takes Done's timer with it: the next one due
+    // The return fade ends before Done's deadline and takes its timer with it: the next one due
     // is the warm-up's, later than Done's end, and nothing turns Ready.
-    let (mut peek, _) = mount("done:still", Some(1000));
+    let (mut peek, _) = mount("done:still", &[1000]);
     let ends = peek.at + Duration::from_millis(1500);
-    for _ in 0..61 {
+    for _ in 0..70 {
         peek.step();
     }
     assert!(peek.core.next_task_timer().is_some_and(|due| due > ends));
-    for step in 61..95 {
+    for step in 70..95 {
         assert!(texts(&peek.step()).is_empty(), "step {step}");
     }
     assert_eq!(peek.core.next_task_timer(), None);
+}
+
+fn card_id(items: &[MountItem]) -> u32 {
+    items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Frame { id, frame }
+                if frame.size == Size::new(Points(340.0), Points(92.0)) =>
+            {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .expect("a settled card")
+}
+
+#[test]
+fn reversing_a_closing_card_keeps_its_position_and_settles_without_a_clock() {
+    let (mut peek, first) = mount("quiet", &[1700, 1800]);
+    let card = card_id(&first);
+    let mut widths = vec![340.0];
+    for _ in 0..155 {
+        for item in peek.step() {
+            if let MountItem::Frame { id, frame } = item
+                && id == card
+            {
+                widths.push(frame.size.width.0);
+            }
+        }
+    }
+    let narrowest = widths.iter().copied().fold(340.0, f32::min);
+    assert!((64.0..275.0).contains(&narrowest), "{widths:?}");
+    assert!(
+        widths.windows(2).all(|w| (w[0] - w[1]).abs() < 65.0),
+        "{widths:?}"
+    );
+    assert_eq!(widths.last(), Some(&340.0));
+    assert!(!peek.core.wants_frame());
+    assert_eq!(peek.core.next_task_timer(), None);
+}
+
+#[test]
+fn reduced_motion_fades_the_full_card_for_120_ms_without_moving_it() {
+    let (mut peek, first) = mount("quiet:still", &[2000]);
+    let card = card_id(&first);
+    for _ in 0..121 {
+        peek.step();
+    }
+    let mut opacity = 1.0;
+    for step in 1_u8..=7 {
+        for item in peek.step() {
+            match item {
+                MountItem::Frame { id, frame } if id == card => {
+                    assert_eq!(frame.size, Size::new(Points(340.0), Points(92.0)));
+                }
+                MountItem::ViewStyle { id, style } if id == card => opacity = style.opacity,
+                _ => {}
+            }
+        }
+        let expected = 1.0 - (FRAME.as_secs_f32() * f32::from(step) / 0.120);
+        assert!(
+            (opacity - expected).abs() < 0.025,
+            "frame {step}: {opacity}"
+        );
+    }
+    peek.step();
+    assert!(!peek.core.wants_frame());
+    assert_eq!(peek.core.next_task_timer(), None);
+}
+
+#[test]
+fn live_lines_are_passive_and_retry_is_centered_in_the_proxy_target() {
+    let (_, items) = mount("", &[]);
+    assert_eq!(texts(&items), ["Test failure", "Retry"]);
+    assert!(items.iter().any(|i| matches!(i, MountItem::ViewProps { props, .. }
+        if props.accessibility.role == AccessibilityRole::Group && props.accessibility.label.as_deref() == Some("Kumo"))));
+    let first = items
+        .iter()
+        .find_map(|i| match i {
+            MountItem::Text { id, text, .. } if &*text.text == "Test failure" => Some(*id),
+            _ => None,
+        })
+        .expect("the state line");
+    assert!(
+        items
+            .iter()
+            .any(|i| matches!(i, MountItem::ViewProps { id, props }
+        if *id == first && props.accessibility.live_region == LiveRegion::Polite))
+    );
+    assert!(
+        items
+            .iter()
+            .any(|i| matches!(i, MountItem::Frame { frame, .. }
+        if frame.origin.x == Points(130.0) && frame.origin.y == Points(50.0)
+            && frame.size == Size::new(Points(80.0), Points(24.0))))
+    );
 }
 
 /// The most a moving step of the core may allocate, frame, tasks and commit together: what it
@@ -239,7 +387,7 @@ const BUDGET: u64 = 65;
 
 #[test]
 fn a_moving_step_stays_in_its_allocation_budget_and_a_settled_kumo_allocates_nothing() {
-    let (mut peek, _) = mount("working", None);
+    let (mut peek, _) = mount("working", &[]);
     // Past the warm-up and every first growth.
     for _ in 0..120 {
         peek.step();
@@ -253,7 +401,7 @@ fn a_moving_step_stays_in_its_allocation_budget_and_a_settled_kumo_allocates_not
         assert!(matches!(*layers(&items), [Some(_)]), "step {step}");
         assert_eq!(items.len(), 1, "step {step}");
     }
-    let (mut quiet, _) = mount("quiet", None);
+    let (mut quiet, _) = mount("quiet", &[]);
     for _ in 0..120 {
         quiet.step();
     }

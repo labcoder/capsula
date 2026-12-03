@@ -36,7 +36,7 @@ pub(super) struct TrayState {
     labels: Labels,
     /// The placed position's index; `usize::MAX`, which checks nothing, before the first.
     pub(super) position: Cell<usize>,
-    retry: Cell<bool>,
+    retry: Cell<Option<u64>>,
     /// The icon was refused, or Explorer's re-add was.
     lost: Cell<bool>,
 }
@@ -61,7 +61,7 @@ impl TrayState {
                 quit: strings.get(Text::Quit),
             },
             position: Cell::new(usize::MAX),
-            retry: Cell::new(false),
+            retry: Cell::default(),
             lost: Cell::new(false),
         }
     }
@@ -82,7 +82,7 @@ impl TrayState {
     /// Enables Retry for the offer `id`, or greys it out for `None`, and says whether a menu can
     /// offer it: the icon is added and not lost.
     pub(super) fn offer(&self, id: Option<u64>) -> bool {
-        self.retry.set(id.is_some());
+        self.retry.set(id);
         self.tray.get().is_some() && !self.lost.get()
     }
 
@@ -103,6 +103,7 @@ impl TrayState {
         destroyed: &Cell<bool>,
     ) -> Option<LRESULT> {
         let tray = self.tray.get()?;
+        let offer = self.retry.get();
         match tray.on_message(message, wparam, lparam, destroyed, || self.menu()) {
             TrayMessage::NotTray | TrayMessage::Seen | TrayMessage::ReAdded(Ok(())) => None,
             TrayMessage::ReAdded(Err(_)) => {
@@ -112,7 +113,7 @@ impl TrayState {
             TrayMessage::Answered(answer) => {
                 match answer {
                     Ok(pick) => {
-                        if let Some(pick) = pick.and_then(picked) {
+                        if let Some(pick) = pick.and_then(|pick| picked(pick, offer)) {
                             binding::tell(NativeEvent::Picked(pick));
                         }
                     }
@@ -130,7 +131,7 @@ impl TrayState {
             retry: &self.labels.retry,
             quit: &self.labels.quit,
             position: self.position.get(),
-            retry_enabled: self.retry.get(),
+            retry_enabled: self.retry.get().is_some(),
         }
     }
 
@@ -141,10 +142,10 @@ impl TrayState {
 }
 
 /// A menu pick as the shell's.
-fn picked(pick: TrayPick) -> Option<Pick> {
+fn picked(pick: TrayPick, offer: Option<u64>) -> Option<Pick> {
     match pick {
         TrayPick::Position(index) => DockPosition::ALL.get(index).copied().map(Pick::Position),
-        TrayPick::Retry => Some(Pick::Retry),
+        TrayPick::Retry => offer.map(Pick::Retry),
         TrayPick::Quit => Some(Pick::Quit),
     }
 }
@@ -198,13 +199,18 @@ pub(super) mod tests {
         ];
         for (index, position) in positions.into_iter().enumerate() {
             assert_eq!(
-                picked(TrayPick::Position(index)),
+                picked(TrayPick::Position(index), None),
                 Some(Pick::Position(position))
             );
         }
-        assert_eq!(picked(TrayPick::Position(9)), None, "no tenth position");
-        assert_eq!(picked(TrayPick::Retry), Some(Pick::Retry));
-        assert_eq!(picked(TrayPick::Quit), Some(Pick::Quit));
+        assert_eq!(
+            picked(TrayPick::Position(9), None),
+            None,
+            "no tenth position"
+        );
+        assert_eq!(picked(TrayPick::Retry, Some(7)), Some(Pick::Retry(7)));
+        assert_eq!(picked(TrayPick::Retry, None), None);
+        assert_eq!(picked(TrayPick::Quit, None), Some(Pick::Quit));
     }
 
     #[test]

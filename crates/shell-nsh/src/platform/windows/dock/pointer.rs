@@ -25,7 +25,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{KeysUi, binding};
-use crate::platform::shell::{DockGeometry, NativeEvent};
+use crate::platform::shell::{DockGeometry, NativeEvent, Pick};
+
+thread_local! {
+    pub(super) static RETRY: Cell<Option<u64>> = const { Cell::new(None) };
+}
 
 /// Left button held in a mouse move's `wParam`.
 const MK_LBUTTON: usize = 1;
@@ -131,7 +135,8 @@ impl Pointer {
             return None;
         }
         Some(match self.pressed.take()?.0.released_on(target)? {
-            Click::OpenTyping => NativeEvent::OpenTyping,
+            Click::OpenTyping => NativeEvent::PeekClicked,
+            Click::Retry(id) => NativeEvent::Picked(Pick::Retry(id)),
             Click::BarTapped => NativeEvent::Pointer(PeekEvent::BarTapped),
         })
     }
@@ -411,19 +416,19 @@ impl Pointer {
             }
             return Some(LRESULT(0));
         }
-        if binding::bounds(hwnd) != Some(g.envelope) {
+        let point = Self::point(g, lparam).filter(|_| binding::bounds(hwnd) == Some(g.envelope));
+        let Some(point) = point else {
             self.interrupt();
             self.leave();
             return Some(LRESULT(0));
-        }
-        let Some(point) = Self::point(g, lparam) else {
-            self.interrupt();
-            return Some(LRESULT(0));
         };
-        let target = g.shapes.hit(point, g.visibility?).map(|hit| Press {
-            hit,
-            touch_or_pen: promoted,
-        });
+        let target = g
+            .shapes
+            .hit_with_retry(point, g.visibility?, g.scale, RETRY.get())
+            .map(|hit| Press {
+                hit,
+                touch_or_pen: promoted,
+            });
         if msg != WM_LBUTTONDOWN {
             self.retain_tap(target, point, g);
         }
@@ -734,7 +739,7 @@ mod tests {
             pointer.retain_tap(Some(press), [405, y], g);
             assert!(matches!(
                 (pointer.button(WM_LBUTTONUP, Some(press)), click),
-                (Some(NativeEvent::OpenTyping), Click::OpenTyping)
+                (Some(NativeEvent::PeekClicked), Click::OpenTyping)
                     | (
                         Some(NativeEvent::Pointer(PeekEvent::BarTapped)),
                         Click::BarTapped
@@ -797,11 +802,11 @@ mod tests {
         ));
         assert!(matches!(
             click(card, card, true),
-            Some(NativeEvent::OpenTyping)
+            Some(NativeEvent::PeekClicked)
         ));
         assert!(matches!(
             click(corridor, corridor, false),
-            Some(NativeEvent::OpenTyping)
+            Some(NativeEvent::PeekClicked)
         ));
         assert!(click(corner, corner, false).is_none());
         assert!(click(bar, card, true).is_none());

@@ -23,13 +23,12 @@ use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::kumo::task::Attention;
-use kumochi_shell_core::presence::kumo::{Facts, Run};
+use kumochi_shell_core::presence::kumo::{Facts, Run, Voice};
 use kumochi_shell_core::presence::role::{Capability, Report, Role};
 use kumochi_shell_core::presence::surface::{
     Binding, Failure, Op, Outcome, Receipt, Request, SurfaceId,
 };
-use kumochi_shell_core::presence::typing::{Hide, Typing};
-use kumochi_shell_core::presence::wanted::PeekEvent;
+use kumochi_shell_core::presence::wanted::{Ending, Event as SurfaceEvent, Front, PeekEvent};
 use kumochi_shell_core::presenter::{Naming, Refuser};
 use kumochi_shell_core::settings::{Save, Settings, Update};
 
@@ -107,10 +106,13 @@ pub(crate) enum Act {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pick {
     Position(DockPosition),
-    Retry,
+    Retry(u64),
     Quit,
 }
 
+#[path = "shell/copy.rs"]
+mod copy;
+pub(crate) use copy::PeekCopy;
 #[path = "shell/peek.rs"]
 mod peek;
 pub(crate) use peek::DockGeometry;
@@ -127,6 +129,7 @@ pub(crate) enum NativeEvent {
         position: DockPosition,
     },
     Pointer(PeekEvent),
+    PeekClicked,
     /// The UI thread answered a request.
     Receipt(Receipt),
     /// A request's answer was due: whatever is still out by now has failed.
@@ -182,9 +185,6 @@ pub(crate) enum KeyEffect {
 }
 
 /// The dock's keys as the pump follows them.
-// shortcut: `current` and the stamp's restart have no reader until this shell has a voice owner,
-// and one UI thread's FIFO route never brings an older stamp after a newer one; the owner that
-// collects a hold reads them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct KeysRole {
     /// The newest keys heard from; an older one's effects are stale.
@@ -206,7 +206,7 @@ pub(crate) enum TypingEvent {
     /// It couldn't be identified, shown or activated, so it closed.
     Refused(u64),
     /// It lost the foreground.
-    Deactivated(u64),
+    Deactivated(u64, Front),
     /// Escape in its field.
     Dismissed(u64),
 }
@@ -259,17 +259,6 @@ pub(crate) enum TypingAsk {
     Hide { opening: u64, restore: bool },
 }
 
-/// The typing panel as the shell asked it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Panel {
-    Closed,
-    /// Asked to open; not yet seen visible.
-    Asked(u64),
-    Shown(u64),
-    /// Closed for the quit: final.
-    Ended,
-}
-
 /// A request for the UI thread, with its deadline when it asks for something new.
 #[derive(Debug)]
 pub(crate) struct Post {
@@ -282,6 +271,7 @@ pub(crate) struct Post {
 pub(crate) enum Next {
     DockPlaced(Option<DockGeometry>),
     Peek(Option<Visibility>),
+    PeekCopy(PeekCopy),
     /// Replay did not need a placement; return any released preview to its saved place.
     SettleBar(u64),
     /// A request for the UI thread.
@@ -346,7 +336,7 @@ pub(crate) struct Shell {
     dock: Binding,
     /// Where the dock goes, asked of the bound window.
     placing: Dock,
-    peek: peek::Peek,
+    peek: Option<peek::Peek>,
     /// The begun quit's wait, which ends when this drops: once the binding is settled.
     quitting: Option<Sender<()>>,
     /// When the bind was asked.
@@ -358,6 +348,7 @@ pub(crate) struct Shell {
     /// The brain's settings as the shell last heard them, and the position saves it sent.
     prefs: Settings,
     attention: Attention,
+    copy: copy::Key<'static>,
     /// The link's state as its events last told it.
     linked: LinkState,
     /// Kumo's facts as the root last heard them.
@@ -365,8 +356,6 @@ pub(crate) struct Shell {
     offer: Offer,
     /// The last offer's id.
     offers: u64,
-    typing: Typing,
-    panel: Panel,
     keys: KeysRole,
     /// The capture exclusion's lease; this shell's one request for it is refused.
     capture: Capture,
@@ -385,19 +374,18 @@ impl Shell {
             quit: false,
             dock: Binding::new(Slot::Dock),
             placing: Dock::new(ANSWER),
-            peek: peek::Peek::default(),
+            peek: Some(peek::Peek::default()),
             quitting: None,
             asked: None,
             decided: None,
             ended: false,
             prefs: Settings::default(),
             attention: Attention::default(),
+            copy: copy::Key::default(),
             linked: Told::UNLINKED.facts.link,
             kumo: Told::UNLINKED,
             offer: Offer::None,
             offers: 0,
-            typing: Typing::default(),
-            panel: Panel::Closed,
             keys: KeysRole::default(),
             capture: Capture::default(),
             watch: None,
@@ -438,13 +426,16 @@ impl Shell {
         let mut answered = None;
         let next = match event {
             NativeEvent::DockPlaced(geometry) => {
-                self.peek.placed(geometry);
                 if geometry.is_none_or(|g| g.preview.is_none()) {
                     self.placing
                         .refreshed(geometry.map_or(Shown::Uncertain, |g| Shown::At(g.position)));
                 }
                 if geometry.is_none() || (!self.quit && !self.dock.settled()) {
                     self.owed.push(Owed::Next(Next::DockPlaced(geometry)));
+                }
+                if let Some(peek) = &mut self.peek {
+                    let event = peek.placed(geometry);
+                    self.surface(event, now);
                 }
                 None
             }
@@ -490,7 +481,8 @@ impl Shell {
                 position,
                 stamp,
             } => {
-                let current = self.panel == Panel::Closed
+                let current = self.peek.is_some()
+                    && self.panel().is_none()
                     && !self.dock.settled()
                     && self.placing.accepts_release(from);
                 let place = current
@@ -522,15 +514,19 @@ impl Shell {
                 None
             }
             NativeEvent::Pointer(event) => {
-                self.peek.input(event, now);
+                self.surface(SurfaceEvent::Peek(event), now);
+                None
+            }
+            NativeEvent::PeekClicked => {
+                self.surface(SurfaceEvent::PeekClicked, now);
                 None
             }
             NativeEvent::OpenTyping => {
-                self.open_typing();
+                self.surface(SurfaceEvent::DoubleTap, now);
                 None
             }
             NativeEvent::Typing(event) => {
-                self.typed(event);
+                self.typed(event, now);
                 None
             }
             NativeEvent::Keys { stamp, effect } => {
@@ -539,6 +535,12 @@ impl Shell {
             }
             NativeEvent::KeysLost => {
                 self.keys.failed = true;
+                if self.keys.current.take().is_some() {
+                    self.surface(
+                        SurfaceEvent::Peek(PeekEvent::TurnEnded(Ending::Dropped)),
+                        now,
+                    );
+                }
                 self.capture.revoke();
                 None
             }
@@ -563,7 +565,7 @@ impl Shell {
             NativeEvent::ScreenWoke => None,
             NativeEvent::Exclusion(mut answer) => {
                 // A shown panel the UI thread can't find would stay uncovered: the lease fails.
-                if matches!(self.panel, Panel::Shown(_))
+                if self.panel().is_some_and(|panel| panel.shown)
                     && answer.ask.slot == Slot::Text
                     && answer.reply == Reply::Read(None)
                 {
@@ -574,6 +576,7 @@ impl Shell {
             }
             NativeEvent::Tick => {
                 self.capture.tick(now);
+                self.surface(SurfaceEvent::Tick, now);
                 None
             }
         };
@@ -595,9 +598,6 @@ impl Shell {
             self.quitting = None;
         }
         let post = next.map(|request| self.post(request));
-        if !self.quit && !self.dock.settled() {
-            self.peek.apply(now, self.keys, self.panel, &mut self.owed);
-        }
         self.excluding(now);
         self.tell_kumo(now);
         post
@@ -607,8 +607,7 @@ impl Shell {
     /// event, so its facts go with what follows them and when: the view's presenter keeps that
     /// deadline with the pose's own, and the pump arms nothing for Kumo.
     fn tell_kumo(&mut self, now: Instant) {
-        // shortcut: a hold, Kumo's voice and voice-off have no source in this shell yet; they join
-        // these facts with the routes that carry them.
+        let glance = copy::Glance::read(self.session.as_ref(), &self.prefs);
         let live = match self.linked {
             LinkState::Failed | LinkState::StoreFull => Facts {
                 run: match self.kumo.at(now).run {
@@ -619,6 +618,11 @@ impl Shell {
             },
             link => Facts {
                 link,
+                voice: if glance.voice_off() {
+                    Voice::Off
+                } else {
+                    Voice::On
+                },
                 ..Facts::READY
             },
         };
@@ -632,6 +636,18 @@ impl Shell {
         if self.kumo.settled(now) != told {
             self.kumo = told;
             self.owed.push(Owed::Next(Next::Kumo(told)));
+        }
+        let key = copy::Key::project(
+            view.facts.mood(now),
+            view.notice.map(|row| row.title.as_str()),
+            view.failure,
+            glance,
+            self.linked,
+            self.keys,
+            self.offer,
+        );
+        if let Some(lines) = key.changed(&mut self.copy) {
+            self.owed.push(Owed::Next(Next::PeekCopy(lines)));
         }
     }
 
@@ -648,7 +664,7 @@ impl Shell {
                 let choice = self.prefs.dock_position_choice()?;
                 self.placing.want(choice.into(), &mut self.dock, now)
             }
-            Pick::Retry if matches!(self.offer, Offer::Shown(_)) => {
+            Pick::Retry(id) if self.offer == Offer::Shown(id) => {
                 self.offer = Offer::Retrying;
                 self.owed.extend([
                     Owed::Act(Act::Retry(self.link.clone())),
@@ -657,30 +673,13 @@ impl Shell {
                 ]);
                 None
             }
-            Pick::Retry => None,
+            Pick::Retry(_) => None,
             Pick::Quit => {
                 let quit = self.ask_quit();
                 self.owed.extend(quit.map(Owed::Act));
                 None
             }
         }
-    }
-
-    /// An explicit open, the Gate opener's or a double tap's: the panel opens against the placed
-    /// dock, once until it closes, and never after the quit.
-    fn open_typing(&mut self) {
-        let Shown::At(position) = self.placing.shown() else {
-            return;
-        };
-        if self.quit || self.panel != Panel::Closed || !self.typing.open() {
-            return;
-        }
-        // A window that opens under a lease would show before it is covered: the lease goes first.
-        self.capture.revoke();
-        let opening = self.typing.opening();
-        self.panel = Panel::Asked(opening);
-        let open = TypingAsk::Open { opening, position };
-        self.owed.push(Owed::Next(Next::Typing(open)));
     }
 
     /// An effect from the `stamp`th keys made: newer keys start over, and an older one's
@@ -690,6 +689,7 @@ impl Shell {
         if self.keys.failed || stamp < self.keys.stamp {
             return;
         }
+        let held = self.keys.current.is_some();
         if stamp > self.keys.stamp {
             self.keys = KeysRole {
                 stamp,
@@ -697,7 +697,7 @@ impl Shell {
             };
         }
         match effect {
-            KeyEffect::OpenInput => self.open_typing(),
+            KeyEffect::OpenInput => self.surface(SurfaceEvent::DoubleTap, now),
             KeyEffect::Recognized(gesture) => self.keys.current = Some(gesture),
             KeyEffect::Ended(gesture) if self.keys.current == Some(gesture) => {
                 self.keys.current = None;
@@ -709,50 +709,14 @@ impl Shell {
             }
             KeyEffect::Ended(_) => {}
         }
-    }
-
-    /// The panel's report on the current opening: a dismissal hides it and gives the foreground
-    /// back, a deactivation after its activation hides it, and a refusal ends it.
-    fn typed(&mut self, event: TypingEvent) {
-        let (Panel::Asked(current) | Panel::Shown(current)) = self.panel else {
-            return;
-        };
-        let shown = self.panel == Panel::Shown(current);
-        let hide = match event {
-            TypingEvent::Shown(opening) if opening == current => {
-                self.panel = Panel::Shown(current);
-                return;
-            }
-            TypingEvent::Activated(opening) if shown && opening == current => {
-                self.typing.activated();
-                return;
-            }
-            TypingEvent::Refused(opening) if opening == current => {
-                self.typing.close(Hide::Dismiss);
-                self.panel = Panel::Closed;
-                return;
-            }
-            TypingEvent::Deactivated(opening) if shown && opening == current => Hide::Deactivated,
-            TypingEvent::Dismissed(opening) if shown && opening == current => Hide::Dismiss,
-            _ => return,
-        };
-        if self.typing.close(hide) {
-            self.panel = Panel::Closed;
-            let (opening, restore) = (current, hide.restores_foreground());
-            let hide = TypingAsk::Hide { opening, restore };
-            self.owed.push(Owed::Next(Next::Typing(hide)));
+        if held != self.keys.current.is_some() {
+            let event = if held {
+                PeekEvent::TurnEnded(Ending::Dropped)
+            } else {
+                PeekEvent::TurnBegan
+            };
+            self.surface(SurfaceEvent::Peek(event), now);
         }
-    }
-
-    /// Closes the panel for the quit, never giving the foreground back; `None` while it is closed.
-    fn close_panel(&mut self) -> Option<Next> {
-        let panel = std::mem::replace(&mut self.panel, Panel::Ended);
-        let (Panel::Asked(opening) | Panel::Shown(opening)) = panel else {
-            return None;
-        };
-        self.typing.close(Hide::Dismiss);
-        let restore = false;
-        Some(Next::Typing(TypingAsk::Hide { opening, restore }))
     }
 
     /// The tray can't take the Retry offered or shown any more, so the shell quits.
@@ -790,10 +754,10 @@ impl Shell {
         let Admission::Screen(held) = admitted else {
             return Err(Refusal::NoAdmission);
         };
-        if self.quit || self.panel == Panel::Ended {
+        if self.quit || self.peek.is_none() {
             return Err(Refusal::Quitting);
         }
-        if matches!(self.panel, Panel::Asked(_)) {
+        if self.panel().is_some_and(|panel| !panel.shown) {
             return Err(Refusal::TypingAsked);
         }
         let Some(display) = self.display.as_ref().filter(|d| !d.is_set()) else {
@@ -942,6 +906,10 @@ impl Shell {
         }
         self.attention
             .apply(&event, || (Instant::now(), SystemTime::now()));
+        let stopped_link = matches!(
+            event,
+            LinkEvent::State(LinkState::Failed | LinkState::StoreFull)
+        ) && !matches!(self.linked, LinkState::Failed | LinkState::StoreFull);
         match &event {
             LinkEvent::Connected(session) if session.open() => self.linked = LinkState::Connected,
             LinkEvent::State(state) => self.linked = *state,
@@ -1015,6 +983,14 @@ impl Shell {
                 self.want_saved(restore);
                 None
             }
+            LinkEvent::Voice { generation, view } => {
+                self.prefs.receive_voice(
+                    self.session.as_ref().filter(|s| s.open()).map(Session::generation),
+                    generation,
+                    view,
+                );
+                None
+            }
             // The capture pass above settled these.
             LinkEvent::CaptureDone { .. }
             | LinkEvent::CaptureFailed { .. }
@@ -1026,7 +1002,6 @@ impl Shell {
             // State the brain pushes unasked, on connect or on change, owes no reply.
             | LinkEvent::Account { .. }
             | LinkEvent::Connections { .. }
-            | LinkEvent::Voice { .. }
             | LinkEvent::GitHub { .. }
             | LinkEvent::ScreenHolds { .. }
             | LinkEvent::ThreadsChanged
@@ -1057,7 +1032,16 @@ impl Shell {
         };
         let now = Instant::now();
         self.excluding(now);
+        let before = self.kumo.at(now).run;
         self.tell_kumo(now);
+        if let Run::Failed(at) = self.kumo.facts.run
+            && (stopped_link || before != Run::Failed(at))
+        {
+            self.surface(
+                SurfaceEvent::Peek(PeekEvent::Failed(if stopped_link { now } else { at })),
+                now,
+            );
+        }
         act
     }
 

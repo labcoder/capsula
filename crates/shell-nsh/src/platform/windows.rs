@@ -133,7 +133,8 @@ impl Component for EmptyApp {
         let poster = natives.clone();
         let marker = element_ref();
         let geometry = signal(None);
-        let (kumo, mood) = bar_status();
+        let copy = signal(shell::PeekCopy::default());
+        let (kumo, mood) = bar_status(natives.clone());
         let panel = typing::Panel::new(natives.clone(), root);
         // Queued before the pump's first request, so the marker's end is told from the bind on, and
         // the dock's keys have their link and route before its first placement makes them.
@@ -169,6 +170,11 @@ impl Component for EmptyApp {
                     hold_peek(placed, &poster);
                 }
                 Next::Kumo(facts) => kumo.set(facts),
+                Next::PeekCopy(lines) => {
+                    let retry = lines.retry.filter(|_| KUMO.get().is_none());
+                    copy.set(lines);
+                    drop(run_on_main_thread(move || dock::peek_retry(retry)));
+                }
                 Next::Peek(want) => drop(run_on_main_thread(move || dock::peek(want))),
                 Next::SettleBar(id) => drop(run_on_main_thread(move || dock::preview(Some(id)))),
                 Next::Post(next) => post(&next, &poster, root, marker),
@@ -199,7 +205,7 @@ impl Component for EmptyApp {
             .content(move || {
                 current_window().hide();
                 let marker = native(binding::MARKER).element_ref(&marker);
-                dock_view::content(marker, geometry, kumo, KUMO.get().copied(), mood)
+                dock_view::content(marker, geometry, kumo, KUMO.get().copied(), mood, copy)
             })
     }
 }
@@ -291,9 +297,11 @@ fn scheduled_typing(natives: &Sender<NativeEvent>) {
     }
 }
 
-fn bar_status() -> (Signal<shell::Told>, Signal<Mood>) {
+fn bar_status(route: Sender<NativeEvent>) -> (Signal<shell::Told>, Signal<Mood>) {
     let facts = signal(shell::Told::UNLINKED);
-    let mood = dock_view::mood(facts, KUMO.get().copied());
+    let mood = dock_view::mood(facts, KUMO.get().copied(), move || {
+        route.try_send(NativeEvent::Tick).ok();
+    });
     let strings = kumochi_shell_core::strings::Strings::english();
     effect(move || {
         let tip = strings.dock_tooltip(mood.get().word());

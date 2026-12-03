@@ -10,6 +10,7 @@ use kumochi_shell_core::platform::presence::focus::{self, Foreground};
 use kumochi_shell_core::platform::presence::{self, WindowError};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::line::machine::slot;
+use kumochi_shell_core::presence::wanted::Front;
 use nsh_core::JsonValue;
 use nsh_core::desktop::WindowFrameStyle;
 use nsh_core::desktop::{WindowAttributes, WindowFrame, WindowKind, WindowPosition};
@@ -65,7 +66,7 @@ impl Panel {
                     panel.open(opening, frame.flatten().and_then(Result::ok));
                 });
             }
-            TypingAsk::Hide { .. } => {
+            TypingAsk::Hide { opening, .. } if self.opening.get() == Some(opening) => {
                 self.opening.set(None);
                 let task = move || hide(ask);
                 super::ask(task, None, self.root, move |hid| {
@@ -77,6 +78,7 @@ impl Panel {
                     }
                 });
             }
+            TypingAsk::Hide { .. } => {}
         }
     }
 
@@ -143,10 +145,25 @@ impl Panel {
                 panel.tell(event(opening));
             }
         };
-        let blurred = told.clone();
+        let panel = Rc::clone(self);
         window.on_focus_change(move |focused| {
-            if !focused {
-                blurred(TypingEvent::Deactivated);
+            if !focused && let Some(opening) = panel.opening.get() {
+                let panel = Rc::clone(&panel);
+                super::ask(
+                    || Some(focus::process_of(focus::foreground())),
+                    None,
+                    panel.root,
+                    move |id| {
+                        if let Some(id) = id.flatten().filter(|id| *id != 0) {
+                            let front = if id == std::process::id() {
+                                Front::Ours
+                            } else {
+                                Front::Other
+                            };
+                            panel.tell(TypingEvent::Deactivated(opening, front));
+                        }
+                    },
+                );
             }
         });
         let field = element_ref();
@@ -168,10 +185,11 @@ impl Panel {
             }))
     }
 
-    /// Asks the UI thread to activate the visible panel for `opening`, then tells the shell it
-    /// showed and how that went. The field takes the focus only once the panel is confirmed in
+    /// Reports the visible window state and asks the UI thread to activate it for `opening`.
+    /// The field takes the focus only once the panel is confirmed in
     /// front; a refusal closes the window, so the next opening makes a new one.
     fn activate(self: &Rc<Self>, opening: u64) {
+        self.tell(TypingEvent::Shown(opening));
         let panel = Rc::clone(self);
         let task = move || show(opening, focus::activate, focus::foreground);
         super::ask(task, None, self.root, move |answer| {
@@ -179,7 +197,6 @@ impl Panel {
                 return;
             }
             let event = answer.flatten().unwrap_or(TypingEvent::Refused(opening));
-            panel.tell(TypingEvent::Shown(opening));
             match event {
                 TypingEvent::Activated(_) => panel.field.get().iter().for_each(ElementRef::focus),
                 TypingEvent::Refused(_) => panel.window.take().iter().for_each(WindowRef::close),
