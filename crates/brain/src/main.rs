@@ -1,7 +1,7 @@
 //! `kumochid`, Kumochi's headless brain. It has no console window.
 #![windows_subsystem = "windows"]
 
-use std::{ffi::OsString, process::ExitCode};
+use std::{ffi::OsString, io, process::ExitCode};
 
 use kumochi_brain::platform::{Mode, admits_parent_bound, supports};
 use kumochi_brain::{
@@ -182,7 +182,7 @@ fn run_detached() -> ExitCode {
         return ExitCode::FAILURE;
     }
     if let Err(error) = kumochi_scene::deferred::start() {
-        tracing::error!(%error, "can't start scene destruction");
+        log_scene_start_failed(&error);
         return ExitCode::FAILURE;
     }
     tracing::info!(
@@ -197,7 +197,7 @@ fn run_detached() -> ExitCode {
     {
         Ok(runtime) => runtime,
         Err(error) => {
-            tracing::error!(%error, "can't start the async runtime");
+            log_runtime_start_failed(&error);
             return ExitCode::FAILURE;
         }
     };
@@ -229,6 +229,22 @@ fn detached_exit(ran: Result<(), BrainError>) -> u8 {
 fn log_brain_stopped(error: &BrainError) {
     let (kind, os_code) = error.diagnostic();
     tracing::error!(kind, os_code, "brain stopped");
+}
+
+fn log_scene_start_failed(error: &io::Error) {
+    tracing::error!(
+        kind = "scene_thread",
+        os_code = error.raw_os_error(),
+        "can't start scene destruction"
+    );
+}
+
+fn log_runtime_start_failed(error: &io::Error) {
+    tracing::error!(
+        kind = "async_runtime",
+        os_code = error.raw_os_error(),
+        "can't start the async runtime"
+    );
 }
 
 #[cfg(test)]

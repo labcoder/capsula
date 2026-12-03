@@ -3,7 +3,8 @@ use std::{fs, io};
 use kumochi_brain::ipc::IpcError;
 
 use super::{
-    BrainError, DevCheck, Route, constants, detached_exit, log_brain_stopped, logging, route,
+    BrainError, DevCheck, Route, constants, detached_exit, log_brain_stopped,
+    log_runtime_start_failed, log_scene_start_failed, logging, route,
 };
 
 #[path = "../../../tests/support/scratch.rs"]
@@ -158,6 +159,56 @@ fn brain_failure_log_keeps_only_the_kind_and_optional_os_code() {
     assert!(log.lines().any(|line| {
         line.contains("ERROR") && line.ends_with("brain stopped kind=\"ipc_accept\" os_code=5")
     }));
+}
+
+#[test]
+fn scene_start_log_excludes_error_text() {
+    check_startup_log(
+        "can't start scene destruction",
+        "scene_thread",
+        log_scene_start_failed,
+    );
+}
+
+#[test]
+fn runtime_start_log_excludes_error_text() {
+    check_startup_log(
+        "can't start the async runtime",
+        "async_runtime",
+        log_runtime_start_failed,
+    );
+}
+
+fn check_startup_log(message: &str, kind: &str, emit: fn(&io::Error)) {
+    const SENTINEL: &str = "private-startup-error";
+    let bytes = format!("{:?}", SENTINEL.as_bytes());
+    let dir = scratch::dir("brain-startup-log");
+    let subscriber = logging::file_subscriber(&dir, constants::BRAIN_LOG).unwrap();
+    tracing::subscriber::with_default(subscriber, || {
+        emit(&io::Error::other(format!("{SENTINEL} {bytes}")));
+        emit(&io::Error::from_raw_os_error(5));
+    });
+
+    let log: String = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect();
+    assert!(
+        !log.contains(SENTINEL),
+        "{message} logged private error text"
+    );
+    assert!(
+        !log.contains(&bytes),
+        "{message} logged private error bytes"
+    );
+    let diagnostic = format!("{message} kind={kind:?}");
+    for suffix in [&diagnostic, &format!("{diagnostic} os_code=5")] {
+        assert!(
+            log.lines()
+                .any(|line| line.contains("ERROR") && line.ends_with(suffix)),
+            "missing ERROR diagnostic: {suffix}"
+        );
+    }
 }
 
 #[test]

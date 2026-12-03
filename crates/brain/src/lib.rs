@@ -146,6 +146,7 @@ pub enum BrainError {
 
 impl BrainError {
     /// Returns the fixed startup diagnostic kind and any raw OS code without formatting the error.
+    #[doc(hidden)]
     #[must_use]
     pub fn diagnostic(&self) -> (&'static str, Option<i64>) {
         use ipc::IpcError;
