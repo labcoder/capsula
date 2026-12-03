@@ -988,7 +988,7 @@ fn a_legacy_ack_cannot_finish_a_run_whose_typed_prefix_is_still_being_stored() {
     let legacy = store
         .commit_step(
             (T, R),
-            None,
+            &[],
             crate::store::SceneTarget::New { evict: None },
             0,
             "legacy",

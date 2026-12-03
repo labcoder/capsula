@@ -135,6 +135,8 @@ impl fmt::Debug for Summary {
 pub(crate) enum Body {
     User(String),
     Assistant(String),
+    /// Repair text kept distinct from adjacent reply text until replay.
+    Note(String),
     /// An unspoken drawing line, not part of a provider's carried message.
     Narration {
         text: String,
@@ -175,6 +177,7 @@ impl fmt::Debug for Body {
         match self {
             Self::User(text) => f.debug_tuple("User").field(&text.len()).finish(),
             Self::Assistant(text) => f.debug_tuple("Assistant").field(&text.len()).finish(),
+            Self::Note(text) => f.debug_tuple("Note").field(&text.len()).finish(),
             Self::Narration { text, .. } => f.debug_tuple("Narration").field(&text.len()).finish(),
             Self::Call { call, .. } => f.debug_struct("Call").field("call", call).finish(),
             Self::History { call, refs } => f

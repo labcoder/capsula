@@ -16,6 +16,7 @@ mod calls;
 mod cards;
 mod delete;
 mod drawing;
+mod gate;
 mod history_failure;
 mod hold;
 mod inline;
@@ -681,6 +682,7 @@ struct Run {
     answering: bool,
     /// Streamed text not yet stored; it's stored with the next step or the outcome.
     unstored: ReplyText,
+    gate: gate::ReplyGate,
     progress: TurnProgress,
     /// Steps the run produced, and how many the store acknowledged, in order.
     steps: u32,
@@ -690,7 +692,7 @@ struct Run {
     /// The scene the first step's write evicts, until it's acknowledged.
     evict: Option<SceneId>,
     /// Steps after the first, with the text streamed before each, until the scene has its id.
-    waiting: VecDeque<(Option<Content>, u32, Step)>,
+    waiting: VecDeque<(Option<ReplyText>, u32, Step)>,
     /// One entry per pending step: the frames the engine produced after it, sent once it's
     /// acknowledged, so the shell sees the engine's order.
     held: VecDeque<Vec<DataToShell>>,
@@ -763,6 +765,7 @@ struct Run {
 #[derive(Debug, Default)]
 struct TurnProgress {
     text_bytes: usize,
+    wrote_reply: bool,
     paragraph: Paragraph,
     /// The first grant that could have sent the user's turn, not an inline compaction.
     first_grant: Option<BuildKey>,
@@ -1541,6 +1544,7 @@ impl Coordinator {
             begin: Some(begin),
             answering: false,
             unstored: ReplyText::default(),
+            gate: gate::ReplyGate::default(),
             progress: TurnProgress::default(),
             steps: 0,
             acked: 0,
@@ -1710,6 +1714,13 @@ impl Coordinator {
         notify: Notify,
         effects: &mut Vec<Effect>,
     ) {
+        if let RunEnd::Failed(failure) = outcome
+            && failure != Failure::Store
+        {
+            run.retain_failed_reply(effects);
+        } else {
+            run.gate = gate::ReplyGate::default();
+        }
         run.control.0.cancel();
         self.close_digest_grants(run.id);
         if let Some(lease) = run.progress.screen_grant.take() {
@@ -1894,11 +1905,6 @@ fn run_state(run: &Run, phase: Phase) -> Effect {
         error: run.error.clone().filter(|_| phase == Phase::Failed),
         origin: None,
     })
-}
-
-/// The text streamed since the last write, taken for the next one.
-fn unstored(run: &mut Run) -> Option<Content> {
-    run.unstored.take().map(ReplyText::into_plain)
 }
 
 /// A new thread's title: the first line of its first turn, cut to [`TITLE_CHARS`].

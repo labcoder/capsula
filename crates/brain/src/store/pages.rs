@@ -387,7 +387,7 @@ impl Pages<'_> {
                  t.state = 'live' AS live, min(f.rank) AS score
                  FROM events_fts f JOIN events e ON e.id = f.rowid
                  JOIN threads t ON t.id = e.thread
-                 WHERE events_fts MATCH ?1 GROUP BY t.id
+                 WHERE events_fts MATCH ?1 AND e.kind <> 'note' GROUP BY t.id
              ),
              anchor AS (
                  SELECT coalesce((SELECT score FROM matches WHERE id = ?2), ?3) AS score
@@ -474,7 +474,7 @@ impl Pages<'_> {
              LEFT JOIN runs r ON e.kind = 'user' AND r.id = e.run AND r.thread = e.thread
              WHERE e.thread = ?1 AND e.id BETWEEN ?2 AND ?6
              AND e.kind NOT IN ('scene_begin', 'scene_cleared', 'scene_cut', 'revealed',
-                                'output_item', 'tool_result')
+                                'output_item', 'tool_result', 'note')
              ORDER BY e.id {order} LIMIT ?3"
             ))
             .map_err(|_| StoreError::Read)?;

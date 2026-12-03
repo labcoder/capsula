@@ -1,6 +1,5 @@
 use kumochi_protocol::message::{
-    Content, ControlToShell, DataToShell, MAX_STEP_LABEL, MAX_STEPS, Phase, RunId, SceneId, Step,
-    ThreadId,
+    ControlToShell, DataToShell, MAX_STEP_LABEL, MAX_STEPS, Phase, RunId, SceneId, Step, ThreadId,
 };
 
 use super::{
@@ -250,7 +249,7 @@ fn commit_in_scene(text: Option<&str>, index: u32, label: &str) -> Effect {
     Effect::Store(StoreOp::CommitStep {
         thread: T,
         run: R,
-        text: text.map(Content::from),
+        text: text.map(Into::into),
         scene: SceneTarget::Existing(S),
         index,
         step: step(label),

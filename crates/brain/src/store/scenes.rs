@@ -78,7 +78,7 @@ impl Store {
     pub fn commit_step(
         &mut self,
         (thread, run): (ThreadId, RunId),
-        text: Option<&str>,
+        text: &[NewEvent<'_>],
         target: SceneTarget,
         index: u32,
         label: &str,
@@ -89,15 +89,7 @@ impl Store {
         );
         let now = now_ms();
         let tx = self.conn.transaction()?;
-        let text: Vec<_> = text
-            .map(|text| NewEvent {
-                kind: EventKind::AssistantText,
-                text: Some(text),
-                body: None,
-            })
-            .into_iter()
-            .collect();
-        insert_events(&tx, thread, run, &text, now)?;
+        insert_events(&tx, thread, run, text, now)?;
         let scene = match target {
             SceneTarget::New { evict } => {
                 insert_event(

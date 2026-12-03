@@ -542,6 +542,14 @@ round when the model's response does, and the coordinator starts the next round 
 that runs its own tool loop (Claude Code, slice 8) may play several model rounds inside one start;
 the coordinator never dispatches those calls again.
 
+On ChatGPT and the Anthropic key route, the coordinator uses the previous round's live tool
+outcomes to decide whether to hold the next response's text. An error reported to the model
+arms the hold; a missing drawing confirmation or a later shell refusal doesn't. A new tool call
+turns the held text and the rest of that response into a note. If the response ends without a
+call, the text goes through the ordinary reply path with its paragraph breaks. A replacement
+attempt drops the old attempt's held text, and a stop or deletion drops it too. A failed run
+keeps held text as an unsaid partial reply; notes never prove the run retained a partial answer.
+
 ```mermaid
 flowchart LR
   E[engine round] -->|TurnEvent| P[the round's pump]

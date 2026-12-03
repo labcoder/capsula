@@ -43,11 +43,11 @@ fn drawn(scratch: &Scratch, scenes: &[&[&str]]) -> Vec<SceneId> {
         let evict = (ids.len() >= 4).then(|| ids[ids.len() - 4]);
         let drawing = (thread, run);
         let scene = store
-            .commit_step(drawing, None, SceneTarget::New { evict }, 0, labels[0])
+            .commit_step(drawing, &[], SceneTarget::New { evict }, 0, labels[0])
             .expect("first step");
         for (index, label) in (1..).zip(&labels[1..]) {
             store
-                .commit_step(drawing, None, SceneTarget::Existing(scene), index, label)
+                .commit_step(drawing, &[], SceneTarget::Existing(scene), index, label)
                 .expect("step");
         }
         store
