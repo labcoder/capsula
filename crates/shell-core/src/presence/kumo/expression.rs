@@ -226,6 +226,8 @@ const BREATHE_HZ: f32 = 0.28;
 pub struct Animator {
     pub(super) sampled_at: Option<Instant>,
     pub(super) blink_at: Option<Instant>,
+    /// Whether the last presentation asked for a frame, so the gap since it was motion.
+    pub(super) framed: bool,
     mood: Mood,
     pose: Pose,
     reduced: bool,
@@ -247,6 +249,7 @@ impl Animator {
         Self {
             sampled_at: None,
             blink_at: None,
+            framed: false,
             mood,
             pose: mood.pose(),
             reduced: false,

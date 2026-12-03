@@ -135,9 +135,9 @@ impl Animator {
         voice_level: f32,
     ) -> Presentation {
         let state = facts.mood(now);
-        let mut dt = self.sampled_at.replace(now).map_or(0.0, |last| {
-            now.saturating_duration_since(last).as_secs_f32()
-        });
+        // Rest moves nothing: only a gap the last presentation asked a frame for steps motion.
+        let last = self.sampled_at.replace(now).filter(|_| self.framed);
+        let dt = last.map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f32());
         let full = motion == Motion::Full;
         self.set_mood(state);
         let since = match facts.run {
@@ -159,7 +159,6 @@ impl Animator {
             if now >= at {
                 self.engage();
                 at = now + gap;
-                dt = 0.0;
             }
             self.blink_at = Some(at);
             next_wake = Wake::At(at);
@@ -227,6 +226,7 @@ impl Animator {
             }
             Mood::Quiet => pose.opacity = 0.8,
         }
+        self.framed = next_wake == Wake::Frame;
         Presentation {
             state,
             pose,
@@ -423,6 +423,40 @@ mod tests {
                 (rain, 0.4, wake)
             );
         }
+    }
+
+    #[test]
+    fn a_state_change_after_rest_eases_from_the_pose_on_screen() {
+        let at = Instant::now();
+        let mut presenter = Animator::new(Mood::Ready, 1);
+        let rest = presenter.present(Facts::READY, at, Motion::Full, 0.0);
+        let held = Facts {
+            listening: true,
+            ..Facts::READY
+        };
+        let later = at + Duration::from_secs(3);
+        let first = presenter.present(held, later, Motion::Full, 0.0);
+        assert_eq!(
+            (first.state, first.next_wake, first.pose.eyes[0].half_h),
+            (Mood::Listening, Wake::Frame, rest.pose.eyes[0].half_h)
+        );
+        let next = presenter.present(held, later + Duration::from_millis(16), Motion::Full, 0.0);
+        let height = next.pose.eyes[0].half_h;
+        assert!(rest.pose.eyes[0].half_h < height && height < 0.118);
+    }
+
+    #[test]
+    fn a_working_bob_keeps_moving_once_its_pose_has_settled() {
+        let at = Instant::now();
+        let mut presenter = Animator::new(Mood::Working, 1);
+        let working = Facts {
+            run: Run::Working,
+            ..Facts::READY
+        };
+        let still = presenter.present(working, at, Motion::Full, 0.0);
+        let moved = presenter.present(working, at + Duration::from_millis(100), Motion::Full, 0.0);
+        assert_eq!((still.pose.body_lift, still.next_wake), (0.0, Wake::Frame));
+        assert!(moved.pose.body_lift > 0.0);
     }
 
     #[test]
