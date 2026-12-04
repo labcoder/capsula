@@ -765,16 +765,33 @@ fn own_entries(authority: &Path) -> Result<Option<Vec<String>>> {
     match (version, inline_host, custody) {
         (0..=5, false, false) => {}
         (6, true, true) => {
+            let valid_shape: bool = snapshot.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE type IN ('trigger', 'view'))
+                 AND EXISTS(SELECT 1 FROM pragma_table_list
+                     WHERE schema = 'main' AND name = 'generations' AND type = 'table'
+                       AND ncol = 8 AND strict = 1)
+                 AND (SELECT count(*) FROM pragma_table_xinfo('generations', 'main')
+                     WHERE hidden = 0 AND (
+                         (type = 'BLOB' AND name IN ('generation', 'custody'))
+                         OR (type = 'TEXT' AND name IN ('kind', 'state', 'store'))
+                         OR (type = 'INTEGER' AND name IN ('chunks', 'bytes', 'deleted_in'))
+                     )) = 8",
+                [],
+                |row| row.get(0),
+            )?;
+            ensure!(valid_shape, "invalid inline generation table");
             let (malformed, owed) = snapshot.query_row(
                 "SELECT EXISTS (SELECT 1 FROM generations
                      WHERE typeof(generation) <> 'blob' OR length(generation) <> 16
                         OR typeof(custody) <> 'blob' OR length(custody) <> 32
                         OR typeof(kind) <> 'text'
                         OR kind NOT IN ('host', 'chatgpt', 'revoke', 'anthropic', 'github')
+                        OR typeof(store) <> 'text'
+                        OR (store <> 'private' AND (store <> 'staging' OR kind <> 'anthropic' OR state = 'active'))
                         OR typeof(state) <> 'text'
                         OR state NOT IN ('pending', 'active', 'removed', 'swept', 'quarantined')
                         OR (chunks IS NULL) <> (bytes IS NULL)
-                        OR (state = 'swept') AND chunks IS NOT NULL
+                        OR (state = 'swept' AND chunks IS NOT NULL)
                         OR state IN ('pending', 'active', 'removed') AND chunks IS NULL),
                         EXISTS (SELECT 1 FROM generations
                      WHERE state NOT IN ('swept', 'quarantined') OR chunks IS NOT NULL)",
@@ -1144,16 +1161,22 @@ mod tests {
     }
 
     fn inline_authority(launch: &Path) -> Connection {
-        authority(launch, &[]);
-        let db = Connection::open(launch.join("local/Kumochi Gate").join(AUTHORITY_FILE))
-            .expect("inline authority");
+        let data = launch.join("local/Kumochi Gate");
+        fs::create_dir_all(&data).expect("data folder");
+        let db = Connection::open(data.join(AUTHORITY_FILE)).expect("inline authority");
         db.execute_batch(
             "PRAGMA user_version = 6;
-             CREATE TABLE profile_host (singleton INTEGER PRIMARY KEY);
-             ALTER TABLE generations ADD COLUMN state TEXT;
-             ALTER TABLE generations ADD COLUMN chunks INTEGER;
-             ALTER TABLE generations ADD COLUMN bytes INTEGER;
-             ALTER TABLE generations ADD COLUMN custody BLOB;",
+             CREATE TABLE profile_host (singleton INTEGER PRIMARY KEY) STRICT;
+             CREATE TABLE generations (
+                 generation BLOB NOT NULL,
+                 kind TEXT NOT NULL,
+                 state TEXT NOT NULL,
+                 chunks INTEGER,
+                 bytes INTEGER,
+                 deleted_in INTEGER,
+                 custody BLOB NOT NULL,
+                 store TEXT NOT NULL DEFAULT 'private'
+             ) STRICT;",
         )
         .expect("inline metadata");
         db
@@ -1165,7 +1188,8 @@ mod tests {
         let source = dir.join("source");
         inline_authority(&source)
             .execute(
-                "INSERT INTO generations VALUES (?1, 'chatgpt', 'quarantined', 1, 21, zeroblob(32))",
+                "INSERT INTO generations VALUES
+                 (?1, 'chatgpt', 'quarantined', 1, 21, NULL, zeroblob(32), 'private')",
                 [[0x07_u8; 16].as_slice()],
             )
             .expect("quarantined generation");
@@ -1181,7 +1205,8 @@ mod tests {
         let settled = root.join("settled");
         inline_authority(&settled)
             .execute(
-                "INSERT INTO generations VALUES (?1, 'chatgpt', 'quarantined', NULL, NULL, zeroblob(32))",
+                "INSERT INTO generations VALUES
+                 (?1, 'chatgpt', 'quarantined', NULL, NULL, NULL, zeroblob(32), 'private')",
                 [[0x08_u8; 16].as_slice()],
             )
             .expect("quarantined tombstone");
@@ -1224,7 +1249,8 @@ mod tests {
             db.pragma_update(None, "user_version", version)
                 .expect("fixture version");
             db.execute(
-                "INSERT INTO generations VALUES (zeroblob(?1), ?2, 'swept', NULL, ?3, zeroblob(32))",
+                "INSERT INTO generations VALUES
+                 (zeroblob(?1), ?2, 'swept', NULL, ?3, NULL, zeroblob(32), 'private')",
                 rusqlite::params![width, kind, bytes],
             )
             .expect("malformed fixture row");
@@ -1248,6 +1274,40 @@ mod tests {
                     .is_file(),
                 "{name} stayed"
             );
+        }
+    }
+
+    #[test]
+    fn cleanup_refuses_unproved_inline_inventory_shape() {
+        for (name, schema) in [
+            ("missing-store", "ALTER TABLE generations DROP COLUMN store"),
+            (
+                "hidden-debt",
+                "INSERT INTO generations VALUES
+                     (zeroblob(16), 'chatgpt', 'quarantined', 1, 21, NULL, zeroblob(32), 'private');
+                 ALTER TABLE generations RENAME TO hidden;
+                 CREATE VIEW generations AS SELECT * FROM hidden WHERE chunks IS NULL",
+            ),
+        ] {
+            let scratch = scratch::dir(name);
+            let launch = scratch.join("app");
+            inline_authority(&launch)
+                .execute_batch(schema)
+                .expect("unproved inventory schema");
+            let file = launch.join("local/Kumochi Gate").join(AUTHORITY_FILE);
+            let before = fs::read(&file).expect("unproved authority bytes");
+            let target = "Kumochi Gate/gen/chatgpt/00000000000000000000000000000000/0";
+            let mut store = Fake([target.to_owned()].into());
+
+            let error = remove_launch(&launch, &mut store, Keep::Nothing)
+                .expect_err("unproved inventory must not be discarded");
+
+            assert_eq!(
+                error.to_string(),
+                "its credential authority couldn't be read"
+            );
+            assert_eq!(store.0, [target.to_owned()].into());
+            assert_eq!(fs::read(file).expect("authority preserved"), before);
         }
     }
 
