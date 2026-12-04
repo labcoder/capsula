@@ -15,6 +15,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavio
 use super::marker::SignOutMarker;
 use crate::platform::SessionLock;
 use crate::platform::credential::CredentialStoreError;
+use crate::platform::host_machine::{self, Machine};
 use io::Verified;
 
 /// The authority's file in the data folder; not the history store, so no purge touches it. Only
@@ -93,6 +94,9 @@ pub(crate) enum AuthorityError {
     /// A row is missing or doesn't hold a valid value.
     #[error("credential authority is unreadable")]
     Corrupt,
+    /// The local machine could not prove which host identifier belongs here.
+    #[error("credential authority host binding is unavailable")]
+    HostMachine,
     /// The file was written by a newer build.
     #[error("credential authority is from a newer build")]
     NewerSchema,
@@ -377,6 +381,7 @@ pub(crate) enum Missing {
 pub(crate) struct Authority {
     conn: Connection,
     schema_version: i64,
+    profile_host: Option<host::Row>,
     /// This open's count; a sweep in a later one is what turns Removed into Swept.
     lifetime: i64,
 }
@@ -397,35 +402,47 @@ impl Authority {
     /// Fails on a SQLite failure, a missing file it may not create, a file from a newer build, or
     /// missing or invalid rows.
     pub(crate) fn open(session: &SessionLock, missing: Missing) -> Result<Self, AuthorityError> {
-        let host = if host::ENABLED {
+        let host = if host_machine::SUPPORTED {
             host::Policy::CreateInline
         } else {
             host::Policy::Legacy
         };
-        Self::open_with_host(session, missing, host)
+        Self::open_with_host(session, missing, host, host_machine::current)
     }
 
     pub(super) fn open_for_erase(session: &SessionLock) -> Result<Self, AuthorityError> {
-        let host = if host::ENABLED {
+        let host = if host_machine::SUPPORTED {
             host::Policy::ReadInline
         } else {
             host::Policy::Legacy
         };
-        Self::open_with_host(session, Missing::Refuse, host)
+        Self::open_with_host(session, Missing::Refuse, host, host_machine::current)
     }
 
     #[cfg(test)]
     pub(super) fn open_with_inline_host(
         session: &SessionLock,
         missing: Missing,
+        machine: u8,
     ) -> Result<Self, AuthorityError> {
-        Self::open_with_host(session, missing, host::Policy::CreateInline)
+        Self::open_with_host(session, missing, host::Policy::CreateInline, || {
+            Some(Machine::test(machine))
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_legacy_fixture(
+        session: &SessionLock,
+        missing: Missing,
+    ) -> Result<Self, AuthorityError> {
+        Self::open_with_host(session, missing, host::Policy::Legacy, || None)
     }
 
     fn open_with_host(
         session: &SessionLock,
         missing: Missing,
-        host: host::Policy,
+        policy: host::Policy,
+        machine: impl FnOnce() -> Option<Machine>,
     ) -> Result<Self, AuthorityError> {
         let create = match missing {
             Missing::Create => OpenFlags::SQLITE_OPEN_CREATE,
@@ -443,7 +460,7 @@ impl Authority {
             "PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;",
         )?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        let schema_version = match (version, host) {
+        let schema_version = match (version, policy) {
             (0, host::Policy::CreateInline)
             | (host::VERSION, host::Policy::CreateInline | host::Policy::ReadInline) => {
                 host::VERSION
@@ -453,8 +470,18 @@ impl Authority {
         if matches!(version, 1 | 2) {
             conn.pragma_update(None, "foreign_keys", false)?;
         }
-        let opening = (|| -> Result<i64, AuthorityError> {
+        let opening = (|| -> Result<_, AuthorityError> {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if (0..=VERSION).contains(&version)
+                && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'profile_host' COLLATE NOCASE)",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )?
+            {
+                return Err(AuthorityError::Corrupt);
+            }
+            let mut profile_host = None;
             match version {
                 0 => {
                     tx.execute_batch(SCHEMA)?;
@@ -465,7 +492,8 @@ impl Authority {
                         [marker_json(SignOutMarker::default())?],
                     )?;
                     if schema_version == host::VERSION {
-                        host::initialize(&tx)?;
+                        let machine = machine().ok_or(AuthorityError::HostMachine)?;
+                        profile_host = Some(host::initialize(&tx, &machine)?);
                     }
                 }
                 1 => {
@@ -480,7 +508,8 @@ impl Authority {
                 3 => tx.execute_batch(STORE)?,
                 current if current == schema_version => {
                     if current == host::VERSION {
-                        drop(host::read(&tx)?);
+                        let machine = machine().ok_or(AuthorityError::HostMachine)?;
+                        profile_host = Some(admit_host(&tx, &machine, policy)?);
                     }
                 }
                 REPAIR_VERSION => return Err(AuthorityError::NewerSchema),
@@ -510,21 +539,30 @@ impl Authority {
                 [],
             )?;
             tx.commit()?;
-            Ok(lifetime)
+            Ok((lifetime, profile_host))
         })();
         conn.pragma_update(None, "foreign_keys", true)?;
-        let lifetime = opening?;
+        let (lifetime, profile_host) = opening?;
         Ok(Self {
             conn,
             schema_version,
+            profile_host,
             lifetime,
         })
     }
 
+    pub(super) fn uses_inline_host(&self) -> bool {
+        self.profile_host.is_some()
+    }
+
     pub(super) fn inline_host(&self) -> Result<Option<host::Id>, AuthorityError> {
-        (self.schema_version == host::VERSION)
-            .then(|| host::read(&self.conn))
-            .transpose()
+        let Some(admitted) = &self.profile_host else {
+            return Ok(None);
+        };
+        match host::read(&self.conn)? {
+            Some(current) if admitted.same_as(&current) => Ok(Some(current.into_id())),
+            _ => Err(AuthorityError::Corrupt),
+        }
     }
 
     /// Whether the authority is still at its admitted ordinary schema, with a valid inline host
@@ -970,6 +1008,10 @@ fn marker_json(marker: SignOutMarker) -> Result<String, AuthorityError> {
 }
 
 fn read_marker(conn: &Connection) -> Result<SignOutMarker, AuthorityError> {
+    Ok(checked_marker(conn)?.unwrap_or_else(SignOutMarker::fail_closed))
+}
+
+fn checked_marker(conn: &Connection) -> Result<Option<SignOutMarker>, AuthorityError> {
     let json: String = conn
         .query_row("SELECT marker FROM control WHERE id = 1", [], |row| {
             row.get(0)
@@ -977,12 +1019,41 @@ fn read_marker(conn: &Connection) -> Result<SignOutMarker, AuthorityError> {
         .optional()?
         .ok_or(AuthorityError::Corrupt)?;
     if json.len() > MARKER_BYTES {
-        return Ok(SignOutMarker::fail_closed());
+        return Ok(None);
     }
-    Ok(match serde_json::from_str::<SignOutMarker>(&json) {
-        Ok(marker) if marker.valid() => marker,
-        _ => SignOutMarker::fail_closed(),
-    })
+    Ok(serde_json::from_str::<SignOutMarker>(&json)
+        .ok()
+        .filter(|marker| marker.valid()))
+}
+
+fn admit_host(
+    conn: &Connection,
+    machine: &Machine,
+    policy: host::Policy,
+) -> Result<host::Row, AuthorityError> {
+    if let Some(row) = host::read(conn)?.filter(|row| row.matches_machine(machine)) {
+        return Ok(row);
+    }
+    if !matches!(policy, host::Policy::CreateInline) {
+        return Err(AuthorityError::Corrupt);
+    }
+    let old = checked_marker(conn)?.ok_or(AuthorityError::Corrupt)?;
+    let had_chatgpt: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM generations WHERE kind IN ('chatgpt', 'revoke') AND state <> 'swept')",
+        [],
+        |row| row.get(0),
+    )?;
+    conn.execute("DELETE FROM generations", [])?;
+    conn.execute("UPDATE heads SET revision = revision + 1", [])?;
+    let mut marker = SignOutMarker::default();
+    marker.notice = old.notice
+        || old.sign_out.is_some()
+        || old.sweep
+        || old.request_pending
+        || old.outcome_unknown
+        || had_chatgpt;
+    write_marker(conn, marker)?;
+    host::replace(conn, machine)
 }
 
 fn write_marker(conn: &Connection, marker: SignOutMarker) -> Result<(), AuthorityError> {

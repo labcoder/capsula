@@ -30,6 +30,8 @@ pub(crate) enum Mutation {
 /// Its Debug output prints counts only: names and comments carry service and profile paths.
 #[derive(Default)]
 pub(crate) struct FakeState {
+    #[cfg(test)]
+    pub(crate) forbid_access: bool,
     pub(crate) values: BTreeMap<String, SecretBytes>,
     pub(crate) mutations: Vec<Mutation>,
     pub(crate) fault: Option<(usize, Fault)>,
@@ -125,7 +127,15 @@ impl FakeStore {
         target: &str,
         value: Option<&SecretBytes>,
     ) -> Result<(), CredentialStoreError> {
-        let hook = self.0.lock().expect("fake lock").before_mutation.take();
+        let hook = {
+            let mut state = self.0.lock().expect("fake lock");
+            #[cfg(test)]
+            assert!(
+                !state.forbid_access,
+                "credential store mutation after denied admission"
+            );
+            state.before_mutation.take()
+        };
         if let Some(hook) = hook {
             hook();
         }
@@ -186,6 +196,11 @@ impl FakeStore {
 impl CredentialStore for FakeStore {
     fn get(&self, target: &str) -> Result<Option<SecretBytes>, CredentialStoreError> {
         let mut state = self.0.lock().expect("fake lock");
+        #[cfg(test)]
+        assert!(
+            !state.forbid_access,
+            "credential store read after denied admission"
+        );
         if state.denied_read.as_deref() == Some(target) {
             return Err(CredentialStoreError::Read(5));
         }
@@ -220,6 +235,11 @@ impl CredentialStore for FakeStore {
 
     fn owned(&self, prefix: &str) -> Result<Vec<Stamped>, CredentialStoreError> {
         let state = self.0.lock().expect("fake lock");
+        #[cfg(test)]
+        assert!(
+            !state.forbid_access,
+            "credential store enumeration after denied admission"
+        );
         Ok(state
             .values
             .keys()

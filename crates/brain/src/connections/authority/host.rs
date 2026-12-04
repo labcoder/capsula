@@ -3,13 +3,13 @@
 use std::fmt::Write as _;
 
 use kumochi_protocol::Secret;
-use rusqlite::{Connection, OptionalExtension as _};
+use rusqlite::{Connection, OptionalExtension as _, params};
 use zeroize::Zeroizing;
 
 use super::AuthorityError;
+use crate::platform::host_machine::Machine;
 
 pub(super) const VERSION: i64 = 6;
-pub(super) const ENABLED: bool = false;
 
 #[derive(Clone, Copy)]
 pub(super) enum Policy {
@@ -20,32 +20,69 @@ pub(super) enum Policy {
 
 pub(super) type Id = Secret<Zeroizing<String>>;
 
-pub(super) fn initialize(conn: &Connection) -> Result<(), AuthorityError> {
+pub(super) struct Row {
+    id: Id,
+    binding: [u8; 32],
+}
+
+impl Row {
+    pub(super) fn into_id(self) -> Id {
+        self.id
+    }
+
+    pub(super) fn matches_machine(&self, machine: &Machine) -> bool {
+        self.binding == machine.binding(self.id.expose())
+    }
+
+    pub(super) fn same_as(&self, other: &Self) -> bool {
+        self.binding == other.binding && self.id.expose() == other.id.expose()
+    }
+}
+
+pub(super) fn initialize(conn: &Connection, machine: &Machine) -> Result<Row, AuthorityError> {
     conn.execute_batch(
         "CREATE TABLE profile_host (
             singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-            host_id TEXT NOT NULL CHECK (octet_length(host_id) = 45)
+            host_id TEXT NOT NULL CHECK (octet_length(host_id) = 45),
+            binding BLOB NOT NULL CHECK (octet_length(binding) = 32)
         ) STRICT;",
     )?;
-    let host = fresh()?;
-    conn.execute(
-        "INSERT INTO profile_host (singleton, host_id) VALUES (1, ?1)",
-        [host.expose().as_str()],
-    )?;
-    Ok(())
+    replace(conn, machine)
 }
 
-pub(super) fn read(conn: &Connection) -> Result<Id, AuthorityError> {
-    conn.query_row(
-        "SELECT host_id FROM profile_host
-         WHERE singleton = 1 AND typeof(host_id) = 'text' AND octet_length(host_id) = 45",
-        [],
-        |row| row.get::<_, String>(0).map(Zeroizing::new),
-    )
-    .optional()?
-    .filter(|id| valid(id))
-    .map(Secret::new)
-    .ok_or(AuthorityError::Corrupt)
+pub(super) fn replace(conn: &Connection, machine: &Machine) -> Result<Row, AuthorityError> {
+    let id = fresh()?;
+    let binding = machine.binding(id.expose());
+    conn.execute(
+        "INSERT INTO profile_host (singleton, host_id, binding) VALUES (1, ?1, ?2)
+         ON CONFLICT(singleton) DO UPDATE SET host_id = excluded.host_id, binding = excluded.binding",
+        params![id.expose().as_str(), binding.as_slice()],
+    )?;
+    Ok(Row { id, binding })
+}
+
+pub(super) fn read(conn: &Connection) -> Result<Option<Row>, AuthorityError> {
+    let raw = conn
+        .query_row(
+            "SELECT CAST(host_id AS BLOB), binding FROM profile_host
+         WHERE singleton = 1 AND typeof(host_id) = 'text' AND octet_length(host_id) = 45
+             AND typeof(binding) = 'blob' AND octet_length(binding) = 32",
+            [],
+            |row| {
+                Ok((
+                    Zeroizing::new(row.get::<_, [u8; 45]>(0)?),
+                    row.get::<_, [u8; 32]>(1)?,
+                ))
+            },
+        )
+        .optional()?;
+    Ok(raw.and_then(|(bytes, binding)| {
+        let id = std::str::from_utf8(bytes.as_ref()).ok()?;
+        valid(id).then(|| Row {
+            id: Secret::new(Zeroizing::new(id.to_owned())),
+            binding,
+        })
+    }))
 }
 
 pub(in crate::connections) fn fresh() -> Result<Id, getrandom::Error> {

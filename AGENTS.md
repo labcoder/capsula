@@ -51,6 +51,8 @@ no I/O, dev tasks are Rust in `xtask` with no scripts in other languages, and ev
   or cancellation can still make those lookups; Kumochi sends no credentials or application data to them.
 - Secrets live only in Windows Credential Manager: never in logs, command lines, files or the
   environment. Hold them in `Secret`, which prints `***`.
+- A fresh profile's random ChatGPT host ID is not an authentication credential. It lives in the
+  profile's SQLite authority and stays redacted; this does not move any secret out of the vault.
 - The one exception: Claude Code's own credential file may exist only inside Kumochi's Claude
   Code folder, readable by the user and SYSTEM only. Kumochi never reads, copies or relays its
   contents, and Disconnect removes it (logout, then delete). Nothing else is exempt.

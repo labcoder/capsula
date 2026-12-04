@@ -78,6 +78,38 @@ fn every_name_goes_and_an_unstamped_stranger_stays_counted() {
 
 #[cfg(windows)]
 #[test]
+fn inline_erase_only_accepts_recorded_credential_names() {
+    let (_scratch, path, service, store) = setup("erase-inline");
+    let held = lock(&path);
+    let mut vault = Vault::with_lock(
+        store.clone(),
+        None,
+        &service,
+        Arc::clone(&held),
+        authority::Missing::Create,
+    )
+    .expect("fresh native authority");
+    assert!(vault.authority.uses_inline_host());
+    vault.save_anthropic_key(b"offline-key-fixture").unwrap();
+    let mine = ours(&store, &service).pop().expect("own key");
+    let foreign = plant(&store, &service, 1, Some(held.authority_path()));
+    let fixed = kumochi_protocol::constants::anthropic_staging_target(&service);
+    plant_named(&store, &fixed, Some(held.authority_path()));
+    let host = vault.host_id().expect("inline host");
+    drop(vault);
+
+    assert_eq!(
+        Vault::erase(store.clone(), &service, Arc::clone(&held)),
+        Erased::Clean { unattributed: 1 }
+    );
+    assert!(!present(&store, &mine));
+    assert!(present(&store, &foreign) && present(&store, &fixed));
+    let reopened = Authority::open(&held, authority::Missing::Refuse).unwrap();
+    assert!(reopened.inline_host().unwrap().unwrap().expose() == host.expose());
+}
+
+#[cfg(windows)]
+#[test]
 fn a_name_that_comes_back_remains_until_a_later_erase_finds_it_gone() {
     let (_scratch, path, service, store) = setup("erase-sticky");
     open(&store, &service, &path).host_id().expect("host");

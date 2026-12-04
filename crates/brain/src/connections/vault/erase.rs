@@ -38,8 +38,8 @@ enum Lifetime {
 /// What an erase left in Credential Manager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Erased {
-    /// Nothing of this profile's is left. `unattributed` counts unstamped names the authority
-    /// doesn't know, which may be anyone's of this service and are never touched.
+    /// Nothing of this profile's is left. `unattributed` counts generation names without the
+    /// required proof of ownership, which may be anyone's of this service and are never touched.
     Clean { unattributed: usize },
     /// A name of this profile's, or its authority's record of one, is still there, or whose a
     /// name is can't be told.
@@ -138,7 +138,8 @@ impl<S: CredentialStore> Vault<S> {
 }
 
 /// Deletes each generation name and each name earlier builds wrote that is provably this
-/// profile's: stamped with its authority's path, or a generation `authority` knows. An unstamped
+/// profile's: a generation `authority` knows, or in the legacy layout a name stamped with its
+/// authority's path. An unstamped legacy
 /// name earlier builds wrote, or any unstamped name with no authority to ask, may be another
 /// profile's or app's: it stays untouched and the erase isn't clean. Returns whether nothing of
 /// this profile's, or that may be, was there, and how many unstamped generations the authority
@@ -151,23 +152,28 @@ fn erase_listed(
 ) -> Result<(bool, usize), VaultError> {
     let prefix = format!("{service}/");
     let mut listed = store.owned(&prefix)?;
-    for name in account_targets(service).filter(|name| !name.starts_with(&prefix)) {
-        listed.extend(store.owned(&name)?);
+    let recorded_only = authority.is_some_and(Authority::uses_inline_host);
+    if !recorded_only {
+        for name in account_targets(service).filter(|name| !name.starts_with(&prefix)) {
+            listed.extend(store.owned(&name)?);
+        }
     }
     let (mut clean, mut unattributed) = (true, 0);
     for stamped in listed {
         let found = generation::generation_of(service, &stamped.target);
-        if found.is_none() && !account_targets(service).any(|name| name == stamped.target) {
+        if found.is_none()
+            && (recorded_only || !account_targets(service).any(|name| name == stamped.target))
+        {
             continue;
         }
         let known = match (found, authority) {
             (Some(found), Some(authority)) => authority.knows(found)?,
             _ => false,
         };
-        if known || stamped.owner.as_deref() == Some(own) {
+        if known || (!recorded_only && stamped.owner.as_deref() == Some(own)) {
             clean = false;
             store.delete(&stamped.target).ok();
-        } else if stamped.owner.is_none() {
+        } else if recorded_only || stamped.owner.is_none() {
             if found.is_some() && authority.is_some() {
                 unattributed += 1;
             } else {

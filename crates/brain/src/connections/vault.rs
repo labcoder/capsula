@@ -212,14 +212,11 @@ impl<S: CredentialStore> Vault<S> {
         service: &str,
         path: &Path,
     ) -> Result<Self, VaultError> {
-        let session = SessionLock::try_acquire(path)?;
-        Self::with_lock(
-            store,
-            staging,
-            service,
-            Arc::new(session),
-            authority::Missing::Create,
-        )
+        let session = Arc::new(SessionLock::try_acquire(path)?);
+        let authority = Authority::open_legacy_fixture(&session, authority::Missing::Create)?;
+        Ok(Self::with_authority(
+            store, staging, service, session, authority,
+        ))
     }
 
     /// Opens the authority beside `session`'s lock and sweeps legacy names and recorded
@@ -256,7 +253,9 @@ impl<S: CredentialStore> Vault<S> {
             owner,
             _session: session,
         };
-        vault.sweep_legacy();
+        if !vault.authority.uses_inline_host() {
+            vault.sweep_legacy();
+        }
         vault.sweep();
         vault
     }

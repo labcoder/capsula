@@ -1079,9 +1079,9 @@ Manager. Each run has its own service; another run does not clean up its entries
 
 ## Credential authority
 
-A copied profile whose saved ChatGPT sign-in can't be read recovers by Forget, then an ordinary
-sign-in. The authority has no repair schema, and a file at version 4 is refused as
-newer.
+A legacy profile whose copied ChatGPT sign-in can't be read recovers by Forget, then an ordinary
+sign-in. A copied version 6 profile starts disconnected as described below. The authority has
+no repair schema, and a file at version 4 is refused as newer.
 
 Every sign-in is proved before `ChatGPT` is ready. Each time the account's connection changes
 (load, sign-in, sign-out; a refresh keeps it), `runtime::Accounts` asks the credential thread
@@ -1193,21 +1193,32 @@ fill it. Later starts won't recover that space. Untracked entries can be removed
 in Credential Manager only if their exact targets are known to belong to the profile being
 erased. A missing database or a matching path stamp alone is not enough.
 
-### Host ID for fresh profiles (dormant)
+### Host ID for fresh profiles
 
-The ChatGPT host ID is a random UUID, not a credential. Version 6 can keep it in the
-profile's SQLite authority, initialized with the schema before the first sign-in. Such a
-profile never allocates a host entry in Credential Manager. The authority admits only a
-valid stored ID; a missing or malformed value never falls back to Credential Manager or
-causes a replacement. Older schemas keep their current host and cleanup behavior. No
-tokens, keys, or auth capabilities move into SQLite.
+Fresh authorities on Windows and macOS use schema v6. They generate a random ChatGPT host
+UUID before the first sign-in and keep it in the profile's SQLite database. The ID doesn't
+authenticate requests, so storing it here doesn't make an exception to the credential-store
+rule. It stays redacted. Tokens, keys and other credentials still live in the OS credential
+store. Deleting the profile removes its inline host ID without leaving a host entry behind.
+Existing v1–v5 authorities keep their credential-store host and current cleanup behavior.
 
-The switch is off: ordinary and maintenance opens both refuse version 6. When enabled,
-maintenance could open an existing v6 authority but would never mint a host. This format
-grants no new deletion authority and does not fix the dormant erase's pathname fallback.
-Do not activate it until cross-machine copy and recovery can preserve a moved profile's
-host or give a copy on another host a distinct ID. Older builds and the existing live-check
-admission do not accept version 6.
+The database also holds a per-host digest that the local OS machine identity must reproduce.
+Only the random host ID goes to ChatGPT; the machine identity and digest do not leave the
+device through Kumochi. Reopening on the same machine keeps the ID. Opening a profile-only
+copy on a different machine, or finding a missing or malformed host row, generates and binds
+a new ID. In the same transaction the authority detaches the old credential references without
+reading, revoking or deleting any store entry, and keeps a warning if remote revocation is
+unconfirmed. Reconnect on the recovered copy. A backup that includes the OS machine identity
+isn't a profile-only copy. Concurrent use of two copies of one authority on the same machine
+is unsupported.
+
+If the machine identity or the database itself can't be read, the vault refuses rather than
+using the old ID or guessing which entries it owns. Retry when the machine identity is
+available; for structural damage, restore a known-good authority on its original machine.
+Maintenance never reseeds the host. V6 does not use the fixed legacy cleanup names; its
+maintenance pass accepts recorded generations only, not path stamps. Older builds refuse v6,
+so use a separate profile to downgrade. The existing disposable live-check gate remains
+v5-only. Activation does not enable the separate Delete everything flow.
 
 ### Erasing every credential (OSC-917)
 
