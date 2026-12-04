@@ -6,9 +6,8 @@ use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
 use kumochi_shell_core::presence::geometry::peek::{RETRY_HEIGHT, RETRY_TOP, RETRY_WIDTH};
 use nsh_base::theme;
 use nsh_core::element::{
-    Accessible, BoxShadow, FontWeight, Memo, ParentElement, Signal, Styled, View,
-    announce_for_accessibility, cleanup, color, computed, effect, px, run_on_main_thread, text,
-    untracked, view, when,
+    Accessible, BoxShadow, FontWeight, Memo, ParentElement, Signal, Styled, View, cleanup, color,
+    computed, effect, px, run_on_main_thread, text, view, when,
 };
 use nsh_core::{AccessibilityRole, LiveRegion};
 
@@ -125,12 +124,7 @@ pub(crate) fn lines(
                 && (left..left + across).contains(&(x + width * 0.5))
                 && (top..top + down).contains(&(y + 37.0))
         },
-        move || {
-            if untracked(|| reveal.open()) {
-                announce_for_accessibility(copy.with_untracked(|c| c.first.clone()));
-            }
-            state_line(copy)
-        },
+        move || state_line(copy),
     );
     let retry = computed(move || {
         let id = copy.with(|c| (!c.second.is_empty()).then_some(c.retry).flatten())?;

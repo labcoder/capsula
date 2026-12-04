@@ -227,7 +227,7 @@ impl<'a> Key<'a> {
         Some(copy)
     }
 
-    fn render(&self) -> PeekCopy {
+    pub(super) fn render(&self) -> PeekCopy {
         WORDS.with(|words| {
             let mut first = if self.first == Text::PeekShortcutFailed {
                 words.with_app(self.first)

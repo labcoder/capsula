@@ -85,6 +85,11 @@ impl DockGeometry {
         })
     }
 
+    /// The peek's card is what shows: open, with no panel grown from it and no drag preview.
+    pub(crate) fn peek_open(&self) -> bool {
+        self.visibility == Some(Visibility::Open) && self.panel.is_none() && self.preview.is_none()
+    }
+
     #[expect(
         clippy::cast_precision_loss,
         clippy::cast_possible_truncation,

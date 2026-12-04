@@ -430,6 +430,37 @@ card, and his light touches the edge on the way out and back. The text fades in 
 Reduced motion keeps the geometry still and fades the card over 120 ms. Neither mode uploads
 a new hit mask on an animation frame.
 
+### What a screen reader hears
+
+The peek never takes focus, so a screen reader hears it only through an announcement. The
+shared contract is `shell::Announcement` and its rule, `PeekVoice`: each time the confirmed
+geometry the view receives opens the peek (open, no Chat panel grown from it, no drag preview),
+the pump owes one `Next::Announce` with the status line the peek shows then. A refreshed
+placement, a display change or a Chat panel isn't an opening. An announcement is polite where
+the platform has a polite level for a window without focus, and carries only the peek's status;
+its `Debug` prints a length. Chat takes focus as it opens, so Narrator reads its composer, whose
+accessible name is its placeholder.
+
+```mermaid
+sequenceDiagram
+    participant UI as UI thread
+    participant Pump as Shell (pump)
+    participant Win as platform::windows::announce
+    UI->>Pump: DockPlaced(open peek)
+    Pump->>UI: DockPlaced, then Announce(status)
+    UI->>Win: say(status)
+    Win->>Win: UIA system alert from the dock's window
+```
+
+On Windows the adapter raises a UI Automation system alert from a text element named by the
+status and hosted by the dock's own window; Narrator says "Alert, Ready". Measured on Windows 11
+with Narrator: it speaks a notification or a live region only from the foreground window, and
+the peek is never foreground. NativeShell 0.8's `announce_for_accessibility` raises its
+notification from the app's hidden host window, so it isn't used, and the peek's polite live
+region is read only if the dock ever gets focus. An event raised on a window's host provider
+reaches no UI Automation client, so the alert has its own provider. A macOS adapter would post
+`NSAccessibilityAnnouncementRequestedNotification` on the application at medium priority.
+
 ### The tray
 
 The dock's first placement adds the core's tray icon to its proxy (`IDI_APPLICATION`). Primary

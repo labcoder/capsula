@@ -640,7 +640,12 @@ fn owed(shell: &mut Shell) -> Vec<String> {
     shell
         .owed
         .drain(..)
-        .filter(|owed| !matches!(owed, Owed::Next(Next::Kumo(_) | Next::PeekCopy(_))))
+        .filter(|owed| {
+            !matches!(
+                owed,
+                Owed::Next(Next::Kumo(_) | Next::PeekCopy(_) | Next::Announce(_))
+            )
+        })
         .map(|owed| match owed {
             Owed::Act(act) => name(Some(&act)).to_owned(),
             Owed::Next(Next::Offer(Some(id))) => format!("offer {id}"),
@@ -657,8 +662,91 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Watch(_)) => "watch".to_owned(),
             Owed::Next(Next::Kumo(_)) => "kumo".to_owned(),
             Owed::Next(Next::PeekCopy(_)) => "peek copy".to_owned(),
+            Owed::Next(Next::Announce(_)) => "announce".to_owned(),
         })
         .collect()
+}
+
+/// What the events so far had a screen reader say, and the first line they last gave the peek;
+/// [`owed`] leaves both out.
+fn said(shell: &mut Shell) -> (Vec<String>, Option<String>) {
+    let mut lines = None;
+    let mut spoken = Vec::new();
+    for owed in shell.owed.drain(..) {
+        match owed {
+            Owed::Next(Next::Announce(said)) => spoken.push(said.text().to_owned()),
+            Owed::Next(Next::PeekCopy(copy)) => lines = Some(copy.first),
+            _ => {}
+        }
+    }
+    (spoken, lines)
+}
+
+#[test]
+fn every_opening_of_the_peek_announces_the_status_it_shows_once() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(settings_at(1, DockPosition::TopCenter));
+    let (_, ready) = said(&mut shell);
+    assert_eq!(ready.as_deref(), Some("Ready"), "the peek's copy once connected");
+    let rest = DockGeometry::new(
+        Position::TopCenter,
+        [0, 0, 800, 600],
+        1.0,
+        Some(Visibility::Rest),
+    )
+    .expect("the monitor fits the dock");
+    let open = DockGeometry {
+        visibility: Some(Visibility::Open),
+        ..rest
+    };
+    let show = |shell: &mut Shell, geometry: Option<DockGeometry>| {
+        shell.native(NativeEvent::DockPlaced(geometry), now);
+        said(shell).0
+    };
+    assert!(show(&mut shell, Some(rest)).is_empty(), "the bar at rest says nothing");
+    assert_eq!(show(&mut shell, Some(open)), ["Ready"], "the first opening");
+    assert!(
+        show(&mut shell, Some(open)).is_empty(),
+        "a refreshed placement of the open peek isn't an opening"
+    );
+    assert!(
+        show(&mut shell, Some(DockGeometry {
+            panel: Some(1),
+            ..open
+        }))
+        .is_empty(),
+        "Chat grown from the peek isn't the peek"
+    );
+    assert!(
+        show(&mut shell, Some(DockGeometry {
+            preview: Some(Position::Center),
+            ..open
+        }))
+        .is_empty(),
+        "nor is a drag preview"
+    );
+    assert_eq!(show(&mut shell, Some(open)), ["Ready"], "the peek shows again");
+    assert!(show(&mut shell, Some(rest)).is_empty());
+    assert_eq!(show(&mut shell, Some(open)), ["Ready"], "a later opening");
+    assert!(show(&mut shell, None).is_empty(), "the dock went");
+    shell.apply(LinkEvent::RunState {
+        generation: 1,
+        thread: ThreadId(1),
+        run: RunId(2),
+        phase: Phase::Failed,
+        error: None,
+        origin: None,
+    });
+    let (_, failure) = said(&mut shell);
+    let failure = failure.expect("a failed reply changes the peek's copy");
+    assert_ne!(failure, "Ready");
+    assert_eq!(
+        show(&mut shell, Some(open)),
+        [failure],
+        "an opening says the status the peek shows now"
+    );
 }
 
 fn pick(shell: &mut Shell, pick: Pick, now: Instant) -> Option<Post> {

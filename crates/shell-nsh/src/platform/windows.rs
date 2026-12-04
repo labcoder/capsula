@@ -5,6 +5,14 @@
 
 #[expect(
     unsafe_code,
+    clippy::inline_always,
+    clippy::ref_as_ptr,
+    reason = "raises a UI Automation alert from the dock's window, with the provider windows-rs's \
+              `#[implement]` expands"
+)]
+mod announce;
+#[expect(
+    unsafe_code,
     reason = "makes the marker's window and checks its parent with Win32"
 )]
 mod binding;
@@ -174,6 +182,7 @@ impl Component for EmptyApp {
                     hold_peek(placed, &poster);
                 }
                 Next::Kumo(facts) => kumo.set(facts),
+                Next::Announce(said) => announce::post(said),
                 Next::PeekCopy(lines) => copy.set(lines),
                 Next::Peek(want) => drop(run_on_main_thread(move || dock::peek(want))),
                 Next::SettleBar(id) => drop(run_on_main_thread(move || dock::preview(Some(id)))),
