@@ -1,4 +1,4 @@
-//! The pill and the peek share one overlay, placement and reversible reveal.
+//! The pill, peek and panel share one overlay, placement and reversible reveal.
 
 use std::time::Instant;
 
@@ -72,8 +72,8 @@ pub(super) fn content(
     preset: Option<Preset>,
     mood: Signal<Mood>,
     copy: Signal<PeekCopy>,
+    reveal: motion::Reveal,
 ) -> View {
-    let reveal = motion::Reveal::new(geometry, preset);
     let pill = view()
         .size_full()
         .style_with(move |s| {
@@ -93,7 +93,7 @@ pub(super) fn content(
                 None
             };
             let s = s.border_color(ring.unwrap_or(AdaptiveColor::TRANSPARENT));
-            let s = if reveal.reduced.get() {
+            let s = if reveal.reduced() {
                 s.transition_none()
             } else {
                 s.transition().duration(motion::LIGHT_MS).ease_out()
@@ -115,8 +115,8 @@ pub(super) fn content(
             let Some(g) = geometry.get().filter(|g| g.visibility.is_some()) else {
                 return s.hidden();
             };
-            let fraction = reveal.fraction.get();
-            let opacity = if reveal.reduced.get() {
+            let fraction = reveal.visible();
+            let opacity = if reveal.reduced() {
                 1.0 - fraction
             } else {
                 (1.0 - fraction / 0.4).max(0.0)

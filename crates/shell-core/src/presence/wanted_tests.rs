@@ -367,6 +367,32 @@ fn both_orders_of_the_tray_click_and_the_departure_end_closed() {
 }
 
 #[test]
+fn an_explicit_tray_open_is_not_joined_to_a_departure_or_toggled_closed() {
+    let mut run = Run::activated();
+    run.play(&[
+        (
+            100,
+            panel(O1, PanelReport::Left(Front::Other)),
+            Some(hide(O1)),
+            None,
+            REST,
+        ),
+        (
+            110,
+            Event::TrayOpen,
+            Some(ask_panel(O2, Asker::Tray)),
+            None,
+            REST,
+        ),
+        (120, Event::TrayOpen, None, None, REST),
+        (130, panel(O2, PanelReport::Shown), None, None, None),
+        (140, panel(O2, PanelReport::Activated), None, None, None),
+        (150, Event::TrayOpen, None, None, None),
+        (160, Event::TrayClicked, Some(hide(O2)), None, REST),
+    ]);
+}
+
+#[test]
 fn shown_then_refused_leaves_the_window_live() {
     let mut run = Run::window_shown();
     run.play(&[
@@ -557,6 +583,24 @@ fn a_fullscreen_report_closes_the_panel_in_either_order_with_the_departure() {
         Surface::Window { minimized: false },
         "left alone"
     );
+}
+
+#[test]
+fn both_tray_requests_respect_fullscreen_without_disabling_the_tray() {
+    for request in [Event::TrayClicked, Event::TrayOpen] {
+        let mut dock = Run::new();
+        dock.play(&[
+            (0, Event::Fullscreen(Primary::Fullscreen), None, None, None),
+            (10, request, None, None, None),
+            (20, Event::Fullscreen(Primary::Clear), None, None, REST),
+            (30, request, Some(ask_panel(O1, Asker::Tray)), None, REST),
+        ]);
+        let mut window = Run::window_shown();
+        window.play(&[
+            (0, Event::Fullscreen(Primary::Fullscreen), None, None, None),
+            (10, request, Some(show_window(Tab::Chat)), None, None),
+        ]);
+    }
 }
 
 #[test]

@@ -359,7 +359,10 @@ flowchart LR
   `Wake::At` awaits one timer, and `Wake::None` awaits nothing. One task holds the pending wake.
   It ends when the input changes and when the peek closes, so a closed peek has no clock, and a
   resting Kumo (Offline, Quiet, a settled notice, Ready between blinks) draws nothing.
-- **Rate.** Kumo steps at most 60 times a second in focus and 30 ambient, or on every refresh
+- **Panel.** The same overlay carries Kumo from the peek's 64-point perch to the
+  40-point header pose. Its three puffs stay between the bar and the panel.
+  A direct open travels from the bar without displaying the peek copy.
+- **Rate.** Kumo steps at most 60 times a second in focus and 30 ambient (including the docked panel), or on every refresh
   uncapped
   ([frame-rate.md](frame-rate.md#kumos-rate)).
 - **A hop's end.** A completion's hop ends with no event. The pump tells the hop's facts together

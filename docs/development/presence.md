@@ -202,7 +202,8 @@ Leaving both starts one 80 ms grace timer; there is no idle polling. The timer r
 and Stop ownership before hiding. Synchronous native
 placement calls `bounds_changed` afterwards so GPUI receives its otherwise-dropped resize.
 
-The native tray menu offers position, Retry and Quit. Position is deliberately session-local
+The native tray menu offers position, Retry and Quit. NativeShell also offers Open Kumochi:
+the command opens the panel, while a primary click on its tray icon toggles it. Position is session-local
 until the brain's settings flow and Settings → General arrive. No settings file is written by
 the shell. Closing a transient panel is not Quit. Quit immediately revokes local capture and
 leaves wire cancellation and shutdown to the background link owner, without waiting for the
@@ -515,7 +516,7 @@ Only `Surfaces` asks for a hide, and the hide names its opening.
   forwards the native dock's receipts to `Surfaces`. A drag temporarily shows just the band:
   it releases hover but preserves a running turn and the maximum deadline.
 - **Requests to type.** Only a click inside the open peek, the shortcut's double tap, the tray's
-  icon and the window's "Back to the dock" make one; a hover, a tap or click on the bar, voice and
+  icon or Open command and the window's "Back to the dock" make one; a hover, a tap or click on the bar, voice and
   every report never do. While a window exists, minimized or not, every request but "Back to the
   dock" shows that window on the asked tab instead. The double tap does nothing under a
   fullscreen app; an unknown fullscreen state counts as clear. Esc restores the previous app

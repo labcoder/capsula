@@ -377,8 +377,8 @@ the corner, even that child belonged to the window underneath. This is why the v
 remains click-through. The proxy's per-pixel mask instead uses the disjoint spans of each row
 from the same shapes that are drawn. Each bitmap upload includes its size, even when the
 window stays put, so Windows refreshes the hit area as the dock opens or closes.
-While the typing panel is shown the mask is empty
-and neither pill nor card is painted.
+Once the panel confirms its show the mask is empty; the overlay still paints the panel card
+but owns no input.
 
 The bound window handles DPI, display and work-area changes. It re-places a visible dock at its
 current position, growing the proxy bitmap before moving the overlay; the proxy HWND, tray and
@@ -409,8 +409,7 @@ the root asks it again behind the turn, still by its own deadline. A `Retire` or
 marker's end inside the turn marks it, and the dock is dropped as the turn ends, never put back:
 its proxy's window goes, and the dock hides unless its marker went. A turn that answers `Refused`
 drops the dock the same way, so a proxy that could be neither hidden nor emptied doesn't keep its
-band. The proxy ignores a `WM_CLOSE` from anywhere, as the marker does. Stack order beyond "both topmost, the proxy last" and the
-panel's anchor come with the first panel.
+band. The proxy ignores a `WM_CLOSE` from anywhere, as the marker does.
 
 ### Kumo on the peek
 
@@ -433,7 +432,8 @@ a new hit mask on an animation frame.
 
 ### The tray
 
-The dock's first placement adds the core's tray icon to its proxy (`IDI_APPLICATION`). Its
+The dock's first placement adds the core's tray icon to its proxy (`IDI_APPLICATION`). Primary
+activation toggles the panel; secondary activation opens the menu. Its
 tooltip joins the display name to the localized state word, never a task title or error detail.
 Explorer re-adds the latest wording on restart. A refused icon leaves the dock without a tray and is told to the pump. The menu's
 labels come from the English catalog once per proxy, its check follows the last placement Windows
@@ -472,7 +472,8 @@ window never suppresses the dock, including with an auto-hidden taskbar.
 
 The pump passes the observation to `Surfaces`, which treats an unavailable reading as clear.
 Fullscreen hides the bar and peek, dismisses docked typing without restoring focus, and ignores
-double tap. The dock starts each placement lifetime with an empty hit mask and draws nothing
+double tap. The tray remains usable, but cannot open a docked panel over the fullscreen app.
+The dock starts each placement lifetime with an empty hit mask and draws nothing
 until the pump asks it to show; keys and tray stay installed while the dock is covered. The
 existing display-change turn places the dock again when the primary display, resolution or DPI
 changes, without changing the saved dock position. Gate builds log aggregate sample and
@@ -480,73 +481,59 @@ unavailable-state counts at exit without reporting any window identifiers.
 
 ## The typing panel
 
-The typing panel is the one window of this shell that takes the foreground. Only an explicit
-request to type opens it: a click in the open card or corridor, a double tap of the hold keys
-([the dock's keys](#the-docks-keys)), or the Gate opener. Hover, placements, the tray, the link and the settings never
-reach it. The pump's `Shell` owns core's
-`presence::typing::Typing` and the panel's state, `Closed`, `Asked(opening)`, `Shown(opening)`
-or `Ended` after the quit, where `opening` is `Typing::opening`. It opens only against a placed
-dock, and an `OpenTyping` before the dock is placed is dropped, not deferred; it asks the root
-`TypingAsk::Open` with the dock's position. Every report the panel sends
-(`TypingEvent`) carries its opening, and the pump drops one for any other.
+The click-through overlay draws the panel's glass, Kumo and his trail. A separate, transparent,
+frameless `Panel` owned by the overlay draws the Chat field at its final size; the conversation
+body is empty. A click inside the exposed peek, a double tap, the tray icon, or **Open Kumochi**
+asks for the keyboard. The bar, hover, voice and status changes cannot make that request.
+The native editor uses the theme's body font, line height, and text and hint colours. Equal
+padding above and below the line keeps the editor centred in its minimum 44-point hit area.
+The icon toggles; the menu command only opens. Dismissing an activated tray request does not
+restore focus to the taskbar.
+
+A secondary press on the shell's own notification icon is not a departure from Chat. Explorer
+can take foreground before it requests the context menu, so the adapter distinguishes that press
+from a switch to another app. When Chat owns the menu, Escape dismisses the menu and leaves
+the field in front. A click into another app still closes the panel.
+
+`presence::wanted::Surfaces` issues one opening ticket and distinguishes a request, a confirmed
+show and a confirmed activation. The native panel starts no work until a dock is placed.
+Native requests and their replies carry that ticket. Callbacks from the mounted field belong
+to the window lifetime; discarding the window retires its callbacks.
 
 ```mermaid
 sequenceDiagram
-    participant P as pump (Shell)
-    participant R as root (engine thread)
-    participant U as UI thread
-    P->>R: Open(o, position)
-    R->>U: frame(o): serve o, measure
-    U-->>R: frame in points
-    R->>R: open_window (first time) or move and show
-    R->>U: show(o) once Windows shows it
-    U-->>R: Activated(o) or Refused(o)
-    R->>P: Shown(o), then Activated(o) or Refused(o)
-    R->>R: focus the field (Activated only)
+    participant S as Surfaces
+    participant D as Overlay and proxy
+    participant P as Typing panel
+    S->>D: Grow the envelope for this opening
+    D-->>P: Confirmed physical panel rectangle
+    P-->>S: Shown (rounded region installed)
+    S->>D: Release the proxy mask
+    P->>P: Request foreground and focus Chat
+    P-->>S: Activated or Refused
 ```
 
-The root makes the window with `open_window` at the first open, never at start, as a `Panel`
-(floating, off the taskbar, `activate: false`), owned by the hidden main window
-(`parent: "main"`), and with
-`closable: false`, so Escape, losing the focus and the quit are its only closes. It has no frame
-(`frame: None`, so no caption or title shows) and can't be resized or moved, so its rect is its
-content's. It opens at its frame with `default_position` and `default_size`, so the pin's first
-show, which doesn't activate it, is already where it belongs. The UI thread computes that frame as
-the dock's placement does: the primary work area at the dock window's scale, the dock's slot at its
-position, and the panel anchored to it by core's `Layout`, in points. Later openings move the same
-window and show it; one that finds it still visible, because its hide was overtaken, activates it
-at once, since the pin reports no new show for a visible window.
+The overlay takes the panel envelope before its first spring frame. The proxy keeps its smaller
+bitmap; only its input rows change. The glass grows from the peek's rectangle (from the pill on
+a direct open), while Kumo moves to the header. On close the larger envelope stays until the
+withdrawal settles. A reversal keeps it large; a fresh display or scale ends the old motion.
+If placement changes while the native field is still arriving, the opening is refused.
+Animation does not resize the panel window and typing does not wait for the spring.
 
-Its content mounts the field and a second marker (`shell/panel-marker`). The pin makes a
-component before its view is in any tree, so it adopts the marker under the hidden host,
-and moves it under the panel on the panel's first frame, which it paints before it reports the
-window's first state. So the marker's `adopted` prop is `window.state().is_some()`, and the
-marker keeps the parent it has at the first `true`. The binding keeps one record per marker kind
-with the dock's rules ([the binding](#the-hidden-windows-binding)): the panel is the marker's
-immediate parent only while it is that kept parent, a top-level window of this thread and process,
-and not the dock's window. It is checked again at
-every activation, never searched for.
+The panel's native marker identifies its HWND by parent, lifetime and process. The panel stays
+mouse-passive until its explicit foreground request succeeds. If the field then fails to confirm
+focus, the panel returns the foreground it acquired before retiring, unless the user has already
+switched away. A reopen waits for the previous opening to retire its foreground claim, including
+a return deferred by a dock placement. Failure to place, shape or activate it ends the opening.
+A refusal discards a partial first window but hides a reused
+window without destroying its mounted field. The root keeps committed draft text in memory across both. Enter does
+not send a request, and the draft never enters the pump, logs or storage.
 
-Each time the pin reports the window visible, the root asks the UI thread to activate it for the
-opening it serves, once per opening. It refuses when the panel isn't identified or read back
-shown, when `SetForegroundWindow` fails (core's `focus::activate`), or when the foreground read
-back after it isn't the panel. A refusal discards a partial first window, or hides a reused panel
-without dropping its draft or restoring focus.
-Only once the panel is confirmed in front does the root focus the field and the pump record the
-activation. The UI thread marks the opening's one try before it calls `SetForegroundWindow`, and
-the root drops the answer when it no longer serves that opening, so a hide or the quit while
-`Asked` never focuses the field. Escape in the field, outside a composition, dismisses it: the pump asks a hide with
-`restore`, and the UI thread gives the front back with core's `focus::restore`, only while the
-panel still holds it and the saved window is still the same process's. Losing the focus after the
-activation hides it without a restore; a loss before it changes nothing, as core's `Typing` rules.
-
-A hide forgets the opening on the root at once and on the UI thread when the hide's task runs
-there, so an open, show or activation still on its way for it does nothing. It may close an
-unfinished first window; it hides an already mounted window without discarding its field, even
-when it interrupts a reopen before activation. The window hides only if no later open took it. The UI
-thread's typing calls answer `None` inside a dock turn and are asked again behind it. The draft
-lives only in the native field: Enter keeps it, nothing in this crate reads, logs or carries it,
-and no model send exists yet.
+The field handles Escape outside composition directly; the shared keyboard map and its ordering
+with other panel actions are not implemented here. Escape may restore the previous window only
+if the panel still has the foreground and the previous HWND still belongs to its original process.
+A confirmed departure to another app closes without restoring. An activation change within
+Kumochi or an input-method interaction is not by itself evidence of departure.
 
 ## Capture exclusion
 
@@ -560,7 +547,8 @@ Each is read at every ask with its destruction witness, so an exclude or restore
 receipt its slot holds now, and a destroyed window answers `Gone`, which settles only that
 receipt. Every other slot answers that it has no window.
 
-- A typing open that is only `Asked` refuses a capture; a shown panel is covered with the rest,
+- A typing open that is only `Asked`, or a close awaiting its hidden receipt, refuses a capture;
+  a shown panel is covered with the rest,
   and a shown panel the UI thread can't find fails the lease. The quit refuses every capture.
 - A window that opens under a lease would show before it is covered, so a typing open, or a
   placement, which can make the proxy, revokes the lease first.

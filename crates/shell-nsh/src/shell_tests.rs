@@ -1024,6 +1024,28 @@ fn only_the_explicit_request_opens_the_panel() {
 }
 
 #[test]
+fn a_tray_open_requires_a_placed_dock_and_escape_never_restores_the_taskbar() {
+    let now = Instant::now();
+    let mut absent = Shell::new(LinkHandle::detached());
+    absent.native(NativeEvent::TrayClicked, now);
+    assert!(owed(&mut absent).is_empty());
+
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.native(NativeEvent::TrayOpen, now);
+    assert_eq!(owed(&mut shell), ["Open { opening: 1, position: Center }"]);
+    active(&mut shell, 1);
+    shell.native(NativeEvent::TrayOpen, now);
+    assert!(
+        owed(&mut shell).is_empty(),
+        "menu Open is not the icon toggle"
+    );
+    assert_eq!(
+        typed(&mut shell, [TypingEvent::Dismissed(1)]),
+        ["Hide { opening: 1, restore: false }"]
+    );
+}
+
+#[test]
 fn a_refused_opening_closes_and_the_next_gets_a_new_opening() {
     let (mut shell, _) = placed(LinkHandle::detached(), Instant::now());
     assert_eq!(open(&mut shell), ["Open { opening: 1, position: Center }"]);

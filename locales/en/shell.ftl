@@ -11,6 +11,7 @@ status-store-full = Credential Manager is full. Free some entries, then choose R
 action-retry = Retry
 action-stop = Stop
 action-quit = Quit
+action-open-app = Open { $app }
 action-chat = Chat…
 
 # Dock
