@@ -898,6 +898,7 @@ fn a_v6_copy_with_damaged_metadata_is_not_reseeded() {
     for damage in [
         "DELETE FROM heads WHERE kind = 'anthropic'",
         "CREATE TRIGGER ignore_detachment BEFORE DELETE ON generations BEGIN SELECT RAISE(IGNORE); END",
+        "ALTER TABLE generations DROP COLUMN store",
     ] {
         let setup = Setup::new("authority-inline-bad-metadata");
         let mut original =
@@ -923,6 +924,10 @@ fn a_v6_copy_with_damaged_metadata_is_not_reseeded() {
             count, 1,
             "only a fully admitted recovery can detach credentials"
         );
+        let lifetime: i64 = raw
+            .query_row("SELECT lifetime FROM control", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(lifetime, 1, "refusal leaves the source lifetime intact");
         let stored = host::read(&raw).unwrap().unwrap().into_id();
         let same_id = stored.expose() == id.expose();
         assert!(same_id, "refusal did not replace the bound row");

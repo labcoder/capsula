@@ -1029,6 +1029,15 @@ fn inline_metadata(conn: &Connection) -> Result<SignOutMarker, AuthorityError> {
              WHEN typeof(revision) = 'integer' AND revision >= 0
               AND kind IN ('host', 'chatgpt', 'revoke', 'anthropic', 'github') THEN kind END) = 5
              AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE type IN ('trigger', 'view'))
+             AND EXISTS(SELECT 1 FROM pragma_table_list
+                 WHERE schema = 'main' AND name = 'generations' AND type = 'table'
+                   AND ncol = 7 AND strict = 1)
+             AND (SELECT count(*) FROM pragma_table_xinfo('generations', 'main')
+                 WHERE hidden = 0 AND (
+                     (type = 'BLOB' AND name = 'generation')
+                     OR (type = 'TEXT' AND name IN ('kind', 'state', 'store'))
+                     OR (type = 'INTEGER' AND name IN ('chunks', 'bytes', 'deleted_in'))
+                 )) = 7
          FROM heads",
         [],
         |row| row.get(0),
