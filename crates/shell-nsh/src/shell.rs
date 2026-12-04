@@ -118,7 +118,7 @@ mod copy;
 pub(crate) use copy::PeekCopy;
 #[path = "shell/peek.rs"]
 mod peek;
-pub(crate) use peek::{DockGeometry, Presentation};
+pub(crate) use peek::{DockGeometry, DockPicture, Presentation};
 
 /// What reaches the pump beside the link: the UI thread's answers, their deadlines, the bound
 /// window's end, and the quit.
@@ -438,7 +438,11 @@ impl Shell {
                     self.placing
                         .refreshed(geometry.map_or(Shown::Uncertain, |g| Shown::At(g.position)));
                 }
-                if geometry.is_none() || (!self.quit && !self.dock.settled()) {
+                let paintable = geometry.is_none_or(|g| {
+                    g.panel
+                        .is_none_or(|id| self.panel().is_some_and(|panel| panel.opening.id() == id))
+                });
+                if geometry.is_none() || (paintable && !self.quit && !self.dock.settled()) {
                     self.owed.push(Owed::Next(Next::DockPlaced(geometry)));
                 }
                 if let Some(peek) = &mut self.peek {

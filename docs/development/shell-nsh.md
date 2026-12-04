@@ -515,15 +515,20 @@ sequenceDiagram
     participant S as Surfaces
     participant D as Overlay and proxy
     participant P as Typing panel
-    S->>D: Set the panel target and current input mask together
-    D-->>P: Confirmed physical panel rectangle
+    S->>D: Request the panel target and current input mask together
+    P->>D: Admit this live opening
+    D-->>P: Confirmed physical panel rectangle for this opening
     P-->>S: Shown (rounded region installed)
-    S->>D: Release the proxy mask
-    P->>P: Request foreground and focus Chat
+    par Native input ownership
+        S->>D: Release the proxy mask
+    and Keyboard activation
+        P->>P: Request foreground and focus Chat
+    end
     P-->>S: Activated or Refused
 ```
 
 The reducer publishes the opening ticket and the proxy's wanted input mask as one decision.
+Only the still-live opening can take the dock for Chat; an obsolete receipt cannot paint it.
 Closing an active Chat therefore goes directly from panel to bar, not through a hidden picture
 while waiting for the bar's mask. Fullscreen still requests a hidden picture. The glass grows
 from the peek (from the pill on a direct open), while Kumo moves to the header. Reopening

@@ -1284,6 +1284,17 @@ fn fullscreen_at_placement_keeps_the_bar_hidden_and_a_live_peek_closes() {
         owed(&mut shell),
         ["peek None", "Hide { opening: 1, restore: false }"]
     );
+    shell.native(
+        NativeEvent::DockPlaced(Some(DockGeometry {
+            panel: Some(1),
+            ..hidden
+        })),
+        now,
+    );
+    assert!(
+        owed(&mut shell).is_empty(),
+        "a late panel placement cannot paint over fullscreen"
+    );
 }
 
 #[test]

@@ -59,6 +59,10 @@ impl From<DockGeometry> for Placement {
 }
 
 impl Placement {
+    fn current(self, opening: u64) -> bool {
+        dock::panel_geometry(opening).map(Self::from) == Some(self)
+    }
+
     #[expect(
         clippy::cast_precision_loss,
         clippy::as_conversions,
@@ -679,8 +683,11 @@ impl Panel {
         let due = arrival.due;
         let panel = Rc::clone(self);
         let gate = arrival.clone();
+        let place = self.placement.get();
         let task = move || {
-            if gate.live(Instant::now()) {
+            if dock::busy() {
+                None
+            } else if gate.live(Instant::now()) && place.is_some_and(|p| p.current(opening)) {
                 show(opening, focus::activate, focus::foreground)
             } else {
                 Some(TypingEvent::Refused(opening))
@@ -786,7 +793,7 @@ fn frame(opening: u64, position: Position) -> Option<Result<Placement, WindowErr
         ..Serving::default()
     }));
     Some(
-        dock::panel_geometry(opening, position)
+        dock::admit_panel(opening, position)
             .map(Placement::from)
             .ok_or(WindowError::NotWin32),
     )
@@ -798,6 +805,9 @@ fn ensure_shape(opening: u64, place: Placement, due: Instant) -> Option<bool> {
     }
     if dock::busy() {
         return None;
+    }
+    if !place.current(opening) {
+        return Some(false);
     }
     let window = binding::panel()?;
     if !presence::shown(window) || !shape::fits(window, place.shape) || !shape::passive(window) {

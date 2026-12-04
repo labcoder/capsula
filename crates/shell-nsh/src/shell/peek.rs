@@ -27,6 +27,33 @@ impl Presentation {
     }
 }
 
+/// Asking for Chat does not grant its pixels until the live arrival takes the dock.
+#[derive(Default)]
+pub(crate) struct DockPicture {
+    wanted: Presentation,
+    admitted: Option<u64>,
+}
+
+impl DockPicture {
+    pub(crate) fn request(&mut self, wanted: Presentation) {
+        self.wanted = wanted;
+        self.admitted = self.admitted.filter(|id| Some(*id) == wanted.panel);
+    }
+
+    pub(crate) fn admit(&mut self, ticket: u64) {
+        if self.wanted.panel == Some(ticket) {
+            self.admitted = Some(ticket);
+        }
+    }
+
+    pub(crate) fn current(&self) -> Presentation {
+        Presentation {
+            panel: self.admitted,
+            peek: self.wanted.peek,
+        }
+    }
+}
+
 /// Physical geometry and input ownership accepted together by the UI thread.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DockGeometry {
@@ -278,5 +305,29 @@ mod tests {
         .expect("valid monitor");
         assert_eq!(dock.proxy, [518, 0, 404, 188]);
         assert_eq!(dock.envelope, [428, 0, 584, 656]);
+    }
+
+    #[test]
+    fn a_cancelled_arrival_cannot_draw_over_fullscreen_or_a_later_opening() {
+        let mut picture = DockPicture::default();
+        let panel = |id| Presentation {
+            panel: Some(id),
+            peek: Some(Visibility::Rest),
+        };
+        picture.request(panel(1));
+        assert_eq!(
+            picture.current(),
+            Presentation {
+                panel: None,
+                peek: Some(Visibility::Rest)
+            }
+        );
+        picture.request(Presentation::default());
+        picture.admit(1);
+        assert_eq!(picture.current(), Presentation::default());
+        picture.request(panel(2));
+        picture.admit(2);
+        picture.admit(1);
+        assert_eq!(picture.current(), panel(2));
     }
 }
