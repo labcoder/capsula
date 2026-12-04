@@ -31,7 +31,7 @@ fn surface(layer: View, reveal: Reveal) -> View {
 
 pub(crate) fn solid(reveal: Reveal) -> View {
     surface(view().bg(|| theme().background), reveal).opacity(move || {
-        if reveal.reduced.get() {
+        if reveal.reduced() {
             reveal.visible()
         } else {
             1.0
@@ -58,7 +58,7 @@ pub(crate) fn contact(geometry: Signal<Option<DockGeometry>>, reveal: Reveal) ->
                 return s.hidden();
             };
             let p = reveal.visible();
-            let strength = if reveal.reduced.get() {
+            let strength = if reveal.reduced() {
                 p * 0.4
             } else {
                 let beat = (p / 0.8).min(1.0);

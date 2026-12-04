@@ -7,6 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use kumochi_shell_core::presence::geometry::peek::Visibility;
+use kumochi_shell_core::presence::kumo::Motion;
 use nsh_core::animation::{AnimationOp, Driver, Easing, Finished, Graph};
 use nsh_core::element::{
     Memo, Signal, Spring, computed, effect, next_frame, reduce_motion, signal, spawn,
@@ -83,14 +84,14 @@ impl Target {
 }
 
 impl Picture {
-    fn at(self, visible: f32, panel: f32, target: Target, reduced: bool) -> Self {
+    fn at(self, visible: f32, panel: f32, target: Target, motion: Motion) -> Self {
         let panel = panel.clamp(0.0, visible);
-        let words = if reduced {
+        let words = if motion == Motion::Reduced {
             visible - panel
         } else {
             (2.0 * visible - 1.0).min(1.0 - panel / 0.4).max(0.0)
         };
-        let content = if reduced {
+        let content = if motion == Motion::Reduced {
             panel
         } else if matches!(target, Target::Panel(_)) {
             // A reopen can start partway through a closing fade.
@@ -137,7 +138,7 @@ impl Springs {
         self.graph.set(2, end.panel, &mut self.finished);
     }
 
-    fn aim(&mut self, start: Picture, end: Picture, reduced: bool, at: f64) {
+    fn aim(&mut self, start: Picture, end: Picture, motion: Motion, at: f64) {
         self.finished.clear();
         let spring = if start.panel > 0.0 || end.panel > 0.0 {
             expand()
@@ -145,7 +146,7 @@ impl Springs {
             open()
         };
         for (node, to) in [(1, end.visible), (2, end.panel)] {
-            let driver = if reduced {
+            let driver = if motion == Motion::Reduced {
                 Driver::Timing {
                     to,
                     duration_ms: LIGHT_MS,
@@ -175,7 +176,7 @@ impl Springs {
         self.graph.tick(at, &mut self.finished);
     }
 
-    fn step(&mut self, start: Picture, target: Target, reduced: bool, at: f64) -> Picture {
+    fn step(&mut self, start: Picture, target: Target, motion: Motion, at: f64) -> Picture {
         self.graph.tick(at, &mut self.finished);
         let value = |node| {
             self.graph
@@ -192,7 +193,7 @@ impl Springs {
             self.snap(end);
             end
         } else {
-            start.at(visible, panel, target, reduced)
+            start.at(visible, panel, target, motion)
         }
     }
 }
@@ -202,7 +203,7 @@ impl Springs {
 pub(crate) struct Reveal {
     picture: Signal<Picture>,
     target: Memo<Target>,
-    pub(crate) reduced: Memo<bool>,
+    motion: Memo<Motion>,
     pub(crate) bounds: Memo<Option<[f32; 5]>>,
 }
 
@@ -212,7 +213,13 @@ impl Reveal {
         preset: Option<Preset>,
         finish: impl Fn(u64) + 'static,
     ) -> Self {
-        let reduced = computed(move || preset.is_some_and(|p| p.still) || reduce_motion());
+        let motion = computed(move || {
+            if preset.is_some_and(|p| p.still) || reduce_motion() {
+                Motion::Reduced
+            } else {
+                Motion::Full
+            }
+        });
         let target = computed(move || Target::from_geometry(geometry.get()));
         let placement = computed(move || geometry.get().map(|g| (g.position, g.area, g.scale)));
         let previous = Cell::new(placement.get_untracked());
@@ -223,7 +230,7 @@ impl Reveal {
         let epoch = now();
         effect(move || {
             let target = target.get();
-            let reduced = reduced.get();
+            let motion = motion.get();
             let display = placement.get();
             let moved = previous.replace(display) != display;
             let start = picture.get_untracked();
@@ -251,7 +258,7 @@ impl Reveal {
             springs.borrow_mut().aim(
                 start,
                 end,
-                reduced,
+                motion,
                 now().duration_since(epoch).as_secs_f64(),
             );
             spawn(async move {
@@ -260,7 +267,7 @@ impl Reveal {
                     let next = springs.borrow_mut().step(
                         start,
                         target,
-                        reduced,
+                        motion,
                         at.duration_since(epoch).as_secs_f64(),
                     );
                     if next == end {
@@ -280,7 +287,7 @@ impl Reveal {
             if p.visible <= 0.0 || target.get() == Target::Hidden {
                 return None;
             }
-            let (travel, header) = layout(p, target.get(), reduced.get());
+            let (travel, header) = layout(p, target.get(), motion.get());
             let pill = g.local_shape(g.shapes.pill());
             let card = g.local_shape(g.shapes.card());
             let panel = g.local_shape(g.shapes.panel());
@@ -291,9 +298,13 @@ impl Reveal {
         Self {
             picture,
             target,
-            reduced,
+            motion,
             bounds,
         }
+    }
+
+    pub(crate) fn reduced(self) -> bool {
+        self.motion.get() == Motion::Reduced
     }
 
     pub(crate) fn open(self) -> bool {
@@ -313,7 +324,7 @@ impl Reveal {
     }
 
     pub(crate) fn travel(self) -> (f32, f32) {
-        layout(self.picture.get(), self.target.get(), self.reduced.get())
+        layout(self.picture.get(), self.target.get(), self.motion.get())
     }
 
     pub(crate) fn words(self) -> f32 {
@@ -321,8 +332,8 @@ impl Reveal {
     }
 }
 
-fn layout(p: Picture, target: Target, reduced: bool) -> (f32, f32) {
-    if reduced {
+fn layout(p: Picture, target: Target, motion: Motion) -> (f32, f32) {
+    if motion == Motion::Reduced {
         let header = matches!(target, Target::Panel(_)) || target == Target::Rest && p.panel > 0.0;
         (1.0, f32::from(header))
     } else {
@@ -356,11 +367,11 @@ mod tests {
         let rest = Target::Rest.picture();
         let panel = Target::Panel(9);
         let mut springs = Springs::new(rest);
-        springs.aim(rest, panel.picture(), false, 0.0);
+        springs.aim(rest, panel.picture(), Motion::Full, 0.0);
         let mut halfway = false;
         let mut late = false;
         for ms in (10..=500).step_by(10) {
-            let p = springs.step(rest, panel, false, f64::from(ms) / 1000.0);
+            let p = springs.step(rest, panel, Motion::Full, f64::from(ms) / 1000.0);
             assert_eq!(p.words.to_bits(), 0);
             assert_eq!(
                 p.visible.to_bits(),
@@ -376,14 +387,14 @@ mod tests {
             }
         }
         assert!(halfway && late);
-        let closing = panel.picture().at(0.75, 0.75, Target::Rest, false);
+        let closing = panel.picture().at(0.75, 0.75, Target::Rest, Motion::Full);
         assert_eq!(closing.content.to_bits(), 0.375_f32.to_bits());
-        let reversed = closing.at(0.75, 0.75, panel, false);
+        let reversed = closing.at(0.75, 0.75, panel, Motion::Full);
         assert_eq!(reversed.content.to_bits(), closing.content.to_bits());
         assert_eq!(
             panel
                 .picture()
-                .at(0.55, 0.55, Target::Rest, false)
+                .at(0.55, 0.55, Target::Rest, Motion::Full)
                 .content
                 .to_bits(),
             0

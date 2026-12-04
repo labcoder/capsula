@@ -131,27 +131,31 @@ fn hiding_or_refusing_a_reopen_keeps_the_mounted_field_and_fences_late_focus() {
 fn tray_departure_rechecks_the_confirmed_panel_not_just_the_process() {
     let (window, proxy, unrelated) = (shown(), shown(), shown());
     let _marker = panel_under(window.0);
-    let at = |front, closed| location(window.0, front, Some(proxy.0), closed);
-    assert_eq!(at(window.0, true), Location::Panel, "focus restored");
-    assert_eq!(at(proxy.0, false), Location::Transient, "tray menu");
+    let at = |front, menu| location(window.0, front, Some(proxy.0), menu);
     assert_eq!(
-        at(proxy.0, true),
+        at(window.0, Menu::Closed),
+        Location::Panel,
+        "focus restored"
+    );
+    assert_eq!(at(proxy.0, Menu::Open), Location::Transient, "tray menu");
+    assert_eq!(
+        at(proxy.0, Menu::Closed),
         Location::Elsewhere(proxy.0.0.addr()),
         "menu gone"
     );
     assert_eq!(
-        at(unrelated.0, true),
+        at(unrelated.0, Menu::Closed),
         Location::Elsewhere(unrelated.0.0.addr()),
         "same PID alone isn't ownership"
     );
     assert_eq!(
-        at(HWND::default(), true),
+        at(HWND::default(), Menu::Closed),
         Location::Unknown,
         "null is not a departure"
     );
     presence::hide(window.0).expect("hidden");
     assert_eq!(
-        at(window.0, true),
+        at(window.0, Menu::Closed),
         Location::Elsewhere(0),
         "an invisible field isn't active"
     );

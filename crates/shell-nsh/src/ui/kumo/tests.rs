@@ -517,8 +517,8 @@ fn the_perch_and_header_share_one_moving_cloud_and_the_header_keeps_the_small_tr
         let floor = |p: Place| [p.frame[0] + p.k[0], p.frame[1] + p.k[1]];
         let end = floor(head);
         assert!((end[0] - (x + 40.0)).abs() < 0.01 && (end[1] - (y + 41.0)).abs() < 0.01);
-        for axis in 0..2 {
-            assert!((floor(mid)[axis] - f32::midpoint(floor(peek)[axis], end[axis])).abs() < 0.01);
+        for (axis, end) in end.into_iter().enumerate() {
+            assert!((floor(mid)[axis] - f32::midpoint(floor(peek)[axis], end)).abs() < 0.01);
         }
         assert!((head.k[2] * 1.82 - 40.0).abs() < 0.01);
         assert!((mid.k[2] * 1.82 - 52.0).abs() < 0.01);

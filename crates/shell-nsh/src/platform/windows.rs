@@ -50,6 +50,7 @@ use std::time::{Duration, Instant};
 use async_channel::Sender;
 use kumochi_protocol::constants;
 use kumochi_shell_core::instance::InstanceLock;
+use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::logging;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::role::{Report, Role};
@@ -140,24 +141,13 @@ impl Component for EmptyApp {
             });
         }
         scheduled_typing(&natives);
-        if link.is_none() {
-            drop(blocking(|| tracing::error!("can't start the link")));
-        }
         let poster = natives.clone();
         let marker = element_ref();
         let copy = signal(shell::PeekCopy::default());
         let (kumo, mood) = bar_status(natives.clone());
         // Queued before the pump's first request, so the marker's end is told from the bind on, and
         // the dock's keys have their link and route before its first placement makes them.
-        let watcher = natives.clone();
-        let keyed = link.clone().map(|link| (link, natives.clone()));
-        drop(run_on_main_thread(move || {
-            binding::watch(watcher);
-            fullscreen::start();
-            if let Some((link, route)) = keyed {
-                keys::watch(link, route);
-            }
-        }));
+        watch_platform(link.clone(), natives.clone());
         let quit_panel = Rc::clone(&panel);
         let acts = move |act: Act| match act {
             Act::Opened => backstop.tell(Order::Connected(Instant::now())),
@@ -223,6 +213,19 @@ impl Component for EmptyApp {
                 dock_view::content(marker, geometry, kumo, preset, mood, copy, reveal)
             })
     }
+}
+
+fn watch_platform(link: Option<LinkHandle>, route: Sender<NativeEvent>) {
+    if link.is_none() {
+        drop(blocking(|| tracing::error!("can't start the link")));
+    }
+    drop(run_on_main_thread(move || {
+        binding::watch(route.clone());
+        fullscreen::start();
+        if let Some(link) = link {
+            keys::watch(link, route);
+        }
+    }));
 }
 
 /// Runs `task` on the UI thread after the batches before it, and again behind a dock turn it finds

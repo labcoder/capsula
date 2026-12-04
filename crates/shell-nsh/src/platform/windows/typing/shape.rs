@@ -128,11 +128,8 @@ mod tests {
             (91, 51, true),
         ] {
             // SAFETY: a read of our live region.
-            assert_eq!(
-                unsafe { PtInRegion(actual.0, x, y) }.as_bool(),
-                inside,
-                "({x}, {y})"
-            );
+            let hit = unsafe { PtInRegion(actual.0, x, y) }.as_bool();
+            assert_eq!(hit, inside, "({x}, {y})");
         }
     }
 }

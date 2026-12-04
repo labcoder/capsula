@@ -93,7 +93,7 @@ pub(super) fn content(
                 None
             };
             let s = s.border_color(ring.unwrap_or(AdaptiveColor::TRANSPARENT));
-            let s = if reveal.reduced.get() {
+            let s = if reveal.reduced() {
                 s.transition_none()
             } else {
                 s.transition().duration(motion::LIGHT_MS).ease_out()
@@ -116,7 +116,7 @@ pub(super) fn content(
                 return s.hidden();
             };
             let fraction = reveal.visible();
-            let opacity = if reveal.reduced.get() {
+            let opacity = if reveal.reduced() {
                 1.0 - fraction
             } else {
                 (1.0 - fraction / 0.4).max(0.0)

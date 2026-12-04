@@ -76,14 +76,10 @@ impl Placement {
     }
 }
 
-fn input_attributes(takes_input: bool) -> WindowAttributes {
+fn input_attributes(pointer: WindowPointerEvents) -> WindowAttributes {
     let mut attrs = WindowAttributes::default();
-    attrs.focusable = Some(takes_input);
-    attrs.pointer_events = Some(if takes_input {
-        WindowPointerEvents::Auto
-    } else {
-        WindowPointerEvents::None
-    });
+    attrs.focusable = Some(matches!(pointer, WindowPointerEvents::Auto));
+    attrs.pointer_events = Some(pointer);
     attrs
 }
 
@@ -216,7 +212,7 @@ impl Panel {
                 self.closing.set(Some(Close::Restoring(opening)));
                 let window = self.window.borrow().clone();
                 if let Some(window) = window {
-                    window.set(input_attributes(false));
+                    window.set(input_attributes(WindowPointerEvents::None));
                 }
                 if let Some(field) = self.field.get() {
                     field.blur();
@@ -388,7 +384,7 @@ impl Panel {
         let [x, y, width, height] = frame.points();
         let reused = self.window.borrow().clone();
         if let Some(window) = reused {
-            window.set(input_attributes(false));
+            window.set(input_attributes(WindowPointerEvents::None));
             frame.place(&window);
             window.show();
             if window.state().is_some_and(|state| state.visible) {
@@ -397,7 +393,7 @@ impl Panel {
             return;
         }
         let mut attributes = typing_view::panel_window_attributes();
-        attributes.merge(&input_attributes(false));
+        attributes.merge(&input_attributes(WindowPointerEvents::None));
         let panel = Rc::clone(self);
         self.window_life.set(Some(opening));
         let opened = open_window(
@@ -576,7 +572,7 @@ impl Panel {
             move |answer| {
                 if panel.opening.get() == Some(opening) && panel.placement.get() == Some(place) {
                     if answer == Some(Some(true)) {
-                        window.set(input_attributes(true));
+                        window.set(input_attributes(WindowPointerEvents::Auto));
                     } else {
                         panel.lost_placement(opening);
                     }
@@ -649,7 +645,7 @@ impl Panel {
                     shown.set(Some(opening));
                 }
                 panel.tell(TypingEvent::Shown(opening));
-                window.set(input_attributes(true));
+                window.set(input_attributes(WindowPointerEvents::Auto));
                 panel.take_foreground(arrival);
             },
         );
@@ -723,6 +719,13 @@ impl Panel {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Menu {
+    #[default]
+    Closed,
+    Open,
+}
+
 /// The opening the UI thread serves.
 #[derive(Clone, Copy, Default)]
 struct Serving {
@@ -730,7 +733,7 @@ struct Serving {
     /// Its one activation was tried.
     activated: bool,
     active_window: Option<HWND>,
-    menu_open: bool,
+    menu: Menu,
     /// The window in front before it.
     previous: Option<Foreground>,
 }
@@ -758,7 +761,7 @@ fn frame(opening: u64, position: Position) -> Option<Result<Placement, WindowErr
 }
 
 fn ensure_shape(opening: u64, place: Placement, due: Instant) -> Option<bool> {
-    if Instant::now() >= due || !SERVING.get().is_some_and(|s| s.opening == opening) {
+    if Instant::now() >= due || SERVING.get().is_none_or(|s| s.opening != opening) {
         return Some(false);
     }
     if dock::busy() {
@@ -829,7 +832,7 @@ enum Location {
     Elsewhere(usize),
 }
 
-fn location(window: HWND, front: HWND, proxy: Option<HWND>, menu_closed: bool) -> Location {
+fn location(window: HWND, front: HWND, proxy: Option<HWND>, menu: Menu) -> Location {
     if binding::panel() != Some(window) || !presence::shown(window) {
         return Location::Elsewhere(0);
     }
@@ -839,7 +842,7 @@ fn location(window: HWND, front: HWND, proxy: Option<HWND>, menu_closed: bool) -
     if front.is_invalid() || focus::process_of(front) == 0 {
         return Location::Unknown;
     }
-    if !menu_closed {
+    if menu == Menu::Open {
         return Location::Transient;
     }
     if Some(front) == proxy {
@@ -858,20 +861,20 @@ fn departure(opening: u64) -> Option<Location> {
         serving.active_window?,
         focus::foreground(),
         dock::proxy_window(),
-        !serving.menu_open,
+        serving.menu,
     ))
 }
 
 pub(super) fn tray_closed() {
     if let Some(mut serving) = SERVING.get() {
-        serving.menu_open = false;
+        serving.menu = Menu::Closed;
         SERVING.set(Some(serving));
     }
 }
 
 pub(super) fn tray_opened() {
     if let Some(mut serving) = SERVING.get() {
-        serving.menu_open = true;
+        serving.menu = Menu::Open;
         SERVING.set(Some(serving));
     }
 }
