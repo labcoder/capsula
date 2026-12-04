@@ -1,7 +1,4 @@
-//! The app's springs (design spec 1.5). Each is a response and a damping ratio, the two numbers
-//! `NativeShell`'s `Spring::new(response_ms).damping_ratio(ratio)` takes. The response is how long
-//! one swing would take undamped, the scale the motion is felt at, not when it stops; a ratio of 1
-//! doesn't overshoot, and below 1 the motion passes its target and comes back.
+//! Motion tokens and the shared reveal of the peek and Chat surfaces.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -20,15 +17,9 @@ use crate::ui::kumo::Preset;
 /// Settling the bar's state light, in milliseconds.
 pub(crate) const LIGHT_MS: f32 = 120.0;
 
-/// Opening a surface: 0.34 s, 0.80.
-pub(crate) fn open() -> Spring {
-    Spring::new(340.0).damping_ratio(0.80)
-}
-
-/// Expanding one: 0.40 s, 0.80.
-pub(crate) fn expand() -> Spring {
-    Spring::new(400.0).damping_ratio(0.80)
-}
+const SURFACE_MS: f32 = 150.0;
+const GROW_EASING: Easing = Easing::EaseOut;
+const SHRINK_EASING: Easing = Easing::EaseIn;
 
 /// The window: 0.44 s, 0.84.
 pub(crate) fn window() -> Spring {
@@ -114,86 +105,88 @@ impl Picture {
     }
 }
 
-/// Both coordinates retain their current velocity when a request reverses.
-struct Springs {
+const PROGRESS: u32 = 1;
+
+struct SurfaceTiming {
     graph: Graph,
     finished: Vec<Finished>,
 }
 
-impl Springs {
-    fn new(initial: Picture) -> Self {
-        let mut graph = Graph::default();
-        for (node, value) in [(1, initial.visible), (2, initial.panel)] {
-            graph.apply(AnimationOp::CreateValue { node, value }, &mut Vec::new());
-        }
-        Self {
-            graph,
+impl SurfaceTiming {
+    fn new() -> Self {
+        let mut timing = Self {
+            graph: Graph::default(),
             finished: Vec::new(),
-        }
-    }
-
-    fn snap(&mut self, end: Picture) {
-        self.finished.clear();
-        self.graph.set(1, end.visible, &mut self.finished);
-        self.graph.set(2, end.panel, &mut self.finished);
-    }
-
-    fn aim(&mut self, start: Picture, end: Picture, motion: Motion, at: f64) {
-        self.finished.clear();
-        let spring = if start.panel > 0.0 || end.panel > 0.0 {
-            expand()
-        } else {
-            open()
         };
-        for (node, to) in [(1, end.visible), (2, end.panel)] {
-            let driver = if motion == Motion::Reduced {
-                Driver::Timing {
-                    to,
-                    duration_ms: LIGHT_MS,
-                    easing: Easing::Linear,
+        timing.graph.apply(
+            AnimationOp::CreateValue {
+                node: PROGRESS,
+                value: 0.0,
+            },
+            &mut timing.finished,
+        );
+        timing
+    }
+
+    fn reset(&mut self) {
+        self.finished.clear();
+        self.graph.set(PROGRESS, 0.0, &mut self.finished);
+    }
+
+    fn aim(&mut self, start: Picture, target: Target, motion: Motion, at: f64, g: DockGeometry) {
+        let (duration_ms, easing) = match motion {
+            Motion::Reduced => (LIGHT_MS, Easing::Linear),
+            Motion::Full => {
+                let area = |p| {
+                    let [_, _, width, height, _] =
+                        surface_bounds(g, layout(p, target, Motion::Full));
+                    width * height
+                };
+                let easing = if area(target.picture()) > area(start) {
+                    GROW_EASING
+                } else {
+                    SHRINK_EASING
+                };
+                (SURFACE_MS, easing)
+            }
+        };
+        // A new segment starts now at the last published picture, not at the old driver's timestamp.
+        self.reset();
+        self.graph.apply(
+            AnimationOp::Start {
+                node: PROGRESS,
+                animation: PROGRESS,
+                driver: Driver::Timing {
+                    to: 1.0,
+                    duration_ms,
+                    easing,
                     delay_ms: 0.0,
                     frame_rate: None,
-                }
-            } else {
-                Driver::Spring {
-                    to,
-                    stiffness: spring.stiffness,
-                    damping: spring.damping,
-                    mass: spring.mass,
-                    velocity: None,
-                    frame_rate: None,
-                }
-            };
-            self.graph.apply(
-                AnimationOp::Start {
-                    node,
-                    animation: node,
-                    driver,
                 },
-                &mut self.finished,
-            );
-        }
+            },
+            &mut self.finished,
+        );
         self.graph.tick(at, &mut self.finished);
     }
 
     fn step(&mut self, start: Picture, target: Target, motion: Motion, at: f64) -> Picture {
         self.graph.tick(at, &mut self.finished);
-        let value = |node| {
-            self.graph
-                .value(node)
-                .expect("the reveal owns its two values")
-                .clamp(0.0, 1.0)
-        };
-        let visible = value(1);
-        let panel = value(2).min(visible);
         let end = target.picture();
-        if !self.graph.is_animating()
-            || [visible, panel].map(f32::to_bits) == [end.visible, end.panel].map(f32::to_bits)
-        {
-            self.snap(end);
+        let progress = self
+            .graph
+            .value(PROGRESS)
+            .expect("the reveal owns its progress");
+        if !self.graph.is_animating() {
             end
+        } else if progress <= 0.0 {
+            start
         } else {
-            start.at(visible, panel, target, motion)
+            start.at(
+                between(start.visible, end.visible, progress),
+                between(start.panel, end.panel, progress),
+                target,
+                motion,
+            )
         }
     }
 }
@@ -228,7 +221,7 @@ impl Reveal {
         let placement = computed(move || geometry.get().map(|g| (g.position, g.area, g.scale)));
         let previous = Cell::new(placement.get_untracked());
         let picture = signal(target.get_untracked().picture());
-        let springs = Rc::new(RefCell::new(Springs::new(picture.get_untracked())));
+        let timing = Rc::new(RefCell::new(SurfaceTiming::new()));
         let epoch = now();
         effect(move || {
             let target = target.get();
@@ -237,24 +230,28 @@ impl Reveal {
             let moved = previous.replace(display) != display;
             let start = picture.get_untracked();
             let end = target.picture();
-            let springs = Rc::clone(&springs);
-            if moved || target == Target::Hidden || start == end {
-                springs.borrow_mut().snap(end);
+            let Some(g) = geometry
+                .get_untracked()
+                .filter(|_| !moved && target != Target::Hidden && start != end)
+            else {
+                timing.borrow_mut().reset();
                 if start != end {
                     picture.set(end);
                 }
                 return;
-            }
-            springs.borrow_mut().aim(
+            };
+            timing.borrow_mut().aim(
                 start,
-                end,
+                target,
                 motion,
                 now().duration_since(epoch).as_secs_f64(),
+                g,
             );
+            let timing = Rc::clone(&timing);
             spawn(async move {
                 loop {
                     let at = next_frame().await;
-                    let next = springs.borrow_mut().step(
+                    let next = timing.borrow_mut().step(
                         start,
                         target,
                         motion,
@@ -276,13 +273,7 @@ impl Reveal {
             if p.visible <= 0.0 || target.get() == Target::Hidden {
                 return None;
             }
-            let (travel, header) = layout(p, target.get(), motion.get());
-            let pill = g.local_shape(g.shapes.pill());
-            let card = g.local_shape(g.shapes.card());
-            let panel = g.local_shape(g.shapes.panel());
-            Some(std::array::from_fn(|i| {
-                between(pill[i], between(card[i], panel[i], header), travel)
-            }))
+            Some(surface_bounds(g, layout(p, target.get(), motion.get())))
         });
         Self {
             geometry,
@@ -332,6 +323,13 @@ impl Reveal {
     }
 }
 
+fn surface_bounds(g: DockGeometry, (travel, header): (f32, f32)) -> [f32; 5] {
+    let pill = g.local_shape(g.shapes.pill());
+    let card = g.local_shape(g.shapes.card());
+    let panel = g.local_shape(g.shapes.panel());
+    std::array::from_fn(|i| between(pill[i], between(card[i], panel[i], header), travel))
+}
+
 fn layout(p: Picture, target: Target, motion: Motion) -> (f32, f32) {
     if motion == Motion::Reduced {
         let header = target == Target::Panel || target == Target::Rest && p.panel > 0.0;
@@ -361,17 +359,72 @@ pub(crate) fn between(start: f32, end: f32, fraction: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kumochi_shell_core::presence::geometry::Position;
+
+    fn dock() -> DockGeometry {
+        DockGeometry::new(Position::TopCenter, [0, 0, 2560, 1392], 1.0, None)
+            .expect("room for all three surfaces")
+    }
+
+    #[test]
+    fn surfaces_grow_quickly_and_shrink_gradually_in_150_ms() {
+        for (from, to) in [
+            (Target::Rest, Target::Peek),
+            (Target::Peek, Target::Panel),
+            (Target::Rest, Target::Panel),
+            (Target::Panel, Target::Peek),
+            (Target::Panel, Target::Rest),
+            (Target::Peek, Target::Rest),
+        ] {
+            let start = from.picture();
+            let end = to.picture();
+            let mut motion = SurfaceTiming::new();
+            motion.aim(start, to, Motion::Full, 0.0, dock());
+            let halfway = motion.step(start, to, Motion::Full, 0.075);
+            let (from_value, value, to_value) = if from == Target::Panel || to == Target::Panel {
+                (start.panel, halfway.panel, end.panel)
+            } else {
+                (start.visible, halfway.visible, end.visible)
+            };
+            let progress = (value - from_value) / (to_value - from_value);
+            if to_value > from_value {
+                assert!(progress > 0.5 && progress < 1.0, "growth: {progress}");
+            } else {
+                assert!(progress > 0.0 && progress < 0.5, "shrink: {progress}");
+            }
+            assert!(motion.step(start, to, Motion::Full, 0.149) != end);
+            assert!(motion.step(start, to, Motion::Full, 0.150) == end);
+        }
+    }
+
+    #[test]
+    fn reopening_between_frames_restarts_from_the_picture_on_screen() {
+        let panel = Target::Panel;
+        let rest = Target::Rest;
+        let mut motion = SurfaceTiming::new();
+        motion.aim(panel.picture(), rest, Motion::Full, 0.0, dock());
+        let shown = motion.step(panel.picture(), rest, Motion::Full, 0.075);
+        assert!((0.0..1.0).contains(&shown.panel));
+
+        motion.aim(shown, panel, Motion::Full, 0.083, dock());
+        assert!(motion.step(shown, panel, Motion::Full, 0.083) == shown);
+        let next = motion.step(shown, panel, Motion::Full, 0.099);
+        assert!(next.panel > shown.panel && next.panel < 1.0);
+        assert!(next.content >= shown.content);
+        assert!(motion.step(shown, panel, Motion::Full, 0.232) != panel.picture());
+        assert!(motion.step(shown, panel, Motion::Full, 0.233) == panel.picture());
+    }
 
     #[test]
     fn from_the_bar_the_panel_takes_one_path_without_flashing_the_hint() {
         let rest = Target::Rest.picture();
         let panel = Target::Panel;
-        let mut springs = Springs::new(rest);
-        springs.aim(rest, panel.picture(), Motion::Full, 0.0);
+        let mut timing = SurfaceTiming::new();
+        timing.aim(rest, panel, Motion::Full, 0.0, dock());
         let mut halfway = false;
         let mut late = false;
         for ms in (10..=500).step_by(10) {
-            let p = springs.step(rest, panel, Motion::Full, f64::from(ms) / 1000.0);
+            let p = timing.step(rest, panel, Motion::Full, f64::from(ms) / 1000.0);
             assert_eq!(p.words.to_bits(), 0);
             assert_eq!(
                 p.visible.to_bits(),
