@@ -26,6 +26,7 @@ use kumochi_protocol::message::{
     AccountEmail, AccountOp, AccountRecovery, AccountView, Action, ErrorKey, PlanState,
     SavedSignInFailure, UserError,
 };
+use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
 use crate::config::tuning::TokenTuning;
@@ -36,6 +37,7 @@ use sign_out::Leaving;
 use sweep::{Pass, Why};
 
 use super::http_client::HttpError;
+use super::issuing::{Gate, Permit};
 use super::oauth::exchange::{ExchangeError, OAuthCode, TokenSet};
 use super::oauth::id_token::{IdentityError, VerifiedIdentity, check_subject, permits_plan};
 use super::oauth::{Authorization, BindError, Intent, LaunchError, SignInError};
@@ -49,6 +51,8 @@ pub enum Input {
     Op(AccountOp),
     /// A shell connected: a good moment to try a Busy session lock again.
     Connected,
+    /// Delete everything was recorded: sign out, revoking first, and erase the registration too.
+    Erase,
     /// The credential job in flight ended.
     Vault(Done),
     /// An attempt's listener ended.
@@ -166,6 +170,10 @@ pub enum Effect {
         attempt: u64,
         /// The callback to exchange.
         authorization: Authorization,
+        /// The gate's leave to send it, held until it ends.
+        permit: Permit,
+        /// Closed when the attempt ends; only the client build may be cancelled.
+        cancelled: oneshot::Receiver<()>,
     },
     /// Revoke these listed entries within one network budget, then report [`Input::Revoked`].
     Revoke(Vec<Secret<Revocable>>),
@@ -177,6 +185,8 @@ pub enum Effect {
         client: Secret<Zeroizing<String>>,
         /// The account's current refresh token.
         refresh_token: Secret<Zeroizing<String>>,
+        /// The gate's leave to send it, held until it ends.
+        permit: Permit,
     },
     /// Verify a rotated set's identity token, then report [`Input::Validated`].
     Validate {
@@ -218,9 +228,13 @@ struct Loaded {
 enum Step {
     Listening,
     /// The new registration is being saved; its callback waits.
-    Registering(Authorization),
-    /// Waiting for the lane, or for the exchange.
-    Exchanging,
+    Registering(Box<Authorization>),
+    /// The attempt owns its queued exchange, even while the pending flag is being written.
+    Queued(Box<Authorization>, Permit),
+    /// Dropping the attempt closes the pre-dispatch cancellation channel.
+    Exchanging {
+        _cancel: oneshot::Sender<()>,
+    },
     /// The verified set is being saved as the account.
     Saving,
 }
@@ -268,6 +282,8 @@ pub struct AccountState {
     /// The wall time the latest timed input carried, for the expiry of a set saved since.
     now: Option<u64>,
     refresh_lead: Duration,
+    /// Lets a refresh or an exchange out, never while an erase is fenced.
+    pub(crate) gate: Gate,
     /// The generation a session ended in, and why: the registration and email stay, shown as
     /// `SignInAgain` until the account moves again.
     ended: Option<(u64, ErrorKey)>,
@@ -312,6 +328,7 @@ impl AccountState {
             refused: None,
             now: None,
             refresh_lead,
+            gate: Gate::default(),
             ended: None,
             jobs: VecDeque::new(),
             flight: None,
@@ -402,6 +419,12 @@ impl AccountState {
             Input::Connected => {
                 if self.busy {
                     self.reload();
+                }
+            }
+            // Loading, nothing is known to sign out; one already leaving goes on as it was.
+            Input::Erase => {
+                if !self.busy {
+                    self.erase_sign_out(&mut effects);
                 }
             }
             Input::Vault(done) => self.done(done, &mut effects),
@@ -633,8 +656,9 @@ impl AccountState {
             }
         };
         // Decided by the attempt: a replaced attempt's registration may have landed since.
+        let authorization = Box::new(authorization);
         if !self.live.as_ref().is_some_and(|live| live.registers) {
-            return self.wait_for_lane(authorization);
+            return self.wait_for_lane(authorization, effects);
         }
         let registration = Secret::new(Account {
             client_id: authorization.client_id.expose().clone(),
@@ -666,7 +690,8 @@ impl AccountState {
             tracing::warn!("an exchange result with no request outstanding for it was ignored");
             return;
         }
-        let Lane::Outstanding { client, .. } = mem::replace(&mut self.lane, Lane::Free) else {
+        let Lane::Outstanding { client, permit, .. } = mem::replace(&mut self.lane, Lane::Free)
+        else {
             return;
         };
         let current = attempt == self.attempt;
@@ -683,6 +708,7 @@ impl AccountState {
                     attempt,
                     save: listed(client.expose().clone(), refresh_token.expose().clone()),
                     held: None,
+                    permit: Some(permit),
                 };
                 self.jobs.push_back(Queued::Save);
                 return;
@@ -765,6 +791,7 @@ impl AccountState {
             attempt,
             save,
             held: None,
+            permit: Some(permit),
         };
         self.jobs.push_back(Queued::Save);
     }

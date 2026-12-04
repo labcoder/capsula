@@ -149,6 +149,20 @@ fn start_voice(
     );
 }
 
+/// The folder Claude Code's sign-in folder is made in: Kumochi's folder under the local
+/// application data folder the shell reports.
+#[cfg(windows)]
+pub(crate) fn claude_base() -> Option<std::path::PathBuf> {
+    kumochi_storage::local_app_data(kumochi_storage::Today::KnownFolder)
+        .ok()
+        .map(|root| root.join(kumochi_protocol::constants::DATA_DIR))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn claude_base() -> Option<std::path::PathBuf> {
+    super::data_dir()
+}
+
 #[cfg(windows)]
 fn claude_host(vault_held: Arc<AtomicBool>, jobs: &Arc<Job>, brain_exe: &Path) -> Option<Host> {
     use crate::engines::claude_code::install::{FindError, locate};

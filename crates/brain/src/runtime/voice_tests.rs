@@ -601,6 +601,57 @@ pub(super) fn attach_policy_voice(
         .expect("fixture voice startup");
 }
 
+/// A voice delete holds the profile lock's clone from when it's sent until it ends, the way a
+/// settings write does, so a restart's next brain waits for it.
+#[test]
+fn a_voice_delete_holds_the_profile_until_it_ends() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let scratch = Scratch::new("voice-delete-profile");
+        let mut brain = test_support::brain(&scratch, "");
+        attach_policy_voice(
+            &mut brain,
+            [false, false],
+            (None, None),
+            [mpsc::unbounded_channel().1, mpsc::unbounded_channel().1],
+            held_fetch().0,
+        );
+        let (free, busy) = std_mpsc::channel::<()>();
+        // The one blocking thread is busy, so the delete waits its turn.
+        let blocker = tokio::task::spawn_blocking(move || busy.recv().is_ok());
+        let alone = Arc::strong_count(&brain.profile);
+        brain
+            .voice_op(
+                |_| {
+                    vec![crate::voice::installer::Effect::Delete {
+                        part: VoicePart::SpokenReplies,
+                        token: 1,
+                    }]
+                },
+                None,
+            )
+            .expect("no shell");
+        assert_eq!(
+            Arc::strong_count(&brain.profile),
+            alone + 1,
+            "the waiting delete holds the profile"
+        );
+        free.send(()).expect("the blocker waits");
+        assert!(blocker.await.expect("the blocker ends"));
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while Arc::strong_count(&brain.profile) != alone {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("let go once the delete ends");
+    });
+}
+
 /// Spoken replies use an injected complete model and load once the returned sender sends;
 /// the counter counts loads, and a fetch ends with what the last sender sends.
 fn attached(

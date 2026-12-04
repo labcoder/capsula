@@ -1002,6 +1002,94 @@ sequenceDiagram
   waits for deletes in flight as it does for ending runs. A delete that hid nothing, or a ninth
   refused on that connection, makes the quit incomplete. A delete read with the control pipe's end is still applied.
 
+## Delete everything
+
+`ControlToBrain::EraseProfile { request, remove_models }` asks the brain to erase the whole
+profile (`store.md#delete-everything` lists what goes). It's answered on the same connection by
+`ControlToShell::ProfileErase { request: Some(request), state }`, and never replayed on a later
+connection. Each connection gets one request: a second one on it is answered `Busy`, refused or
+not, so a shell retries only after it reconnects.
+
+```mermaid
+sequenceDiagram
+    participant S as Shell
+    participant B as Brain
+    participant F as Fresh shell
+    participant N as Next brain start
+    S->>B: EraseProfile
+    alt Busy or Failed
+        B->>S: ProfileErase Busy or Failed
+        Note over S,B: nothing changes; the shell carries on
+    else the marker may exist
+        B->>B: fence, store check, marker
+        B->>S: ProfileErase Restarting
+        S->>S: exits with SHELL_EXIT_RESTART, no Quitting
+        B->>B: remote sign-outs (capped), settle, restart barrier
+        B->>F: launch, as its last act
+        F->>N: start a brain
+        N->>N: profile lock, marker found, first attempt, no log
+        N->>F: Welcome, ShellTuning, ProfileErase Complete or Incomplete
+        Note over N,F: Complete: the ordinary start goes on
+        N->>F: first frame of the first ordinary connection: ProfileErase None Complete
+    end
+```
+
+The live brain answers `Busy` while work owns the profile (a run, a lease held or failed closed,
+a delete, a Clear, the background job), while it would reach a provider (an issue filing, a voice
+download) or while a key paste runs, since a paste writes credentials outside the profile lock.
+Credential-issuing work (`ChatGPT`'s exchange and refresh, `GitHub`'s device code, poll and
+refresh) goes out only with a permit from one gate, taken where the work is queued and held until
+what it issued is saved; the erase is `Busy` while any permit is out, and once it fences the gate
+none is handed out. It answers `Failed` only when the erase is definitely not recorded: this
+platform's credential store can't name every entry, the profile's folders aren't the ones a start
+erases (the same check maintenance makes), or the marker's write failed and no marker is read
+back. A `Failed` lets the fence go and the shell carries on. `Restarting` follows a marker made
+and flushed, or one whose write failed but may still exist; either way the next start decides.
+
+From the fence on, the brain refuses unapplied every control that reaches a provider or makes
+credentials outside the coordinator (account, connection, GitHub and issue ops), live or drained
+after the pipe ends, and the owners hold what callbacks would start: `GitHub`'s automatic work
+and issuing requests until the erase lets go, `ChatGPT`'s refresh (a bearer still valid goes out
+unrenewed) and exchange (a callback ends its attempt), and the next voice download. Catalog
+reads and local-server probes create nothing remote and go on. Local writes go on too: the erasing
+start takes the profile lock before it reads the marker, and the old brain holds that lock until
+it exits, so whatever it writes is in the folder that start empties. A write to the profile folder
+that runs off the brain's thread, a settings write or a voice model delete, holds a clone of that
+lock until it ends.
+
+Once the marker may exist the brain ends as Quit however the pair ended, even when the answer
+couldn't be queued. Its quit settles as any other, with the remote sign-outs beside it. Then the
+restart barrier: the shell that asked has exited, every shutdown stage settled, the capability is
+deleted, and the pipes and the profile lock are released. Only when all of that is shown within
+its wait does `main`, once the runtime is gone, start a fresh shell from the brain's sibling image
+with the same budget handoff a relaunch uses, as the brain's last act. Otherwise nothing starts:
+the user reopens Kumochi and that start runs the erase.
+
+A shell that ends with `SHELL_EXIT_RESTART` while no erase may be recorded is relaunched at once
+by the ordinary serve loop: no crash count, backoff or drawing clear. Exit 0 is still never
+relaunched, and any other code keeps the crash policy. The code is read from the admitted shell's
+process handle.
+
+A start that finds the marker owed runs the erase's first attempt before it publishes its
+capability, since the erase removes the instance capability it finds. A complete first attempt
+goes straight on to the ordinary start. Otherwise it publishes and serves a maintenance connection:
+the ordinary handshake, then `ProfileErase { request: None, state }` as the erase stands, and
+nothing else. It hears the shell's frames and the erase together, so `Quitting` and the pipe's end
+are heard while a retry runs. It accepts `EraseProfile` as Try again only on a connection that was
+sent the current `Incomplete { remaining }`, once, answered `Erasing` with that request; any other
+is answered `Busy`. The retry's result goes to the connection that asked with its request, and a
+shell that reconnects is told the state as it stands, a finished retry's included, with no request.
+Each status write is bounded by the handshake timeout. The erase's result decides: on
+`Complete { remote_confirmed }` maintenance ends whether or not a shell heard it, its capability is
+deleted, and the same pipes serve the ordinary start, which publishes a new one. Nothing is logged
+or tapped until then, so an erase writes no new log. A start that can't read the markers refuses to
+open anything.
+
+The first ordinary connection after a completed erase in the same process gets
+`ProfileErase { request: None, state: Complete { remote_confirmed } }` as its first control frame,
+once. It's kept only in memory: a start that exits before a shell connects loses only that notice.
+A start that didn't erase never sends it.
+
 ## The shell's side
 
 `crates/shell-core/src/link.rs` connects and reads control on the link thread, because pipe reads
@@ -1009,6 +1097,13 @@ block. Once connected, each pipe gets a writer thread and data gets a reader thr
 thread sends on bounded channels and never waits: with no connection or a full channel the send
 fails at once, so a typed turn shows it wasn't sent, and `Stop` or `ClearDrawing` is logged as
 unsent after its local effect already happened.
+
+After `EraseProfile` on an ordinary connection, the link takes only `Quitting` and `EraseProfile`
+there until `Busy` or `Failed`, which change nothing else. `Restarting`, or that connection ending
+unanswered, ends the link: the shell exits with `SHELL_EXIT_RESTART` without sending `Quitting`,
+and the brain starts a fresh shell, so no state of the old profile outlives the erase. A link that
+never relaunches (first light) ends lost instead, and a maintenance connection's Try again never
+restarts the shell. A `Complete` is only a notice.
 
 `link/reader.rs` reads the data pipe. Audio is handled first: queued ingress takes
 `SegmentQueued` and `SpeechPcm`, and on Legacy PCM is wiped and credited at once. One exhaustive

@@ -796,6 +796,22 @@ fn a_full_store_reveals_the_status(cx: &mut TestAppContext) {
     });
 }
 
+/// An erase that may be recorded ends this shell, so the brain starts a fresh one.
+#[gpui::test]
+fn restarting_quits_the_shell(cx: &mut TestAppContext) {
+    let owner = test_fixture::presence(cx);
+    cx.update(|cx| {
+        cx.set_global(super::PresenceApp {
+            _owner: owner.clone(),
+        });
+    });
+    owner.update(cx, |this, cx| {
+        assert!(!this.link.is_quitting());
+        this.link_state(crate::link::LinkState::Restarting, cx);
+        assert!(this.link.is_quitting());
+    });
+}
+
 /// The whole store-full message wraps beside Kumo and leaves Retry inside the 380×124 peek.
 #[gpui::test]
 fn a_full_store_message_and_retry_fit_the_peek(cx: &mut TestAppContext) {

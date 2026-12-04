@@ -635,7 +635,7 @@ impl Brain {
     pub(crate) fn finish_removals(&mut self, models: &Path) -> Vec<(VoicePart, Folder)> {
         let mut stuck = Vec::new();
         for part in self.config.removing() {
-            let folder = super::voice::delete(models, part);
+            let folder = super::voice::delete(models, part, std::sync::Arc::clone(&self.profile));
             if folder != Folder::Missing {
                 stuck.push((part, folder));
                 continue;

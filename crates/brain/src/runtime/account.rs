@@ -29,6 +29,7 @@ use crate::connections::catalog::{CatalogError, Listing, default_model, read};
 use crate::connections::clock::Clock;
 use crate::connections::error::VaultError;
 use crate::connections::http_client::{HttpError, SharedHttp};
+use crate::connections::issuing::Permit;
 use crate::connections::oauth::exchange::{ExchangeError, exchange};
 use crate::connections::oauth::id_token::{IdentityError, verify, verify_refreshed};
 use crate::connections::oauth::refresh::refresh;
@@ -313,6 +314,7 @@ impl Accounts {
             connections: Connections::default(),
             proofs: proof::Proofs::held(),
         };
+        accounts.github.gate = accounts.state.gate.clone();
         accounts.apply(started);
         let (done, key) = loaded
             .recv()
@@ -340,6 +342,24 @@ impl Accounts {
             Some(read) = self.reads.recv() => read,
             verified = self.github.next_verification() => Event::Verification(verified),
         }
+    }
+
+    /// Fences credential-issuing work for an erase: false, with nothing fenced, while any is
+    /// queued or out.
+    pub(crate) fn fence_issuing(&self) -> bool {
+        self.state.gate.fence()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gate(&self) -> &crate::connections::issuing::Gate {
+        &self.state.gate
+    }
+
+    /// The erase let go: the gate hands out permits again and `GitHub`'s held work resumes.
+    pub(crate) fn release_issuing(&mut self) -> Vec<ControlToShell> {
+        self.state.gate.release();
+        self.github
+            .resume_suspended(self.jobs.as_ref(), &self.reads_tx, &self.net.http)
     }
 
     /// Asks for the bearer, refreshed first when it's due; it comes on the receiver. Dropping the
@@ -728,11 +748,15 @@ impl Accounts {
                 Effect::Exchange {
                     attempt,
                     authorization,
+                    permit,
+                    cancelled,
                 } => drop(tokio::spawn(exchange_task(
+                    permit,
                     attempt,
                     // The top bit keeps it apart from sets saved before connections, which read 0.
                     self.salt.wrapping_add(attempt) | 1 << 63,
                     authorization,
+                    (Instant::now() + self.oauth.sign_in, cancelled),
                     self.net.clone(),
                     self.events_tx.clone(),
                 ))),
@@ -748,7 +772,9 @@ impl Accounts {
                     generation,
                     client,
                     refresh_token,
+                    permit,
                 } => drop(tokio::spawn(refresh_task(
+                    permit,
                     generation,
                     client,
                     refresh_token,
@@ -816,7 +842,7 @@ impl Accounts {
         };
         // One the settling started.
         self.catalog.cancel();
-        while self.github.pending() {
+        while self.github.pending() || self.github.preparing_refresh() {
             let input = self.next().await;
             self.handle(input);
         }
@@ -1112,13 +1138,27 @@ async fn listen(
     events.send(Input::Listened { attempt, result }).ok();
 }
 
-async fn account_http(http: HttpFactory, deadline: Instant) -> Result<SharedHttp, ExchangeError> {
+async fn account_http(
+    http: HttpFactory,
+    deadline: Instant,
+    cancelled: impl Future<Output = ()>,
+) -> Result<SharedHttp, ExchangeError> {
     if Instant::now() >= deadline {
         return Err(ExchangeError::PreDispatchTimeout);
     }
-    let built = tokio::time::timeout_at(deadline, tokio::task::spawn_blocking(move || http()))
-        .await
-        .map_err(|_| ExchangeError::PreDispatchTimeout)?;
+    let mut task = tokio::task::spawn_blocking(move || http());
+    let built = tokio::select! {
+        biased;
+        () = cancelled => {
+            task.abort();
+            return Err(ExchangeError::Request);
+        }
+        () = tokio::time::sleep_until(deadline) => {
+            task.abort();
+            return Err(ExchangeError::PreDispatchTimeout);
+        }
+        built = &mut task => built,
+    };
     if Instant::now() >= deadline {
         return Err(ExchangeError::PreDispatchTimeout);
     }
@@ -1134,7 +1174,7 @@ async fn revoke_task(
     http: HttpFactory,
     events: mpsc::UnboundedSender<Input>,
 ) {
-    let ended = match account_http(http, deadline).await {
+    let ended = match account_http(http, deadline, std::future::pending()).await {
         Ok(http) => Input::Revoked(revoke(&http, entries, deadline, backoff).await),
         Err(_) => Input::Revoked(Vec::new()),
     };
@@ -1186,7 +1226,9 @@ async fn catalog_task(
     reads.send(Event::Read { epoch, result }).ok();
 }
 
+/// Holds `_permit` until the result is reported, so an erase stays Busy while it runs.
 async fn refresh_task(
+    _permit: Permit,
     generation: u64,
     client: Secret<Zeroizing<String>>,
     refresh_token: Secret<Zeroizing<String>>,
@@ -1197,7 +1239,7 @@ async fn refresh_task(
     let build = Arc::clone(&net.http);
     // Its own task, so one that panics still ends the flight; the payload isn't logged.
     let result = tokio::spawn(async move {
-        let http = account_http(build, deadline).await?;
+        let http = account_http(build, deadline, std::future::pending()).await?;
         refresh(&http, client.expose(), refresh_token.expose(), deadline).await
     })
     .await
@@ -1254,20 +1296,24 @@ async fn validate_task(
         .ok();
 }
 
+/// Holds `_permit` until the result is reported, so an erase stays Busy while it runs.
 pub(super) async fn exchange_task(
+    _permit: Permit,
     attempt: u64,
     connection: u64,
     authorization: Authorization,
+    (deadline, mut cancelled): (Instant, oneshot::Receiver<()>),
     net: Net,
     events: mpsc::UnboundedSender<Input>,
 ) {
     let result = async {
-        // Building reads the system trust store, which blocks.
-        let build = Arc::clone(&net.http);
-        let http = tokio::task::spawn_blocking(move || build())
-            .await
-            .map_err(|_| ExchangeError::Http(HttpError::Configuration))?
-            .map_err(ExchangeError::Http)?;
+        let http = account_http(Arc::clone(&net.http), deadline, async {
+            drop((&mut cancelled).await);
+        })
+        .await?;
+        if cancelled.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
+            return Err(ExchangeError::Request);
+        }
         let tokens = exchange(&http, &authorization).await?;
         // Its lifetime starts on arrival, not after the identity check.
         let now = net.clock.unix_seconds();

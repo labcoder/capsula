@@ -1373,6 +1373,141 @@ async fn canceling_a_saved_check_preserves_credentials_but_requires_explicit_rev
     accounts.close(Instant::now(), Instant::now()).await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_or_expired_device_builder_can_no_longer_dispatch() {
+    for cancel in [true, false] {
+        let scratch = Scratch::new("github-device-builder-retired");
+        let http = UserHttp::new(Ok(user_response(200, b"{}", ResponseMeta::default())));
+        let client = http.factory();
+        let (entered, building) = oneshot::channel();
+        let (release, held) = std_mpsc::channel();
+        let (built, finished) = oneshot::channel();
+        let signals = Mutex::new(Some((entered, held, built)));
+        let net = Net {
+            http: Arc::new(move || {
+                let (entered, held, built) = signals.lock().unwrap().take().unwrap();
+                entered.send(()).unwrap();
+                held.recv_timeout(Duration::from_secs(5)).ok();
+                built.send(()).unwrap();
+                client()
+            }),
+            ..crate::test_support::net()
+        };
+        let mut accounts = owner_accounts(&scratch, ObservedStore::default(), net);
+        accounts.github = github::GitHub::with_client(Some("fixture-client"));
+        accounts.github.gate = accounts.state.gate.clone();
+        accounts.github_session(Some(1));
+        drive(
+            &mut accounts,
+            GitHubInput::Loaded {
+                stamp: Stamp { generation: 0 },
+                result: Ok(None),
+            },
+        );
+        drive(&mut accounts, GitHubInput::Op(GitHubOp::Connect));
+        building.await.unwrap();
+        assert!(
+            !accounts.fence_issuing(),
+            "device code construction owns a permit"
+        );
+        if cancel {
+            drive(&mut accounts, GitHubInput::Op(GitHubOp::CancelConnect));
+            assert!(
+                accounts.fence_issuing(),
+                "cancel retires the pre-dispatch permit immediately"
+            );
+        }
+        tokio::time::advance(Duration::from_secs(15)).await;
+        let timed_out = verification_event(&mut accounts).await;
+        assert!(matches!(
+            timed_out.outcome,
+            VerificationOutcome::Built(Err(HttpError::Timeout))
+        ));
+        accounts.handle(Event::Verification(timed_out));
+        assert!(!accounts.github.machine().connecting());
+        assert!(
+            accounts.fence_issuing(),
+            "the builder can no longer dispatch"
+        );
+        release.send(()).expect("the construction was still held");
+        finished.await.unwrap();
+        assert_eq!(http.calls.load(Ordering::SeqCst), 0);
+        accounts.close(Instant::now(), Instant::now()).await;
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_sent_device_request_holds_its_permit_until_the_result() {
+    struct CodeHttp(Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>);
+
+    impl Http for CodeHttp {
+        async fn execute(&self, request: Request) -> Result<Response, HttpError> {
+            use crate::connections::github::GitHubEndpoint;
+            assert!(matches!(
+                request.endpoint,
+                Endpoint::GitHub(GitHubEndpoint::DeviceCode { .. })
+            ));
+            let (entered, held) = self.0.lock().unwrap().take().unwrap();
+            entered.send(()).unwrap();
+            held.await.unwrap();
+            Ok(user_response(
+                200,
+                br#"{"device_code":"device-fixture","user_code":"ABCD-EFGH","verification_uri":"https://github.com/login/device","expires_in":900,"interval":1}"#,
+                ResponseMeta::default(),
+            ))
+        }
+    }
+
+    let scratch = Scratch::new("github-device-request-custody");
+    let (entered, sending) = oneshot::channel();
+    let (release, held) = oneshot::channel();
+    let http = SharedHttp::new(CodeHttp(Mutex::new(Some((entered, held)))));
+    let net = Net {
+        http: Arc::new(move || Ok(http.clone())),
+        ..crate::test_support::net()
+    };
+    let mut accounts = owner_accounts(&scratch, ObservedStore::default(), net);
+    accounts.github = github::GitHub::with_client(Some("fixture-client"));
+    accounts.github.gate = accounts.state.gate.clone();
+    accounts.github_session(Some(1));
+    drive(
+        &mut accounts,
+        GitHubInput::Loaded {
+            stamp: Stamp { generation: 0 },
+            result: Ok(None),
+        },
+    );
+    drive(&mut accounts, GitHubInput::Op(GitHubOp::Connect));
+    let built = verification_event(&mut accounts).await;
+    accounts.handle(Event::Verification(built));
+    tokio::time::timeout(Duration::from_secs(5), sending)
+        .await
+        .unwrap()
+        .unwrap();
+    drive(&mut accounts, GitHubInput::Op(GitHubOp::CancelConnect));
+    assert_eq!(
+        accounts.github.machine().view(Instant::now()),
+        GitHubView::SignedOut { cleanup: None }
+    );
+    assert!(
+        !accounts.fence_issuing(),
+        "cancelled UI, but the request is still out"
+    );
+    release.send(()).unwrap();
+    let result = verification_event(&mut accounts).await;
+    assert!(matches!(result.outcome, VerificationOutcome::Code(Ok(_))));
+    accounts.handle(Event::Verification(result));
+    assert_eq!(
+        accounts.github.machine().view(Instant::now()),
+        GitHubView::SignedOut { cleanup: None }
+    );
+    assert!(
+        accounts.fence_issuing(),
+        "the stale result cannot revive the attempt"
+    );
+    accounts.close(Instant::now(), Instant::now()).await;
+}
+
 #[tokio::test]
 async fn held_construction_is_joined_after_credential_release_even_without_a_release_receiver() {
     for (missing_release, sign_out) in [(false, true), (true, true), (false, false)] {
@@ -1810,6 +1945,35 @@ async fn closed_save_and_removal_replies_fail_closed_and_a_late_success_cannot_r
             cleanup: Some(Cleanup::NotDurable)
         })]
     );
+    accounts.close(Instant::now(), Instant::now()).await;
+}
+
+/// A polled set holds the issuing gate through its check until its save lands, so an erase
+/// can't fence while it has no durable owner.
+#[tokio::test]
+async fn a_polled_set_holds_the_issuing_gate_until_its_save_lands() {
+    let scratch = Scratch::new("github-owner-issued-gate");
+    let mut accounts = owner_accounts(
+        &scratch,
+        ObservedStore::default(),
+        crate::test_support::net(),
+    );
+    let (jobs, queued) = std_mpsc::channel();
+    accounts.jobs = Some(jobs);
+    accounts.github.enable();
+    accounts.github_session(Some(1));
+    let stamp = saving_owner(&mut accounts).await;
+    let Work::GitHub {
+        job: GitHubJob::Save { .. },
+        reply,
+    } = queued.recv().unwrap()
+    else {
+        panic!("the save")
+    };
+    assert!(!accounts.fence_issuing(), "the polled set isn't saved yet");
+    reply.send(Reply::Saved { stamp, saved: true }).unwrap();
+    one_reply(&mut accounts).await;
+    assert!(accounts.fence_issuing(), "saved, nothing issuing is left");
     accounts.close(Instant::now(), Instant::now()).await;
 }
 

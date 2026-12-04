@@ -722,13 +722,6 @@ impl Authority {
     }
 
     /// Whether every generation this authority ever made is Swept: none current, pending or owed.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the maintenance start that erases lands in the next change"
-        )
-    )]
     ///
     /// # Errors
     /// Fails on a SQLite failure.

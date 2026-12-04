@@ -19,10 +19,10 @@ use async_channel::{Receiver, Sender, WeakSender};
 use kumochi_protocol::frame::{self, FrameError, Pipe};
 use kumochi_protocol::message::{
     AccountView, AudioSession, ClearChatOutcome, ConnectionsView, ControlToBrain, ControlToShell,
-    DataToBrain, DataToShell, Deleted, ErrorKey, GestureId, GitHubView, HoldStatus, Incarnation,
-    IssueSession, MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, Narration, Phase, RunId, RunOrigin,
-    SceneDescriptor, SceneDescriptorV1, SettingsOp, SettingsView, ShellTuning, TextMetricsV1,
-    ThreadId, ThreadOp, ThreadRow, UserError,
+    DataToBrain, DataToShell, Deleted, EraseState, ErrorKey, GestureId, GitHubView, HoldStatus,
+    Incarnation, IssueSession, MAX_PENDING_TURNS, MAX_VISIBLE_SCENES, Narration, Phase, RunId,
+    RunOrigin, SceneDescriptor, SceneDescriptorV1, SettingsOp, SettingsView, ShellTuning,
+    TextMetricsV1, ThreadId, ThreadOp, ThreadRow, UserError,
 };
 use kumochi_protocol::voice::VoicePart;
 
@@ -75,6 +75,9 @@ pub enum LinkState {
     OutputUnavailable,
     /// The brain we started exited because Credential Manager is full; Retry starts it again.
     StoreFull,
+    /// An erase this shell asked for may be recorded: the brain starts a fresh shell, and this
+    /// one ends without Quit and never reconnects.
+    Restarting,
 }
 
 /// What the link tells the UI thread, in the order it happened. Nothing from the brain comes
@@ -125,6 +128,12 @@ pub enum LinkEvent {
     HistoryCleanupPending {
         generation: u64,
         pending: bool,
+    },
+    /// Where a Delete everything stands, from the control pipe.
+    ProfileErase {
+        generation: u64,
+        request: Option<u32>,
+        state: EraseState,
     },
     KeyStage {
         generation: u64,
@@ -540,6 +549,8 @@ enum Attendance {
     Lost,
     Retry,
     TalkBackChanged,
+    /// A maintenance start ended its connection after Complete, so its loss isn't a crash.
+    Handover,
 }
 
 /// What the data writer sends.
@@ -726,6 +737,13 @@ struct Shared {
     quit_end: OnceLock<QuitEnd>,
     /// Why a link that doesn't relaunch ended, first reason only.
     refusal: OnceLock<Refusal>,
+    /// A maintenance start's connection, or zero: it takes only `Quitting` and `EraseProfile`.
+    erase_fence: AtomicU64,
+    /// The connection an unanswered erase was sent on, or zero. It takes only `Quitting` and
+    /// `EraseProfile` until Busy or Failed.
+    erase_owed: AtomicU64,
+    /// An erase ended an ordinary link: the shell exits with `SHELL_EXIT_RESTART`.
+    restart: AtomicBool,
 }
 
 /// Why a link that doesn't relaunch ended: the first refusal it met, by kind. A first touch
@@ -1013,6 +1031,12 @@ impl Shared {
         true
     }
 
+    fn erase_fenced(&self, generation: u64) -> bool {
+        generation != 0
+            && (self.erase_owed.load(Ordering::SeqCst) == generation
+                || self.erase_fence.load(Ordering::SeqCst) == generation)
+    }
+
     fn deletes(&self) -> std::sync::MutexGuard<'_, Vec<Held>> {
         self.deletes.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -1038,7 +1062,7 @@ impl Shared {
             self.abort_connection(outbox.generation, &outbox.pipe);
             return false;
         }
-        if !queue_deletes(outbox, &mut self.deletes())
+        if !(self.erase_fenced(outbox.generation) || queue_deletes(outbox, &mut self.deletes()))
             || outbox.control.try_send(ControlToBrain::Quitting).is_err()
             || outbox.pipe.is_aborted()
         {
@@ -1488,6 +1512,12 @@ impl LinkHandle {
         QuitEnding::Ended(self.shared.quit_end.get().copied())
     }
 
+    /// Whether an erase ended the link, so the shell exits for a fresh one.
+    #[must_use]
+    pub fn restarting(&self) -> bool {
+        self.shared.restart.load(Ordering::SeqCst)
+    }
+
     /// The refusal a link that doesn't relaunch ended on, once it has.
     #[must_use]
     pub fn refusal(&self) -> Option<Refusal> {
@@ -1518,7 +1548,8 @@ impl LinkHandle {
     pub fn send_deletes(&self, session: &Session) -> bool {
         self.shared
             .outbox(session, |outbox| {
-                queue_deletes(outbox, &mut self.shared.deletes())
+                !self.shared.erase_fenced(outbox.generation)
+                    && queue_deletes(outbox, &mut self.shared.deletes())
             })
             .unwrap_or(false)
     }
@@ -1543,10 +1574,19 @@ impl LinkHandle {
     }
 
     /// Queues a control message for `session`'s brain. False when the connection ended or the
-    /// mailbox refused. Stop, drawing clears and scene refusals don't take the outbox lock.
+    /// mailbox refused. Stop, drawing clears and scene refusals don't take the outbox lock. Once an
+    /// erase is sent or reported, the connection takes only `Quitting` and `EraseProfile`.
     /// shortcut: control Debug prints physical points for assertions; use only redacted kinds if adding diagnostics here.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "each message kind's gate stays beside the send it guards"
+    )]
     pub fn send_control(&self, session: &Session, mut message: ControlToBrain) -> bool {
+        let erase = matches!(message, ControlToBrain::EraseProfile { .. });
         if self.worker.is_none()
+            || self.shared.erase_fenced(session.generation)
+                && !erase
+                && message != ControlToBrain::Quitting
             || session.io.queued
                 && matches!(
                     &message,
@@ -1625,7 +1665,8 @@ impl LinkHandle {
             }
             return queued;
         }
-        shared
+        let owed = erase.then(|| shared.erase_owed.swap(session.generation, Ordering::SeqCst));
+        let queued = shared
             .outbox(session, |outbox| {
                 if let ControlToBrain::ClearMainChat { after_turns, .. } = &mut message {
                     *after_turns = outbox.submits.load(Ordering::SeqCst);
@@ -1637,7 +1678,13 @@ impl LinkHandle {
                 }
                 queued
             })
-            .unwrap_or(false)
+            .unwrap_or(false);
+        if let Some(owed) = owed
+            && !queued
+        {
+            shared.erase_owed.store(owed, Ordering::SeqCst);
+        }
+        queued
     }
 
     /// Offers the preference without interrupting a queued pair's work.
@@ -1725,7 +1772,10 @@ impl LinkHandle {
             _ => None,
         };
         let out = DataOut::Submit(message);
-        if !session.open() || (mic.is_some() && self.is_quitting()) {
+        if !session.open()
+            || self.shared.erase_fenced(session.generation)
+            || (mic.is_some() && self.is_quitting())
+        {
             return false;
         }
         #[cfg(any(test, feature = "test-support"))]
@@ -2186,10 +2236,21 @@ impl Link {
                 }
                 return;
             }
+            // An erase unanswered on an ordinary connection outranks every reason it ended.
+            if self.relaunch == Relaunch::Ordinary
+                && attempt.generation.get().is_some_and(|&generation| {
+                    self.shared.erase_owed.load(Ordering::SeqCst) == generation
+                        && self.shared.erase_fence.load(Ordering::SeqCst) != generation
+                })
+            {
+                self.shared.restart.store(true, Ordering::SeqCst);
+                let _notified = events.send_blocking(LinkEvent::State(LinkState::Restarting));
+                return;
+            }
             if attended == Attendance::Ended {
                 return;
             }
-            if attended != Attendance::TalkBackChanged {
+            if !matches!(attended, Attendance::TalkBackChanged | Attendance::Handover) {
                 tracing::warn!("lost the brain");
             }
             if self.relaunch == Relaunch::Never {
@@ -2225,6 +2286,9 @@ impl Link {
         }
         if attended == Attendance::TalkBackChanged && refused_tail.is_none() {
             return Some((LinkState::Reconnecting, last_loss, Some(previous)));
+        }
+        if attended == Attendance::Handover && refused_tail.is_none() {
+            return Some((LinkState::Reconnecting, last_loss, None));
         }
         let now = Instant::now();
         if attended == Attendance::Retry
@@ -2874,6 +2938,37 @@ fn watch(
                     return;
                 }
             }
+            Ok(Some(ControlToShell::ProfileErase { request, state })) => {
+                match state {
+                    EraseState::Busy | EraseState::Failed => {
+                        shared.erase_owed.store(0, Ordering::SeqCst);
+                    }
+                    EraseState::Restarting => {}
+                    EraseState::Complete { .. } => {
+                        if shared.erase_fence.load(Ordering::SeqCst) == generation {
+                            *attendance = Attendance::Handover;
+                        }
+                    }
+                    EraseState::Erasing | EraseState::Incomplete { .. } => {
+                        shared.erase_fence.store(generation, Ordering::SeqCst);
+                        if request.is_none() && queued.is_some() {
+                            shared.output.excuse_registration(generation);
+                        }
+                    }
+                }
+                // Restarting ends the connection here, whether or not the brain closes it.
+                if events
+                    .send_blocking(LinkEvent::ProfileErase {
+                        generation,
+                        request,
+                        state,
+                    })
+                    .is_err()
+                    || state == EraseState::Restarting
+                {
+                    return;
+                }
+            }
             Ok(Some(ControlToShell::TurnRefused { turn, thread })) => {
                 if queued.is_some() {
                     shared.output.queued_refused(generation, turn);
@@ -3347,6 +3442,10 @@ mod task_attention_tests;
 #[cfg(test)]
 #[path = "link_delete_tests.rs"]
 mod delete_tests;
+
+#[cfg(all(test, windows))]
+#[path = "link_erase_tests.rs"]
+mod erase_tests;
 
 #[cfg(all(test, windows))]
 #[path = "link_measure_tests.rs"]

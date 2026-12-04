@@ -936,9 +936,10 @@ impl Shell {
                         self.owed.push(Owed::Next(Next::Offer(Some(self.offers))));
                         None
                     }
-                    LinkState::Failed | LinkState::StoreFull | LinkState::OutputUnavailable => {
-                        self.ask_quit()
-                    }
+                    LinkState::Failed
+                    | LinkState::StoreFull
+                    | LinkState::OutputUnavailable
+                    | LinkState::Restarting => self.ask_quit(),
                     LinkState::Reconnecting => Some(Act::Reconnecting),
                     LinkState::Connecting | LinkState::Connected => None,
                 }
@@ -1025,6 +1026,7 @@ impl Shell {
             // This shell has no Clear command until its Privacy surface is wired.
             | LinkEvent::MainChatCleared { .. }
             | LinkEvent::HistoryCleanupPending { .. }
+            | LinkEvent::ProfileErase { .. }
             | LinkEvent::ThreadDeleted { .. } => None,
             // A debug brain's fixture-engine notice comes unasked on connect and owes no reply.
             #[cfg(debug_assertions)]
