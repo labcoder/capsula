@@ -129,8 +129,8 @@ impl Gpu {
     /// [`GpuFailure::NoAdapter`] without Direct3D 12 or an adapter; [`GpuFailure::NoDevice`]
     /// when the adapter lacks 4x multisampling and resolve of the image format, sample-rate
     /// shading or vertex-stage storage buffers, or when the device is lost, can't be watched or
-    /// refuses its pipeline while opening, or once the process is poisoned; [`GpuFailure::Budget`] when the
-    /// record buffer doesn't fit.
+    /// refuses its pipeline while opening, or once the process is poisoned;
+    /// [`GpuFailure::Budget`] when the record buffer doesn't fit.
     pub fn open(budget: u64) -> Result<Self, GpuFailure> {
         Self::open_with(&wgpu::RequestAdapterOptions::default(), budget)
     }
