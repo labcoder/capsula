@@ -31,6 +31,7 @@ pub(crate) struct Turn<'a> {
     pub(crate) run: RunId,
     /// The user's local time, already formatted.
     pub(crate) local_time: &'a str,
+    /// The selected model on this exact route, only if its catalog says it takes pictures.
     pub(crate) picture: Option<&'a PictureRecipient>,
     pub(crate) key_results: &'a [(CallId, ToolOutput)],
 }
@@ -276,27 +277,17 @@ pub(super) fn render(
         return Err(StoreError::RoundRecord);
     }
     let mut key = KeyReplay::new(picture, items, key_results)?;
-    // A `ChatGPT` round's items carry its text; the key's carry only its calls, so its text stays.
-    let carried = native && replay == Replay::Carried;
-    let narration = if carried {
-        native_narration(items)
+    let (after_rounds, narration) = if native && replay == Replay::Carried {
+        carried_reply(items, picture)
     } else {
-        BTreeMap::new()
+        (None, BTreeMap::new())
     };
-    let after_rounds = items
-        .iter()
-        .rposition(|item| {
-            matches!(
-                item.body,
-                Body::Native { .. } | Body::Result { .. } | Body::Recall { .. }
-            )
-        })
-        .filter(|_| carried);
     let mut input: Vec<InputItem> = Vec::with_capacity(items.len());
     let mut assistant = ReplayText {
         native,
         note_at: None,
     };
+    let mut withheld = BTreeSet::new();
     for (at, item) in items.iter().enumerate() {
         if key_route
             && let Some(item) = key.render(snapshot, run.origin, &item.body, at, sources)?
@@ -336,8 +327,18 @@ pub(super) fn render(
                     output: json!({ "quoted_history": quoted }).to_string(),
                 });
             }
-            Body::Native { item, .. } if native => {
-                input.push(InputItem::Native(item.clone()));
+            Body::Native {
+                screen_draw, item, ..
+            } if native => {
+                if *screen_draw && picture.is_none() {
+                    withheld.extend(called(item));
+                    continue;
+                }
+                input.push(if *screen_draw {
+                    InputItem::ScreenDraw(item.clone())
+                } else {
+                    InputItem::Native(item.clone())
+                });
                 if !narration.is_empty()
                     && let Some(call) = called(item)
                     && let Some(text) = narration.get(call.as_str())
@@ -348,14 +349,18 @@ pub(super) fn render(
                     });
                 }
             }
-            Body::Result { call, output } if native => input.push(InputItem::FunctionOutput {
-                call: call.clone(),
-                output: output.clone(),
-            }),
-            Body::Recall { call, selection } if native => input.push(InputItem::FunctionOutput {
-                call: call.clone(),
-                output: snapshot.render_recall(run.origin, selection, sources)?,
-            }),
+            Body::Result { call, output } if native && !withheld.contains(call.as_str()) => {
+                input.push(InputItem::FunctionOutput {
+                    call: call.clone(),
+                    output: output.clone(),
+                });
+            }
+            Body::Recall { call, selection } if native && !withheld.contains(call.as_str()) => {
+                input.push(InputItem::FunctionOutput {
+                    call: call.clone(),
+                    output: snapshot.render_recall(run.origin, selection, sources)?,
+                });
+            }
             _ => {}
         }
     }
@@ -494,7 +499,16 @@ impl<'a> KeyReplay<'a> {
     }
 }
 
-fn native_narration(items: &[Item]) -> BTreeMap<&str, String> {
+fn carried_reply<'a>(
+    items: &'a [Item],
+    picture: Option<&PictureRecipient>,
+) -> (Option<usize>, BTreeMap<&'a str, String>) {
+    let last = items.iter().rposition(|item| {
+        matches!(
+            item.body,
+            Body::Native { .. } | Body::Result { .. } | Body::Recall { .. }
+        )
+    });
     // shortcut: native replay groups each call's lines at its boundary, so it can't preserve
     // same-call text interleaving; add position evidence if a provider interleaves in practice.
     let mut lines = BTreeMap::<_, String>::new();
@@ -507,13 +521,15 @@ fn native_narration(items: &[Item]) -> BTreeMap<&str, String> {
         let calls: BTreeSet<_> = items
             .iter()
             .filter_map(|item| match &item.body {
-                Body::Native { item, .. } => called(item),
+                Body::Native {
+                    screen_draw, item, ..
+                } if !screen_draw || picture.is_some() => called(item),
                 _ => None,
             })
             .collect();
         lines.retain(|call, _| calls.contains(*call));
     }
-    lines
+    (last, lines)
 }
 
 /// Whether a run's stored rounds replay natively on `kind` and `tag`: at least one native item,

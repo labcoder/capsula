@@ -370,6 +370,7 @@ fn json(
             }
             // Only this connection's own items reach here; the build filters the rest.
             InputItem::Native(item) => (Role::Assistant, native(item)?),
+            InputItem::ScreenDraw(_) => return Err(BodyError::Native),
             InputItem::Image(image) => {
                 let sealed = image
                     .capture()

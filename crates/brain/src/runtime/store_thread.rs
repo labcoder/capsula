@@ -1024,7 +1024,7 @@ fn serve_op(
                         &text,
                         &round.key_calls,
                         &round.calls,
-                        round.pictured_key_model.as_ref(),
+                        round.picture_model.as_ref(),
                     ),
                 // `append_round` refuses the key's route, so its opaque items are never written.
                 _ if round.key_calls.is_empty() => store.append_round_events(
@@ -1033,6 +1033,7 @@ fn serve_op(
                     &text,
                     &round.items,
                     &round.calls,
+                    round.picture_model.as_ref(),
                 ),
                 _ => Err(StoreError::RoundRecord),
             }

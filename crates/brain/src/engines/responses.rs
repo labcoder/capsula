@@ -148,7 +148,7 @@ fn input_item(item: &InputItem) -> Result<Value, BodyError> {
             "output": output,
         }),
         // Parsed only to be sent back as the same JSON value; it's never read or logged.
-        InputItem::Native(item) => {
+        InputItem::Native(item) | InputItem::ScreenDraw(item) => {
             serde_json::from_slice(item.bytes()).map_err(|_| BodyError::Native)?
         }
         // Built by hand so the URL is moved in, never copied.
