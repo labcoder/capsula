@@ -29,6 +29,9 @@ pub enum EraseUpdate {
     Incomplete(Remaining),
     /// An erase finished: a notice only, since a fresh shell already shows the new profile.
     Complete { remote_confirmed: bool },
+    /// Nothing was erased: an older build made this profile, so it can't be. Its words are
+    /// [`crate::strings::Text::EraseTooOld`]. Another erase needs another connection.
+    TooOld,
 }
 
 impl Erase {
@@ -102,7 +105,10 @@ impl Runs {
             || request.is_none()
                 && matches!(
                     state,
-                    EraseState::Busy | EraseState::Failed | EraseState::Restarting
+                    EraseState::Busy
+                        | EraseState::Failed
+                        | EraseState::Restarting
+                        | EraseState::TooOld
                 )
         {
             return None;
@@ -114,6 +120,7 @@ impl Runs {
             }
             EraseState::Busy => EraseUpdate::Busy,
             EraseState::Failed => EraseUpdate::Failed,
+            EraseState::TooOld => EraseUpdate::TooOld,
             EraseState::Restarting => return Some(EraseUpdate::Restarting),
             EraseState::Incomplete { remaining } => {
                 erase.ready = true;

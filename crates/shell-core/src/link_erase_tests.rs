@@ -71,6 +71,16 @@ fn an_unanswered_erase_fences_every_write_and_a_restart_is_no_lost_brain() {
     assert!(!link.handle.send_control(&session, ControlToBrain::Pong));
     assert!(!link.handle.send_deletes(&session));
 
+    report(&link.control, None, EraseState::TooOld);
+    assert_eq!(
+        erased(next(&events)),
+        (generation, None, EraseState::TooOld)
+    );
+    assert!(
+        !link.handle.send_control(&session, ControlToBrain::Pong),
+        "an unasked refusal doesn't let the erase go"
+    );
+
     report(&link.control, Some(1), EraseState::Busy);
     let event = next(&events);
     assert!(!event.stale(Some(generation)));

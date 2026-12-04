@@ -640,7 +640,12 @@ fn owed(shell: &mut Shell) -> Vec<String> {
     shell
         .owed
         .drain(..)
-        .filter(|owed| !matches!(owed, Owed::Next(Next::Kumo(_) | Next::PeekCopy(_))))
+        .filter(|owed| {
+            !matches!(
+                owed,
+                Owed::Next(Next::Kumo(_) | Next::PeekCopy(_) | Next::Announce(_))
+            )
+        })
         .map(|owed| match owed {
             Owed::Act(act) => name(Some(&act)).to_owned(),
             Owed::Next(Next::Offer(Some(id))) => format!("offer {id}"),
@@ -652,13 +657,209 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Exclusion(ask, _)) => format!("{:?} {:?}", ask.op, ask.slot),
             Owed::Next(Next::Wake(_)) => "wake".to_owned(),
             Owed::Next(Next::DockPlaced(_)) => "placed".to_owned(),
-            Owed::Next(Next::Peek(want)) => format!("peek {want:?}"),
+            Owed::Next(Next::Present(want)) => match want.panel {
+                Some(id) => format!("panel {id} mask {:?}", want.peek),
+                None => format!("peek {:?}", want.peek),
+            },
             Owed::Next(Next::SettleBar(stamp)) => format!("settled bar {stamp}"),
             Owed::Next(Next::Watch(_)) => "watch".to_owned(),
             Owed::Next(Next::Kumo(_)) => "kumo".to_owned(),
             Owed::Next(Next::PeekCopy(_)) => "peek copy".to_owned(),
+            Owed::Next(Next::Announce(_)) => "announce".to_owned(),
         })
         .collect()
+}
+
+/// What the events so far had a screen reader say, and the first line they last gave the peek;
+/// [`owed`] leaves both out.
+fn said(shell: &mut Shell) -> (Vec<String>, Option<String>) {
+    let mut lines = None;
+    let mut spoken = Vec::new();
+    for owed in shell.owed.drain(..) {
+        match owed {
+            Owed::Next(Next::Announce(said)) => spoken.push(said.text().to_owned()),
+            Owed::Next(Next::PeekCopy(copy)) => lines = Some(copy.first),
+            _ => {}
+        }
+    }
+    (spoken, lines)
+}
+
+#[test]
+fn every_opening_of_the_peek_announces_the_status_it_shows_once() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(settings_at(1, DockPosition::TopCenter));
+    let (_, ready) = said(&mut shell);
+    assert_eq!(
+        ready.as_deref(),
+        Some("Ready"),
+        "the peek's copy once connected"
+    );
+    let (rest, open) = peek_at(1.0);
+    let show = |shell: &mut Shell, geometry: Option<DockGeometry>| {
+        shell.native(NativeEvent::DockPlaced(geometry), now);
+        said(shell).0
+    };
+    assert!(
+        show(&mut shell, Some(rest)).is_empty(),
+        "the bar at rest says nothing"
+    );
+    assert!(
+        show(
+            &mut shell,
+            Some(DockGeometry {
+                panel: Some(1),
+                ..open
+            })
+        )
+        .is_empty(),
+        "Chat opened from the bar isn't the peek"
+    );
+    assert_eq!(show(&mut shell, Some(open)), ["Ready"], "the first opening");
+    assert!(
+        show(&mut shell, Some(open)).is_empty(),
+        "a refreshed placement of the open peek isn't an opening"
+    );
+    assert!(
+        show(&mut shell, Some(peek_at(1.5).1)).is_empty(),
+        "nor is the open peek placed again at another scale"
+    );
+    assert!(
+        show(
+            &mut shell,
+            Some(DockGeometry {
+                preview: Some(Position::Center),
+                ..open
+            })
+        )
+        .is_empty(),
+        "nor is a drag preview"
+    );
+    assert_eq!(
+        show(&mut shell, Some(open)),
+        ["Ready"],
+        "the peek shows again"
+    );
+    assert!(show(&mut shell, Some(rest)).is_empty());
+    assert_eq!(show(&mut shell, Some(open)), ["Ready"], "a later opening");
+    assert!(show(&mut shell, None).is_empty(), "the dock went");
+    shell.apply(LinkEvent::RunState {
+        generation: 1,
+        thread: ThreadId(1),
+        run: RunId(2),
+        phase: Phase::Failed,
+        error: None,
+        origin: None,
+    });
+    let (_, failure) = said(&mut shell);
+    assert_eq!(failure.as_deref(), Some("The reply failed."));
+    assert_eq!(
+        show(&mut shell, Some(open)),
+        ["The reply failed."],
+        "an opening says the status the peek shows now"
+    );
+}
+
+/// The dock at rest and with its peek open, at `scale`.
+fn peek_at(scale: f32) -> (DockGeometry, DockGeometry) {
+    let rest = DockGeometry::new(
+        Position::TopCenter,
+        [0, 0, 800, 600],
+        scale,
+        Some(Visibility::Rest),
+    )
+    .expect("the monitor fits the dock");
+    let open = DockGeometry {
+        visibility: Some(Visibility::Open),
+        ..rest
+    };
+    (rest, open)
+}
+
+#[test]
+fn an_opening_says_the_status_alone_as_it_stands_at_that_moment() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(settings_at(1, DockPosition::TopCenter));
+    let run = |phase| LinkEvent::RunState {
+        generation: 1,
+        thread: ThreadId(2),
+        run: RunId(7),
+        phase,
+        error: None,
+        origin: None,
+    };
+    shell.apply(run(Phase::Thinking));
+    shell.apply(run(Phase::Done));
+    let ms = i64::try_from(UNIX_EPOCH.elapsed().unwrap().as_millis()).unwrap();
+    let row = |id, title: &str, state| {
+        Box::new(ThreadRow {
+            id: ThreadId(id),
+            title: title.into(),
+            updated_ms: ms,
+            kind: ThreadKind::Thread,
+            choice: None,
+            task: Some(TaskFact {
+                latest_run: Some(TaskRun {
+                    id: RunId(7),
+                    outcome: TaskRunOutcome::Done,
+                }),
+                last_activity_ms: ms,
+                state,
+            }),
+        })
+    };
+    shell.apply(LinkEvent::TaskAttention {
+        generation: 1,
+        completed: Some(row(2, "private-sentinel", TaskState::Done)),
+        task: Some(row(3, "Other task", TaskState::NeedsYou)),
+    });
+    let (rest, open) = peek_at(1.0);
+    shell.native(NativeEvent::DockPlaced(Some(open)), now);
+    assert_eq!(
+        said(&mut shell),
+        (
+            vec!["Done".to_owned()],
+            Some("Done · private-sentinel".to_owned())
+        ),
+        "the peek shows the task's title; a screen reader hears its status alone"
+    );
+    shell.native(NativeEvent::DockPlaced(Some(rest)), now);
+    let end = shell.kumo.then.expect("the completion's hop ends").0;
+    shell.native(NativeEvent::DockPlaced(Some(open)), end);
+    assert_eq!(
+        said(&mut shell),
+        (
+            vec!["Needs you".to_owned()],
+            Some("Needs you · Other task".to_owned())
+        ),
+        "an opening as the hop ends says what the peek shows from then"
+    );
+}
+
+#[test]
+fn nothing_is_announced_once_the_quit_begins() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    let (told, settled) = async_channel::bounded(1);
+    let retire = shell
+        .native(NativeEvent::Quitting(told), now)
+        .expect("the quit retires the binding at once");
+    let open = Some(peek_at(1.0).1);
+    shell.native(NativeEvent::DockPlaced(open), now);
+    assert_eq!(
+        said(&mut shell).0,
+        Vec::<String>::new(),
+        "an opening placed while the binding retires"
+    );
+    assert!(shell.native(answered(&retire), now).is_none());
+    assert!(settled.is_closed(), "retired");
+    shell.native(NativeEvent::DockPlaced(open), now);
+    assert_eq!(said(&mut shell).0, Vec::<String>::new(), "nor once retired");
 }
 
 fn pick(shell: &mut Shell, pick: Pick, now: Instant) -> Option<Post> {
@@ -1095,6 +1296,43 @@ fn a_deactivation_before_the_activation_keeps_the_panel() {
 }
 
 #[test]
+fn leaving_active_chat_retargets_the_picture_directly_to_the_bar() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    let dock = DockGeometry::new(
+        Position::Center,
+        [0, 0, 1440, 900],
+        1.0,
+        Some(Visibility::Rest),
+    )
+    .expect("valid monitor");
+    shell.native(NativeEvent::DockPlaced(Some(dock)), now);
+    shell.native(NativeEvent::OpenTyping, now);
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
+    let covered = DockGeometry {
+        panel: Some(1),
+        visibility: None,
+        ..dock
+    };
+    shell.native(NativeEvent::DockPlaced(Some(covered)), now);
+    shell.owed.clear();
+    shell.native(
+        NativeEvent::Typing(TypingEvent::Deactivated(1, Front::Other)),
+        now,
+    );
+    let published: Vec<_> = shell
+        .owed
+        .iter()
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Present(want)) => Some((want.panel, want.peek)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(published, [(None, Some(Visibility::Rest))]);
+}
+
+#[test]
 fn nothing_hides_the_panel_before_it_shows() {
     let (mut shell, _) = placed(LinkHandle::detached(), Instant::now());
     assert_eq!(open(&mut shell).len(), 1);
@@ -1235,11 +1473,28 @@ fn fullscreen_at_placement_keeps_the_bar_hidden_and_a_live_peek_closes() {
     shell.native(NativeEvent::Fullscreen(Primary::Unknown), now);
     assert_eq!(owed(&mut shell), ["peek Some(Rest)"], "unknown is clear");
     keyed(&mut shell, 1, KeyEffect::OpenInput);
-    assert_eq!(owed(&mut shell), ["Open { opening: 1, position: Center }"]);
+    assert_eq!(
+        owed(&mut shell),
+        [
+            "panel 1 mask Some(Rest)",
+            "Open { opening: 1, position: Center }"
+        ]
+    );
     shell.native(NativeEvent::Fullscreen(Primary::Fullscreen), now);
     assert_eq!(
         owed(&mut shell),
-        ["Hide { opening: 1, restore: false }", "peek None"]
+        ["peek None", "Hide { opening: 1, restore: false }"]
+    );
+    shell.native(
+        NativeEvent::DockPlaced(Some(DockGeometry {
+            panel: Some(1),
+            ..hidden
+        })),
+        now,
+    );
+    assert!(
+        owed(&mut shell).is_empty(),
+        "a late panel placement cannot paint over fullscreen"
     );
 }
 
@@ -1300,12 +1555,18 @@ fn passive_input_keeps_the_peek_but_only_an_explicit_request_opens_typing() {
     shell.native(NativeEvent::PeekClicked, later + Duration::from_secs(1));
     assert_eq!(
         owed(&mut shell),
-        ["Open { opening: 1, position: TopCenter }"]
+        [
+            "panel 1 mask Some(Open)",
+            "Open { opening: 1, position: TopCenter }"
+        ]
     );
-    assert_eq!(typed(&mut shell, [TypingEvent::Shown(1)]), ["peek None"]);
+    assert_eq!(
+        typed(&mut shell, [TypingEvent::Shown(1)]),
+        ["panel 1 mask None"]
+    );
     assert_eq!(
         typed(&mut shell, [TypingEvent::Dismissed(1)]),
-        ["Hide { opening: 1, restore: true }", "peek Some(Rest)"]
+        ["peek Some(Rest)", "Hide { opening: 1, restore: true }"]
     );
 }
 

@@ -1,5 +1,5 @@
 //! Delete everything's live phase: one request per connection, Failed outside the folders a start
-//! erases, Busy while a key paste is under way, the store's refusal letting the fence go, local
+//! erases, `TooOld` for a v5 profile, Busy while a key paste is under way, the store's refusal letting the fence go, local
 //! writes going on while it holds, the marker made before Restarting and one that may be made
 //! answering Restarting too, serving ending either way and for good, the remote sign-outs
 //! recorded only when they're confirmed, and a finished erase's report.
@@ -15,6 +15,7 @@ use kumochi_protocol::message::{
 use tokio::time::{Instant, timeout};
 
 use super::{PATIENCE, duplex, patient_brain};
+use crate::connections::account::Opened;
 use crate::connections::http_client::HttpError;
 use crate::connections::vault::fake::FakeStore;
 use crate::coordinator::{Effect, EraseKey, Input, StoreOp};
@@ -354,7 +355,7 @@ async fn an_offline_chatgpt_revoke_still_exits_and_leaves_the_sign_out_unconfirm
 
 #[cfg(windows)]
 #[tokio::test]
-async fn a_signed_in_v5_profile_fails_before_anything_is_signed_out_or_deleted() {
+async fn a_signed_in_v5_profile_is_too_old_before_anything_is_signed_out_or_deleted() {
     let scratch = Scratch::trusted("erase-v5");
     let local = scratch.dir().to_owned();
     let store = FakeStore::default();
@@ -362,8 +363,9 @@ async fn a_signed_in_v5_profile_fails_before_anything_is_signed_out_or_deleted()
     let accounts = super::accounts::seeded_on(&scratch, &store, offline, 4_000_000_000);
     let mut brain = crate::test_support::brain_with(&scratch, "", accounts);
     brain.erase.roots_fit = true;
-    assert!(
-        !brain.account.custody(),
+    assert_eq!(
+        brain.account.opened(),
+        Opened::V5,
         "a copy of this folder would hold the same rows"
     );
     assert!(matches!(brain.account.view(), AccountView::SignedIn { .. }));
@@ -371,7 +373,7 @@ async fn a_signed_in_v5_profile_fails_before_anything_is_signed_out_or_deleted()
 
     assert_eq!(
         brain.erase_profile(1, Models::Keep),
-        [Effect::Control(answered(1, EraseState::Failed))]
+        [Effect::Control(answered(1, EraseState::TooOld))]
     );
     assert_eq!(brain.coordinator.erasing(), None);
     assert_eq!(owed(&local), None);

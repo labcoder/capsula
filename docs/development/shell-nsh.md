@@ -320,8 +320,10 @@ from the same physical `Position::peek_shapes` that classifies input. The dock e
 contains the corridor and card, with 32 logical pixels of room, and 78 above the card for Kumo
 and its light, clipped to the work area. Only the window grows for Kumo: the card, the band and
 every hit row stay where they were.
-It stays the same size through hover and hold. The view receives only confirmed geometry;
-it subtracts the envelope origin before converting rectangles and radii to local points.
+The proxy uses this smaller bitmap. The click-through overlay covers the union with the panel
+from the first placement. Hovering, opening Chat and withdrawing never move or resize either
+window; a previously presented peek stays at the same screen coordinates while the next frame
+is drawn. The view converts rectangles and radii to points relative to the overlay, not the proxy.
 
 The resting pill takes the theme's background. Its soft state light follows Kumo's mood;
 Ready has none. Needs you adds a ring in Day. A standing task notice changes the light
@@ -430,6 +432,48 @@ card, and his light touches the edge on the way out and back. The text fades in 
 Reduced motion keeps the geometry still and fades the card over 120 ms. Neither mode uploads
 a new hit mask on an animation frame.
 
+### What a screen reader hears
+
+The peek never takes focus, so a screen reader hears it only through an announcement. The
+shared contract is `shell::Announcement` and its rule, `PeekVoice`: each time the confirmed
+geometry the view receives opens the peek (open, no Chat panel grown from it, no drag preview),
+the pump owes one `Next::Announce`. It is made after the event's copy is projected, so an
+opening at a completion hop's end says the status that shows from then. It carries the localized
+status alone (`Done`, `Needs you`, `The reply failed.`), never the task title the peek shows
+beside it, since a title can be the first line of the user's own turn; its `Debug` prints a
+length. A refreshed placement, a display change or a Chat panel isn't an opening, and once the
+quit begins nothing is announced. An announcement is polite where the platform has a polite
+level for a window without focus. The peek's lines carry no live region: the title is inline in
+the status sentence, so a change would be read unasked with it, and a change while the peek stays
+open is not announced yet. Chat takes focus as it opens, so Narrator reads its composer,
+whose accessible name is its placeholder.
+
+```mermaid
+sequenceDiagram
+    participant UI as UI thread
+    participant Pump as Shell (pump)
+    participant Win as platform::windows::announce
+    UI->>Pump: DockPlaced(open peek)
+    Pump->>UI: DockPlaced, then Announce(status)
+    UI->>Win: say(status)
+    Win->>Win: UIA system alert from the dock's window
+```
+
+On Windows the adapter raises a UI Automation system alert from a text element named by the
+status and hosted by the dock's own window, on the UI thread, only while the dock is bound and a
+client listens; Narrator says "Alert, Ready". What was measured on Windows 11 with Narrator, from
+a shown window without focus: a UIA notification (three processing modes), a polite live region
+change and a tooltip opening all reached a UI Automation client and none was spoken; the system
+alert was spoken on each of three peek openings; a notification was spoken once its window was
+made foreground. NativeShell 0.8's `announce_for_accessibility` raises its notification from the
+app's hidden host window, which was silent too, so it isn't used. An event raised on a window's
+host provider reached no UI Automation client, so the alert has its own provider, written by hand
+because windows-rs's `#[implement]` can't answer an unsupported pattern with a null pointer. It
+isn't agile, so COM calls it on the UI thread, and once the dock's binding retires it answers
+`UIA_E_ELEMENTNOTAVAILABLE`. NVDA, JAWS, other Narrator settings and macOS are unverified; a
+macOS adapter would post `NSAccessibilityAnnouncementRequestedNotification` on the application
+at medium priority.
+
 ### The tray
 
 The dock's first placement adds the core's tray icon to its proxy (`IDI_APPLICATION`). Primary
@@ -513,21 +557,28 @@ sequenceDiagram
     participant S as Surfaces
     participant D as Overlay and proxy
     participant P as Typing panel
-    S->>D: Grow the envelope for this opening
-    D-->>P: Confirmed physical panel rectangle
+    S->>D: Request the panel target and current input mask together
+    P->>D: Admit this live opening
+    D-->>P: Confirmed physical panel rectangle for this opening
     P-->>S: Shown (rounded region installed)
-    S->>D: Release the proxy mask
-    P->>P: Request foreground and focus Chat
+    par Native input ownership
+        S->>D: Release the proxy mask
+    and Keyboard activation
+        P->>P: Request foreground and focus Chat
+    end
     P-->>S: Activated or Refused
 ```
 
-The overlay takes the panel envelope before its first spring frame. The proxy keeps its smaller
-bitmap; only its input rows change. The glass grows from the peek's rectangle (from the pill on
-a direct open), while Kumo moves to the header. On close the larger envelope stays until the
-withdrawal settles. A reversal keeps it large; a fresh display or scale ends the old motion.
-If placement changes while the native field is still arriving, the opening is refused.
+The reducer publishes the opening ticket and the proxy's wanted input mask as one decision.
+Only the still-live opening can take the dock for Chat; an obsolete receipt cannot paint it.
+Closing an active Chat therefore goes directly from panel to bar, not through a hidden picture
+while waiting for the bar's mask. Fullscreen still requests a hidden picture. The glass grows
+from the peek (from the pill on a direct open), while Kumo moves to the header. Reopening
+during withdrawal retargets that spring; a fresh display or scale ends the old motion.
+The field rechecks its dock placement before installing its shape and again before taking foreground.
 Animation does not resize the panel window and typing does not wait for the spring.
-Each frame clips the field to the glass's current rounded outline in panel-local coordinates.
+Each field frame clips to its sampled rounded outline in panel-local coordinates. The overlay
+and the field window present independently; a shared sample does not synchronize their scanout.
 The editor stays mounted at its final position behind that clip, including when motion reverses.
 
 The panel's native marker identifies its HWND by parent, lifetime and process. The panel stays

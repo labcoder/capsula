@@ -25,7 +25,6 @@ use crate::ui::{card, theme};
 
 thread_local! {
     static OFFER: RefCell<Weak<u64>> = const { RefCell::new(Weak::new()) };
-    static SETTLED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
     static PLACEMENTS: Cell<Vec<(u64, Option<DockGeometry>)>> = const { Cell::new(Vec::new()) };
 }
 
@@ -53,9 +52,7 @@ impl Component for Peek {
         }
         let facts = signal(Told::only(Facts::READY));
         let preset = Preset::parse(&props.preset);
-        let reveal = Reveal::new(geometry, preset, |ticket| {
-            SETTLED.with_borrow_mut(|settled| settled.push(ticket));
-        });
+        let reveal = Reveal::new(geometry, preset);
         let copy = signal(PeekCopy {
             first: "Test failure".into(),
             state_end: None,
@@ -121,13 +118,12 @@ fn mount_placed(
     preset: &str,
     changes: Vec<(u64, Option<DockGeometry>)>,
 ) -> (Mounted, Vec<MountItem>) {
-    SETTLED.with_borrow_mut(Vec::clear);
     PLACEMENTS.set(changes);
     let clock = Clock::manual(SystemTime::UNIX_EPOCH);
     // An hour ahead of the system's clock, so a step that read that one comes before the mount.
     clock.advance_to(clock.now() + Duration::from_secs(3600));
     let time = clock.enter();
-    let mut core = Core::new(ApproxTextEngine, Size::new(Points(404.0), Points(188.0)));
+    let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
     core.set_tokens(theme::tokens().expect("the theme reads"));
     let preset = preset.to_owned();
     core.mount_root(&Root::new::<Peek>(move || PeekProps {
@@ -321,7 +317,10 @@ fn a_closed_peek_leaves_no_frame_and_no_timer_behind() {
 #[test]
 fn a_still_done_turns_ready_at_its_deadline_and_a_peek_closed_before_it_drops_the_timer() {
     let (mut peek, first) = mount("done:still", &[]);
-    assert_eq!(announcements(&first), ["Done · Example task"]);
+    assert!(
+        announcements(&first).is_empty(),
+        "the shell announces an opening from the dock's window, not the framework's hidden host"
+    );
     assert_eq!(
         texts(&first),
         [
@@ -390,10 +389,9 @@ fn card_id(items: &[MountItem]) -> u32 {
 }
 
 #[test]
-fn the_panel_survives_mask_surrender_and_reversal_and_retires_only_the_last_ticket() {
+fn the_panel_survives_mask_surrender_and_reversal_until_placement_ends() {
     let dock = open();
     let panel = DockGeometry {
-        envelope: dock.shapes.panel_envelope(dock.area, dock.scale),
         panel: Some(11),
         ..dock
     };
@@ -447,11 +445,9 @@ fn the_panel_survives_mask_surrender_and_reversal_and_retires_only_the_last_tick
         "{widths:?}"
     );
     assert_eq!(widths.last(), Some(&520.0));
-    SETTLED.with_borrow(|tickets| assert_eq!(tickets.len(), 0));
     for _ in 0..9 {
         mounted.step();
     }
-    SETTLED.with_borrow(|tickets| assert_eq!(tickets, &[12]));
     assert!(!mounted.core.wants_frame());
 }
 
@@ -461,7 +457,6 @@ fn a_display_change_lands_on_the_new_panel_and_a_reduced_close_keeps_it_still() 
     let other = DockGeometry::new(Position::MiddleRight, [0, 0, 800, 900], 2.0, None)
         .expect("a second display");
     let panel = |d: DockGeometry| DockGeometry {
-        envelope: d.shapes.panel_envelope(d.area, d.scale),
         panel: Some(7),
         ..d
     };
@@ -495,18 +490,17 @@ fn a_display_change_lands_on_the_new_panel_and_a_reduced_close_keeps_it_still() 
                 assert_eq!(drawn.to_bits(), width.to_bits(), "{preset} at {frame}");
             }
         }
-        SETTLED.with_borrow(|tickets| assert_eq!(tickets, &[7]));
+        assert!(!mounted.core.wants_frame());
     }
 }
 
 #[test]
-fn an_open_withdrawn_before_its_first_frame_releases_its_envelope() {
+fn an_open_withdrawn_before_its_first_frame_leaves_no_clock_running() {
     let rest = DockGeometry {
         visibility: Some(Visibility::Rest),
         ..open()
     };
     let panel = DockGeometry {
-        envelope: rest.shapes.panel_envelope(rest.area, rest.scale),
         panel: Some(19),
         ..rest
     };
@@ -527,7 +521,6 @@ fn an_open_withdrawn_before_its_first_frame_releases_its_envelope() {
     for _ in 0..51 {
         mounted.step();
     }
-    SETTLED.with_borrow(|tickets| assert_eq!(tickets, &[19]));
     assert!(!mounted.core.wants_frame());
 }
 
@@ -602,7 +595,8 @@ fn live_lines_are_passive_and_retry_is_centered_in_the_proxy_target() {
         items
             .iter()
             .any(|i| matches!(i, MountItem::ViewProps { id, props }
-        if *id == first && props.accessibility.live_region == LiveRegion::Polite))
+        if *id == first && props.accessibility.live_region == LiveRegion::None)),
+        "no live region: its change would be read unasked with the task's title"
     );
     assert!(
         items
@@ -615,21 +609,18 @@ fn live_lines_are_passive_and_retry_is_centered_in_the_proxy_target() {
 
 #[test]
 fn the_offer_lives_only_for_the_committed_retry_row() {
-    let (mut peek, items) = mount("", &[100, 700]);
-    assert_eq!(announcements(&items), ["Test failure"]);
+    let (mut peek, _) = mount("", &[100, 700]);
     for publish in peek.core.take_main_thread_tasks() {
         publish.run();
     }
     let first = OFFER.with_borrow(Clone::clone);
     assert_eq!(first.upgrade().as_deref(), Some(&7));
-    let mut announced = Vec::new();
     let mut reopened = false;
     for frame in 1..=75 {
         let items = peek.step();
         for publish in peek.core.take_main_thread_tasks() {
             publish.run();
         }
-        announced.extend(announcements(&items).into_iter().map(str::to_owned));
         if frame >= 8 {
             assert!(first.upgrade().is_none(), "the closing row cannot rearm");
             reopened |= texts(&items).contains(&"Retry");
@@ -640,7 +631,6 @@ fn the_offer_lives_only_for_the_committed_retry_row() {
         }
     }
     assert!(reopened);
-    assert_eq!(announced, ["Test failure"]);
     for _ in 0..25 {
         peek.step();
     }

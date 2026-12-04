@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use kumochi_protocol::Secret;
 use kumochi_protocol::constants::SESSION_LOCK;
-use kumochi_protocol::message::{AccountRecovery, Action, Cleanup, ErrorKey, UserError};
+use kumochi_protocol::message::{
+    AccountRecovery, Action, Cleanup, EraseState, ErrorKey, UserError,
+};
 use zeroize::Zeroizing;
 
 use super::*;
@@ -1521,9 +1523,10 @@ fn a_patient_load_tries_a_busy_lock_five_times_in_all() {
     }
 }
 
-/// OSC-1345: Delete everything trusts only the vault the worker actually opened.
+/// OSC-1345, OSC-1352: Delete everything trusts only the vault the worker actually opened, and
+/// tells a v5 one, too old to erase, from none opened at all.
 #[test]
-fn a_worker_publishes_custody_only_for_a_custody_bound_vault_it_opened() {
+fn a_worker_publishes_which_vault_it_opened_for_delete_everything() {
     for bound in [true, false] {
         let scratch = Scratch::new("account-custody");
         let lock = scratch.db().with_file_name(SESSION_LOCK);
@@ -1545,19 +1548,27 @@ fn a_worker_publishes_custody_only_for_a_custody_bound_vault_it_opened() {
             }),
             Arc::new(FixedClock(NOW)),
         );
-        let custody = worker.custody();
-        assert!(!custody.load(Ordering::Acquire), "no vault is open yet");
+        let opened = worker.opened();
+        assert_eq!(opened.get(), Opened::Nothing, "no vault is open yet");
+        assert_eq!(opened.get().erase_refusal(), Some(EraseState::Failed));
         assert!(matches!(
             worker.run(Job::Load { patient: false }),
             Done::Loaded(Ok(_))
         ));
+        let (vault, refusal) = if bound && crate::platform::host_machine::SUPPORTED {
+            (Opened::V6, None)
+        } else {
+            (Opened::V5, Some(EraseState::TooOld))
+        };
         assert_eq!(
-            custody.load(Ordering::Acquire),
-            bound && crate::platform::host_machine::SUPPORTED,
+            opened.get(),
+            vault,
             "an ordinary open binds custody where the platform can; a v5 fixture never does"
         );
+        assert_eq!(opened.get().erase_refusal(), refusal);
         drop(worker);
-        assert!(!custody.load(Ordering::Acquire), "cleared with the vault");
+        assert_eq!(opened.get(), Opened::Nothing, "cleared with the vault");
+        assert_eq!(opened.get().erase_refusal(), Some(EraseState::Failed));
     }
 }
 

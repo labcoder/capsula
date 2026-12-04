@@ -362,6 +362,10 @@ settings-not-saved = Settings not saved
 error-settings-refused = Couldn't save that setting. Try again.
 error-config-unreadable = Your settings file can't be read, so changes aren't saved. Repair or delete config.toml, then restart.
 
+# Delete everything
+
+erase-too-old = This profile was made by an older version of { $app } and can't be erased, so nothing was deleted. Start a fresh profile instead.
+
 # Onboarding
 
 onboarding-title = Welcome to { $app }
