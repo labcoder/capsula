@@ -5,10 +5,7 @@
 
 #[expect(
     unsafe_code,
-    clippy::inline_always,
-    clippy::ref_as_ptr,
-    reason = "raises a UI Automation alert from the dock's window, with the provider windows-rs's \
-              `#[implement]` expands"
+    reason = "raises a UI Automation alert from the dock's window through a COM provider"
 )]
 mod announce;
 #[expect(

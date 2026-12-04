@@ -439,6 +439,7 @@ impl Shell {
         let out = self.dock.due();
         let decides = !matches!(event, NativeEvent::Quitting(_));
         let mut answered = None;
+        let mut opened = false;
         let next = match event {
             NativeEvent::DockPlaced(geometry) => {
                 if geometry.is_none_or(|g| g.preview.is_none()) {
@@ -447,12 +448,7 @@ impl Shell {
                 }
                 if geometry.is_none() || (!self.quit && !self.dock.settled()) {
                     self.owed.push(Owed::Next(Next::DockPlaced(geometry)));
-                    if let Some(said) = self
-                        .voice
-                        .placed(geometry.as_ref(), || self.copy.render().first)
-                    {
-                        self.owed.push(Owed::Next(Next::Announce(said)));
-                    }
+                    opened = self.voice.placed(geometry.as_ref());
                 }
                 if let Some(peek) = &mut self.peek {
                     let event = peek.placed(geometry);
@@ -488,6 +484,7 @@ impl Shell {
             }
             NativeEvent::Quitting(told) => {
                 self.quitting = Some(told);
+                self.voice.quit();
                 self.offer = Offer::None;
                 self.placing.stop();
                 self.capture.revoke();
@@ -636,6 +633,11 @@ impl Shell {
         let post = next.map(|request| self.post(request));
         self.excluding(now);
         self.tell_kumo(now);
+        // Said from the copy just projected at `now`, which an opening at a hop's end changes.
+        if opened {
+            let said = Announcement::new(self.copy.status());
+            self.owed.push(Owed::Next(Next::Announce(said)));
+        }
         post
     }
 

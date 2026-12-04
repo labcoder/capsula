@@ -435,11 +435,14 @@ a new hit mask on an animation frame.
 The peek never takes focus, so a screen reader hears it only through an announcement. The
 shared contract is `shell::Announcement` and its rule, `PeekVoice`: each time the confirmed
 geometry the view receives opens the peek (open, no Chat panel grown from it, no drag preview),
-the pump owes one `Next::Announce` with the status line the peek shows then. A refreshed
-placement, a display change or a Chat panel isn't an opening. An announcement is polite where
-the platform has a polite level for a window without focus, and carries only the peek's status;
-its `Debug` prints a length. Chat takes focus as it opens, so Narrator reads its composer, whose
-accessible name is its placeholder.
+the pump owes one `Next::Announce`. It is made after the event's copy is projected, so an
+opening at a completion hop's end says the status that shows from then. It carries the localized
+status alone (`Done`, `Needs you`, `The reply failed.`), never the task title the peek shows
+beside it, since a title can be the first line of the user's own turn; its `Debug` prints a
+length. A refreshed placement, a display change or a Chat panel isn't an opening, and once the
+quit begins nothing is announced. An announcement is polite where the platform has a polite
+level for a window without focus. Chat takes focus as it opens, so Narrator reads its composer,
+whose accessible name is its placeholder.
 
 ```mermaid
 sequenceDiagram
@@ -453,13 +456,19 @@ sequenceDiagram
 ```
 
 On Windows the adapter raises a UI Automation system alert from a text element named by the
-status and hosted by the dock's own window; Narrator says "Alert, Ready". Measured on Windows 11
-with Narrator: it speaks a notification or a live region only from the foreground window, and
-the peek is never foreground. NativeShell 0.8's `announce_for_accessibility` raises its
-notification from the app's hidden host window, so it isn't used, and the peek's polite live
-region is read only if the dock ever gets focus. An event raised on a window's host provider
-reaches no UI Automation client, so the alert has its own provider. A macOS adapter would post
-`NSAccessibilityAnnouncementRequestedNotification` on the application at medium priority.
+status and hosted by the dock's own window, on the UI thread, only while the dock is bound and a
+client listens; Narrator says "Alert, Ready". What was measured on Windows 11 with Narrator, from
+a shown window without focus: a UIA notification (three processing modes), a polite live region
+change and a tooltip opening all reached a UI Automation client and none was spoken; the system
+alert was spoken on each of three peek openings; a notification was spoken once its window was
+made foreground. NativeShell 0.8's `announce_for_accessibility` raises its notification from the
+app's hidden host window, which was silent too, so it isn't used. An event raised on a window's
+host provider reached no UI Automation client, so the alert has its own provider, written by hand
+because windows-rs's `#[implement]` can't answer an unsupported pattern with a null pointer. It
+isn't agile, so COM calls it on the UI thread, and once the dock's binding retires it answers
+`UIA_E_ELEMENTNOTAVAILABLE`. NVDA, JAWS, other Narrator settings and macOS are unverified; a
+macOS adapter would post `NSAccessibilityAnnouncementRequestedNotification` on the application
+at medium priority.
 
 ### The tray
 

@@ -227,13 +227,22 @@ impl<'a> Key<'a> {
         Some(copy)
     }
 
-    pub(super) fn render(&self) -> PeekCopy {
+    /// The status alone, without the task it may name: what a screen reader hears unasked.
+    pub(super) fn status(&self) -> String {
+        WORDS.with(|words| self.status_in(words))
+    }
+
+    fn status_in(&self, words: &Strings) -> String {
+        if self.first == Text::PeekShortcutFailed {
+            words.with_app(self.first)
+        } else {
+            words.get(self.first)
+        }
+    }
+
+    fn render(&self) -> PeekCopy {
         WORDS.with(|words| {
-            let mut first = if self.first == Text::PeekShortcutFailed {
-                words.with_app(self.first)
-            } else {
-                words.get(self.first)
-            };
+            let mut first = self.status_in(words);
             let state_end = if self.detail.is_empty() {
                 None
             } else {

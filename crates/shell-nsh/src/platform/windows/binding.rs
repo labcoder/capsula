@@ -120,6 +120,13 @@ pub(super) fn dock() -> Option<HWND> {
     LIFE.get().and_then(dock_parent)
 }
 
+/// The dock's window while a surface is bound to it: none once its binding retires.
+pub(super) fn bound() -> Option<HWND> {
+    LIFE.get()
+        .filter(|life| life.bound.is_some())
+        .and_then(dock_parent)
+}
+
 /// The typing panel's window: its marker's immediate parent while that is still the parent it was
 /// adopted under, a top-level window of this thread and process, and not the dock's.
 pub(super) fn panel() -> Option<HWND> {
