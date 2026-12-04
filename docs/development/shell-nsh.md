@@ -470,6 +470,12 @@ Exclusive modes that don't expose a matching window and background fullscreen ar
 An app that keeps its maximized window style in fullscreen also reads as clear, so a maximized
 window never suppresses the dock, including with an auto-hidden taskbar.
 
+Only the process whose window is being checked supplies location-change events. A foreground
+switch updates that subscription and reads the new window's current bounds. While the tray
+proxy or typing panel holds focus, the subscription stays with the previous app because its
+window can still affect the dock. Foreground, desktop, minimize, visibility, destroy and cloak
+events remain global.
+
 The pump passes the observation to `Surfaces`, which treats an unavailable reading as clear.
 Fullscreen hides the bar and peek, dismisses docked typing without restoring focus, and ignores
 double tap. The tray remains usable, but cannot open a docked panel over the fullscreen app.

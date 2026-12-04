@@ -1,6 +1,7 @@
 //! Primary-display fullscreen observation, owned by the Win32 message loop.
 
 use std::cell::RefCell;
+use std::num::NonZeroU32;
 use std::time::Instant;
 
 use kumochi_protocol::constants::GATE_IDENTITY;
@@ -23,19 +24,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::{binding, dock};
 use crate::platform::shell::NativeEvent;
 
-const EVENTS: [(u32, u32); 6] = [
+const EVENTS: [(u32, u32); 5] = [
     (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
     (EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH),
     (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
     (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
-    (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
     (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
 ];
 
 #[derive(Clone, Copy)]
 struct External {
     window: HWND,
-    process: u32,
+    process: NonZeroU32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -44,8 +44,52 @@ struct Foreground {
     external: Option<External>,
 }
 
+#[derive(Default)]
+struct LocationHook {
+    process: Option<NonZeroU32>,
+    handle: HWINEVENTHOOK,
+}
+
+impl LocationHook {
+    fn follow(&mut self, process: Option<NonZeroU32>) -> bool {
+        if self.process.is_some() && self.process == process {
+            return true;
+        }
+        self.process = None;
+        if unhook(std::slice::from_mut(&mut self.handle)) {
+            return false;
+        }
+        let Some(process) = process else {
+            return true;
+        };
+        self.handle = hook(
+            EVENT_OBJECT_LOCATIONCHANGE,
+            EVENT_OBJECT_LOCATIONCHANGE,
+            process.get(),
+        );
+        if self.handle.is_invalid() {
+            return false;
+        }
+        self.process = Some(process);
+        true
+    }
+
+    fn accepts(&self, handle: HWINEVENTHOOK) -> bool {
+        self.process.is_some() && self.handle == handle
+    }
+}
+
+impl Drop for LocationHook {
+    fn drop(&mut self) {
+        if unhook(std::slice::from_mut(&mut self.handle)) {
+            tracing::warn!("a fullscreen location hook couldn't be uninstalled");
+        }
+    }
+}
+
 struct Watch {
     hooks: [HWINEVENTHOOK; EVENTS.len()],
+    location: LocationHook,
     live: bool,
     revision: u64,
     foreground: Foreground,
@@ -59,24 +103,12 @@ thread_local! {
 }
 
 pub(super) fn start() {
-    let mut hooks = EVENTS.map(|(first, last)| {
-        // SAFETY: the callback is static and Windows calls it on this thread's message loop.
-        unsafe {
-            SetWinEventHook(
-                first,
-                last,
-                None,
-                Some(on_event),
-                0,
-                0,
-                WINEVENT_OUTOFCONTEXT,
-            )
-        }
-    });
+    let mut hooks = EVENTS.map(|(first, last)| hook(first, last, 0));
     let live = hooks.iter().all(|hook| !hook.is_invalid());
     let cleanup_refused = !live && unhook(&mut hooks);
     WATCH.replace(Some(Watch {
         hooks,
+        location: LocationHook::default(),
         live,
         revision: 0,
         foreground: Foreground::default(),
@@ -85,6 +117,21 @@ pub(super) fn start() {
         gate: GateStats::default(),
     }));
     report();
+}
+
+fn hook(first: u32, last: u32, process: u32) -> HWINEVENTHOOK {
+    // SAFETY: the callback is static and Windows calls it on this thread's message loop.
+    unsafe {
+        SetWinEventHook(
+            first,
+            last,
+            None,
+            Some(on_event),
+            process,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        )
+    }
 }
 
 pub(super) fn stop() -> Option<Summary> {
@@ -117,7 +164,7 @@ fn unhook(hooks: &mut [HWINEVENTHOOK]) -> bool {
 }
 
 unsafe extern "system" fn on_event(
-    _: HWINEVENTHOOK,
+    hook: HWINEVENTHOOK,
     event: u32,
     window: HWND,
     object: i32,
@@ -136,7 +183,8 @@ unsafe extern "system" fn on_event(
         if event == EVENT_SYSTEM_FOREGROUND {
             return true;
         }
-        if window.is_invalid()
+        if (event == EVENT_OBJECT_LOCATIONCHANGE && !watch.location.accepts(hook))
+            || window.is_invalid()
             || object != OBJID_WINDOW.0
             || child != 0
             || (window != watch.foreground.current
@@ -175,8 +223,21 @@ pub(super) fn report() {
     }) else {
         return;
     };
-    let primary = if live {
-        read_primary(&mut foreground).unwrap_or(Primary::Unknown)
+    let available = live && refresh_foreground(&mut foreground).is_some();
+    let Some(location_live) = WATCH.with_borrow_mut(|slot| {
+        let watch = slot.as_mut().filter(|watch| watch.revision == revision)?;
+        watch.foreground = foreground;
+        let candidate = foreground.external.filter(|_| available);
+        Some(watch.location.follow(candidate.map(|ext| ext.process)))
+    }) else {
+        return;
+    };
+    let primary = if available && location_live {
+        foreground
+            .external
+            .map_or(Some(Primary::Clear), |ext| classify(ext.window))
+            .filter(|_| focus::foreground() == foreground.current)
+            .unwrap_or(Primary::Unknown)
     } else {
         Primary::Unknown
     };
@@ -185,7 +246,6 @@ pub(super) fn report() {
         let Some(watch) = slot.as_mut().filter(|watch| watch.revision == revision) else {
             return false;
         };
-        watch.foreground = foreground;
         if GATE_IDENTITY {
             watch.gate.sample(primary, Instant::now());
         }
@@ -196,14 +256,11 @@ pub(super) fn report() {
     }
 }
 
-fn read_primary(foreground: &mut Foreground) -> Option<Primary> {
+fn refresh_foreground(foreground: &mut Foreground) -> Option<()> {
     let current = focus::foreground();
     foreground.current = current;
-    let process = focus::process_of(current);
-    if process == 0 {
-        return None;
-    }
-    if process == std::process::id() {
+    let process = NonZeroU32::new(focus::process_of(current))?;
+    if process.get() == std::process::id() {
         let tray = dock::PROXY.with_borrow(|proxy| proxy.as_ref().is_some_and(|p| p.0 == current));
         if !tray && binding::panel() != Some(current) {
             foreground.external = None;
@@ -214,15 +271,13 @@ fn read_primary(foreground: &mut Foreground) -> Option<Primary> {
             process,
         });
     }
-    let Some(External { window, process }) = foreground.external else {
-        return Some(Primary::Clear);
-    };
-    if focus::process_of(window) != process {
+    if let Some(External { window, process }) = foreground.external
+        && focus::process_of(window) != process.get()
+    {
         foreground.external = None;
-        return (window != current).then_some(Primary::Clear);
+        return (window != current).then_some(());
     }
-    let primary = classify(window)?;
-    (focus::foreground() == current).then_some(primary)
+    Some(())
 }
 
 fn classify(window: HWND) -> Option<Primary> {
@@ -346,6 +401,23 @@ impl Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn location_events_are_observed_again_after_leaving_the_candidate() {
+        let mut location = LocationHook::default();
+        let process = NonZeroU32::new(std::process::id());
+        assert!(location.follow(process));
+        let old = location.handle;
+        assert!(location.accepts(old));
+
+        assert!(location.follow(None));
+        assert!(!location.accepts(old));
+        // SAFETY: the original registration was made on this thread.
+        assert!(!unsafe { UnhookWinEvent(old) }.as_bool());
+
+        assert!(location.follow(process));
+        assert!(location.accepts(location.handle));
+    }
 
     #[test]
     fn fullscreen_requires_a_visible_unmaximized_client_that_fills_the_primary() {
