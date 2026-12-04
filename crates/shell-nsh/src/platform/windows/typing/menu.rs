@@ -37,7 +37,7 @@ impl Menu {
     }
 }
 
-/// Consecutive raw WinEvents for this opening; a sample of the current foreground can skip an app.
+/// Consecutive foreground events for this opening; sampling the current window can skip an app.
 pub(in super::super) fn foreground_event(window: HWND, at: u32) {
     if let Some(mut serving) = SERVING.get() {
         serving.observe(window, at);
