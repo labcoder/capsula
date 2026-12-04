@@ -29,7 +29,7 @@ pub enum EraseUpdate {
     Incomplete(Remaining),
     /// An erase finished: a notice only, since a fresh shell already shows the new profile.
     Complete { remote_confirmed: bool },
-    /// Nothing was erased: an older build made this profile, so it can't be, and the user is told
+    /// Nothing was erased: an older build made this profile, so it can't be. Its words are
     /// [`crate::strings::Text::EraseTooOld`]. Another erase needs another connection.
     TooOld,
 }

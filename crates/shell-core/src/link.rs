@@ -2940,10 +2940,16 @@ fn watch(
             }
             Ok(Some(ControlToShell::ProfileErase { request, state })) => {
                 match state {
-                    EraseState::Busy | EraseState::Failed | EraseState::TooOld => {
+                    // Only an answer lets the erase go; a start never sends these unasked.
+                    EraseState::Busy | EraseState::Failed | EraseState::TooOld
+                        if request.is_some() =>
+                    {
                         shared.erase_owed.store(0, Ordering::SeqCst);
                     }
-                    EraseState::Restarting => {}
+                    EraseState::Busy
+                    | EraseState::Failed
+                    | EraseState::TooOld
+                    | EraseState::Restarting => {}
                     EraseState::Complete { .. } => {
                         if shared.erase_fence.load(Ordering::SeqCst) == generation {
                             *attendance = Attendance::Handover;

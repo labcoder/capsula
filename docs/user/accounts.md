@@ -179,11 +179,17 @@ A profile made by an older version of Kumochi can't use Delete everything. Every
 profile's folder holds the same records of its saved sign-ins, so Kumochi can't tell this copy's
 sign-ins from another copy's. It deletes nothing and says the profile is too old to erase.
 
-To start over, start a fresh profile: quit Kumochi, then move the `Kumochi` folders in
-`%APPDATA%` and `%LOCALAPPDATA%` somewhere else. The next start makes a new profile, which Delete
-everything can erase. The old profile's saved sign-ins stay in Credential Manager, and the new
-profile's Delete everything reports them as connections left behind. If you know they're yours,
-the next section says how to remove them.
+To start over, start a fresh profile:
+
+1. If Claude Code is connected, choose **Disconnect Claude Code** and wait until it shows as
+   disconnected. Its sign-in is a file inside the profile, so this removes it first.
+2. Quit Kumochi.
+3. Rename the `Kumochi` folders in `%APPDATA%` and `%LOCALAPPDATA%` where they are, for example
+   to `Kumochi old`. Don't move or copy them to another drive or a synced folder.
+
+The next start makes a new profile, which Delete everything can erase. The old profile's other
+saved sign-ins stay in Credential Manager, and the new profile's Delete everything reports them
+as connections left behind. If you know they're yours, the next section says how to remove them.
 
 ## If Delete everything leaves connections behind
 

@@ -1102,7 +1102,8 @@ fails at once, so a typed turn shows it wasn't sent, and `Stop` or `ClearDrawing
 unsent after its local effect already happened.
 
 After `EraseProfile` on an ordinary connection, the link takes only `Quitting` and `EraseProfile`
-there until `Busy` or `Failed`, which change nothing else. `Restarting`, or that connection ending
+there until its answer `Busy`, `Failed` or `TooOld`, which change nothing else; one without a
+request lets nothing go. `Restarting`, or that connection ending
 unanswered, ends the link: the shell exits with `SHELL_EXIT_RESTART` without sending `Quitting`,
 and the brain starts a fresh shell, so no state of the old profile outlives the erase. A link that
 never relaunches (first light) ends lost instead, and a maintenance connection's Try again never

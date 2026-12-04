@@ -1,5 +1,5 @@
 //! Delete everything's live phase: one request per connection, Failed outside the folders a start
-//! erases, TooOld for a v5 profile, Busy while a key paste is under way, the store's refusal letting the fence go, local
+//! erases, `TooOld` for a v5 profile, Busy while a key paste is under way, the store's refusal letting the fence go, local
 //! writes going on while it holds, the marker made before Restarting and one that may be made
 //! answering Restarting too, serving ending either way and for good, the remote sign-outs
 //! recorded only when they're confirmed, and a finished erase's report.
