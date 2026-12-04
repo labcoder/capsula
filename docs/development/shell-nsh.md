@@ -441,7 +441,9 @@ status alone (`Done`, `Needs you`, `The reply failed.`), never the task title th
 beside it, since a title can be the first line of the user's own turn; its `Debug` prints a
 length. A refreshed placement, a display change or a Chat panel isn't an opening, and once the
 quit begins nothing is announced. An announcement is polite where the platform has a polite
-level for a window without focus. Chat takes focus as it opens, so Narrator reads its composer,
+level for a window without focus. The peek's lines carry no live region: the title is inline in
+the status sentence, so a change would be read unasked with it, and a change while the peek stays
+open is not announced yet. Chat takes focus as it opens, so Narrator reads its composer,
 whose accessible name is its placeholder.
 
 ```mermaid

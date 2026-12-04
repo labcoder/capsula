@@ -5,11 +5,11 @@ use std::sync::{Arc, Weak};
 use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
 use kumochi_shell_core::presence::geometry::peek::{RETRY_HEIGHT, RETRY_TOP, RETRY_WIDTH};
 use nsh_base::theme;
+use nsh_core::AccessibilityRole;
 use nsh_core::element::{
     Accessible, BoxShadow, FontWeight, Memo, ParentElement, Signal, Styled, View, cleanup, color,
     computed, effect, px, run_on_main_thread, text, view, when,
 };
-use nsh_core::{AccessibilityRole, LiveRegion};
 
 use crate::platform::shell::{DockGeometry, PeekCopy};
 use crate::ui::motion::Reveal;
@@ -92,7 +92,6 @@ fn state_line(copy: Memo<PeekCopy>) -> nsh_core::element::Text {
         .text_center()
         .truncate()
         .accessible(true)
-        .accessibility_live_region(|| LiveRegion::Polite)
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
         .line_height(|| px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0)))

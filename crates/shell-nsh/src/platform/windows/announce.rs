@@ -132,7 +132,12 @@ unsafe extern "system" fn query(
 unsafe extern "system" fn add_ref(this: *mut c_void) -> u32 {
     // SAFETY: the caller holds `this`, so it's live.
     let alert = unsafe { Alert::at(this) };
-    alert.refs.fetch_add(1, Ordering::Relaxed) + 1
+    let old = alert.refs.fetch_add(1, Ordering::Relaxed);
+    // A count that could wrap would free the alert with references left, as `Arc` guards too.
+    if old > u32::MAX / 2 {
+        std::process::abort();
+    }
+    old + 1
 }
 
 unsafe extern "system" fn release(this: *mut c_void) -> u32 {

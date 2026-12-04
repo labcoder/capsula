@@ -7,7 +7,8 @@ use std::fmt;
 use super::DockGeometry;
 
 /// One line for a screen reader, at a polite level where the platform has one: macOS's medium
-/// priority. Windows reads nothing polite from a window without focus, so there it is an alert. It
+/// priority. On Windows it is an alert: with Narrator on Windows 11, the polite routes tested from
+/// a window without focus were silent. It
 /// carries the peek's localized status alone, never the task it names, and its `Debug` prints
 /// its length alone.
 #[derive(Clone, PartialEq, Eq)]

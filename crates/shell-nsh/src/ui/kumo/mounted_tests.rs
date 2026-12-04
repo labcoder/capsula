@@ -608,7 +608,8 @@ fn live_lines_are_passive_and_retry_is_centered_in_the_proxy_target() {
         items
             .iter()
             .any(|i| matches!(i, MountItem::ViewProps { id, props }
-        if *id == first && props.accessibility.live_region == LiveRegion::Polite))
+        if *id == first && props.accessibility.live_region == LiveRegion::None)),
+        "no live region: its change would be read unasked with the task's title"
     );
     assert!(
         items
