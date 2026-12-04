@@ -426,11 +426,10 @@ fn a_preset_names_a_state_and_its_options_and_nothing_else() {
 fn kumo_perches_on_the_middle_of_the_card_s_top_edge_six_points_in() {
     let at = place(open(Position::TopCenter, 1.0), Some(64.0), 1.0, 0.0).expect("an open peek");
     let unit = 64.0 / 1.82;
-    // The card is 340 by 92, 64 points under the top edge and 32 into the window.
-    assert_eq!(at.card, [32.0, 64.0, 340.0]);
+    assert_eq!(at.card, [122.0, 64.0, 340.0]);
     let [left, top, width, height] = at.frame;
     let [x, y, per_unit, perch] = at.k;
-    assert_eq!((left + x, per_unit), (32.0 + 170.0, unit));
+    assert_eq!((left + x, per_unit), (292.0, unit));
     assert!(
         (top + y - 70.0).abs() < 0.05,
         "the floor is 6 points into the card"
@@ -439,7 +438,7 @@ fn kumo_perches_on_the_middle_of_the_card_s_top_edge_six_points_in() {
     // Under the top edge the box stops at the window's top, and the light fades before it.
     assert_eq!(top, 0.0);
     assert!((at.reach * unit - (top + y)).abs() < 1e-3);
-    assert!(left >= 0.0 && left + width <= 404.0 && top + height <= 188.0);
+    assert!(left >= 90.0 && left + width <= 494.0 && top + height <= 188.0);
     // The trail climbs from the crown to where the bar was, 8 points under the edge.
     let ys = at.puffs.map(|[_, y, ..]| y);
     assert!(ys[0] > ys[1] && ys[1] > ys[2] && ys[2] > 8.0 && ys[0] < top + y - unit);
@@ -507,7 +506,6 @@ fn the_perch_and_header_share_one_moving_cloud_and_the_header_keeps_the_small_tr
         Position::MiddleRight,
     ] {
         let mut g = open(position, 1.25);
-        g.envelope = g.shapes.panel_envelope(g.area, g.scale);
         g.visibility = None;
         g.panel = Some(9);
         let peek = place(g, None, 1.0, 0.0).expect("the perch fits");
@@ -546,7 +544,7 @@ fn a_closed_peek_and_a_width_of_nothing_place_no_kumo() {
 fn without_a_preset_kumo_is_as_wide_as_the_dock_s_square_and_stands_on_its_middle() {
     // At 125% the square is 80 pixels, 64 points, 138 points into the 340-point card.
     let at = place(open(Position::TopCenter, 1.25), None, 1.0, 0.0).expect("an open peek");
-    assert!((at.frame[0] + at.k[0] - 201.6).abs() < 1e-3, "{at:?}");
+    assert!((at.frame[0] + at.k[0] - 292.0).abs() < 1e-3, "{at:?}");
     assert_eq!(at.k[2], 64.0 / 1.82);
 }
 

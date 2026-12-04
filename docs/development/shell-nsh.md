@@ -320,8 +320,10 @@ from the same physical `Position::peek_shapes` that classifies input. The dock e
 contains the corridor and card, with 32 logical pixels of room, and 78 above the card for Kumo
 and its light, clipped to the work area. Only the window grows for Kumo: the card, the band and
 every hit row stay where they were.
-It stays the same size through hover and hold. The view receives only confirmed geometry;
-it subtracts the envelope origin before converting rectangles and radii to local points.
+The proxy uses this smaller bitmap. The click-through overlay covers the union with the panel
+from the first placement. Hovering, opening Chat and withdrawing never move or resize either
+window; a previously presented peek stays at the same screen coordinates while the next frame
+is drawn. The view converts rectangles and radii to points relative to the overlay, not the proxy.
 
 The resting pill takes the theme's background. Its soft state light follows Kumo's mood;
 Ready has none. Needs you adds a ring in Day. A standing task notice changes the light
@@ -555,21 +557,28 @@ sequenceDiagram
     participant S as Surfaces
     participant D as Overlay and proxy
     participant P as Typing panel
-    S->>D: Grow the envelope for this opening
-    D-->>P: Confirmed physical panel rectangle
+    S->>D: Request the panel target and current input mask together
+    P->>D: Admit this live opening
+    D-->>P: Confirmed physical panel rectangle for this opening
     P-->>S: Shown (rounded region installed)
-    S->>D: Release the proxy mask
-    P->>P: Request foreground and focus Chat
+    par Native input ownership
+        S->>D: Release the proxy mask
+    and Keyboard activation
+        P->>P: Request foreground and focus Chat
+    end
     P-->>S: Activated or Refused
 ```
 
-The overlay takes the panel envelope before its first spring frame. The proxy keeps its smaller
-bitmap; only its input rows change. The glass grows from the peek's rectangle (from the pill on
-a direct open), while Kumo moves to the header. On close the larger envelope stays until the
-withdrawal settles. A reversal keeps it large; a fresh display or scale ends the old motion.
-If placement changes while the native field is still arriving, the opening is refused.
+The reducer publishes the opening ticket and the proxy's wanted input mask as one decision.
+Only the still-live opening can take the dock for Chat; an obsolete receipt cannot paint it.
+Closing an active Chat therefore goes directly from panel to bar, not through a hidden picture
+while waiting for the bar's mask. Fullscreen still requests a hidden picture. The glass grows
+from the peek (from the pill on a direct open), while Kumo moves to the header. Reopening
+during withdrawal retargets that spring; a fresh display or scale ends the old motion.
+The field rechecks its dock placement before installing its shape and again before taking foreground.
 Animation does not resize the panel window and typing does not wait for the spring.
-Each frame clips the field to the glass's current rounded outline in panel-local coordinates.
+Each field frame clips to its sampled rounded outline in panel-local coordinates. The overlay
+and the field window present independently; a shared sample does not synchronize their scanout.
 The editor stays mounted at its final position behind that clip, including when motion reverses.
 
 The panel's native marker identifies its HWND by parent, lifetime and process. The panel stays

@@ -9,41 +9,48 @@ use kumochi_shell_core::presence::wanted::{
 
 use super::{Next, Owed, Shell, TypingAsk, TypingEvent};
 
-/// Placement outlives intent during withdrawal so the last spring frame still fits.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum Glass {
-    #[default]
-    Dock,
-    Panel(u64),
-    Withdrawing(u64),
+/// One reducer decision: the picture to draw and the input the proxy may own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Presentation {
+    pub panel: Option<u64>,
+    pub peek: Option<Visibility>,
 }
 
-impl Glass {
-    pub(crate) fn withdraw(&mut self, ticket: u64) {
-        if *self == Self::Panel(ticket) {
-            *self = Self::Withdrawing(ticket);
-        }
-    }
-
-    pub(crate) fn settle(&mut self, ticket: u64) {
-        if *self == Self::Withdrawing(ticket) {
-            *self = Self::Dock;
-        }
-    }
-
-    pub(crate) fn place(self, mut geometry: DockGeometry) -> DockGeometry {
-        geometry.envelope = if self == Self::Dock {
-            geometry.proxy
+impl Presentation {
+    pub(crate) fn place(self, mut g: DockGeometry) -> DockGeometry {
+        (g.panel, g.visibility) = if g.preview.is_some() {
+            (None, Some(Visibility::Rest))
         } else {
-            geometry
-                .shapes
-                .panel_envelope(geometry.area, geometry.scale)
+            (self.panel, self.peek)
         };
-        geometry.panel = match self {
-            Self::Panel(ticket) => Some(ticket),
-            Self::Dock | Self::Withdrawing(_) => None,
-        };
-        geometry
+        g
+    }
+}
+
+/// Asking for Chat does not grant its pixels until the live arrival takes the dock.
+#[derive(Default)]
+pub(crate) struct DockPicture {
+    wanted: Presentation,
+    admitted: Option<u64>,
+}
+
+impl DockPicture {
+    pub(crate) fn request(&mut self, wanted: Presentation) {
+        self.wanted = wanted;
+        self.admitted = self.admitted.filter(|id| Some(*id) == wanted.panel);
+    }
+
+    pub(crate) fn admit(&mut self, ticket: u64) {
+        if self.wanted.panel == Some(ticket) {
+            self.admitted = Some(ticket);
+        }
+    }
+
+    pub(crate) fn current(&self) -> Presentation {
+        Presentation {
+            panel: self.admitted,
+            peek: self.wanted.peek,
+        }
     }
 }
 
@@ -78,7 +85,7 @@ impl DockGeometry {
             area,
             scale,
             shapes,
-            envelope: proxy,
+            envelope: shapes.panel_envelope(area, scale),
             proxy,
             panel: None,
             visibility,
@@ -121,7 +128,7 @@ pub(super) struct Peek {
 #[derive(Debug)]
 struct Mask {
     confirmed: Option<Visibility>,
-    requested: Option<Visibility>,
+    requested: Presentation,
 }
 
 impl Default for Peek {
@@ -143,7 +150,10 @@ impl Peek {
         self.mask
             .get_or_insert(Mask {
                 confirmed: g.visibility,
-                requested: g.visibility,
+                requested: Presentation {
+                    panel: g.panel,
+                    peek: g.visibility,
+                },
             })
             .confirmed = g.visibility;
         Event::Dock(if g.preview.is_some() {
@@ -178,6 +188,19 @@ impl Shell {
             return;
         }
         let [native, waited, wake] = peek.surfaces.step(now, event);
+        if !self.quit
+            && !self.dock.settled()
+            && let Some(mask) = &mut peek.mask
+        {
+            let want = Presentation {
+                panel: peek.surfaces.panel().map(|p| p.opening.id()),
+                peek: peek.surfaces.wanted().peek,
+            };
+            if mask.requested != want {
+                mask.requested = want;
+                self.owed.push(Owed::Next(Next::Present(want)));
+            }
+        }
         for effect in [native, waited].into_iter().flatten() {
             let ask = match effect {
                 Effect::AskPanel { opening, ask } => {
@@ -208,16 +231,10 @@ impl Shell {
         }
         if !self.quit
             && !self.dock.settled()
-            && let Some(mask) = &mut peek.mask
+            && peek.mask.is_some()
+            && let Some(Effect::Wake(at)) = wake
         {
-            let want = peek.surfaces.wanted().peek;
-            if mask.requested != want {
-                mask.requested = want;
-                self.owed.push(Owed::Next(Next::Peek(want)));
-            }
-            if let Some(Effect::Wake(at)) = wake {
-                self.owed.push(Owed::Next(Next::Wake(at)));
-            }
+            self.owed.push(Owed::Next(Next::Wake(at)));
         }
     }
 
@@ -261,7 +278,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_picture_outgrows_the_proxy_and_only_its_last_withdrawal_can_shrink_it() {
+    fn opening_chat_preserves_the_last_presented_peek_in_screen_space() {
+        let peek = DockGeometry::new(
+            Position::TopCenter,
+            [0, 0, 1440, 900],
+            1.0,
+            Some(Visibility::Open),
+        )
+        .expect("valid monitor");
+        let presented = peek.local_shape(peek.shapes.card());
+        let panel = Presentation {
+            panel: Some(1),
+            peek: None,
+        }
+        .place(peek);
+        assert_eq!(
+            presented.map(f32::to_bits),
+            panel.local_shape(panel.shapes.card()).map(f32::to_bits)
+        );
+        assert_eq!(peek.envelope, panel.envelope);
+    }
+
+    #[test]
+    fn the_picture_outgrows_the_proxy_without_expanding_its_input() {
         let dock = DockGeometry::new(
             Position::TopCenter,
             [0, 0, 1440, 900],
@@ -269,21 +308,31 @@ mod tests {
             Some(Visibility::Open),
         )
         .expect("valid monitor");
-        let mut glass = Glass::Panel(1);
-        assert_eq!(glass.place(dock).proxy, [518, 0, 404, 188]);
-        let large = [428, 0, 584, 656];
-        assert_eq!(glass.place(dock).envelope, large);
-        glass.withdraw(1);
-        assert_eq!(glass.place(dock).panel, None);
-        assert_eq!(glass.place(dock).envelope, large);
-        glass = Glass::Panel(2);
-        glass.settle(1);
-        glass.withdraw(1);
-        assert_eq!(glass.place(dock).panel, Some(2));
-        glass.withdraw(2);
-        glass.settle(1);
-        assert_eq!(glass.place(dock).envelope, large);
-        glass.settle(2);
-        assert_eq!(glass.place(dock), dock);
+        assert_eq!(dock.proxy, [518, 0, 404, 188]);
+        assert_eq!(dock.envelope, [428, 0, 584, 656]);
+    }
+
+    #[test]
+    fn a_cancelled_arrival_cannot_draw_over_fullscreen_or_a_later_opening() {
+        let mut picture = DockPicture::default();
+        let panel = |id| Presentation {
+            panel: Some(id),
+            peek: Some(Visibility::Rest),
+        };
+        picture.request(panel(1));
+        assert_eq!(
+            picture.current(),
+            Presentation {
+                panel: None,
+                peek: Some(Visibility::Rest)
+            }
+        );
+        picture.request(Presentation::default());
+        picture.admit(1);
+        assert_eq!(picture.current(), Presentation::default());
+        picture.request(panel(2));
+        picture.admit(2);
+        picture.admit(1);
+        assert_eq!(picture.current(), panel(2));
     }
 }

@@ -859,8 +859,8 @@ pub(super) mod tests {
     fn peek_changes_preserve_the_display_and_hide_discards_stale_peeks() {
         use kumochi_shell_core::presence::geometry::peek::Visibility;
 
-        use super::super::dock::{peek, tests};
-        use crate::platform::shell::DockGeometry;
+        use super::super::dock::{admit_panel, panel_geometry, present, tests};
+        use crate::platform::shell::{DockGeometry, Presentation};
 
         let _turn = tests::turn();
         let (notices, told) = async_channel::unbounded();
@@ -883,6 +883,7 @@ pub(super) mod tests {
         let expect_peek = |visibility| {
             assert_eq!(placed(), Some(DockGeometry { visibility, ..rest }));
         };
+        let peek = |peek| present(Presentation { panel: None, peek });
         expect_peek(None);
         peek(Some(Visibility::Rest));
         expect_peek(Some(Visibility::Rest));
@@ -902,6 +903,36 @@ pub(super) mod tests {
         assert!(!display.is_set());
         assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
         assert!(!presence::shown(proxy) && !presence::shown(parent.0));
+
+        present(Presentation {
+            panel: Some(7),
+            peek: Some(Visibility::Open),
+        });
+        assert_eq!(
+            panel_geometry(7),
+            None,
+            "a visual request is not an admitted opening"
+        );
+        let panel = DockGeometry {
+            panel: Some(7),
+            visibility: Some(Visibility::Open),
+            ..rest
+        };
+        assert_eq!(admit_panel(7, rest.position), Some(panel));
+        assert_eq!(placed(), Some(panel));
+        assert_eq!(bounds(parent.0), Some(rest.envelope));
+        assert_eq!(bounds(proxy), Some(rest.proxy));
+        present(Presentation {
+            panel: None,
+            peek: Some(Visibility::Rest),
+        });
+        expect_peek(Some(Visibility::Rest));
+        assert_eq!(
+            admit_panel(7, rest.position),
+            None,
+            "a stale arrival cannot reclaim placement"
+        );
+        assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
 
         let hide = Request {
             op: Op::Hide,
