@@ -3,51 +3,52 @@
 
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
+use std::sync::Weak;
 use std::time::Duration;
 
+use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::kumo::Wake;
-use kumochi_shell_core::strings::Strings;
 use nsh_base::theme;
+use nsh_core::color::Rgba;
 use nsh_core::element::desktop::{displays, window_state};
 use nsh_core::element::{
-    AdaptiveColor, AnyElement, FontWeight, IntoElement, Memo, ParentElement, Signal, Styled, View,
+    Accessible, AdaptiveColor, AnyElement, IntoElement, Memo, ParentElement, Signal, Styled, View,
     blocking, color, computed, effect, next_frame, px, reduce_motion, shader, shaders_available,
-    signal, spawn, text, timer, timer_until, untracked, view, when,
+    signal, spawn, timer, timer_until, untracked, view, when,
 };
 use nsh_core::shader::{Shader, UniformValue};
 use nsh_core::time::now;
 
 use super::{Input, Place, Preset, Shown, Stage, Words};
-use crate::platform::shell::{DockGeometry, Told};
-use crate::ui::theme::{Size, Tone};
+use crate::platform::shell::{DockGeometry, PeekCopy, Told};
+use crate::ui::card;
+use crate::ui::motion::Reveal;
+use crate::ui::theme::Tone;
 
 const SOURCE: &str = include_str!("../kumo.wgsl");
+const GREY_WEIGHT: f32 = 0.333;
+const COOL_GREY: [f32; 3] = [0.84, 0.84, 0.95];
+
+fn shader_source() -> String {
+    let [r, g, b] = COOL_GREY;
+    format!(
+        "const GREY_WEIGHT: f32 = {GREY_WEIGHT};\nconst GREY: vec3f = vec3f({r}, {g}, {b});\n{SOURCE}"
+    )
+}
 
 /// The warm-up (docs/development/kumo.md): this long after the placed dock's first frame, the
 /// program draws one transparent point for this long, so the first peek seldom waits for the GPU.
 const WARM_AFTER: Duration = Duration::from_millis(500);
 const WARM_FOR: Duration = Duration::from_secs(1);
 
-/// The word's top below the card's.
-const WORD_TOP: f32 = 27.0;
-
-/// One of the shader's words from the placement: its name in `kumo.wgsl` and its value.
-type Placed = (&'static str, fn(Place) -> [f32; 4]);
-
-const PLACED: [Placed; 4] = [
-    ("k", |place| place.k),
-    ("p0", |place| place.puffs[0]),
-    ("p1", |place| place.puffs[1]),
-    ("p2", |place| place.puffs[2]),
-];
-
-/// Its palette, from the theme.
-const PALETTE: [(&str, Tone); 5] = [
-    ("top", Tone::KumoTop),
-    ("mid", Tone::KumoMid),
-    ("low", Tone::KumoFloor),
-    ("ink", Tone::KumoEye),
-    ("shadow", Tone::KumoShadow),
+/// The shader's palette from the theme, in the order `kumo.wgsl` indexes it after the placement:
+/// top, mid, low, ink and shadow.
+const PALETTE: [Tone; 5] = [
+    Tone::KumoTop,
+    Tone::KumoMid,
+    Tone::KumoFloor,
+    Tone::KumoEye,
+    Tone::KumoShadow,
 ];
 
 /// The body's base and three lobes as the shader joins them, each a centre and half size in body
@@ -65,20 +66,27 @@ pub(crate) fn on_peek(
     facts: Signal<Told>,
     geometry: Signal<Option<DockGeometry>>,
     preset: Option<Preset>,
+    reveal: Reveal,
+    copy: Signal<PeekCopy>,
+    publish: fn(Weak<u64>),
 ) -> [AnyElement; 2] {
     let place = computed(move || {
+        let geometry = geometry.get()?;
+        if geometry.visibility != Some(Visibility::Open) && reveal.fraction.get() <= 0.0 {
+            return None;
+        }
         let width = match preset {
             Some(preset) => Some(theme().number(preset.width.token())?),
             None => None,
         };
-        super::place(geometry.get()?, width)
+        super::place(geometry, width, reveal.travel())
     });
     // Compiled once, by the warm-up or the first peek, whichever comes first.
     let compiled = Rc::new(OnceCell::new());
     let program = move || {
         compiled
             .get_or_init(|| {
-                let program = Shader::compile(SOURCE).ok();
+                let program = Shader::compile(&shader_source()).ok();
                 if program.is_none() {
                     drop(blocking(|| {
                         tracing::warn!("Kumo's shader didn't compile; drawing the plain Kumo");
@@ -125,7 +133,7 @@ pub(crate) fn on_peek(
         .into_element(),
         when(
             move || place.with(Option::is_some),
-            move || mounted(facts, place, preset, program()),
+            move || mounted(facts, place, preset, program(), reveal, copy, publish),
         )
         .into_element(),
     ]
@@ -137,9 +145,11 @@ fn mounted(
     place: Memo<Option<Place>>,
     preset: Option<Preset>,
     program: Option<Shader>,
+    reveal: Reveal,
+    copy: Signal<PeekCopy>,
+    publish: fn(Weak<u64>),
 ) -> [AnyElement; 2] {
     let start = now();
-    let preset = preset.map(|preset| (preset, preset.facts(start)));
     let compiles = program.is_some();
     // A memo, so a place that moves and still holds the cloud doesn't step the presenter.
     let fits = computed(move || place.with(|place| place.is_some_and(Place::drawn)));
@@ -200,40 +210,32 @@ fn mounted(
             let Some(program) = program.clone() else {
                 return view().into_element();
             };
-            // The pose's words go as one uniform: the pin copies every uniform at each write.
-            let mut cloud = shader().source(program).size_full().uniform("w", move || {
-                UniformValue::List(Vec::from(words.get().packed().map(UniformValue::from)))
-            });
-            for (name, word) in PLACED {
-                cloud = cloud.uniform(name, move || place.get().map_or([0.0; 4], word));
-            }
-            for (name, tone) in PALETTE {
-                cloud = cloud.uniform(name, move || color(tint(tone)));
-            }
+            // Every word goes as one uniform: when one bound uniform changes, the pin applies
+            // each of them again, on its own copy of them all.
+            let cloud = shader().source(program).size_full();
             cloud
-                .uniform("reach", move || {
-                    place.get().map_or(0.0, |place| place.reach)
+                .uniform("w", move || {
+                    let placed = place.get().unwrap_or_default();
+                    let mut pose = words.get();
+                    pose.pose[0] *= 1.0 + placed.squash;
+                    pose.pose[1] *= 1.0 - placed.squash;
+                    let numbers = pose.packed().into_iter().chain(placed.packed());
+                    let palette = PALETTE.map(|tone| color(tint(tone)).into());
+                    UniformValue::List(numbers.map(UniformValue::from).chain(palette).collect())
                 })
                 .into_element()
         },
     )
     .otherwise(move || plain(place, words));
-    let strings = Strings::english();
-    let word = text(move || strings.get(mood.get().word()))
-        .absolute()
-        .text_center()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_size(move || px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
-        .text_color(move || theme().foreground)
-        .style_with(move |style| {
-            let Some(place) = place.get() else {
-                return style.hidden();
-            };
-            let [left, top, width] = place.card;
-            style.left(px(left)).top(px(top + WORD_TOP)).w(px(width))
-        });
+    let lines = computed(move || match preset {
+        Some(_) => PeekCopy::preset(mood.get()),
+        None => copy.get(),
+    });
+    let card = computed(move || place.get().map(|p| p.card));
     let cloud = view()
         .absolute()
+        .accessibility_elements_hidden(true)
+        .opacity(move || reveal.fraction.get())
         .style_with(move |style| {
             let Some(place) = place.get() else {
                 return style.hidden();
@@ -242,7 +244,10 @@ fn mounted(
             style.left(px(left)).top(px(top)).w(px(width)).h(px(height))
         })
         .child(cloud);
-    [cloud.into_element(), word.into_element()]
+    [
+        cloud.into_element(),
+        card::lines(card, lines, reveal, publish).into_element(),
+    ]
 }
 
 /// Kumo from plain views, for a machine whose shaders don't draw: the silhouette in one tone and
@@ -250,7 +255,6 @@ fn mounted(
 fn plain(place: Memo<Option<Place>>, words: Signal<Words>) -> View {
     view()
         .size_full()
-        .opacity(move || words.get().pose[3])
         .children(SILHOUETTE.map(|shape| blob(place, words, Tone::KumoMid, move |_| shape)))
         .children([0, 1].map(|eye| blob(place, words, Tone::KumoEye, move |words| words.eyes[eye])))
 }
@@ -264,7 +268,10 @@ fn blob(
 ) -> View {
     view()
         .absolute()
-        .bg(move || tint(tone))
+        .bg(move || {
+            let tint = tint(tone);
+            words.with(|words| plain_fill(tint, tone, words))
+        })
         .style_with(move |style| {
             let Some(place) = place.get() else {
                 return style.hidden();
@@ -283,6 +290,28 @@ fn blob(
 fn tint(tone: Tone) -> AdaptiveColor {
     let theme = theme();
     theme.color(tone.token()).unwrap_or(theme.primary)
+}
+
+fn plain_fill(tint: AdaptiveColor, tone: Tone, words: &Words) -> AdaptiveColor {
+    let brightness = words.pose[3];
+    // The shader puts the eyes over the greyed body, then dims both together.
+    let grey = if tone == Tone::KumoEye {
+        0.0
+    } else {
+        words.fx[0]
+    };
+    if grey <= 0.0 && brightness >= 1.0 {
+        return tint;
+    }
+    tint.map(|shade| {
+        let shade = shade.to_rgb();
+        let rgb = [shade.r, shade.g, shade.b];
+        let mean = (rgb[0] + rgb[1] + rgb[2]) * GREY_WEIGHT;
+        let [r, g, b] = std::array::from_fn(|i| {
+            (rgb[i] * (1.0 - grey) + mean * COOL_GREY[i] * grey) * brightness
+        });
+        Rgba { r, g, b, ..shade }.to_hsla()
+    })
 }
 
 /// The refresh interval of the display the dock is on, or the primary one's, if either tells.
@@ -305,37 +334,26 @@ mod tests {
 
     #[test]
     fn the_shader_compiles_clockless_with_exactly_the_words_the_view_sets_and_their_types() {
-        let program = Shader::compile(SOURCE).expect("Kumo's shader compiles");
+        let program = Shader::compile(&shader_source()).expect("Kumo's shader compiles");
         assert!(
             !program.animated(),
             "it reads no clock, so a still pose draws once"
         );
-        let mut declared: Vec<(&str, UniformType)> = program
+        let declared: Vec<(&str, UniformType)> = program
             .uniforms()
             .iter()
             .map(|field| (&*field.name, field.ty))
             .collect();
-        let mut set: Vec<(&str, UniformType)> = PLACED
-            .iter()
-            .map(|(name, _)| *name)
-            .chain(PALETTE.iter().map(|(name, _)| *name))
-            .map(|name| (name, UniformType::Vec4))
-            .chain([
-                ("w", UniformType::Vec4Array(8)),
-                ("reach", UniformType::F32),
-            ])
-            .collect();
-        declared.sort_unstable_by_key(|(name, _)| *name);
-        set.sort_unstable_by_key(|(name, _)| *name);
-        assert_eq!(declared, set);
+        assert_eq!(declared, [("w", UniformType::Vec4Array(18))]);
     }
 
     #[test]
     fn the_compiler_that_passes_kumo_s_shader_refuses_it_with_one_wrong_type() {
         // The pass above is the validator's the GPU pipeline is built with: the same source
         // with one function returning the wrong type doesn't compile.
-        let broken = SOURCE.replacen("fn sq(x: f32) -> f32", "fn sq(x: f32) -> vec2f", 1);
-        assert_ne!(broken, SOURCE);
+        let source = shader_source();
+        let broken = source.replacen("fn sq(x: f32) -> f32", "fn sq(x: f32) -> vec2f", 1);
+        assert_ne!(broken, source);
         assert!(Shader::compile(&broken).is_err());
     }
 }

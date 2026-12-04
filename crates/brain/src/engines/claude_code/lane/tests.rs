@@ -861,7 +861,7 @@ async fn a_junction_in_the_folder_is_deleted_as_a_link_and_disconnect_finishes()
     set_junction(&link, &outside).expect("a junction out of the folder");
     assert_eq!(
         call(&mut lane, Work::Disconnect { logout: true }).await,
-        Ok(Outcome::Removed)
+        Ok(Outcome::Removed { logged_out: true })
     );
     assert!(lane.close(soon()).await);
     assert_eq!(fs::read(&kept).expect("still there"), b"kept");
@@ -1321,7 +1321,10 @@ async fn disconnected(base: &Base, mode: &str) -> Result<Outcome, Failure> {
 #[tokio::test]
 async fn disconnect_marks_the_folder_signs_out_then_deletes_it() {
     let base = Base::new("disconnect");
-    assert_eq!(disconnected(&base, "out").await, Ok(Outcome::Removed));
+    assert_eq!(
+        disconnected(&base, "out").await,
+        Ok(Outcome::Removed { logged_out: true })
+    );
     assert_eq!(
         base.calls(),
         [
@@ -1344,7 +1347,7 @@ async fn a_failed_sign_out_still_deletes_the_folder() {
     let base = Base::new("logout-fails");
     assert_eq!(
         disconnected(&base, "logoutfail").await,
-        Ok(Outcome::Removed)
+        Ok(Outcome::Removed { logged_out: false })
     );
     assert_eq!(base.calls().last().map(String::as_str), Some("auth logout"));
     assert!(!base.owned().exists());

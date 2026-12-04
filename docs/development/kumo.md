@@ -285,7 +285,8 @@ GPUI feeds only its existing confirmed-listening edge into the same mood selecti
 existing engagement and frame pacing: no periodic idle blink, new notice or change to its shading.
 Its `Animator::tick` and the ten-state projection share the pose table and frame math.
 Each mood is a target pose, a set of eye, lid, gaze and inner-light numbers, and a mood change
-eases every number toward it, so any mood can follow any other.
+eases every number toward it, so any mood can follow any other. Listening opens both eyes
+further with the voice and keeps their centres on one baseline.
 
 In GPUI, Kumo is still unless something engages it. `engage` (hover, listening or speaking beginning)
 starts one blink, and `disengage` cuts a blink under way. Listening and speaking move
@@ -331,13 +332,17 @@ flowchart LR
   (1.82 drawn units to the presenter's 1.6), and a size is its rest times the pose's ratio to it.
   So the idle pose is exactly the approved rest face, and no second table of states exists. The
   rain's clock is a word only while it rains, so a settled dry pose's words are equal from step
-  to step and a settled Kumo writes no uniform. The eight words go to the program as one uniform,
-  `w`, in `Words::packed`'s order, because NativeShell copies every uniform at each write. Blush
-  and sparkle have no word: the presenter never sets them. The light's strength passes 1 in Needs
-  you's pulse and with a voice; the program keeps it whole and clamps only what it covers. The
-  five colours are the theme's `kumo-top`, `kumo-mid`, `kumo-floor`, `kumo-eye` and
-  `kumo-shadow`, with Day's own mid, floor and shadow. The inner light's colour is the
-  presenter's for the state, the same in both looks.
+  to step and a settled Kumo writes no uniform. Blush and sparkle have no word: the presenter
+  never sets them. The light's strength passes 1 in Needs you's pulse and with a voice; the
+  program keeps it whole and clamps only what it covers. The five colours are the theme's
+  `kumo-top`, `kumo-mid`, `kumo-floor`, `kumo-eye` and `kumo-shadow`, with Day's own mid,
+  floor and shadow. The inner light's colour is the presenter's for the state, the same in both
+  looks.
+- **One uniform.** Every word goes to the program in one uniform, `w`, an array of 18: the
+  pose's eight in `Words::packed`'s order, the placement's five in `Place::packed`'s and the
+  palette's five. When one bound uniform changes, NativeShell applies every bound uniform of the
+  view again, each on a copy of them all. With one binding instead of eleven, a warmed Working
+  step in the headless test went from 202 to 65 requests for memory at this pin.
 - **Placement.** `place` stands Kumo on the dock's square for it (`Shapes::kumo`,
   [presence.md](presence.md#dock-shapes)): as wide as the square, on its middle, with its floor
   6 points under the square's foot, in the card, and three still puffs from its crown,
@@ -359,13 +364,17 @@ flowchart LR
   ([frame-rate.md](frame-rate.md#kumos-rate)).
 - **A hop's end.** A completion's hop ends with no event. The pump tells the hop's facts together
   with the facts that follow it and when (`Told`), and the stage reads the facts for the instant
-  it presents. So the presenter's deadline is the only one, the pump arms no wake for Kumo, and
-  the word never passes through Ready on its way to a standing notice.
+  it presents. The pump arms no wake for Kumo. The bar and tray keep the same deadline while
+  the peek is closed; the word never passes through Ready on its way to a standing notice.
 - **Without the shader.** Reduced motion shows each state's still pose, and only Done's end
   wakes it. When `shaders_available()` is false, or the program doesn't compile (the shell logs
   `Kumo's shader didn't compile; drawing the plain Kumo`), Kumo is plain views: the silhouette in
   one tone, the pose's eyes and the word, still, with the same one deadline. Availability is read
   after the mount too, since Windows learns it has no GPU when its first shader mounts.
+- **Dimmed states.** Offline and Quiet dim the body and eyes, not their coverage. The shader's
+  body stays opaque inside the antialiased edge. Both paths mix cool grey into the body using
+  the pose's grey word, then scale body and eye RGB by brightness instead of fading the group.
+  The shader takes its grey coefficients from the same values as the plain view.
 - **Warm-up.** 500 ms after the placed dock's first frame, the program draws one transparent
   point for a second: the one time a closed peek holds a shader view. A hidden window's shader
   draws nothing, so it waits for the placement. It is best effort: it takes the GPU device's
@@ -375,15 +384,16 @@ flowchart LR
   no window and no GPU, on a clock that moves a display frame at a time. It shows one new layer
   for the renderer a step while Kumo moves, the warm-up's point from 500 ms for one second, a
   still Done turning Ready on its timer, no frame and no timer left once Kumo settles or the
-  peek closes, and that a moving step of the core stays within its allocation budget and a
-  settled Kumo allocates nothing, through the test build's counting allocator
-  (`platform/counting.rs`).
+  peek closes, and the placement's words at the offsets in the uploaded buffer. The test build's
+  counting allocator (`platform/counting.rs`) checks that a moving step of the core stays
+  within its allocation budget and a settled Kumo allocates nothing.
 - **Presets.** A Gate build takes `--kumo-preset=<state>[:<option>]...`, which holds the peek
   open on that state in place of the live facts. The states are `ready`, `listening`,
   `speaking`, `thinking`, `working`, `done`, `needs-you`, `failed`, `offline` and `quiet`;
   the options are `32` and `48` (the width, 64 without), `day` and `dusk`, `ambient`,
   `uncapped`, `still` (as reduced motion) and `plain` (as a machine whose shaders don't draw);
-  the last of a repeated kind wins. A pointer that leaves a preset's peek doesn't close it.
+  the last of a repeated kind wins. A preset normally holds its peek open. Add `bar` to show the
+  same state without holding the peek; its hover behavior then stays live.
   Any other build refuses the flag as unknown. It exists for captures and measurements of states,
   sizes and rates that nothing in this shell reaches yet.
 
@@ -421,11 +431,10 @@ Known limits:
   puts that moment after the dock's first frame instead of at the first peek; it doesn't remove
   it. The pin has an opening that doesn't block (`Renderer::open`); its Windows backend doesn't
   use it yet.
-- A moving Kumo allocates up to 202 times in a step of NativeShell's core, counting the frame,
-  the view's tasks and the commit, and a settled one not at all. The mounted test holds both, on
-  the thread that steps the core. NativeShell applies every bound uniform of a view again when
-  one changes, each on a copy of them all, and Kumo's view binds eleven. What the platform does
-  with a commit, the renderer's own copy of the uniforms included, is outside this count.
+- The mounted test holds a warmed Working step of NativeShell's core to at most 65 requests for
+  memory and a settled Quiet step to zero. It counts the frame, the view's packing and tasks, and
+  the commit on the thread that steps the core. What the platform does with a commit, including
+  the renderer's copy of the uniforms, is outside this count.
 - Round 3's lean, Working's sweep, its variable halo and its moving puffs have no channel in the
   presenter, so the shader doesn't draw them; they wait for the presenter, not a second table.
 
@@ -438,5 +447,5 @@ display, the preset's grammar, Kumo and its trail inside the window at every sav
 1.0, 1.25 and 1.5 scale and 32, 48 and 64 points, the square's width and middle without a preset,
 and the smallest windows that hold the body, 66 points across and 46 down, where one point
 less shows the word alone. On Windows one more compiles the program and checks that it reads no
-clock and declares exactly the uniforms the view sets, with their types. The mounted view,
-its first shader pixels and its presents are native rows.
+clock and declares the one array of 18 words the view sends. Its first shader pixels and its
+presents are native rows.

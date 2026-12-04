@@ -846,6 +846,16 @@ fn a_loss_while_loading_reloads_too_and_each_part_has_its_own_allowance() {
     );
 }
 
+#[test]
+fn a_held_install_downloads_nothing_until_the_erase_lets_go() {
+    let mut installer = fresh();
+    assert_eq!(installer.hold_fetches(), []);
+    assert_eq!(installer.install(SpeechInput), [], "queued, not fetched");
+    assert!(!installer.fetching());
+    assert_eq!(installer.release_fetches(), [fetch(SpeechInput, 4)]);
+    assert!(installer.fetching());
+}
+
 /// Neither part installed, both handles started; the next token is 3.
 fn fresh() -> Installer {
     let (installer, effects) = Installer::start(

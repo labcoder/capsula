@@ -46,6 +46,7 @@ use async_channel::Sender;
 use kumochi_protocol::constants;
 use kumochi_shell_core::instance::InstanceLock;
 use kumochi_shell_core::logging;
+use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::role::{Report, Role};
 use kumochi_shell_core::presence::surface::{Failure, Outcome};
 use kumochi_shell_core::presence::wanted::PeekEvent;
@@ -56,8 +57,8 @@ use nsh_core::desktop::{
 };
 use nsh_core::element::desktop::{current_window, on_quit_request, quit, set_quit_mode, window};
 use nsh_core::element::{
-    Component, Element, ElementRef, IntoElement, NoEvent, Owner, Props, Scope, blocking,
-    element_ref, native, run_on_main_thread, signal, spawn, timer, timer_until,
+    Component, Element, ElementRef, IntoElement, NoEvent, Owner, Props, Scope, Signal, blocking,
+    effect, element_ref, native, run_on_main_thread, signal, spawn, timer, timer_until,
 };
 use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, Components, Root, run_app};
 
@@ -125,21 +126,15 @@ impl Component for EmptyApp {
                 ask();
             });
         }
-        if let Some(&after) = OPEN_TYPING.get() {
-            let natives = natives.clone();
-            spawn(async move {
-                timer(after).await;
-                natives.try_send(NativeEvent::OpenTyping).ok();
-            });
-        }
+        scheduled_typing(&natives);
         if link.is_none() {
             drop(blocking(|| tracing::error!("can't start the link")));
         }
         let poster = natives.clone();
         let marker = element_ref();
         let geometry = signal(None);
-        let kumo = signal(shell::Told::UNLINKED);
-        let preset = KUMO.get().copied();
+        let copy = signal(shell::PeekCopy::default());
+        let (kumo, mood) = bar_status(natives.clone());
         let panel = typing::Panel::new(natives.clone(), root);
         // Queued before the pump's first request, so the marker's end is told from the bind on, and
         // the dock's keys have their link and route before its first placement makes them.
@@ -175,7 +170,9 @@ impl Component for EmptyApp {
                     hold_peek(placed, &poster);
                 }
                 Next::Kumo(facts) => kumo.set(facts),
+                Next::PeekCopy(lines) => copy.set(lines),
                 Next::Peek(want) => drop(run_on_main_thread(move || dock::peek(want))),
+                Next::SettleBar(id) => drop(run_on_main_thread(move || dock::preview(Some(id)))),
                 Next::Post(next) => post(&next, &poster, root, marker),
                 Next::Offer(id) => offer(id, &poster, root),
                 Next::Typing(ask) => panel.ask(ask),
@@ -204,7 +201,7 @@ impl Component for EmptyApp {
             .content(move || {
                 current_window().hide();
                 let marker = native(binding::MARKER).element_ref(&marker);
-                dock_view::content(marker, geometry, kumo, preset)
+                dock_view::content(marker, geometry, kumo, KUMO.get().copied(), mood, copy)
             })
     }
 }
@@ -286,9 +283,32 @@ fn exclude(asked: Ask, held: Option<Held>, natives: &Sender<NativeEvent>, root: 
     );
 }
 
-/// A preset's peek stays open: each placement tells the pump of a hover again.
+fn scheduled_typing(natives: &Sender<NativeEvent>) {
+    if let Some(&after) = OPEN_TYPING.get() {
+        let natives = natives.clone();
+        spawn(async move {
+            timer(after).await;
+            natives.try_send(NativeEvent::OpenTyping).ok();
+        });
+    }
+}
+
+fn bar_status(route: Sender<NativeEvent>) -> (Signal<shell::Told>, Signal<Mood>) {
+    let facts = signal(shell::Told::UNLINKED);
+    let mood = dock_view::mood(facts, KUMO.get().copied(), move || {
+        route.try_send(NativeEvent::Tick).ok();
+    });
+    let strings = kumochi_shell_core::strings::Strings::english();
+    effect(move || {
+        let tip = strings.dock_tooltip(mood.get().word());
+        drop(run_on_main_thread(move || tray::tooltip(&tip)));
+    });
+    (facts, mood)
+}
+
+/// Unless it names the bar, a preset holds the peek open at each placement.
 fn hold_peek(placed: Option<DockGeometry>, natives: &Sender<NativeEvent>) {
-    if KUMO.get().and(placed).is_some() {
+    if placed.is_some() && KUMO.get().is_some_and(|preset| !preset.bar) {
         natives
             .try_send(NativeEvent::Pointer(PeekEvent::HoverEntered))
             .ok();

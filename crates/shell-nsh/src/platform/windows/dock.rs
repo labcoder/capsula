@@ -52,6 +52,7 @@ enum Turn {
 enum Change {
     Display,
     Peek(Option<Visibility>),
+    Preview(Option<u64>),
 }
 
 thread_local! {
@@ -59,6 +60,7 @@ thread_local! {
     static DOCK: Cell<Option<DockUi>> = const { Cell::new(None) };
     static TURN: Cell<Turn> = const { Cell::new(Turn::Idle) };
     static DISPLAY_CHANGED: Cell<bool> = const { Cell::new(false) };
+    static PENDING_PREVIEW: Cell<Option<Change>> = const { Cell::new(None) };
     static PENDING_PEEK: Cell<Option<Change>> = const { Cell::new(None) };
     /// The proxy's window and destruction witness while its dock lives, for capture receipts,
     /// which a dock turn doesn't hold up.
@@ -74,21 +76,21 @@ impl DockUi {
         let tray = Rc::new(TrayState::new());
         let keys = KeysUi::new().map(Rc::new);
         let display = Rc::new(Display::default());
-        let pointer = Rc::new(Pointer::default());
+        let pointer = Rc::new(Pointer::new(surface, keys.as_deref()));
         let messages: presence::Messages = {
             let pointer = Rc::clone(&pointer);
             let display = Rc::clone(&display);
             let (tray, destroyed, keys) = (Rc::clone(&tray), Rc::clone(&destroyed), keys.clone());
             Box::new(move |hwnd, message, wparam, lparam| {
                 display.message(message);
+                if let Some(answer) = pointer.message(hwnd, message, wparam, lparam) {
+                    return Some(answer);
+                }
                 if keys
                     .as_ref()
                     .is_some_and(|keys| keys.on_message(hwnd, message, wparam, lparam))
                 {
                     return Some(LRESULT(0));
-                }
-                if let Some(answer) = pointer.message(hwnd, message, wparam, lparam) {
-                    return Some(answer);
                 }
                 if message == WM_CLOSE {
                     return Some(LRESULT(0));
@@ -121,6 +123,7 @@ impl Drop for DockUi {
     /// The keys stop first, then the icon goes, while the proxy's window they name still lives.
     fn drop(&mut self) {
         // shortcut: proxy and mask cleanup log Windows failures synchronously until OSC-1214.
+        self.pointer.set(None);
         self.display.end();
         if self.confirmed.is_some() {
             binding::tell(NativeEvent::DockPlaced(None));
@@ -232,6 +235,7 @@ fn place_in(window: HWND, surface: SurfaceId, position: Position) -> Outcome {
             return Outcome::Failed(Failure::Gone);
         }
         ui.wanted = Some(position);
+        ui.pointer.cancel();
         refresh(held, window)
     })
 }
@@ -254,6 +258,22 @@ pub(super) fn peek(visibility: Option<Visibility>) {
         PENDING_PEEK.set(Some(Change::Peek(visibility)));
         return;
     }
+    current(Change::Peek(visibility));
+}
+
+pub(super) fn preview(settle: Option<u64>) {
+    if busy() {
+        let stamp = match PENDING_PREVIEW.get() {
+            Some(Change::Preview(old)) => old.max(settle),
+            _ => settle,
+        };
+        PENDING_PREVIEW.set(Some(Change::Preview(stamp)));
+    } else {
+        current(Change::Preview(settle));
+    }
+}
+
+fn current(change: Change) {
     let held = DOCK.take();
     let surface = held
         .as_ref()
@@ -263,7 +283,7 @@ pub(super) fn peek(visibility: Option<Visibility>) {
     if let Some(surface) = surface
         && let Some(window) = binding::window(surface)
     {
-        update(surface, window, Change::Peek(visibility));
+        update(surface, window, change);
     }
 }
 
@@ -278,18 +298,45 @@ pub(super) fn display_changed(surface: SurfaceId, window: HWND) {
 }
 
 fn apply(held: &mut Option<DockUi>, window: HWND, change: Change) -> Outcome {
-    if let Change::Peek(visibility) = change
-        && let Some(ui) = held.as_mut()
-    {
-        ui.visibility = visibility;
-        if let Some(g) = ui.confirmed.map(|old| DockGeometry { visibility, ..old })
-            && binding::bounds(window) == Some(g.envelope)
-            && binding::bounds(ui.proxy.hwnd()) == Some(g.envelope)
-            && ui.upload(g).is_ok()
-        {
-            ui.confirmed = Some(g);
-            ui.pointer.set(Some(g));
-            return Outcome::Done;
+    if let Some(ui) = held.as_mut() {
+        match change {
+            Change::Display => {
+                ui.pointer.cancel();
+                return refresh(held, window);
+            }
+            Change::Peek(visibility) => {
+                ui.visibility = visibility;
+                if visibility.is_none() {
+                    ui.pointer.cancel();
+                }
+            }
+            Change::Preview(Some(stamp)) => {
+                ui.pointer.settle(stamp);
+            }
+            Change::Preview(None) => {}
+        }
+        if let (Some(old), Some(position)) = (ui.confirmed, ui.wanted) {
+            let preview = ui.pointer.preview();
+            let visibility = preview.map_or(ui.visibility, |_| Some(Visibility::Rest));
+            let Some(mut g) =
+                DockGeometry::new(preview.unwrap_or(position), old.area, old.scale, visibility)
+            else {
+                return ui.failed(window);
+            };
+            g.position = position;
+            g.preview = preview;
+            if matches!(change, Change::Preview(_)) && old == g {
+                return Outcome::Done;
+            }
+            if binding::bounds(window) == Some(g.envelope)
+                && binding::bounds(ui.proxy.hwnd()) == Some(g.envelope)
+                && ui.upload(g).is_ok()
+            {
+                ui.confirmed = Some(g);
+                ui.pointer.set(Some(g));
+                return Outcome::Done;
+            }
+            return ui.place(window, g);
         }
     }
     refresh(held, window)
@@ -363,12 +410,15 @@ fn with_dock(
             Change::Display
         } else if let Some(change) = PENDING_PEEK.take() {
             change
+        } else if let Some(change) = PENDING_PREVIEW.take() {
+            change
         } else {
             break;
         };
         outcome = apply(&mut held, window, change);
     }
     DISPLAY_CHANGED.set(false);
+    PENDING_PREVIEW.set(None);
     PENDING_PEEK.set(None);
     let turn = TURN.replace(Turn::Idle);
     if turn == Turn::Open
@@ -398,6 +448,12 @@ fn with_dock(
 /// A turn holds the dock, so a request now would answer without touching it.
 pub(super) fn busy() -> bool {
     TURN.get() != Turn::Idle
+}
+
+pub(super) fn peek_retry(offer: std::sync::Weak<u64>) {
+    if offer.strong_count() != 0 {
+        pointer::RETRY.with_borrow_mut(|slot| *slot = offer);
+    }
 }
 
 /// Enables Retry in the dock's tray for the engine's offer `id`, or greys it out for `None`, and
@@ -460,9 +516,9 @@ pub(super) mod tests {
     use super::super::keys::tests as keys;
     use super::super::tray::tests::NOTIFY;
     use super::*;
-    use crate::platform::shell::KeyEffect;
+    use crate::platform::shell::{KeyEffect, Pick};
 
-    const DOCK_SURFACE: SurfaceId = SurfaceId {
+    pub(super) const DOCK_SURFACE: SurfaceId = SurfaceId {
         slot: Slot::Dock,
         life: 1,
     };
@@ -602,9 +658,32 @@ pub(super) mod tests {
         send(WM_LBUTTONUP, card);
         send(WM_MOUSELEAVE, LPARAM(0));
         pointer(HoverEntered);
-        assert!(matches!(told.try_recv(), Ok(NativeEvent::OpenTyping)));
+        assert!(matches!(told.try_recv(), Ok(NativeEvent::PeekClicked)));
         pointer(HoverLeft);
         empty();
+
+        let link = point(202, 124);
+        let first = std::sync::Arc::new(7);
+        let stale = std::sync::Arc::downgrade(&first);
+        peek_retry(std::sync::Weak::clone(&stale));
+        send(WM_MOUSEMOVE, link);
+        pointer(HoverEntered);
+        send(WM_LBUTTONDOWN, link);
+        drop(first);
+        let next = std::sync::Arc::new(8);
+        peek_retry(std::sync::Arc::downgrade(&next));
+        peek_retry(stale);
+        send(WM_LBUTTONUP, link);
+        empty();
+        send(WM_LBUTTONDOWN, link);
+        send(WM_LBUTTONUP, link);
+        assert!(matches!(
+            told.try_recv(),
+            Ok(NativeEvent::Picked(Pick::Retry(8)))
+        ));
+        drop(next);
+        send(WM_MOUSELEAVE, LPARAM(0));
+        pointer(HoverLeft);
 
         // Give the handler the metadata Windows attaches to a promoted touch message.
         for message in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_LBUTTONUP] {
@@ -617,6 +696,9 @@ pub(super) mod tests {
         }
         pointer(BarTapped);
         empty();
+
+        drag_from_hidden_proxy(&ui, &told);
+        watchdog_from_hidden_proxy(&ui, &told);
 
         send(WM_LBUTTONDOWN, card);
         inside(DOCK_SURFACE, proxy, Outcome::Done, || {
@@ -636,9 +718,200 @@ pub(super) mod tests {
         ui.pointer.set(Some(moved));
         send(WM_LBUTTONDOWN, card);
         send(WM_LBUTTONUP, card);
-        assert!(matches!(told.try_recv(), Ok(NativeEvent::OpenTyping)));
+        assert!(matches!(told.try_recv(), Ok(NativeEvent::PeekClicked)));
         empty();
         assert!(!shown(proxy));
+    }
+
+    fn drag_from_hidden_proxy(ui: &DockUi, told: &async_channel::Receiver<NativeEvent>) {
+        use kumochi_protocol::message::{DockEdge, DockPosition};
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            WM_CANCELMODE, WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_LBUTTONDOWN, WM_LBUTTONUP,
+            WM_MOUSEMOVE, WM_RBUTTONUP,
+        };
+        let send = |msg: u32, x: isize, y: isize| {
+            ui.pointer.message(
+                ui.proxy.hwnd(),
+                msg,
+                WPARAM(usize::from(msg == WM_MOUSEMOVE)),
+                LPARAM(x | (y << 16)),
+            )
+        };
+        send(WM_LBUTTONDOWN, 202, 40); // the corridor
+        let timer = pointer::native::TIMER
+            .get()
+            .expect("mouse press armed its timer");
+        send(WM_MOUSEMOVE, 208, 40);
+        assert_eq!(
+            ui.pointer.preview(),
+            Some(Position::Along {
+                edge: DockEdge::Top,
+                permille: 505
+            })
+        );
+        send(WM_MOUSELEAVE, 0, 0);
+        send(WM_MOUSEMOVE, 202, 896);
+        send(WM_LBUTTONUP, 202, 896);
+        let Ok(NativeEvent::BarReleased {
+            from: Position::TopCenter,
+            position: DockPosition::BottomCenter,
+            stamp,
+        }) = told.try_recv()
+        else {
+            panic!("expected the initiating release")
+        };
+        assert_eq!(
+            pointer::native::TIMER.get(),
+            None,
+            "release disarmed its timer"
+        );
+        send(WM_CAPTURECHANGED, 0, 0);
+        assert_eq!(
+            ui.pointer.preview(),
+            Some(Position::Along {
+                edge: DockEdge::Bottom,
+                permille: 500
+            })
+        );
+        ui.pointer.settle(stamp);
+        assert_eq!(ui.pointer.preview(), None);
+        send(WM_LBUTTONDOWN, 202, 4);
+        assert_ne!(
+            pointer::native::TIMER.get(),
+            Some(timer),
+            "a newer press never reuses the timer"
+        );
+        send(WM_MOUSEMOVE, 208, 4);
+        pointer::native::CANCEL_QUEUED.set(true);
+        send(WM_LBUTTONUP, 202, 896);
+        pointer::native::CANCEL_QUEUED.set(false);
+        assert_eq!(ui.pointer.preview(), None);
+        assert_eq!(pointer::native::TIMER.get(), None);
+        for loss in [
+            WM_CANCELMODE,
+            WM_CAPTURECHANGED,
+            WM_DISPLAYCHANGE,
+            WM_RBUTTONUP,
+            windows::Win32::UI::WindowsAndMessaging::WM_WTSSESSION_CHANGE,
+            kumochi_shell_core::platform::keys::dispatch::DESKTOP_SWITCHED,
+        ] {
+            send(WM_LBUTTONDOWN, 202, 4);
+            send(WM_MOUSEMOVE, 208, 4);
+            send(loss, 0, 0);
+            send(WM_LBUTTONUP, 202, 4);
+            assert_eq!(pointer::native::TIMER.get(), None);
+            assert_eq!(ui.pointer.preview(), None);
+        }
+        assert_eq!(
+            told.try_recv().err(),
+            Some(TryRecvError::Empty),
+            "no click or lost save"
+        );
+    }
+
+    fn watchdog_from_hidden_proxy(ui: &DockUi, told: &async_channel::Receiver<NativeEvent>) {
+        use pointer::native::{REAL_MOUSE, SAMPLE, TIMER};
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            MSG, PM_REMOVE, PeekMessageW, PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+            WM_TIMER,
+        };
+        let send = |msg, w, x: isize, y: isize| {
+            ui.pointer
+                .message(ui.proxy.hwnd(), msg, WPARAM(w), LPARAM(x | (y << 16)))
+        };
+        let tick = || send(WM_TIMER, TIMER.get().expect("timer armed"), 0, 0);
+        let proxy = ui.proxy.hwnd();
+        let queue_up = |x: isize, y: isize| {
+            // SAFETY: integer-only message queued to this test's hidden proxy, never desktop input.
+            unsafe { PostMessageW(Some(proxy), WM_LBUTTONUP, WPARAM(0), LPARAM(x | (y << 16))) }
+                .expect("queued");
+        };
+        let dispatch_up = || {
+            let mut msg = MSG::default();
+            // SAFETY: take only our queued up, which the watchdog must have left in the queue.
+            let found = unsafe {
+                PeekMessageW(
+                    &raw mut msg,
+                    Some(proxy),
+                    WM_LBUTTONUP,
+                    WM_LBUTTONUP,
+                    PM_REMOVE,
+                )
+            }
+            .as_bool();
+            assert!(found && msg.hwnd == proxy && msg.message == WM_LBUTTONUP);
+            ui.pointer
+                .message(proxy, msg.message, msg.wParam, msg.lParam)
+        };
+        for reading in [None, Some(false)] {
+            SAMPLE.set(reading);
+            send(WM_LBUTTONDOWN, 1, 202, 40);
+            assert_eq!(TIMER.get(), None, "ineligible press never starts a drag");
+            send(WM_LBUTTONUP, 0, 202, 40);
+            assert!(matches!(told.try_recv(), Ok(NativeEvent::PeekClicked)));
+            assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
+        }
+        let press = |y| {
+            SAMPLE.set(Some(true));
+            send(WM_LBUTTONDOWN, 1, 202, y);
+            SAMPLE.set(Some(false));
+        };
+        press(40);
+        queue_up(202, 40);
+        tick();
+        dispatch_up();
+        assert!(
+            matches!(told.try_recv(), Ok(NativeEvent::PeekClicked)),
+            "the queued corridor up remains its original click"
+        );
+        assert_eq!(TIMER.get(), None);
+        press(4);
+        send(WM_MOUSEMOVE, 1, 208, 4);
+        queue_up(202, 896);
+        tick();
+        dispatch_up();
+        let Ok(NativeEvent::BarReleased {
+            from: Position::TopCenter,
+            position: kumochi_protocol::message::DockPosition::BottomCenter,
+            stamp,
+        }) = told.try_recv()
+        else {
+            panic!("a queued captured up saves its exact drop");
+        };
+        assert_eq!(TIMER.get(), None);
+        ui.pointer.settle(stamp);
+        send(WM_LBUTTONUP, 0, 202, 896);
+        assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
+        for (queued, posted) in [(false, false), (true, false), (true, true)] {
+            press(4);
+            send(WM_MOUSEMOVE, 1, 208, 4);
+            if queued {
+                queue_up(202, 896);
+            }
+            tick();
+            if queued {
+                if posted {
+                    REAL_MOUSE.set(false);
+                    dispatch_up();
+                    REAL_MOUSE.set(true);
+                } else {
+                    tick();
+                    dispatch_up();
+                }
+            }
+            assert_eq!(TIMER.get(), None, "no compositor frame needed to disarm");
+            assert_eq!(ui.pointer.preview(), None);
+            send(WM_LBUTTONUP, 0, 202, 896);
+        }
+        assert_eq!(
+            told.try_recv().err(),
+            Some(TryRecvError::Empty),
+            "no fabricated or late save"
+        );
+        SAMPLE.set(Some(true));
     }
 
     #[test]

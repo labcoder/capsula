@@ -10,10 +10,11 @@ use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::presence::frame_rate::{Focus, FrameLoop, KumoRate};
 use kumochi_shell_core::presence::geometry::peek::{RoundedRect, Visibility};
 use kumochi_shell_core::presence::kumo::{
-    Animator, Facts, FrameState, Mood, Motion, Run, Voice, Wake,
+    Animator, DONE, Facts, FrameState, Mood, Motion, Run, Voice, Wake,
 };
 
 use crate::platform::shell::{DockGeometry, Told};
+use crate::ui::motion::between;
 use crate::ui::theme::{Look, Size};
 
 #[cfg(all(test, windows))]
@@ -41,10 +42,10 @@ const EYE: [f32; 4] = [0.2, 0.4, 0.052, 0.101];
 /// Where the presenter's resting light falls in the drawn body, and its radius.
 const LIGHT: [f32; 3] = [0.08, 0.62, 0.59];
 
-/// The presenter's pose as `kumo.wgsl`'s uniforms, each named as the shader names it.
+/// The presenter's pose as `kumo.wgsl`'s words.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Words {
-    /// Stretch across and up, lift off the floor, and alpha.
+    /// Stretch across and up, lift off the floor, and brightness.
     pub(crate) pose: [f32; 4],
     /// Each eye's centre, half width and half height, left then right.
     pub(crate) eyes: [[f32; 4]; 2],
@@ -59,7 +60,7 @@ pub(crate) struct Words {
 }
 
 impl Words {
-    /// The words in the order `kumo.wgsl` indexes them, so a step writes one uniform.
+    /// The words in the order `kumo.wgsl` indexes them, first in its one uniform.
     pub(crate) fn packed(self) -> [[f32; 4]; 8] {
         let ([left, right], [left_lid, right_lid]) = (self.eyes, self.lids);
         [
@@ -135,6 +136,8 @@ pub(crate) struct Place {
     pub(crate) k: [f32; 4],
     /// How far the box rises above the floor, in units.
     pub(crate) reach: f32,
+    /// A short, foot-rooted landing as the moving card passes eighty percent.
+    pub(crate) squash: f32,
     /// The trail's three puffs, each a floor centre in the box, the points in its unit and alpha.
     pub(crate) puffs: [[f32; 4]; 3],
     /// The card: left, top and width.
@@ -146,49 +149,67 @@ impl Place {
     pub(crate) fn drawn(self) -> bool {
         self.frame[2] > 0.0
     }
+
+    /// The words the shader places by, in the order `kumo.wgsl` indexes them after the pose's.
+    pub(crate) fn packed(self) -> [[f32; 4]; 5] {
+        let [near, mid, far] = self.puffs;
+        [self.k, [self.reach, 0.0, 0.0, 0.0], near, mid, far]
+    }
 }
 
 /// Kumo on the foot of the dock's square for it (`Shapes::kumo`), as wide as the square or a
 /// preset's `width` points, with three still puffs from its crown, or from the card's side
 /// nearest the bar, to where the bar was. Where the window leaves less room above the card than
 /// the tallest pose needs, Kumo sits deeper in the card, so nothing is cut. `None` unless the
-/// peek is open.
-pub(crate) fn place(geometry: DockGeometry, width: Option<f32>) -> Option<Place> {
+/// peek is open or visibly returning.
+pub(crate) fn place(geometry: DockGeometry, width: Option<f32>, travel: f32) -> Option<Place> {
     let local = |rect| geometry.local_shape(RoundedRect { rect, radius: 0.0 });
     let [square_left, _, square_width, ..] = local(geometry.shapes.kumo());
     let width = width.unwrap_or(square_width);
-    if geometry.visibility != Some(Visibility::Open) || !width.is_finite() || width <= 0.0 {
+    if geometry.visibility.is_none()
+        || (geometry.visibility == Some(Visibility::Rest) && travel <= 0.0)
+        || !width.is_finite()
+        || width <= 0.0
+    {
         return None;
     }
     let [left, top, card_width, card_height, _] = geometry.local_shape(geometry.shapes.card());
     let [bar_left, bar_top, bar_width, bar_height, _] =
         geometry.local_shape(geometry.shapes.pill());
     let [_, _, window_width, window_height, _] = local(geometry.envelope);
-    let unit = width / BODY;
-    let (x, y) = (
+    let settled_unit = width / BODY;
+    let (perch_x, perch_y) = (
         square_left + square_width / 2.0,
-        (top + SINK * unit).max(HEAD * unit),
+        (top + SINK * settled_unit).max(HEAD * settled_unit),
     );
     // A work area too small for the card can leave a window too small for Kumo: its word alone
     // then, not a cut cloud.
-    let [across, sag] = SPREAD.map(|part| part * unit);
-    if x < across || x + across > window_width || y + sag > window_height {
+    let [across, sag] = SPREAD.map(|part| part * settled_unit);
+    if perch_x < across || perch_x + across > window_width || perch_y + sag > window_height {
         return Some(Place {
             card: [left, top, card_width],
             ..Place::default()
         });
     }
-    let reach = (BOX[1] * unit).min(y);
     let bar = [bar_left + bar_width / 2.0, bar_top + bar_height / 2.0];
+    let unit = settled_unit * between(0.35, 1.0, travel);
+    let x = between(bar[0], perch_x, travel);
+    let y = between(bar[1], perch_y, travel);
+    let reach = (BOX[1] * unit).min(y);
+    let surface = between(bar[1], top, travel);
     let near = if bar[1] < top {
-        [x, y - 1.014 * unit]
+        [perch_x, perch_y - 1.014 * settled_unit]
     } else if bar[1] > top + card_height {
-        [x, top + card_height]
+        [perch_x, top + card_height]
     } else if bar[0] < left {
         [left, top + card_height / 2.0]
     } else {
         [left + card_width, top + card_height / 2.0]
     };
+    let near = [
+        between(bar[0], near[0], travel),
+        between(bar[1], near[1], travel),
+    ];
     let (across, down) = (bar[0] - near[0], bar[1] - near[1]);
     let length = across.hypot(down).max(1.0);
     let mut puffs = [(0.2_f32, 0.0_f32), (0.5, 2.1), (0.8, 4.2)].map(|(along, turn)| {
@@ -199,7 +220,7 @@ pub(crate) fn place(geometry: DockGeometry, width: Option<f32>) -> Option<Place>
             near[0] + across * along - down * wobble,
             near[1] + down * along + across * wobble + 0.54 * unit,
             unit,
-            if length > 10.0 { 1.0 } else { 0.0 },
+            if length > 10.0 { travel } else { 0.0 },
         ]
     });
     let mut edges = [
@@ -232,18 +253,24 @@ pub(crate) fn place(geometry: DockGeometry, width: Option<f32>) -> Option<Place>
     }
     Some(Place {
         frame: [x0, y0, x1 - x0, y1 - y0],
-        k: [x - x0, y - y0, unit, (y - top) / unit],
+        k: [x - x0, y - y0, unit, (y - surface) / unit],
         reach: reach / unit,
+        squash: if travel > 0.8 && travel < 1.0 {
+            let phase = (travel - 0.8) / 0.2;
+            0.08 * (1.0 - phase) * crate::ui::motion::kumo().progress(phase * 300.0)
+        } else {
+            0.0
+        },
         puffs,
         card: [left, top, card_width],
     })
 }
 
 /// A Gate launch's Kumo: a state the shell has no live source for yet, a size no surface shows
-/// yet, or a pace and drawing no setting picks yet, with the peek held open.
+/// yet, or a pace and drawing no setting picks yet. The peek stays open unless it names the bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Preset {
-    pub(crate) state: Mood,
+    pub(crate) told: Told,
     pub(crate) width: Size,
     pub(crate) look: Option<Look>,
     pub(crate) rate: KumoRate,
@@ -252,34 +279,55 @@ pub(crate) struct Preset {
     pub(crate) still: bool,
     /// As a machine whose shaders don't draw.
     pub(crate) plain: bool,
+    /// Show the bar without holding the peek open.
+    pub(crate) bar: bool,
 }
 
 impl Preset {
-    /// A state's name, then any of `32`, `48`, `day`, `dusk`, `ambient`, `uncapped`, `still` and
-    /// `plain`, joined by colons, the last of a repeated kind winning; `None` for anything else.
+    /// A state's name, then any of `32`, `48`, `day`, `dusk`, `ambient`, `uncapped`, `still`,
+    /// `plain` and `bar`, joined by colons, the last of a repeated kind winning.
     pub(crate) fn parse(value: &str) -> Option<Self> {
         let mut parts = value.split(':');
-        let state = match parts.next()? {
-            "ready" => Mood::Ready,
-            "listening" => Mood::Listening,
-            "speaking" => Mood::Speaking,
-            "thinking" => Mood::Thinking,
-            "working" => Mood::Working,
-            "done" => Mood::Done,
-            "needs-you" => Mood::NeedsYou,
-            "failed" => Mood::Failed,
-            "offline" => Mood::Offline,
-            "quiet" => Mood::Quiet,
+        let now = nsh_core::time::now();
+        let ready = Facts::READY;
+        let run = |run| Facts { run, ..ready };
+        let facts = match parts.next()? {
+            "ready" => ready,
+            "listening" => Facts {
+                listening: true,
+                ..ready
+            },
+            "speaking" => Facts {
+                voice: Voice::Speaking,
+                ..ready
+            },
+            "thinking" => run(Run::Thinking),
+            "working" => run(Run::Working),
+            "done" => run(Run::Done(now)),
+            "needs-you" => run(Run::NeedsYou(now)),
+            "failed" => run(Run::Failed(now)),
+            "offline" => Facts {
+                link: LinkState::Reconnecting,
+                ..ready
+            },
+            "quiet" => Facts {
+                voice: Voice::Off,
+                ..ready
+            },
             _ => return None,
         };
         let mut preset = Self {
-            state,
+            told: Told {
+                facts,
+                then: matches!(facts.run, Run::Done(_)).then(|| (now + DONE, ready)),
+            },
             width: Size::KumoPeek,
             look: None,
             rate: KumoRate::Balanced,
             focus: Focus::Main,
             still: false,
             plain: false,
+            bar: false,
         };
         for part in parts {
             match part {
@@ -291,40 +339,11 @@ impl Preset {
                 "uncapped" => preset.rate = KumoRate::Uncapped,
                 "still" => preset.still = true,
                 "plain" => preset.plain = true,
+                "bar" => preset.bar = true,
                 _ => return None,
             }
         }
         Some(preset)
-    }
-
-    /// The facts that show its state, a notice starting at `now`.
-    pub(crate) fn facts(self, now: Instant) -> Facts {
-        let ready = Facts::READY;
-        let run = |run| Facts { run, ..ready };
-        match self.state {
-            Mood::Ready => ready,
-            Mood::Listening => Facts {
-                listening: true,
-                ..ready
-            },
-            Mood::Speaking => Facts {
-                voice: Voice::Speaking,
-                ..ready
-            },
-            Mood::Thinking => run(Run::Thinking),
-            Mood::Working => run(Run::Working),
-            Mood::Done => run(Run::Done(now)),
-            Mood::NeedsYou => run(Run::NeedsYou(now)),
-            Mood::Failed => run(Run::Failed(now)),
-            Mood::Offline => Facts {
-                link: LinkState::Reconnecting,
-                ..ready
-            },
-            Mood::Quiet => Facts {
-                voice: Voice::Off,
-                ..ready
-            },
-        }
     }
 }
 
@@ -346,18 +365,10 @@ impl Input {
         clippy::fn_params_excessive_bools,
         reason = "reduced motion and whether shaders draw, as the platform reports them"
     )]
-    pub(crate) fn new(
-        preset: Option<(Preset, Facts)>,
-        told: Told,
-        reduced: bool,
-        shader: bool,
-    ) -> Self {
-        let (preset, told) = preset.map_or((None, told), |(preset, facts)| {
-            (Some(preset), Told::only(facts))
-        });
+    pub(crate) fn new(preset: Option<Preset>, told: Told, reduced: bool, shader: bool) -> Self {
         let still = reduced || preset.is_some_and(|preset| preset.still);
         Self {
-            told,
+            told: preset.map_or(told, |preset| preset.told),
             motion: if still { Motion::Reduced } else { Motion::Full },
             shader: shader && !preset.is_some_and(|preset| preset.plain),
             rate: preset.map_or_else(KumoRate::default, |preset| preset.rate),

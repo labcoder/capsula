@@ -5,20 +5,26 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::AtomicBool};
 
 use kumochi_protocol::BUILD_ID;
-use kumochi_protocol::constants::{SHELL_EXE, STORE_FILE};
-use kumochi_protocol::message::{CAPABILITY_LEN, Capability, Incarnation, RunId, ThreadId};
+use kumochi_protocol::constants::{
+    CREDENTIAL_SERVICE, SESSION_LOCK, SHELL_EXE, STORE_FILE, VOICE_CONTAINER,
+};
+use kumochi_protocol::message::{
+    CAPABILITY_LEN, Capability, Category, EraseState, Incarnation, Remaining, RunId, ThreadId,
+};
 
 use crate::config::Config;
 use crate::config::tuning::{OAuthTuning, TokenTuning};
 use crate::connections::model::budget::Budget;
 #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
 use crate::connections::model::text_observation::Observation;
-use crate::ipc::{self, Identity, Pipes};
+use crate::erase;
+use crate::ipc::{self, Identity, Maintained, Pipes};
 use crate::platform::{self, Job, Mode, SessionLock, native_workers};
 use crate::runtime::{Brain, Quit, Selected, Shutdown, Stage, account::Accounts};
 use crate::store::{self, SceneState, Store};
 use crate::{
-    BrainError, STARTUP_LOG_TARGET, StartMode, accounts, credential, engine, serve, start_screen,
+    BrainError, Restart, STARTUP_LOG_TARGET, StartMode, accounts, credential, engine, serve,
+    start_screen,
 };
 pub(crate) mod custody;
 pub(crate) mod instance;
@@ -69,24 +75,57 @@ struct Lifecycle {
     published: bool,
 }
 
+/// How long the restart barrier waits for the shell that asked for the erase to end.
+const SHELL_END_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub(super) async fn run_admitted(
     admission: Result<StartMode, BrainError>,
+    start_logging: impl FnOnce() -> bool,
     #[cfg(test)] starting: impl FnOnce(),
-) -> Result<(), BrainError> {
+) -> Result<Option<Restart>, BrainError> {
     let mode = admission?;
     #[cfg(test)]
     starting();
-    let lifecycle = Lifecycle::acquire(platform::session_id()?)?;
-    let opened = open_state(mode, &lifecycle.exe, &mut false)?;
+    let mut lifecycle = Lifecycle::acquire(platform::session_id()?)?;
+    let store = store::default_path()?;
+    // Nothing is logged until the profile is known to owe no erase, so an erase writes no log.
+    let profile = super::profile_lock(&store.with_file_name(SESSION_LOCK))?;
+    let receipt = match erase::owed(profile.data_dir()) {
+        Ok(None) => None,
+        Ok(Some(_)) => {
+            let maintained = lifecycle.maintain(&profile).await;
+            // Its capability goes however maintenance ended; the ordinary start publishes anew.
+            lifecycle.retract_capability();
+            let Some(complete) = maintained? else {
+                return Ok(None);
+            };
+            Some(complete)
+        }
+        Err(_) => return Err(BrainError::EraseOwed),
+    };
+    if !start_logging() {
+        return Err(BrainError::Logging);
+    }
+    let opened = open_state(mode, &lifecycle.exe, profile, &store, &mut false)?;
     let mut lifecycle = lifecycle.start(Mode::Detached, opened, accounts, |_, _| Ok(()))?;
+    if let Some(receipt) = receipt {
+        let brain = lifecycle.stages.brain.as_mut().expect("started brain");
+        brain.owe_erase_receipt(receipt);
+    }
     let identity = lifecycle.publish_capability()?;
     tracing::info!(target: STARTUP_LOG_TARGET, incarnation = ?identity.incarnation, build = BUILD_ID, "listening");
     let brain = lifecycle.stages.brain.as_mut().expect("started brain");
     let ended = serve(&mut lifecycle.pipes, &identity, brain).await;
+    let erased = brain.erase_ended().is_some();
     let settlement = lifecycle
         .settle(&ended, Job::shut_down, credential::delete)
         .await;
-    detached_exit(ended, settlement)
+    detached_exit(ended, settlement)?;
+    let shell = lifecycle.pipes.served().cloned();
+    Ok(
+        (erased && Box::pin(lifecycle.restarts(settlement, shell)).await)
+            .then_some(Restart(identity.shell_image)),
+    )
 }
 
 /// What each lifecycle stage was seen to do after serving.
@@ -180,6 +219,88 @@ impl Lifecycle {
             .map_err(BrainError::publish_refused)?;
         self.published = true;
         Ok(identity)
+    }
+
+    /// Serves a start that owes an erase until it's complete or the shell quits: the `Complete` it
+    /// reached, or none. It runs before logging and before anything else of the profile opens.
+    /// The first attempt runs before the capability is published, since the erase removes the
+    /// instance capability it finds; a publication that fails then ends only the serving.
+    async fn maintain(
+        &mut self,
+        profile: &Arc<SessionLock>,
+    ) -> Result<Option<EraseState>, BrainError> {
+        let remote_confirmed = erase::remote_confirmed(profile.data_dir());
+        let lock = Arc::clone(profile);
+        let erase = move || {
+            let lock = Arc::clone(&lock);
+            tokio::task::spawn_blocking(move || {
+                let remaining = erase_profile(&lock);
+                if remaining.is_empty() {
+                    EraseState::Complete { remote_confirmed }
+                } else {
+                    EraseState::Incomplete { remaining }
+                }
+            })
+        };
+        let first = ipc::attempt(erase()).await;
+        if matches!(first, EraseState::Complete { .. }) {
+            return Ok(Some(first));
+        }
+        let identity = self.publish_capability()?;
+        let epochs = &mut self.stages.epochs;
+        let incarnation = identity.incarnation;
+        let maintained = self
+            .pipes
+            .maintain(&identity, || epochs.reserve(incarnation), first, erase)
+            .await?;
+        Ok((maintained == Maintained::Complete)
+            .then_some(EraseState::Complete { remote_confirmed }))
+    }
+
+    /// The restart barrier after an erase that may be recorded (design v4, amendment 3): the shell
+    /// that asked for it has ended, every stage settled and the capability went, then the pipes
+    /// and the profile lock let go. True only when all of it is shown, so a fresh shell can start;
+    /// otherwise nothing starts, and the next launch runs the erase.
+    async fn restarts(
+        mut self,
+        settlement: Settlement,
+        shell: Option<platform::ShellProcess>,
+    ) -> bool {
+        let Settlement {
+            runtime,
+            helpers,
+            item,
+        } = settlement;
+        let settled = [
+            runtime.store,
+            runtime.settings,
+            runtime.claude,
+            runtime.account,
+            helpers,
+            item,
+        ]
+        .iter()
+        .all(|stage| *stage <= Stage::Late);
+        let ended = match shell {
+            None => true,
+            Some(shell) => {
+                tokio::time::timeout(SHELL_END_WAIT, ipc::ended(Some(&shell)))
+                    .await
+                    .is_ok()
+                    && matches!(shell.exited(), Ok(true))
+            }
+        };
+        let profile = self.stages.profile.take();
+        drop(self);
+        let released = profile.and_then(Arc::into_inner).is_some();
+        settled && ended && released
+    }
+
+    /// Deletes the capability this lifecycle published, the item its session names.
+    fn retract_capability(&mut self) {
+        if self.published && credential::delete(self.session).is_ok() {
+            self.published = false;
+        }
     }
 
     /// Quits or closes the Brain, ends the helpers with `shut_down` and deletes a published
@@ -345,7 +466,48 @@ enum Checkpoint {
     Helpers,
 }
 
-fn open_state(mode: StartMode, exe: &Path, acquired: &mut bool) -> Result<OpenedState, BrainError> {
+/// Erases the profile `lock` holds, with the platform's credential store, folders and container.
+fn erase_profile(lock: &Arc<SessionLock>) -> Remaining {
+    let credentials = platform::credential::admitted_store();
+    match (erase_roots(lock.data_dir()), credentials) {
+        (Ok(profile), Ok(credentials)) => {
+            erase::run(lock, &profile, credentials, CREDENTIAL_SERVICE, || {
+                platform::Container::delete(VOICE_CONTAINER)
+            })
+        }
+        (roots, credentials) => {
+            let mut remaining = Remaining::default();
+            if let Err(category) = roots {
+                remaining.add(category);
+            }
+            if credentials.is_err() {
+                remaining.add(Category::Connections);
+            }
+            remaining
+        }
+    }
+}
+
+/// The folders an erase of `local` empties besides it, the one check a live request and a
+/// maintenance start share: Claude Code's base must be `local` and the roaming folder apart from
+/// it, as `erase::run` requires. Otherwise what's left: a folder that's missing or misplaced.
+pub(crate) fn erase_roots(local: &Path) -> Result<erase::Profile, Category> {
+    let roaming = platform::config_dir().ok_or(Category::Settings)?;
+    let claude = native_workers::claude_base().ok_or(Category::ClaudeSignIn)?;
+    let profile = erase::Profile { roaming, claude };
+    if !profile.fits(local) {
+        return Err(Category::Other);
+    }
+    Ok(profile)
+}
+
+fn open_state(
+    mode: StartMode,
+    exe: &Path,
+    profile: Arc<SessionLock>,
+    store: &Path,
+    acquired: &mut bool,
+) -> Result<OpenedState, BrainError> {
     #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
     Observation::prepare(exe);
     #[cfg(all(windows, any(debug_assertions, feature = "gate-draw-replay")))]
@@ -357,10 +519,11 @@ fn open_state(mode: StartMode, exe: &Path, acquired: &mut bool) -> Result<Opened
         let _ = (mode, exe);
         None
     };
-    OpenedState::load_marking(
-        &store::default_path()?,
+    OpenedState::open_marking(
+        || super::open_held(profile, store),
         platform::config_dir,
         replay,
+        Budget::from_env(),
         acquired,
     )
 }
@@ -375,6 +538,11 @@ fn open_state_held(
     acquired: &mut bool,
 ) -> Result<OpenedState, BrainError> {
     let folder = profile.data_dir().to_owned();
+    // shortcut: a parent-bound start can't run an owed erase, so it refuses to open; run it here
+    // when this platform's credential store can name every entry.
+    if !matches!(erase::owed(&folder), Ok(None)) {
+        return Err(BrainError::EraseOwed);
+    }
     let store = folder.join(STORE_FILE);
     OpenedState::open_marking(
         || super::open_held(profile, &store),
@@ -397,6 +565,7 @@ impl OpenedState {
 
     /// Sets `acquired` once a store may be open, so its owner can tell a failure after that from
     /// one before.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     fn load_marking(
         path: &Path,
         config_dir: impl FnOnce() -> Option<PathBuf>,

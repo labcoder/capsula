@@ -272,6 +272,57 @@ const CONFIRMED: Settlement = Settlement {
     item: Stage::Confirmed,
 };
 
+/// A fresh shell starts only once the old one ended, every stage settled and the profile lock
+/// was the last one held.
+#[tokio::test(start_paused = true)]
+async fn a_fresh_shell_starts_only_once_the_whole_restart_barrier_is_shown() {
+    let scratch = Scratch::new("startup-restart");
+    let mut unsettled = CONFIRMED;
+    unsettled.runtime.settings = Stage::Outstanding;
+    for (slot, settlement, state, shared, expected, why) in [
+        (
+            40,
+            CONFIRMED,
+            ShellProcess::RESTART,
+            false,
+            true,
+            "all of it shown",
+        ),
+        (41, CONFIRMED, 0, false, false, "the old shell still runs"),
+        (
+            42,
+            unsettled,
+            ShellProcess::RESTART,
+            false,
+            false,
+            "a settings write still out",
+        ),
+        (
+            43,
+            CONFIRMED,
+            ShellProcess::RESTART,
+            true,
+            false,
+            "the profile lock still held",
+        ),
+    ] {
+        let lock = Arc::new(
+            SessionLock::try_acquire(&scratch.dir().join(format!("restart-{slot}.lock")))
+                .expect("profile lock"),
+        );
+        let held = shared.then(|| Arc::clone(&lock));
+        let mut lifecycle = lifecycle(slot);
+        lifecycle.stages.profile = Some(lock);
+        let shell = ShellProcess::fixture(7, Arc::new(AtomicU8::new(state)));
+        assert_eq!(
+            Box::pin(lifecycle.restarts(settlement, Some(shell))).await,
+            expected,
+            "{why}"
+        );
+        drop(held);
+    }
+}
+
 /// Settles a served brain and a real Job, with nothing published.
 async fn settled(
     slot: u32,
@@ -409,4 +460,24 @@ async fn assert_profile_free(scratch: &Scratch) {
             Err(error) => panic!("the unwind kept the profile lock: {error}"),
         }
     }
+}
+
+#[test]
+fn an_owed_erase_keeps_the_profile_closed() {
+    let scratch = Scratch::trusted("startup-erase-owed");
+    let lock = Arc::new(
+        crate::platform::SessionLock::try_acquire(&scratch.dir().join(SESSION_LOCK))
+            .expect("profile lock"),
+    );
+    erase::mark(scratch.dir(), erase::Models::Remove).expect("owed");
+    let mut acquired = false;
+
+    let opened = open_state_held(lock, None, Budget::default(), &mut acquired);
+
+    assert!(matches!(opened, Err(BrainError::EraseOwed)));
+    assert!(!acquired);
+    assert!(
+        !scratch.dir().join(STORE_FILE).exists(),
+        "the store is never made while the erase is owed"
+    );
 }

@@ -451,8 +451,10 @@ rounded once. Sizes below are logical pixels.
   the bar and pushed to stay 12 inside the work area. On a work area too small for it, the card
   shrinks to what fits inside those margins (140 × 110 gives a 116 × 34 card) rather than leave it.
 - **Kumo.** A 64 square centred on the card's upper side. Kumo is a picture and owns no input pixels.
-  At the upper end of a side edge his square lies above the work area. A place whose Kumo square
-  would leave the coordinate range is refused.
+  On a side edge, the card moves down only as far as needed to make room for Kumo above it,
+  stopping at the card's lower margin if the work area is too short for both. The bar stays put,
+  and Kumo keeps the same place on the card at either end. A place whose Kumo square would
+  leave the coordinate range is refused.
 - **Panel.** 520 wide, at most 600 tall and never taller than the work area less 48, radius 22,
   24 from the edge, centred on the bar and kept 12 inside the work area.
 
@@ -509,7 +511,9 @@ Only `Surfaces` asks for a hide, and the hide names its opening.
   only the clock, so a late timer closes nothing whose deadline still runs. The dock owns no pixel
   under a fullscreen app, once the panel reports `Shown`, or while the window is shown and not
   minimized. Showing the panel or the window, and entering or leaving fullscreen, releases the
-  pointer and the deadlines; a voice turn stays. Until the NativeShell pump holds a `Surfaces`, its bare peek drives `PeekHolders` directly.
+  pointer and the deadlines; a voice turn stays. The NativeShell pump starts unplaced and
+  forwards the native dock's receipts to `Surfaces`. A drag temporarily shows just the band:
+  it releases hover but preserves a running turn and the maximum deadline.
 - **Requests to type.** Only a click inside the open peek, the shortcut's double tap, the tray's
   icon and the window's "Back to the dock" make one; a hover, a tap or click on the bar, voice and
   every report never do. While a window exists, minimized or not, every request but "Back to the

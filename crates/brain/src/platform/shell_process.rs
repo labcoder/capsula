@@ -133,6 +133,9 @@ impl ShellProcess {
     /// A fixture's state for a process that exited with code 0; 1 is any other exit.
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub(crate) const CLEAN: u8 = 3;
+    /// A fixture's state for a process that exited asking for a fresh shell.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub(crate) const RESTART: u8 = 4;
 
     #[cfg(windows)]
     pub(super) fn new(pid: u32, handle: std::os::windows::io::OwnedHandle) -> Self {
@@ -252,7 +255,7 @@ impl ShellProcess {
             #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             Owner::Fixture(ref state, _) => match state.load(Ordering::Acquire) {
                 0 => Ok(false),
-                1 | Self::CLEAN => Ok(true),
+                1 | Self::CLEAN | Self::RESTART => Ok(true),
                 _ => Err(io::ErrorKind::Other.into()),
             },
             #[cfg(test)]
@@ -264,22 +267,29 @@ impl ShellProcess {
         }
     }
 
-    /// Whether the process has exited with code 0, as the shell does when it ends on purpose.
-    /// Unknown counts as not clean.
-    pub(crate) fn quit_cleanly(&self) -> bool {
+    /// The code the process exited with, read from its handle: 0 when the shell ended on purpose,
+    /// [`SHELL_EXIT_RESTART`](kumochi_protocol::constants::SHELL_EXIT_RESTART) when it asked for a
+    /// fresh one. None while it runs or when the code can't be read.
+    pub(crate) fn exit_code(&self) -> Option<u32> {
         match *self.owner {
             #[cfg(windows)]
             Owner::Native(ref handle) => {
                 use std::os::windows::io::AsHandle as _;
                 matches!(super::has_exited(handle.as_handle()), Ok(true))
-                    && matches!(super::exit_code(handle.as_handle()), Ok(0))
+                    .then(|| super::exit_code(handle.as_handle()).ok())
+                    .flatten()
             }
             #[cfg(target_os = "macos")]
-            Owner::Parent(_) => false,
+            Owner::Parent(_) => None,
             #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-            Owner::Fixture(ref state, _) => state.load(Ordering::Acquire) == Self::CLEAN,
+            Owner::Fixture(ref state, _) => match state.load(Ordering::Acquire) {
+                Self::CLEAN => Some(0),
+                Self::RESTART => Some(kumochi_protocol::constants::SHELL_EXIT_RESTART.into()),
+                1 => Some(1),
+                _ => None,
+            },
             #[cfg(test)]
-            Owner::Watched(..) => false,
+            Owner::Watched(..) => None,
         }
     }
 
@@ -394,12 +404,18 @@ mod tests {
     }
 
     #[test]
-    fn only_a_code_zero_exit_quit_cleanly() {
+    fn only_an_ended_process_has_an_exit_code() {
         let state = |value| ShellProcess::fixture(7, Arc::new(AtomicU8::new(value)));
-        assert!(state(ShellProcess::CLEAN).quit_cleanly());
         assert_eq!(state(ShellProcess::CLEAN).exited().ok(), Some(true));
-        for (value, why) in [(0, "running"), (1, "crashed"), (2, "unknown")] {
-            assert!(!state(value).quit_cleanly(), "{why}");
+        assert_eq!(state(ShellProcess::RESTART).exited().ok(), Some(true));
+        for (value, code) in [
+            (0, None),
+            (1, Some(1)),
+            (2, None),
+            (ShellProcess::CLEAN, Some(0)),
+            (ShellProcess::RESTART, Some(76)),
+        ] {
+            assert_eq!(state(value).exit_code(), code, "state {value}");
         }
     }
 

@@ -6,12 +6,12 @@
 use kumochi_protocol::Secret;
 use kumochi_protocol::message::{Action, Cleanup, ErrorKey};
 
-use super::lane::Lane;
+use super::lane::{Lane, Save};
 use super::sweep::Pass;
 use super::{AccountState, Done, Effect, Job, Loaded, Queued, error};
 use crate::connections::error::VaultError;
 use crate::connections::marker::{Disposition, MarkerUpdate, Phase, SignOut};
-use crate::connections::records::Revocable;
+use crate::connections::records::{Origin, Revocable};
 
 /// A sign-out, from admission or a startup load until Finish.
 #[derive(Debug)]
@@ -21,6 +21,8 @@ pub(super) struct Leaving {
     disposition: Option<Disposition>,
     /// The step was refused; it waits for Retry or the next start.
     stuck: Option<Cleanup>,
+    /// Delete everything takes a set whose save was refused rather than retrying that save.
+    take_held: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,41 +41,74 @@ enum Step {
     Delete,
 }
 
+#[derive(Clone, Copy)]
+enum Leave {
+    SignOut(Disposition),
+    DeleteEverything,
+}
+
 impl AccountState {
     /// Admission: the attempt is cancelled and the account dropped from memory, then the
     /// promotion write makes the sign-out durable. A dispatched save of the current attempt
     /// still lands, as a disk fact Prepare adopts; the promotion queues behind it.
     pub(super) fn sign_out(&mut self, effects: &mut Vec<Effect>) {
-        if !self.saving_current()
-            && self
-                .loaded
-                .account
-                .as_ref()
-                .is_none_or(|account| account.expose().tokens.is_none())
-            && !self.session_ended()
-        {
-            return;
-        }
         let disposition = if self.unavailable {
             Disposition::Erase
         } else {
             Disposition::Keep
         };
-        self.attempt += 1;
-        self.admitting = None;
-        self.deferred = None;
-        self.moved(effects);
-        if self.live.take().is_some() {
-            effects.push(Effect::Close);
+        self.leave(Leave::SignOut(disposition), effects);
+    }
+
+    /// Delete everything also ends a first sign-in and adopts any held set it issued.
+    pub(super) fn erase_sign_out(&mut self, effects: &mut Vec<Effect>) {
+        if let Some(leaving) = &mut self.leaving {
+            leaving.take_held = true;
+        } else {
+            self.leave(Leave::DeleteEverything, effects);
         }
+    }
+
+    fn leave(&mut self, leave: Leave, effects: &mut Vec<Effect>) {
+        let erase = matches!(leave, Leave::DeleteEverything);
+        let owed = self.saving_current()
+            || (erase && self.held())
+            || self
+                .loaded
+                .account
+                .as_ref()
+                .is_some_and(|account| account.expose().tokens.is_some())
+            || self.session_ended();
+        if !owed {
+            if erase {
+                self.cancel_attempt(effects);
+            }
+            return;
+        }
+        self.cancel_attempt(effects);
+        self.moved(effects);
         self.loaded.account = None;
         self.loaded.notice = true;
+        let disposition = match leave {
+            Leave::SignOut(disposition) => disposition,
+            Leave::DeleteEverything => Disposition::Erase,
+        };
         self.leaving = Some(Leaving {
             step: Step::Promote(disposition),
             disposition: Some(disposition),
             stuck: None,
+            take_held: erase,
         });
         self.step(Job::Marker(MarkerUpdate::Promote(disposition)));
+    }
+
+    fn cancel_attempt(&mut self, effects: &mut Vec<Effect>) {
+        self.attempt += 1;
+        self.admitting = None;
+        self.deferred = None;
+        if self.live.take().is_some() {
+            effects.push(Effect::Close);
+        }
     }
 
     /// The vault made the person's Forget durable as a `Discard` sign-out: it goes on as any
@@ -91,6 +126,7 @@ impl AccountState {
             step: Step::Settle,
             disposition: Some(Disposition::Discard),
             stuck: None,
+            take_held: false,
         });
     }
 
@@ -101,6 +137,7 @@ impl AccountState {
             step: if deleting { Step::Delete } else { Step::Settle },
             disposition: Some(sign_out.disposition),
             stuck: None,
+            take_held: false,
         });
         if deleting {
             self.step(Job::Finish);
@@ -114,6 +151,7 @@ impl AccountState {
             step: Step::Read,
             disposition: None,
             stuck: Some(Cleanup::Refused),
+            take_held: false,
         });
         self.loaded = Loaded {
             notice: true,
@@ -170,7 +208,30 @@ impl AccountState {
     }
 
     /// Starts Prepare once nothing outstanding can still change the list.
-    pub(super) fn settle(&mut self) {
+    pub(super) fn settle(&mut self, effects: &mut Vec<Effect>) {
+        if self.leaving.as_ref().is_some_and(Leaving::taking_held)
+            && self.pass == Pass::Idle
+            && self.held()
+        {
+            let Lane::Owning { save, .. } = std::mem::replace(&mut self.lane, Lane::RevokingHeld)
+            else {
+                unreachable!("a held lane owns a set");
+            };
+            let entry = match save {
+                Save::List(entry) | Save::Discard(entry) => entry,
+                Save::Account(account) | Save::Rotated { account, .. } => {
+                    let account = account.expose();
+                    let tokens = account.tokens.as_ref().expect("a held save has tokens");
+                    Secret::new(Revocable {
+                        client_id: account.client_id.clone(),
+                        refresh_token: tokens.refresh_token.clone(),
+                        added_at: 0,
+                        origin: Origin::Exchange,
+                    })
+                }
+            };
+            return effects.push(Effect::Revoke(vec![entry]));
+        }
         if let Some(leaving) = &mut self.leaving
             && leaving.step == Step::Settle
             && leaving.stuck.is_none()
@@ -184,6 +245,17 @@ impl AccountState {
 
     /// The sign-out's own revocation run ended.
     pub(super) fn revoked_for_sign_out(&mut self, confirmed: Vec<Secret<Revocable>>) {
+        if matches!(self.lane, Lane::RevokingHeld) {
+            self.lane = Lane::Free;
+            // No held set has cleared its pending flag. Only confirmation lets us clear it;
+            // otherwise Checkpoint turns that flag into the durable unconfirmed notice.
+            if !confirmed.is_empty() {
+                self.jobs.push_back(Queued::Finished {
+                    outcome_unknown: false,
+                });
+            }
+            return;
+        }
         let Some(leaving) = self
             .leaving
             .as_mut()
@@ -247,5 +319,11 @@ impl AccountState {
 
     fn step(&mut self, job: Job) {
         self.jobs.push_back(Queued::Leaving(job));
+    }
+}
+
+impl Leaving {
+    pub(super) fn taking_held(&self) -> bool {
+        self.take_held
     }
 }

@@ -238,6 +238,15 @@ impl Presence {
                     last_run,
                     ..
                 } => self.thread_deleted(thread, outcome, last_run, cx),
+                LinkEvent::ProfileErase {
+                    generation,
+                    request,
+                    state,
+                } => {
+                    if let Some(update) = self.runs.profile_erased(generation, request, state) {
+                        tracing::info!(?update, "profile erase");
+                    }
+                }
                 LinkEvent::MainChatCleared { .. } | LinkEvent::HistoryCleanupPending { .. } => {}
                 LinkEvent::TurnRefused { turn, thread, .. } => {
                     if let Some(restore) = self.runs.refused(turn, thread) {
@@ -945,6 +954,11 @@ impl Presence {
     }
 
     pub(super) fn link_state(&mut self, state: LinkState, cx: &mut Context<'_, Self>) {
+        // The brain starts a fresh shell for the erase; this one ends without telling it Quit.
+        if state == LinkState::Restarting {
+            self.quit(cx);
+            return;
+        }
         self.chat_notice.clear();
         self.end_selection(crate::presenter::overlay_input::ExitCause::BrainLost, cx);
         let lead = state.lead();

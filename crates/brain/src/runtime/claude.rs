@@ -76,6 +76,8 @@ pub(crate) struct Claude {
     again: bool,
     /// A Disconnect is still to finish.
     cleaning: bool,
+    /// Whether the last Disconnect's own sign-out exited cleanly; none since Delete everything's.
+    logged_out: Option<bool>,
     /// The generation a Cancel started: its Status decides whether Kumochi's folder goes.
     cancelled: Option<u64>,
     /// The launches admitted, until each one's teardown is over and its report, if one is due,
@@ -192,6 +194,7 @@ impl Claude {
             recheck: None,
             again: false,
             cleaning: false,
+            logged_out: None,
             cancelled: None,
             launches: Vec::new(),
             warm: None,
@@ -339,6 +342,27 @@ impl Claude {
         }
     }
 
+    /// Delete everything's Disconnect, which signs Claude Code out before its folder goes. False
+    /// when a sign-in may be left that it couldn't start on: there's no lane to sign out with, or
+    /// the lane refused the job.
+    pub(crate) fn disconnect_for_erase(&mut self) -> bool {
+        self.logged_out = None;
+        self.op(ConnectionOp::DisconnectClaudeCode);
+        self.lane.is_some() && (self.sign_in != SignInStore::FileWithDacl || self.cleaning)
+    }
+
+    /// Whether the Disconnect has ended, and whether Claude Code confirmed its sign-out; `None`
+    /// while it runs. With none started there was nothing to sign out.
+    pub(crate) fn erase_signed_out(&self) -> Option<bool> {
+        if !self.cleaning {
+            Some(self.logged_out != Some(false))
+        } else if self.out.is_none() {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
     /// A lane result and, for a failed question, its terminal before the sign-out is published.
     fn done(
         &mut self,
@@ -382,8 +406,9 @@ impl Claude {
                     (false, SignInStore::FileWithDacl) => ClaudeCodeView::SignedOut { version },
                 };
             }
-            Ok(Outcome::Removed) => {
+            Ok(Outcome::Removed { logged_out }) => {
                 self.cleaning = false;
+                self.logged_out = Some(logged_out);
                 if self.finds {
                     self.again = true;
                 } else {

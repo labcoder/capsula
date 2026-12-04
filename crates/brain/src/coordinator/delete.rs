@@ -35,6 +35,14 @@ pub struct ClearMainKey {
     pub(crate) request: u32,
 }
 
+/// A Delete everything's identity on the connection that asked, with what it keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EraseKey {
+    pub(crate) epoch: u64,
+    pub(crate) request: u32,
+    pub(crate) models: crate::erase::Models,
+}
+
 #[derive(Debug)]
 pub(super) struct ClearingMain {
     key: ClearMainKey,
@@ -150,15 +158,44 @@ impl Coordinator {
     /// Classifies the turn just counted. Fences the turn has passed retire after.
     pub(super) fn admits(&mut self, thread: Option<ThreadId>) -> bool {
         let read = self.turns_read;
-        let refused = thread.is_some_and(|thread| {
-            self.deleting_thread(thread)
-                || self
-                    .fenced
-                    .iter()
-                    .any(|&(fenced, before)| fenced == thread && read <= before)
-        });
+        let refused = self.erasing.is_some()
+            || thread.is_some_and(|thread| {
+                self.deleting_thread(thread)
+                    || self
+                        .fenced
+                        .iter()
+                        .any(|&(fenced, before)| fenced == thread && read <= before)
+            });
         self.fenced.retain(|&(_, before)| before > read);
         !refused
+    }
+
+    /// Fences every turn and ask for a Delete everything before the store checks it, as Clear
+    /// sets its own fence before its op; false, with nothing fenced, while work still owns the
+    /// profile: a run current or ending, a lease held or failed closed, a delete or Clear in
+    /// flight, the background job, or another erase.
+    pub(crate) fn fence_erase(&mut self, key: EraseKey) -> bool {
+        if self.erasing.is_some()
+            || self.current.is_some()
+            || !self.ending.is_empty()
+            || !self.leases.is_empty()
+            || self.deletes_pending()
+            || self.job.is_some()
+        {
+            return false;
+        }
+        self.erasing = Some(key);
+        true
+    }
+
+    /// The fenced erase, if any.
+    pub(crate) fn erasing(&self) -> Option<EraseKey> {
+        self.erasing
+    }
+
+    /// An erase that wasn't recorded: turns and asks are admitted again.
+    pub(crate) fn release_erase(&mut self) {
+        self.erasing = None;
     }
 
     pub(crate) fn clear_main(&mut self, key: ClearMainKey, after_turns: u32) -> Vec<Effect> {

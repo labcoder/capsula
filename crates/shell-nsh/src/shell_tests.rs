@@ -11,7 +11,7 @@ use kumochi_protocol::message::{
 use kumochi_scene::deferred::Deferred;
 use kumochi_scene::text::Bounded;
 use kumochi_shell_core::presence::dock::Shown;
-use kumochi_shell_core::presence::kumo::Run;
+use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::role::Role;
 use kumochi_shell_core::presenter::fixture::{commit_frame, header, rect};
 
@@ -510,7 +510,7 @@ fn failed() -> LinkEvent {
     LinkEvent::State(LinkState::Failed)
 }
 
-fn settings_at(generation: u64, position: DockPosition) -> LinkEvent {
+pub(super) fn settings_at(generation: u64, position: DockPosition) -> LinkEvent {
     LinkEvent::Settings {
         generation,
         view: SettingsView {
@@ -640,7 +640,7 @@ fn owed(shell: &mut Shell) -> Vec<String> {
     shell
         .owed
         .drain(..)
-        .filter(|owed| !matches!(owed, Owed::Next(Next::Kumo(_))))
+        .filter(|owed| !matches!(owed, Owed::Next(Next::Kumo(_) | Next::PeekCopy(_))))
         .map(|owed| match owed {
             Owed::Act(act) => name(Some(&act)).to_owned(),
             Owed::Next(Next::Offer(Some(id))) => format!("offer {id}"),
@@ -653,8 +653,10 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Wake(_)) => "wake".to_owned(),
             Owed::Next(Next::DockPlaced(_)) => "placed".to_owned(),
             Owed::Next(Next::Peek(want)) => format!("peek {want:?}"),
+            Owed::Next(Next::SettleBar(stamp)) => format!("settled bar {stamp}"),
             Owed::Next(Next::Watch(_)) => "watch".to_owned(),
             Owed::Next(Next::Kumo(_)) => "kumo".to_owned(),
+            Owed::Next(Next::PeekCopy(_)) => "peek copy".to_owned(),
         })
         .collect()
 }
@@ -756,16 +758,16 @@ fn a_confirmed_retry_waits_and_suspends_only_the_attempt_watch() {
 fn a_duplicate_retry_pick_starts_one_attempt() {
     let now = Instant::now();
     let (mut shell, _) = placed(LinkHandle::detached(), now);
-    assert!(pick(&mut shell, Pick::Retry, now).is_none());
+    assert!(pick(&mut shell, Pick::Retry(1), now).is_none());
     assert!(owed(&mut shell).is_empty(), "nothing is offered");
     assert!(shell.apply(failed()).is_none());
-    assert!(pick(&mut shell, Pick::Retry, now).is_none());
+    assert!(pick(&mut shell, Pick::Retry(1), now).is_none());
     assert_eq!(owed(&mut shell), ["offer 1"], "asked, not shown");
     shown(&mut shell, 1, now);
     assert_eq!(owed(&mut shell), ["waiting"]);
-    assert!(pick(&mut shell, Pick::Retry, now).is_none());
+    assert!(pick(&mut shell, Pick::Retry(1), now).is_none());
     assert_eq!(owed(&mut shell), ["retry", "reconnecting", "withdraw"]);
-    assert!(pick(&mut shell, Pick::Retry, now).is_none());
+    assert!(pick(&mut shell, Pick::Retry(1), now).is_none());
     assert!(owed(&mut shell).is_empty(), "one attempt");
 }
 
@@ -773,7 +775,7 @@ fn a_duplicate_retry_pick_starts_one_attempt() {
 fn retry_failure_eof_and_quit_settle() {
     let now = Instant::now();
     let (mut shell, _) = waiting(now);
-    assert!(pick(&mut shell, Pick::Retry, now).is_none());
+    assert!(pick(&mut shell, Pick::Retry(1), now).is_none());
     assert_eq!(owed(&mut shell), ["retry", "reconnecting", "withdraw"]);
     assert!(shell.apply(failed()).is_none());
     assert_eq!(
@@ -788,9 +790,14 @@ fn retry_failure_eof_and_quit_settle() {
     );
     shown(&mut shell, 2, now);
     assert_eq!(owed(&mut shell), ["waiting"]);
+    assert!(pick(&mut shell, Pick::Retry(1), now).is_none());
+    assert!(
+        owed(&mut shell).is_empty(),
+        "a stale menu cannot consume the new offer"
+    );
     assert!(pick(&mut shell, Pick::Quit, now).is_none());
     assert_eq!(owed(&mut shell), ["quit"]);
-    assert!(pick(&mut shell, Pick::Retry, now).is_none());
+    assert!(pick(&mut shell, Pick::Retry(1), now).is_none());
     assert!(pick(&mut shell, Pick::Quit, now).is_none());
     assert!(pick(&mut shell, Pick::Position(DockPosition::TopLeft), now).is_none());
     shown(&mut shell, 2, now);
@@ -882,6 +889,94 @@ fn a_position_pick_saves_and_moves_and_a_refusal_puts_it_back() {
     assert!(controls(&heard).is_empty(), "once");
 }
 
+#[test]
+fn a_preview_cannot_confirm_a_saved_place_and_a_stale_release_cannot_write() {
+    let now = Instant::now();
+    let (link, heard) = recording();
+    let (mut shell, _) = placed(link, now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(settings_at(1, DockPosition::Center));
+    let origin = DockGeometry::new(
+        Position::Center,
+        [0, 0, 1440, 900],
+        1.0,
+        Some(Visibility::Rest),
+    )
+    .expect("desktop fits");
+    shell.native(NativeEvent::DockPlaced(Some(origin)), now);
+    shell.native(NativeEvent::Pointer(PeekEvent::HoverEntered), now);
+    assert_eq!(owed(&mut shell), ["placed", "peek Some(Open)"]);
+    let visual = DockGeometry::new(
+        Position::BottomCenter,
+        origin.area,
+        origin.scale,
+        Some(Visibility::Rest),
+    )
+    .expect("bottom fits");
+    let preview = DockGeometry {
+        position: origin.position,
+        preview: Some(visual.position),
+        ..visual
+    };
+    shell.placing.refreshed(Shown::Uncertain);
+    keyed(&mut shell, 1, KeyEffect::Recognized(GestureId(9)));
+    shell.native(NativeEvent::DockPlaced(Some(preview)), now);
+    assert_eq!(shell.placing.shown(), Shown::Uncertain);
+    assert_eq!(owed(&mut shell), ["placed", "peek Some(Rest)"]);
+    shell.native(NativeEvent::Pointer(PeekEvent::HoverEntered), now);
+    shell.native(NativeEvent::PeekClicked, now);
+    shell.native(NativeEvent::Tick, now);
+    assert!(
+        owed(&mut shell).is_empty(),
+        "a held shortcut or stale pointer cannot reopen a drag"
+    );
+    let drop_at = |position| NativeEvent::BarReleased {
+        stamp: 1,
+        from: Position::Center,
+        position,
+    };
+    assert!(
+        shell
+            .native(drop_at(DockPosition::BottomCenter), now)
+            .is_none()
+    );
+    assert_eq!(owed(&mut shell), ["settled bar 1"]);
+    assert!(
+        controls(&heard).is_empty(),
+        "neither a move nor a stale release saves"
+    );
+    shell.native(NativeEvent::DockPlaced(Some(origin)), now);
+    assert_eq!(
+        owed(&mut shell),
+        ["placed", "peek Some(Open)"],
+        "the hold survived the drag"
+    );
+    keyed(&mut shell, 1, KeyEffect::Ended(GestureId(9)));
+    assert_eq!(
+        owed(&mut shell),
+        ["peek Some(Rest)"],
+        "the pre-drag hover did not survive"
+    );
+    assert!(
+        shell.native(drop_at(DockPosition::Center), now).is_none(),
+        "same anchor needs no replay move"
+    );
+    assert_eq!(owed(&mut shell), ["settled bar 1"]);
+    let place = shell
+        .native(drop_at(DockPosition::BottomCenter), now)
+        .expect("changed drop moves");
+    assert_eq!(place.request.op, Op::Place(Position::BottomCenter));
+    assert!(
+        shell.native(drop_at(DockPosition::TopRight), now).is_none(),
+        "an older surface's release cannot replace the pending move"
+    );
+    assert_eq!(
+        controls(&heard),
+        [DockPosition::Center, DockPosition::BottomCenter]
+            .map(|position| ControlToBrain::Settings(SettingsOp::SetDockPosition(position)))
+    );
+}
+
 /// The typing panel's `events` in order, then what they owed the root.
 fn typed(shell: &mut Shell, events: impl IntoIterator<Item = TypingEvent>) -> Vec<String> {
     for event in events {
@@ -922,7 +1017,7 @@ fn only_the_explicit_request_opens_the_panel() {
             .apply(LinkEvent::State(LinkState::Reconnecting))
             .is_some()
     );
-    assert!(pick(&mut shell, Pick::Retry, now).is_none());
+    assert!(pick(&mut shell, Pick::Retry(1), now).is_none());
     assert!(owed(&mut shell).is_empty(), "nothing passive opens it");
     assert_eq!(open(&mut shell), ["Open { opening: 1, position: TopLeft }"]);
     assert!(open(&mut shell).is_empty(), "once until it closes");
@@ -933,9 +1028,9 @@ fn a_refused_opening_closes_and_the_next_gets_a_new_opening() {
     let (mut shell, _) = placed(LinkHandle::detached(), Instant::now());
     assert_eq!(open(&mut shell), ["Open { opening: 1, position: Center }"]);
     let refused = [TypingEvent::Shown(1), TypingEvent::Refused(1)];
-    assert!(
-        typed(&mut shell, refused).is_empty(),
-        "nothing to give back"
+    assert_eq!(
+        typed(&mut shell, refused),
+        ["Hide { opening: 1, restore: false }"]
     );
     assert_eq!(open(&mut shell), ["Open { opening: 2, position: Center }"]);
 }
@@ -946,7 +1041,7 @@ fn only_a_dismissal_gives_the_foreground_back() {
     assert_eq!(open(&mut shell).len(), 1);
     active(&mut shell, 1);
     assert_eq!(
-        typed(&mut shell, [TypingEvent::Deactivated(1)]),
+        typed(&mut shell, [TypingEvent::Deactivated(1, Front::Other)]),
         ["Hide { opening: 1, restore: false }"]
     );
     assert_eq!(open(&mut shell).len(), 1);
@@ -961,11 +1056,15 @@ fn only_a_dismissal_gives_the_foreground_back() {
 fn a_deactivation_before_the_activation_keeps_the_panel() {
     let (mut shell, _) = placed(LinkHandle::detached(), Instant::now());
     assert_eq!(open(&mut shell).len(), 1);
-    let early = [TypingEvent::Shown(1), TypingEvent::Deactivated(1)];
+    let early = [
+        TypingEvent::Shown(1),
+        TypingEvent::Deactivated(1, Front::Other),
+    ];
     assert!(typed(&mut shell, early).is_empty());
     assert!(typed(&mut shell, [TypingEvent::Activated(1)]).is_empty());
+    assert!(typed(&mut shell, [TypingEvent::Deactivated(1, Front::Ours)]).is_empty());
     assert_eq!(
-        typed(&mut shell, [TypingEvent::Deactivated(1)]),
+        typed(&mut shell, [TypingEvent::Deactivated(1, Front::Other)]),
         ["Hide { opening: 1, restore: false }"]
     );
 }
@@ -977,10 +1076,13 @@ fn nothing_hides_the_panel_before_it_shows() {
     let early = [
         TypingEvent::Dismissed(1),
         TypingEvent::Activated(1),
-        TypingEvent::Deactivated(1),
+        TypingEvent::Deactivated(1, Front::Other),
     ];
     assert!(typed(&mut shell, early).is_empty(), "still asked");
-    assert!(typed(&mut shell, [TypingEvent::Refused(1)]).is_empty());
+    assert_eq!(
+        typed(&mut shell, [TypingEvent::Refused(1)]),
+        ["Hide { opening: 1, restore: false }"]
+    );
     assert_eq!(open(&mut shell), ["Open { opening: 2, position: Center }"]);
 }
 
@@ -988,7 +1090,10 @@ fn nothing_hides_the_panel_before_it_shows() {
 fn an_older_openings_report_changes_nothing() {
     let (mut shell, _) = placed(LinkHandle::detached(), Instant::now());
     assert_eq!(open(&mut shell).len(), 1);
-    assert!(typed(&mut shell, [TypingEvent::Refused(1)]).is_empty());
+    assert_eq!(
+        typed(&mut shell, [TypingEvent::Refused(1)]),
+        ["Hide { opening: 1, restore: false }"]
+    );
     assert_eq!(open(&mut shell).len(), 1);
     let stale = [
         TypingEvent::Shown(1),
@@ -999,7 +1104,7 @@ fn an_older_openings_report_changes_nothing() {
     assert!(typed(&mut shell, stale).is_empty());
     active(&mut shell, 2);
     assert_eq!(
-        typed(&mut shell, [TypingEvent::Deactivated(2)]),
+        typed(&mut shell, [TypingEvent::Deactivated(2, Front::Other)]),
         ["Hide { opening: 2, restore: false }"],
         "opening 2 stands"
     );
@@ -1009,19 +1114,22 @@ fn an_older_openings_report_changes_nothing() {
 fn an_older_openings_report_cannot_move_its_successor() {
     let (mut shell, _) = placed(LinkHandle::detached(), Instant::now());
     assert_eq!(open(&mut shell).len(), 1);
-    assert!(typed(&mut shell, [TypingEvent::Refused(1)]).is_empty());
+    assert_eq!(
+        typed(&mut shell, [TypingEvent::Refused(1)]),
+        ["Hide { opening: 1, restore: false }"]
+    );
     assert_eq!(open(&mut shell).len(), 1);
     let asked = [TypingEvent::Shown(1), TypingEvent::Dismissed(2)];
     assert!(typed(&mut shell, asked).is_empty(), "still asked");
     let shown = [
         TypingEvent::Shown(2),
         TypingEvent::Activated(1),
-        TypingEvent::Deactivated(2),
+        TypingEvent::Deactivated(2, Front::Other),
     ];
     assert!(typed(&mut shell, shown).is_empty(), "not activated");
     let active = [
         TypingEvent::Activated(2),
-        TypingEvent::Deactivated(1),
+        TypingEvent::Deactivated(1, Front::Other),
         TypingEvent::Dismissed(1),
     ];
     assert!(typed(&mut shell, active).is_empty(), "still active");
@@ -1076,6 +1184,8 @@ fn passive_input_keeps_the_peek_but_only_an_explicit_request_opens_typing() {
     );
     shell.native(NativeEvent::DockPlaced(placed), now);
     assert_eq!(owed(&mut shell), ["placed"]);
+    shell.native(NativeEvent::PeekClicked, now);
+    assert!(owed(&mut shell).is_empty(), "no card at rest");
     shell.native(NativeEvent::Pointer(PeekEvent::HoverEntered), now);
     assert_eq!(owed(&mut shell), ["peek Some(Open)"]);
     keyed(&mut shell, 1, KeyEffect::Recognized(GestureId(7)));
@@ -1101,7 +1211,22 @@ fn passive_input_keeps_the_peek_but_only_an_explicit_request_opens_typing() {
     assert!(owed(&mut shell).is_empty());
     shell.native(NativeEvent::Tick, later + Duration::from_millis(260));
     assert_eq!(owed(&mut shell), ["peek Some(Rest)"]);
-    shell.native(NativeEvent::OpenTyping, later + Duration::from_secs(1));
+    shell.native(
+        NativeEvent::Pointer(PeekEvent::BarTapped),
+        later + Duration::from_secs(1),
+    );
+    assert_eq!(owed(&mut shell), ["peek Some(Open)", "wake"]);
+    shell.native(NativeEvent::PeekClicked, later + Duration::from_secs(1));
+    assert!(owed(&mut shell).is_empty(), "a request is not an open mask");
+    shell.native(
+        NativeEvent::DockPlaced(placed.map(|g| DockGeometry {
+            visibility: Some(Visibility::Open),
+            ..g
+        })),
+        later + Duration::from_secs(1),
+    );
+    assert_eq!(owed(&mut shell), ["placed"]);
+    shell.native(NativeEvent::PeekClicked, later + Duration::from_secs(1));
     assert_eq!(
         owed(&mut shell),
         ["Open { opening: 1, position: TopCenter }"]
@@ -1111,6 +1236,68 @@ fn passive_input_keeps_the_peek_but_only_an_explicit_request_opens_typing() {
         typed(&mut shell, [TypingEvent::Dismissed(1)]),
         ["Hide { opening: 1, restore: true }", "peek Some(Rest)"]
     );
+}
+
+#[test]
+fn an_accepted_failure_outlasts_the_leave_wake_without_restarting_on_replay() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(settings_at(1, DockPosition::Center));
+    let origin = DockGeometry::new(
+        Position::Center,
+        [0, 0, 800, 600],
+        1.,
+        Some(Visibility::Rest),
+    )
+    .expect("fits");
+    shell.native(NativeEvent::DockPlaced(Some(origin)), now);
+    owed(&mut shell);
+    shell.native(NativeEvent::Pointer(PeekEvent::HoverEntered), now);
+    shell.native(NativeEvent::Pointer(PeekEvent::HoverLeft), now);
+    assert_eq!(owed(&mut shell), ["peek Some(Open)", "wake"]);
+    let failure = |generation| LinkEvent::RunState {
+        generation,
+        thread: ThreadId(1),
+        run: RunId(3),
+        phase: Phase::Failed,
+        error: None,
+        origin: None,
+    };
+    shell.apply(failure(2));
+    assert!(owed(&mut shell).is_empty());
+    shell.apply(failure(1));
+    let Run::Failed(at) = shell.kumo.facts.run else {
+        panic!("accepted failure")
+    };
+    let end = at + Duration::from_secs(6);
+    assert_eq!(told(&mut shell).1, [end]);
+    let preview = DockGeometry {
+        preview: Some(Position::BottomCenter),
+        ..origin
+    };
+    shell.native(
+        NativeEvent::DockPlaced(Some(preview)),
+        at + Duration::from_millis(100),
+    );
+    assert_eq!(owed(&mut shell), ["placed", "peek Some(Rest)"]);
+    shell.native(
+        NativeEvent::DockPlaced(Some(origin)),
+        at + Duration::from_millis(200),
+    );
+    assert_eq!(
+        owed(&mut shell),
+        ["placed", "peek Some(Open)"],
+        "the original deadline is still armed"
+    );
+    shell.native(NativeEvent::Tick, now + Duration::from_millis(260));
+    shell.apply(failure(1));
+    assert!(
+        owed(&mut shell).is_empty(),
+        "a stale wake or repeated failure cannot replace the deadline"
+    );
+    shell.native(NativeEvent::Tick, end);
+    assert_eq!(owed(&mut shell), ["peek Some(Rest)"]);
 }
 
 #[test]
@@ -1278,6 +1465,67 @@ fn a_standing_notice_is_told_once_with_nothing_after_it_and_no_wake() {
     // Read again, it is the notice the root already shows.
     shell.apply(notice());
     assert_eq!(told(&mut shell), (vec![], vec![]));
+}
+
+#[test]
+fn a_stopped_link_shows_one_failure_until_retry_begins() {
+    let start = Instant::now();
+    for stopped in [LinkState::Failed, LinkState::StoreFull] {
+        let (mut shell, _) = placed(LinkHandle::detached(), start);
+        shell.apply(LinkEvent::State(stopped));
+        let (reports, _) = told(&mut shell);
+        let [report] = reports.as_slice() else {
+            panic!("a stopped link publishes one presentation");
+        };
+        assert_eq!(report.at(start).mood(start), Mood::Failed);
+        assert!(report.then.is_none());
+        shell.apply(LinkEvent::State(stopped));
+        assert!(
+            told(&mut shell).0.is_empty(),
+            "a repeated failure does not restart the rain"
+        );
+        shell.apply(LinkEvent::State(LinkState::Reconnecting));
+        assert_eq!(
+            told(&mut shell).0,
+            [Told::only(Facts {
+                link: LinkState::Reconnecting,
+                ..Facts::READY
+            })]
+        );
+    }
+}
+
+#[test]
+fn a_chat_failure_changes_kumos_state_without_opening_a_surface() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(settings_at(1, DockPosition::TopCenter));
+    told(&mut shell);
+    let failed = |generation| LinkEvent::RunState {
+        generation,
+        thread: ThreadId(1),
+        run: RunId(2),
+        phase: Phase::Failed,
+        error: None,
+        origin: None,
+    };
+    shell.apply(failed(2));
+    assert!(shell.owed.is_empty());
+    shell.apply(failed(1));
+    assert!(matches!(
+        shell.owed.as_slice(),
+        [Owed::Next(Next::Kumo(Told {
+            facts: Facts {
+                run: Run::Failed(_),
+                ..
+            },
+            then: None
+        })), Owed::Next(Next::PeekCopy(lines))] if lines.destructive && lines.retry.is_none()
+    ));
+    shell.owed.clear();
+    shell.apply(failed(1));
+    assert!(shell.owed.is_empty());
 }
 
 #[test]

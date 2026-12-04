@@ -1,6 +1,7 @@
 use super::*;
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::connections::github::{GitHubEndpoint, lane, record};
 use crate::connections::http_client::{
@@ -27,6 +28,7 @@ enum RequestKind {
 struct AccountHttp {
     replies: Arc<Mutex<VecDeque<(RequestKind, Value)>>>,
     requests: Arc<Mutex<Vec<RequestKind>>>,
+    builds: Arc<AtomicUsize>,
 }
 
 impl AccountHttp {
@@ -34,12 +36,17 @@ impl AccountHttp {
         Self {
             replies: Arc::new(Mutex::new(replies.into())),
             requests: Arc::new(Mutex::new(Vec::new())),
+            builds: Arc::default(),
         }
     }
 
     fn factory(&self) -> crate::runtime::account::HttpFactory {
         let http = SharedHttp::new(self.clone());
-        Arc::new(move || Ok(http.clone()))
+        let builds = Arc::clone(&self.builds);
+        Arc::new(move || {
+            builds.fetch_add(1, Ordering::SeqCst);
+            Ok(http.clone())
+        })
     }
 
     fn seen(&self) -> Vec<RequestKind> {
@@ -391,6 +398,67 @@ fn save_expired_account(scratch: &Scratch, store: &ObservedStore) -> u64 {
     now
 }
 
+#[tokio::test]
+async fn rotation_construction_timeout_leaves_the_original_pair_unspent() {
+    use crate::runtime::account::github_tests::verification_event;
+
+    let scratch = Scratch::new("github-rotation-build-timeout");
+    let store = ObservedStore::default();
+    save_expired_account(&scratch, &store);
+    let http = AccountHttp::new(Vec::new());
+    let client = http.factory();
+    let (entered, building) = tokio::sync::oneshot::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    let signals = Mutex::new(Some((entered, held)));
+    let mut net = crate::test_support::net();
+    net.http = Arc::new(move || {
+        let (entered, held) = signals.lock().unwrap().take().unwrap();
+        entered.send(()).unwrap();
+        held.recv_timeout(Duration::from_secs(8)).ok();
+        client()
+    });
+    let mut accounts = owner_accounts(&scratch, store.clone(), net);
+    let original = store.store.snapshot();
+    accounts.github = crate::runtime::account::github::GitHub::with_client(Some("offline-client"));
+    accounts
+        .github
+        .start(accounts.jobs.as_ref(), &accounts.reads_tx);
+    settle_owner(&mut accounts).await;
+    building.await.unwrap();
+    assert_eq!(
+        store.store.snapshot(),
+        original,
+        "construction hasn't spent the old pair"
+    );
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(16)).await;
+    let event = verification_event(&mut accounts).await;
+    accounts.handle(crate::runtime::account::Event::Verification(event));
+    tokio::time::resume();
+    assert_eq!(
+        accounts.github.machine().view(tokio::time::Instant::now()),
+        GitHubView::NotVerified {
+            login: kumochi_protocol::message::GitHubLogin::new("offline-user").unwrap(),
+        }
+    );
+    release
+        .send(())
+        .expect("the builder is still held at timeout");
+    accounts
+        .close(
+            tokio::time::Instant::now() + PATIENCE,
+            tokio::time::Instant::now() + PATIENCE,
+        )
+        .await;
+    assert_eq!(http.seen(), []);
+    assert_eq!(
+        store.store.snapshot(),
+        original,
+        "the old pair is still durable and unspent"
+    );
+}
+
 /// The load is still pending when the refresh wait ends, so the expired account rotates in the
 /// second drain; its successor save comes after the credential job closed and can't be saved.
 #[tokio::test]
@@ -473,6 +541,11 @@ async fn an_expired_saved_account_rotates_once_and_commits_the_pair_before_becom
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
     assert_eq!(http.seen(), [RequestKind::Refresh, RequestKind::User]);
+    assert_eq!(
+        http.builds.load(Ordering::SeqCst),
+        1,
+        "rotation and identity share one client"
+    );
     assert!(http.replies.lock().unwrap().is_empty());
     let mut vault =
         Vault::with_service(store.store, "github-owner-test", &owner_lock(&scratch)).unwrap();

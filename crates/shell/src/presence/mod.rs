@@ -983,7 +983,7 @@ fn status_text(state: LinkState) -> Text {
     match state {
         LinkState::Connecting => Text::Connecting,
         LinkState::Connected => Text::Connected,
-        LinkState::Reconnecting => Text::Reconnecting,
+        LinkState::Reconnecting | LinkState::Restarting => Text::Reconnecting,
         LinkState::Failed => Text::Failed,
         LinkState::OutputUnavailable => Text::OutputUnavailable,
         LinkState::StoreFull => Text::StoreFull,

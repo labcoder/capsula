@@ -2,6 +2,33 @@
 
 use super::*;
 
+/// Plants one chunk of a generation no authority has under `name`, stamped for `authority`.
+pub(super) fn plant_named(store: &FakeStore, name: &str, authority: Option<&Path>) {
+    let mut state = store.0.lock().expect("fake lock");
+    state
+        .values
+        .insert(name.to_owned(), Secret::new(Zeroizing::new(vec![1])));
+    if let Some(authority) = authority {
+        let stamp = Owner::new(authority).expect("a stamp").stamp().to_owned();
+        state.comments.insert(name.to_owned(), stamp);
+    }
+}
+
+pub(super) fn plant(
+    store: &FakeStore,
+    service: &str,
+    seed: u32,
+    authority: Option<&Path>,
+) -> String {
+    let name = generation_target(service, "host", &format!("{seed:032x}"), 0);
+    plant_named(store, &name, authority);
+    name
+}
+
+pub(super) fn present(store: &FakeStore, name: &str) -> bool {
+    store.names().iter().any(|listed| listed == name)
+}
+
 const FIXTURE_KEY: &[u8] = b"offline-key-fixture";
 
 fn save_key(store: &FakeStore, service: &str, lock: &Path) -> Vec<String> {

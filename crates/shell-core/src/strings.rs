@@ -50,6 +50,7 @@ texts! {
 
     // Dock
     DockPosition => "dock-position",
+    DockTooltip => "dock-tooltip",
     TopLeft => "position-top-left",
     TopCenter => "position-top-center",
     TopRight => "position-top-right",
@@ -71,6 +72,26 @@ texts! {
     KumoFailed => "kumo-failed",
     KumoOffline => "kumo-offline",
     KumoQuiet => "kumo-quiet",
+    PeekVoiceOff => "peek-voice-off",
+    PeekVoiceConfigured => "peek-voice-configured",
+    PeekVoiceNotInstalled => "peek-voice-not-installed",
+    PeekVoiceUnavailable => "peek-voice-unavailable",
+    PeekDefaultModel => "peek-default-model",
+    PeekShortcutFailed => "peek-shortcut-failed",
+    PeekCheckShortcut => "peek-check-shortcut",
+    PeekCheckConnections => "peek-check-connections",
+    PeekStoreFull => "peek-store-full",
+    PeekReplyFailed => "peek-reply-failed",
+    PeekChatGptSignedOut => "peek-chatgpt-signed-out",
+    PeekChatGptLimit => "peek-chatgpt-limit",
+    PeekAnthropicKeyRejected => "peek-anthropic-key-rejected",
+    PeekAnthropicCredit => "error-anthropic-credit",
+    PeekClaudeSignedOut => "peek-claude-signed-out",
+    PeekModelUnavailable => "peek-model-unavailable",
+    PeekConnectionNeeded => "peek-connection-needed",
+    PeekTaskRunning => "peek-task-running",
+    PeekExampleTask => "peek-example-task",
+    PeekExampleModel => "peek-example-model",
     PerchOn => "carry-perch-on",
     PerchUntitled => "carry-perch-untitled",
 
@@ -495,6 +516,21 @@ impl std::fmt::Debug for Strings {
 }
 
 impl Strings {
+    /// Two pieces of one glanceable line, in the locale's order.
+    pub fn peek_pair(&self, lead: &str, detail: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("lead", lead);
+        args.set("detail", detail);
+        self.format("peek-pair", Some(&args))
+    }
+
+    pub fn dock_tooltip(&self, state: Text) -> String {
+        let mut args = FluentArgs::new();
+        args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
+        args.set("state", self.get(state));
+        self.format(Text::DockTooltip.id(), Some(&args))
+    }
+
     pub fn taskbar(&self) -> String {
         let mut args = FluentArgs::new();
         args.set("app", kumochi_protocol::constants::DISPLAY_NAME);

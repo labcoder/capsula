@@ -323,12 +323,35 @@ every hit row stay where they were.
 It stays the same size through hover and hold. The view receives only confirmed geometry;
 it subtracts the envelope origin before converting rectangles and radii to local points.
 
+The resting pill takes the theme's background. Its soft state light follows Kumo's mood;
+Ready has none. Needs you adds a ring in Day. A standing task notice changes the light
+and the tray's status word without opening the peek. A new failure opens it briefly.
+
 At rest, only the 96 × 24 band against the edge takes input. Hover opens the peek; its
 corridor and rounded card then take input too. An ordinary click on the band does nothing.
 A touch or pen tap there holds the peek for six seconds. A click in the rest of the corridor
-or the card requests typing. Rounded-corner gaps pass through even during the 260 ms leave
-grace: crossing the gap needn't close the card. A recognized hold keeps it open
-independently. Only the explicit typing route can take the foreground.
+or the card requests the Chat field, except on its Retry link. Rounded-corner gaps pass through
+even during the 260 ms leave grace: crossing the gap needn't close the card. A recognized hold
+keeps it open independently. The shared `Surfaces` reducer keeps one deadline: a later,
+shorter grace cannot cut a failure's six seconds short. A stale timer only asks the reducer
+to check the current time. Only the explicit typing route can take the foreground.
+
+On the band or corridor, a press can also move the dock. The proxy takes mouse capture
+without activating; the shared drag owner latches after six logical pixels. During a drag the
+peek closes and the pill follows the closest edge. These placements are previews, not settings.
+Only the initiating release saves: clamp to the usable edge span, snap to a named place within
+24 logical pixels, or keep the fraction in `Along`. Cancellation restores the saved placement;
+loss of capture is never a release. A press on the card cannot move the dock.
+
+On Windows a nonactivating proxy can miss an up outside its window. Before taking capture,
+it checks whether the physical primary button is down, respecting swapped buttons. If it reads
+up or cannot be read, the press stays an ordinary click: it cannot start a drag or save.
+Once a drag is admitted, a timer on the proxy checks the button independently of drawing
+and lets a queued button-up dispatch first. An up or unreadable state from the timer cancels;
+it cannot save, since Windows also returns zero when the foreground thread is inaccessible.
+Only the proxy's matching button-up is evidence for a drop. The watch ends with the press.
+The hit region never widens
+to cover another app, and the gesture neither installs a global hook nor uses the screen watch.
 
 The connection's settings carry the saved `DockPosition`. The pump keeps the core's `Settings`,
 as the GPUI shell does: a settings event goes through `receive_and_replay_dock`, which also sends a
@@ -395,15 +418,26 @@ input: the proxy's rows are the card's and the corridor's, as before. The pump t
 Kumo's facts as `Next::Kumo`, once per change: the link's state, a task at work, a completion's
 hop with what follows it, and the standing notice. Before the first `Connected` the root holds
 `Told::UNLINKED`, which shows Offline. The view mounts with the open peek and goes with it, so a
-closed peek keeps no presenter, clock or shader view, but for the one-second warm-up after the
-dock's placement.
+closed peek keeps no pose animator or shader view, apart from the one-second warm-up after
+placement. The root tracks the mood independently: a completion schedules one wake to restore
+the standing notice in the light, tooltip and card. The second row reports voice configuration
+and the saved default model only when known. A failed shortcut or connection has its own
+wording; only an offered link Retry is actionable. Task titles and model names aren't logged.
+
+One reversible spring moves the card from the pill to its settled bounds. Kumo follows the
+card, and his light touches the edge on the way out and back. The text fades in at full size.
+Reduced motion keeps the geometry still and fades the card over 120 ms. Neither mode uploads
+a new hit mask on an animation frame.
 
 ### The tray
 
-The dock's first placement adds the core's tray icon to its proxy (`IDI_APPLICATION`, the tooltip
-`DISPLAY_NAME`); a refused icon leaves the dock without a tray and is told to the pump. The menu's
+The dock's first placement adds the core's tray icon to its proxy (`IDI_APPLICATION`). Its
+tooltip joins the display name to the localized state word, never a task title or error detail.
+Explorer re-adds the latest wording on restart. A refused icon leaves the dock without a tray and is told to the pump. The menu's
 labels come from the English catalog once per proxy, its check follows the last placement Windows
-read back, and its Retry is greyed out unless the pump offered it. A pick goes to the pump: a
+read back, and its Retry is greyed out unless the pump offered it. An available Retry is the
+first item and has the same offer ID as the link on the card; an old press or menu can never
+retry a newer failure. A pick goes to the pump: a
 position is saved through `Settings` and wanted, so it moves the dock and the brain keeps it; Quit
 asks the one quit. The proxy's callback reads only the tray's own state, never the dock, since the
 pin's `WM_SIZE` wait runs posted closures that can let a message sent from another thread through,

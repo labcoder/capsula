@@ -1529,3 +1529,36 @@ fn an_obsolete_job_cannot_read_history_or_select_the_next_accounts_bearer() {
         assert_eq!(core.handle(ready(key)), Ok(granted(lease(key, 1))));
     }
 }
+
+#[test]
+fn an_erase_waits_for_the_background_job() {
+    let erase = crate::coordinator::EraseKey {
+        epoch: 1,
+        request: 3,
+        models: crate::erase::Models::Keep,
+    };
+    let reads = |effects: Vec<Effect>| {
+        effects.into_iter().find_map(|effect| match effect {
+            Effect::Store(StoreOp::ReadJob(read)) => Some(read.key),
+            _ => None,
+        })
+    };
+    let mut core = signed_in();
+    let mut reading = reads(run_done(&mut core, None, R));
+    assert_eq!((core.current_run(), core.ending_runs()), (None, 0));
+    // The title job, then the compaction it hands over to.
+    let mut jobs = 0;
+    while let Some(key) = reading {
+        assert!(!core.fence_erase(erase), "a job is running");
+        jobs += 1;
+        reading = reads(
+            core.handle(Input::JobBuilt(JobBuilt {
+                key,
+                result: Err(Unbuilt::Failed),
+            }))
+            .expect("the job's own answer"),
+        );
+    }
+    assert_eq!(jobs, 2);
+    assert!(core.fence_erase(erase));
+}

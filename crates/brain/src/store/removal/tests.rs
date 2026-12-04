@@ -439,3 +439,33 @@ fn choice() -> ModelChoice {
         connection: ConnectionKind::ChatGpt,
     }
 }
+
+#[test]
+fn an_erase_is_refused_by_any_thread_s_active_run_or_filing_send_and_writes_nothing() {
+    let scratch = Scratch::new("erase-admits");
+    let mut store = opened(&scratch);
+    assert!(store.erase_admits().unwrap(), "nothing owns a new profile");
+    let task = thread(&mut store);
+    let run = RunId(2);
+    store.begin_turn(task, None, run, "a task").unwrap();
+    let before = store.conn.total_changes();
+    assert!(!store.erase_admits().unwrap(), "a task's active run");
+    assert_eq!(
+        store.conn.total_changes(),
+        before,
+        "the check writes nothing"
+    );
+    store.end_run(task, run, &[], RunEnd::Done).unwrap();
+    assert!(store.erase_admits().unwrap());
+
+    for stage in [
+        r#"{"kind":"preflight","unresolved":null}"#.to_owned(),
+        posting(A),
+    ] {
+        let draft = reviewed(&mut store, task).draft;
+        seed(&store, draft, &stage, 0);
+        assert!(!store.erase_admits().unwrap(), "a task's filing send");
+        store.recover_sends().unwrap();
+    }
+    assert!(store.erase_admits().unwrap());
+}

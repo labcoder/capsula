@@ -12,6 +12,7 @@ pub mod credential;
 pub mod dispatch;
 pub mod drawing;
 pub mod engines;
+mod erase;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 mod fixture_support;
 pub mod ipc;
@@ -142,6 +143,14 @@ pub enum BrainError {
     /// The model connection's TLS setup failed.
     #[error("can't set up the model connection")]
     Model(#[source] connections::http_client::HttpError),
+
+    /// The profile's erase markers can't be read or trusted, so nothing may open.
+    #[error("can't tell whether the profile owes an erase")]
+    EraseOwed,
+
+    /// The brain's log or the scene thread couldn't start.
+    #[error("can't start logging")]
+    Logging,
 }
 
 impl BrainError {
@@ -173,6 +182,8 @@ impl BrainError {
             Self::Helpers(error) => ("helpers", raw(error)),
             Self::Accounts(error) => ("accounts", raw(error)),
             Self::Model(_) => ("model", None),
+            Self::EraseOwed => ("erase_owed", None),
+            Self::Logging => ("logging", None),
         }
     }
 
@@ -214,13 +225,16 @@ fn end_runtime(
     }
 }
 
-/// Runs the brain until the shell quits or turns out to be from another build.
+/// Runs the brain until the shell quits or turns out to be from another build; after an erase
+/// that may be recorded it returns the fresh shell owed, once its barrier passed.
 ///
 /// # Errors
 /// Fails when the pipes can't be created (another brain holds them), the capability can't be
 /// made or stored, the helpers can't start, a pipe fails outright, or this build has no native
 /// runtime adapter.
-pub fn run() -> impl Future<Output = Result<(), BrainError>> {
+pub fn run(
+    start_logging: impl FnOnce() -> bool,
+) -> impl Future<Output = Result<Option<Restart>, BrainError>> {
     use kumochi_protocol::constants::{LIVE_CHATGPT_TEXT_ENV, ProductIdentity};
 
     let admission = platform::require_mode(platform::Mode::Detached)
@@ -231,6 +245,7 @@ pub fn run() -> impl Future<Output = Result<(), BrainError>> {
         });
     run_admitted(
         admission,
+        start_logging,
         #[cfg(test)]
         || {},
     )
@@ -341,6 +356,7 @@ fn start_screen(brain: &mut Brain, exe: PathBuf, jobs: io::Result<std::sync::Arc
 
 /// Takes the profile's writer lock beside the store at `path`, then opens the store, so a brain
 /// refused the lock never opens or creates it.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 fn open_profile(
     path: &std::path::Path,
 ) -> Result<(std::sync::Arc<platform::SessionLock>, store::Store), BrainError> {
@@ -632,9 +648,11 @@ async fn direct_dev_draw_refuses_before_store_or_vault_startup() {
     use kumochi_protocol::constants::ProductIdentity;
 
     let refused = draw_admission(Some("draw"), ProductIdentity::DEV);
-    let Err(BrainError::Fixture(error)) = Box::pin(run_admitted(refused, || {
-        panic!("refused draw entered store/vault startup");
-    }))
+    let Err(BrainError::Fixture(error)) = Box::pin(run_admitted(
+        refused,
+        || panic!("refused draw started logging"),
+        || panic!("refused draw entered store/vault startup"),
+    ))
     .await
     else {
         panic!("direct Dev draw did not refuse at startup");
@@ -733,8 +751,39 @@ async fn serve(
                 launched = Some(exit);
                 relaunches.spawn(relaunch(identity.shell_image.clone(), delay, exited));
             }
+            // Asked for, not a crash: no count, no backoff and no drawing clear.
+            Session::Restart => {
+                tracing::info!("the shell asked for a fresh one; starting it");
+                let (exited, exit) = oneshot::channel();
+                launched = Some(exit);
+                relaunches.spawn(relaunch(
+                    identity.shell_image.clone(),
+                    Duration::ZERO,
+                    exited,
+                ));
+            }
         }
     }
+}
+
+/// A fresh shell an erase that may be recorded owes: `main` starts it as the brain's last act,
+/// once the runtime is gone.
+#[derive(Debug)]
+pub struct Restart(PathBuf);
+
+impl Restart {
+    /// Starts the shell beside this brain, with the budget handoff a relaunch uses.
+    pub fn launch(self) {
+        if let Err(error) = launch_shell(&self.0) {
+            tracing::error!(%error, "can't start a fresh shell after the erase");
+        }
+    }
+}
+
+/// Starts `shell` detached, handing on a spent live-test budget.
+fn launch_shell(shell: &std::path::Path) -> io::Result<std::process::Child> {
+    let budgets = connections::model::budget::handed_on(|name| std::env::var_os(name).is_some());
+    platform::launch_detached(shell, budgets)
 }
 
 /// Relaunches the shell after `delay`, then reports on `exited` when it ends, so a shell that
@@ -747,8 +796,7 @@ async fn relaunch(shell: PathBuf, delay: Duration, exited: oneshot::Sender<()>) 
         tracing::debug!("a shell connected during the backoff; not relaunching");
         return;
     }
-    let budgets = connections::model::budget::handed_on(|name| std::env::var_os(name).is_some());
-    let mut child = match platform::launch_detached(&shell, budgets) {
+    let mut child = match launch_shell(&shell) {
         Ok(child) => child,
         Err(error) => {
             tracing::error!(%error, "can't relaunch the shell");

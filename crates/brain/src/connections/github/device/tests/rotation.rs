@@ -69,14 +69,28 @@ fn marker(m: &mut Machine) -> (Stamp, Account) {
     let effects = m.on(Input::Tick, Instant::now());
     let [
         Effect::CancelAll,
+        Effect::PrepareRefresh { stamp },
+        Effect::View(GitHubView::Requesting),
+    ] = effects.as_slice()
+    else {
+        panic!("refresh must first prepare its HTTP client: {effects:?}")
+    };
+    assert_eq!(stamp.generation, old.generation + 1);
+    assert_eq!(m.fence().load(Ordering::Acquire), stamp.generation);
+    let effects = m.on(
+        Input::RefreshPrepared {
+            stamp: *stamp,
+            result: Ok(()),
+        },
+        Instant::now(),
+    );
+    let [
         Effect::Save { stamp, account },
         Effect::View(GitHubView::Requesting),
     ] = effects.as_slice()
     else {
         panic!("refresh must save its single-use marker before dispatch: {effects:?}")
     };
-    assert_eq!(stamp.generation, old.generation + 1);
-    assert_eq!(m.fence().load(Ordering::Acquire), stamp.generation);
     assert!(account.refresh_sent);
     assert_eq!(account.credentials.token.expose().as_str(), "ghu_sentinel");
     assert_eq!(

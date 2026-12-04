@@ -7,6 +7,7 @@ use crate::connections::github::{
     lane::{Job, LoadError, Reply},
 };
 use crate::connections::http_client::{Http, HttpError, Request, Response, SharedHttp};
+use crate::connections::issuing::{Gate, Permit};
 use kumochi_protocol::Secret;
 use kumochi_protocol::message::{ControlToShell, ErrorKey, GitHubOp, RepoName};
 use std::sync::{
@@ -73,8 +74,10 @@ impl std::fmt::Debug for VerificationEvent {
     }
 }
 
+const CLIENT_BUILD_LIMIT: Duration = Duration::from_secs(15);
+
 enum VerificationPhase {
-    Construction(JoinHandle<Result<SharedHttp, HttpError>>),
+    Construction(JoinHandle<VerificationOutcome>),
     Request(JoinHandle<Option<VerificationOutcome>>),
     Completed(VerificationStage),
 }
@@ -86,6 +89,9 @@ struct Verification {
     cancelled: bool,
     connect_cut: Arc<crate::platform::ConnectCut>,
     operation: Option<Operation>,
+    build_deadline: Instant,
+    /// The gate's leave once a request is dispatched, until its answer is handled.
+    sent: Option<Permit>,
     kind: OperationKind,
     phase: VerificationPhase,
 }
@@ -102,15 +108,19 @@ enum OperationKind {
     User,
     Code,
     Poll,
+    PrepareRefresh,
     Refresh,
     Repositories,
 }
 
+/// A request to GitHub. The ones that can issue a credential carry the gate's leave, held until
+/// the request ends.
 enum Operation {
     User(Secret<GitHubToken>),
-    Code,
-    Poll(Secret<DeviceCodeValue>),
-    Refresh(Secret<RefreshToken>),
+    Code(Permit),
+    Poll(Secret<DeviceCodeValue>, Permit),
+    PrepareRefresh(Permit),
+    Refresh(Secret<RefreshToken>, Permit),
     Repositories(Secret<GitHubToken>),
 }
 
@@ -118,10 +128,21 @@ impl Operation {
     fn kind(&self) -> OperationKind {
         match self {
             Self::User(_) => OperationKind::User,
-            Self::Code => OperationKind::Code,
-            Self::Poll(_) => OperationKind::Poll,
-            Self::Refresh(_) => OperationKind::Refresh,
+            Self::Code(_) => OperationKind::Code,
+            Self::Poll(..) => OperationKind::Poll,
+            Self::PrepareRefresh(_) => OperationKind::PrepareRefresh,
+            Self::Refresh(..) => OperationKind::Refresh,
             Self::Repositories(_) => OperationKind::Repositories,
+        }
+    }
+
+    fn permit(&self) -> Option<&Permit> {
+        match self {
+            Self::Code(permit)
+            | Self::Poll(_, permit)
+            | Self::PrepareRefresh(permit)
+            | Self::Refresh(_, permit) => Some(permit),
+            Self::User(_) | Self::Repositories(_) => None,
         }
     }
 }
@@ -138,6 +159,10 @@ impl OperationKind {
                 result: Err(error),
             },
             Self::Poll => Input::Poll {
+                stamp,
+                result: Err(error),
+            },
+            Self::PrepareRefresh => Input::RefreshPrepared {
                 stamp,
                 result: Err(error),
             },
@@ -187,6 +212,8 @@ pub(crate) struct GitHub {
     enabled: bool,
     next_verification: u64,
     verification: Option<Verification>,
+    /// Built before the first irreversible step; only this attempt may use it again.
+    attempt_http: Option<(Stamp, SharedHttp)>,
     wake: Option<Wake>,
     client_id: Option<&'static str>,
     defaults: Option<(u64, DefaultRepo)>,
@@ -196,6 +223,10 @@ pub(crate) struct GitHub {
     session: Option<u64>,
     closing: bool,
     rotation_stopped: bool,
+    /// Lets a device code, a poll or a rotation out, never while an erase is fenced.
+    pub(super) gate: Gate,
+    /// The gate's leave while the machine holds a set with no durable owner yet.
+    issued: Option<Permit>,
     /// A rotation owned while closing ended in an error, so its set was never saved.
     rotation_failed: bool,
     outstanding: usize,
@@ -237,6 +268,7 @@ impl GitHub {
             enabled: client_id.is_some(),
             next_verification: 0,
             verification: None,
+            attempt_http: None,
             wake: None,
             client_id,
             defaults: None,
@@ -246,6 +278,8 @@ impl GitHub {
             session: None,
             closing: false,
             rotation_stopped: false,
+            gate: Gate::default(),
+            issued: None,
             rotation_failed: false,
             outstanding: 0,
             suspended: Vec::new(),
@@ -279,12 +313,16 @@ impl GitHub {
     }
 
     fn cancel_verification(&mut self) {
+        self.attempt_http = None;
         if let Some(verification) = &mut self.verification {
             verification.cancelled = true;
             verification.connect_cut.close();
             verification.operation = None;
-            if let VerificationPhase::Request(task) = &verification.phase {
-                task.abort();
+            match &verification.phase {
+                VerificationPhase::Request(task) if verification.sent.is_none() => task.abort(),
+                VerificationPhase::Construction(_)
+                | VerificationPhase::Request(_)
+                | VerificationPhase::Completed(_) => {}
             }
         }
         if self.verification.as_ref().is_some_and(|verification| {
@@ -328,7 +366,14 @@ impl GitHub {
             {
                 return Vec::new();
             }
-            self.wake = None;
+            let at = self.wake.take().map(|wake| wake.at);
+            // A tick may start a rotation, so an erase holds it until it lets go.
+            if self.gate.fenced()
+                && let Some(at) = at
+            {
+                self.suspended.push((event.stamp, Effect::Wake(at)));
+                return Vec::new();
+            }
             return self.input(Input::Tick, event.session, jobs, events, http);
         }
         if !self.verification.as_ref().is_some_and(|verification| {
@@ -338,7 +383,7 @@ impl GitHub {
         }) {
             return Vec::new();
         }
-        let mut verification = self
+        let verification = self
             .verification
             .take()
             .expect("the completed operation matched");
@@ -352,32 +397,29 @@ impl GitHub {
             return self.resume_suspended(jobs, events, http);
         }
         let input = match event.outcome {
-            VerificationOutcome::Built(Ok(client)) => {
-                let operation = verification
-                    .operation
-                    .take()
-                    .expect("eligible construction owns its operation");
-                let request = execute(
-                    verification.stamp,
-                    self.machine.fence(),
-                    operation,
-                    client,
-                    self.client_id
-                        .expect("configured operations have a client identifier"),
-                    self.tuning,
-                );
-                verification.phase =
-                    VerificationPhase::Request(tokio::spawn(crate::platform::connect_owned_scope(
-                        self.machine.connect_deadline(),
-                        &verification.connect_cut,
-                        request,
-                    )));
-                self.verification = Some(verification);
-                return Vec::new();
+            VerificationOutcome::Built(Ok(client))
+                if Instant::now() < verification.build_deadline =>
+            {
+                if matches!(verification.kind, OperationKind::PrepareRefresh) {
+                    self.attempt_http = Some((event.stamp, client));
+                    Input::RefreshPrepared {
+                        stamp: event.stamp,
+                        result: Ok(()),
+                    }
+                } else {
+                    if matches!(verification.kind, OperationKind::Code) {
+                        self.attempt_http = Some((event.stamp, client.clone()));
+                    }
+                    self.dispatch_request(verification, client);
+                    return Vec::new();
+                }
             }
             VerificationOutcome::Built(Err(error)) => {
                 verification.kind.failed(event.stamp, ApiError::Http(error))
             }
+            VerificationOutcome::Built(Ok(_)) => verification
+                .kind
+                .failed(event.stamp, ApiError::Http(HttpError::Timeout)),
             VerificationOutcome::User(result) => Input::User {
                 stamp: event.stamp,
                 result,
@@ -398,6 +440,13 @@ impl GitHub {
                 generation: event.stamp.generation,
                 result,
             },
+            VerificationOutcome::Stopped
+                if matches!(verification.kind, OperationKind::PrepareRefresh) =>
+            {
+                verification
+                    .kind
+                    .failed(event.stamp, ApiError::Http(HttpError::Configuration))
+            }
             VerificationOutcome::Stopped => Input::Stopped { stamp: event.stamp },
             VerificationOutcome::Wake => return Vec::new(),
         };
@@ -406,9 +455,11 @@ impl GitHub {
 
     fn automatic(&self) -> bool {
         #[cfg(test)]
-        return matches!(self.execution, Execution::Automatic);
+        return !self.gate.fenced() && matches!(self.execution, Execution::Automatic);
         #[cfg(not(test))]
-        self.enabled
+        {
+            self.enabled && !self.gate.fenced()
+        }
     }
 
     fn verifies_loaded(&self) -> bool {
@@ -418,7 +469,7 @@ impl GitHub {
         self.enabled
     }
 
-    fn resume_suspended(
+    pub(super) fn resume_suspended(
         &mut self,
         jobs: Option<&Sender<Work>>,
         events: &mpsc::UnboundedSender<Event>,
@@ -477,7 +528,13 @@ impl GitHub {
     }
 
     pub(super) fn rotating(&self) -> bool {
-        self.machine.rotating() && !self.rotation_stopped
+        self.machine.rotating()
+            && !self.rotation_stopped
+            && (!self.machine.preparing_refresh() || self.verifying())
+    }
+
+    pub(super) fn preparing_refresh(&self) -> bool {
+        self.machine.preparing_refresh() && self.verifying() && !self.rotation_stopped
     }
 
     pub(super) fn rotation_failed(&self) -> bool {
@@ -684,6 +741,7 @@ impl GitHub {
             Input::Loaded { stamp, .. }
             | Input::Code { stamp, .. }
             | Input::Poll { stamp, .. }
+            | Input::RefreshPrepared { stamp, .. }
             | Input::Refreshed { stamp, .. }
             | Input::User { stamp, .. }
             | Input::Saved { stamp, .. }
@@ -701,6 +759,7 @@ impl GitHub {
             .retain(|(stamp, effect)| !match (&input, effect) {
                 (Input::Code { stamp: done, .. }, Effect::RequestCode { .. })
                 | (Input::Poll { stamp: done, .. }, Effect::Poll { .. })
+                | (Input::RefreshPrepared { stamp: done, .. }, Effect::PrepareRefresh { .. })
                 | (Input::Refreshed { stamp: done, .. }, Effect::RefreshToken { .. })
                 | (Input::User { stamp: done, .. }, Effect::ReadUser { .. }) => done == stamp,
                 (Input::Repos { generation, .. }, Effect::RefreshRepos { .. }) => {
@@ -710,6 +769,19 @@ impl GitHub {
             });
         let owned = self.closing && self.rotating();
         let effects = self.machine.on(input, Instant::now());
+        if self
+            .attempt_http
+            .as_ref()
+            .is_some_and(|(owner, _)| *owner != self.machine.stamp())
+        {
+            self.attempt_http = None;
+        }
+        // Taken while a request's leave is still held, so an erase can't fence in between.
+        self.issued = if self.machine.holds_issued() {
+            self.issued.take().or_else(|| self.gate.permit())
+        } else {
+            None
+        };
         self.rotation_failed |= owned
             && effects
                 .iter()
@@ -754,6 +826,7 @@ impl GitHub {
                 effect @ (Effect::ReadUser { .. }
                 | Effect::RequestCode { .. }
                 | Effect::Poll { .. }
+                | Effect::PrepareRefresh { .. }
                 | Effect::RefreshToken { .. }
                 | Effect::RefreshRepos { .. }) => {
                     if !self.closing || (self.machine.rotating() && !self.rotation_stopped) {
@@ -812,16 +885,35 @@ impl GitHub {
         http: &HttpFactory,
     ) -> Vec<ControlToShell> {
         let user = matches!(effect, Effect::ReadUser { .. });
-        if self.verification.is_some() || !self.verifies_loaded() || (!user && !self.automatic()) {
+        let issuing = matches!(
+            effect,
+            Effect::RequestCode { .. }
+                | Effect::Poll { .. }
+                | Effect::PrepareRefresh { .. }
+                | Effect::RefreshToken { .. }
+        );
+        // Credential-issuing work an erase holds waits here, sent nothing, until it lets go.
+        let permit = issuing.then(|| self.gate.permit());
+        if self.verification.is_some()
+            || !self.verifies_loaded()
+            || (!user && !self.automatic())
+            || permit.as_ref().is_some_and(Option::is_none)
+        {
             self.suspended.push((self.machine.stamp(), effect));
             return Vec::new();
         }
-        let (stamp, operation) = match effect {
-            Effect::RequestCode { stamp } => (stamp, Operation::Code),
-            Effect::ReadUser { stamp, token } => (stamp, Operation::User(token)),
-            Effect::Poll { stamp, code } => (stamp, Operation::Poll(code)),
-            Effect::RefreshToken { stamp, token } => (stamp, Operation::Refresh(token)),
-            Effect::RefreshRepos { generation } => {
+        let permit = permit.flatten();
+        let (stamp, operation) = match (effect, permit) {
+            (Effect::RequestCode { stamp }, Some(permit)) => (stamp, Operation::Code(permit)),
+            (Effect::ReadUser { stamp, token }, _) => (stamp, Operation::User(token)),
+            (Effect::Poll { stamp, code }, Some(permit)) => (stamp, Operation::Poll(code, permit)),
+            (Effect::PrepareRefresh { stamp }, Some(permit)) => {
+                (stamp, Operation::PrepareRefresh(permit))
+            }
+            (Effect::RefreshToken { stamp, token }, Some(permit)) => {
+                (stamp, Operation::Refresh(token, permit))
+            }
+            (Effect::RefreshRepos { generation }, _) => {
                 let Some(token) = self.machine.token() else {
                     return self.input(
                         Input::Repos {
@@ -842,18 +934,69 @@ impl GitHub {
             .next_verification
             .checked_add(1)
             .expect("operation identities never wrap");
-        let build = Arc::clone(http);
-        self.verification = Some(Verification {
+        let limit = Instant::now() + CLIENT_BUILD_LIMIT;
+        let build_deadline = self
+            .machine
+            .connect_deadline()
+            .map_or(limit, |at| at.min(limit));
+        let mut owner = Verification {
             id: self.next_verification,
             stamp,
             session: origin,
             cancelled: false,
             connect_cut: Arc::default(),
             kind: operation.kind(),
+            build_deadline,
+            sent: None,
             operation: Some(operation),
-            phase: VerificationPhase::Construction(tokio::task::spawn_blocking(move || build())),
-        });
+            phase: VerificationPhase::Completed(VerificationStage::Construction),
+        };
+        // VerificationOnly fixtures inject the earlier device effects instead of running them.
+        let issued_user =
+            matches!(owner.kind, OperationKind::User) && self.machine.verifying_issued();
+        #[cfg(test)]
+        let issued_user = issued_user && !matches!(self.execution, Execution::VerificationOnly);
+        if matches!(owner.kind, OperationKind::Poll | OperationKind::Refresh) || issued_user {
+            let Some((_, client)) = self
+                .attempt_http
+                .as_ref()
+                .filter(|(owner, _)| *owner == stamp)
+            else {
+                return self.input(Input::Stopped { stamp }, origin, jobs, events, http);
+            };
+            self.dispatch_request(owner, client.clone());
+        } else {
+            let build = Arc::clone(http);
+            let task = tokio::task::spawn_blocking(move || build());
+            owner.phase =
+                VerificationPhase::Construction(tokio::spawn(build_client(task, build_deadline)));
+            self.verification = Some(owner);
+        }
         Vec::new()
+    }
+
+    fn dispatch_request(&mut self, mut owner: Verification, client: SharedHttp) {
+        let operation = owner
+            .operation
+            .take()
+            .expect("the request owns its operation");
+        owner.sent = operation.permit().map(Permit::share);
+        let request = execute(
+            owner.stamp,
+            self.machine.fence(),
+            operation,
+            client,
+            self.client_id
+                .expect("configured operations have a client identifier"),
+            self.tuning,
+        );
+        owner.phase =
+            VerificationPhase::Request(tokio::spawn(crate::platform::connect_owned_scope(
+                self.machine.connect_deadline(),
+                &owner.connect_cut,
+                request,
+            )));
+        self.verification = Some(owner);
     }
 
     fn submit(
@@ -967,10 +1110,7 @@ async fn next_request(owner: &mut Option<Verification>) -> VerificationEvent {
     let (stage, outcome) = match &mut verification.phase {
         VerificationPhase::Construction(task) => (
             VerificationStage::Construction,
-            match task.await {
-                Ok(result) => VerificationOutcome::Built(result),
-                Err(_) => VerificationOutcome::Stopped,
-            },
+            task.await.unwrap_or(VerificationOutcome::Stopped),
         ),
         VerificationPhase::Request(task) => (
             VerificationStage::Request,
@@ -988,6 +1128,20 @@ async fn next_request(owner: &mut Option<Verification>) -> VerificationEvent {
         session: verification.session,
         stage,
         outcome,
+    }
+}
+
+async fn build_client(
+    mut task: JoinHandle<Result<SharedHttp, HttpError>>,
+    deadline: Instant,
+) -> VerificationOutcome {
+    match tokio::time::timeout_at(deadline, &mut task).await {
+        Ok(Ok(result)) => VerificationOutcome::Built(result),
+        Ok(Err(_)) => VerificationOutcome::Stopped,
+        Err(_) => {
+            task.abort();
+            VerificationOutcome::Built(Err(HttpError::Timeout))
+        }
     }
 }
 
@@ -1028,19 +1182,20 @@ async fn execute(
         generation: stamp.generation,
     };
     Some(match operation {
-        Operation::Code => {
+        Operation::Code(_permit) => {
             VerificationOutcome::Code(api::request_device_code(&http, client_id).await)
         }
-        Operation::Poll(code) => {
+        Operation::Poll(code, _permit) => {
             VerificationOutcome::Poll(api::poll_device_token(&http, client_id, &code).await)
         }
-        Operation::Refresh(token) => {
+        Operation::Refresh(token, _permit) => {
             VerificationOutcome::Refreshed(api::refresh_user_token(&http, client_id, &token).await)
         }
         Operation::Repositories(token) => {
             VerificationOutcome::Repositories(repositories::fetch(&http, &token, tuning).await)
         }
         Operation::User(_) => unreachable!("user verification returned above"),
+        Operation::PrepareRefresh(_) => unreachable!("rotation preparation never sends a request"),
     })
 }
 

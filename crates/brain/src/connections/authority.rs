@@ -173,6 +173,23 @@ impl Generation {
         kumochi_protocol::constants::generation_hex(&self.0)
     }
 
+    /// The generation a name segment spells: exactly 32 lowercase hex digits.
+    pub(crate) fn from_hex(hex: &str) -> Option<Self> {
+        let digit = |digit: u8| match digit {
+            b'0'..=b'9' => Some(digit - b'0'),
+            b'a'..=b'f' => Some(digit - b'a' + 10),
+            _ => None,
+        };
+        if hex.len() != 32 {
+            return None;
+        }
+        let mut bytes = [0; 16];
+        for (byte, [high, low]) in bytes.iter_mut().zip(hex.as_bytes().as_chunks::<2>().0) {
+            *byte = digit(*high)? << 4 | digit(*low)?;
+        }
+        Some(Self(bytes))
+    }
+
     pub(crate) fn stage_id(self) -> kumochi_protocol::message::KeyStageId {
         kumochi_protocol::message::KeyStageId(self.0)
     }
@@ -466,6 +483,19 @@ impl Authority {
         Ok(version == VERSION)
     }
 
+    /// Whether this authority has a row for `generation`, in any state: then it's this
+    /// profile's, and only its own sweep may delete its names.
+    ///
+    /// # Errors
+    /// Fails on a SQLite failure.
+    pub(crate) fn knows(&self, generation: Generation) -> Result<bool, AuthorityError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM generations WHERE generation = ?1)",
+            [generation.0.as_slice()],
+            |row| row.get(0),
+        )?)
+    }
+
     /// # Errors
     /// Fails on a SQLite failure or a missing or invalid row.
     pub(crate) fn current(&self, kind: Kind) -> Result<Current, AuthorityError> {
@@ -689,6 +719,18 @@ impl Authority {
             })
         })
         .collect()
+    }
+
+    /// Whether every generation this authority ever made is Swept: none current, pending or owed.
+    ///
+    /// # Errors
+    /// Fails on a SQLite failure.
+    pub(crate) fn all_swept(&self) -> Result<bool, AuthorityError> {
+        Ok(self.conn.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM generations WHERE state <> 'swept')",
+            [],
+            |row| row.get(0),
+        )?)
     }
 
     pub(crate) fn retired_kind(&self, kind: Kind) -> Result<Vec<Retired>, AuthorityError> {

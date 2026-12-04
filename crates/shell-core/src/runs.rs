@@ -13,8 +13,10 @@ use std::time::Instant;
 
 mod choice;
 mod clear;
+mod erase;
 pub use choice::{Choice, MODEL_READ_RETRY, MODEL_WRITE_TIME};
 pub use clear::ClearChatUpdate;
+pub use erase::EraseUpdate;
 mod hold;
 use hold::Hold;
 pub use hold::{HoldRelease, ScreenLine, ScreenNotice};
@@ -241,6 +243,7 @@ pub struct Runs {
     /// The highest run Esc stopped; anything of it or older is dropped when applied.
     fence: RunId,
     clear: clear::Clear,
+    erase: erase::Erase,
     /// The highest run any `RunState` named; only its first state can bind a typed turn.
     answered: RunId,
     /// The newest named admission to this selection, including after that run ends.
@@ -474,7 +477,7 @@ impl Runs {
         if self.connection.is_none() || self.main.is_none() {
             return Err(Refused::Offline);
         }
-        if self.main_chat_write_blocked() {
+        if self.write_blocked() {
             return Err(Refused::Busy);
         }
         if self.target == Target::New
@@ -705,7 +708,7 @@ impl Runs {
         draft: &str,
         send: impl FnOnce(DataToBrain) -> bool,
     ) -> Result<(), Refused> {
-        if self.main_chat_write_blocked() {
+        if self.write_blocked() {
             return Err(Refused::Busy);
         }
         let Some((_, submitted)) = self.recovery.take_if(|(owner, _)| *owner == run) else {
@@ -892,7 +895,7 @@ impl Runs {
         audio: AudioSession,
         send: impl FnOnce(DataToBrain) -> bool,
     ) -> Result<(), Refused> {
-        if self.main_chat_write_blocked() {
+        if self.write_blocked() {
             return Err(Refused::Busy);
         }
         if self.hold_warning().is_some() {
@@ -1126,6 +1129,7 @@ impl Runs {
         self.choice.connected(generation);
         self.connection = Some(generation);
         self.clear.connected(generation);
+        self.erase.connected(generation);
         self.screen_holds = None;
         self.turns_sent = 0;
         self.drawing.connected(generation);
@@ -1142,6 +1146,7 @@ impl Runs {
             let _ = self.discard_main_preview(main);
         }
         self.clear.disconnected();
+        self.erase.disconnected();
         self.screen_holds = None;
         if let Some(shown) = &mut self.shown {
             self.detached_shown_thread = shown.thread.or(self.detached_shown_thread);

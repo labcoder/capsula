@@ -192,9 +192,19 @@ impl Config {
                 return Self::refusing(Some(path), Refusal::Unreadable, main_thread);
             }
         };
+        Self::read(Some(path), table, main_thread)
+    }
+
+    /// The settings in `text`, which the caller read through its own checked handle, or `None`
+    /// when it doesn't parse. They're never saved.
+    pub(crate) fn parse(text: &str, main_thread: ThreadId) -> Option<Self> {
+        Some(Self::read(None, text.parse().ok()?, main_thread))
+    }
+
+    fn read(path: Option<PathBuf>, table: Table, main_thread: ThreadId) -> Self {
         let view = view_of(&table, main_thread, false);
         Self {
-            path: Some(path),
+            path,
             github_tuning: GitHubTuning::from_table(&table),
             model_tuning: ModelTuning::from_table(&table),
             run_tuning: RunTuning::from_table(&table),

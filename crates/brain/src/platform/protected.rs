@@ -122,8 +122,13 @@ mod unsupported {
         Err(Untrusted::Unsupported)
     }
 
-    pub(crate) fn marker(_: &Path) -> Result<Option<File>, Untrusted> {
-        Err(Untrusted::Unsupported)
+    /// No marker reads as none, so a profile that never owed anything opens; one that exists
+    /// can't be trusted here, so it never reads as nothing owed.
+    pub(crate) fn marker(path: &Path) -> Result<Option<File>, Untrusted> {
+        match std::fs::symlink_metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            _ => Err(Untrusted::Unsupported),
+        }
     }
 
     pub(crate) fn unmark(_: File) -> Result<(), Untrusted> {
@@ -174,6 +179,14 @@ mod unsupported {
         Err(Untrusted::Unsupported)
     }
 
+    pub(crate) fn hold_plain(_: &Path) -> Result<Option<File>, Untrusted> {
+        Err(Untrusted::Unsupported)
+    }
+
+    pub(crate) fn hold_or_create_plain(_: &Path) -> Result<File, Untrusted> {
+        Err(Untrusted::Unsupported)
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -196,7 +209,15 @@ mod unsupported {
                 assert_eq!(owner_only_dir(&absent).err(), Some(Untrusted::Unsupported));
                 assert_eq!(private_dir(&file()), Err(Untrusted::Unsupported));
             }
-            assert_eq!(marker(&absent).err(), Some(Untrusted::Unsupported));
+            assert!(
+                matches!(marker(&absent), Ok(None)),
+                "no marker owes nothing"
+            );
+            assert_eq!(
+                marker(&kept).err(),
+                Some(Untrusted::Unsupported),
+                "one that exists can't be read as nothing"
+            );
             assert_eq!(open_model_write(&kept).err(), Some(Untrusted::Unsupported));
             assert_eq!(
                 resume_model_write(file(), &kept).err(),
@@ -232,8 +253,9 @@ mod unsupported {
 #[cfg(not(windows))]
 pub(crate) use unsupported::{
     check_model_final, create_model_dir, create_model_write, discard_model, hold_model_chain,
-    hold_model_creation, keep_model_final, mark, marker, model_file, model_final, open_model_write,
-    publish_model, remove_model_tree, remove_tree, resume_model_write, unmark, validate_model_path,
+    hold_model_creation, hold_or_create_plain, hold_plain, keep_model_final, mark, marker,
+    model_file, model_final, open_model_write, publish_model, remove_model_tree, remove_tree,
+    resume_model_write, unmark, validate_model_path,
 };
 
 #[cfg(target_os = "macos")]

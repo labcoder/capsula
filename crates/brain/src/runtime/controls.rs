@@ -125,6 +125,19 @@ pub(super) async fn read_control<const WATCH_FATAL: bool>(
     }
 }
 
+/// The controls that reach a provider or make credentials outside the coordinator, whose own fence
+/// refuses turns and asks; a fenced or recorded erase refuses them unapplied. Local writes go on:
+/// the next start empties the profile they write.
+fn reaches_out(message: &ControlToBrain) -> bool {
+    matches!(
+        message,
+        ControlToBrain::AccountOp(_)
+            | ControlToBrain::Connection(_)
+            | ControlToBrain::GitHub(_)
+            | ControlToBrain::Issue { .. }
+    )
+}
+
 #[expect(clippy::too_many_lines, reason = "one flat arm per control message")]
 pub(super) fn control_input(message: ControlToBrain) -> Result<Option<Input>, Ended> {
     Ok(match message {
@@ -163,6 +176,13 @@ pub(super) fn control_input(message: ControlToBrain) -> Result<Option<Input>, En
         } => Some(Input::ClearMainChat {
             request,
             after_turns,
+        }),
+        ControlToBrain::EraseProfile {
+            request,
+            remove_models,
+        } => Some(Input::EraseProfile {
+            request,
+            remove_models,
         }),
         ControlToBrain::ThreadOp(op) => Some(Input::ThreadOp(op)),
         ControlToBrain::ReadModel { request, thread } => Some(Input::ReadModel { request, thread }),
@@ -276,6 +296,9 @@ impl Brain {
     /// Applies a control frame with no shell to tell, as `serve` does once the core has gone.
     pub(super) fn control_offline(&mut self, message: ControlToBrain, len: usize, tap: &mut Tap) {
         tap.record(Pipe::Control, Direction::ToBrain, &message, len);
+        if self.erase_fenced() && reaches_out(&message) {
+            return;
+        }
         if let ControlToBrain::VoiceHoldStopped { gesture } = &message {
             self.holds.stopped(crate::coordinator::HoldKey {
                 epoch: self.epoch,
@@ -299,8 +322,10 @@ impl Brain {
             message,
             ControlToBrain::ReadModel { .. }
                 | ControlToBrain::ThreadOp(ThreadOp::AcknowledgeDone { .. })
+                | ControlToBrain::EraseProfile { .. }
         ) {
-            // The disconnected shell cannot start a read or mark a task opened.
+            // The disconnected shell cannot start a read, mark a task opened or hear an erase's
+            // answer.
             return;
         }
         if let ControlToBrain::AccountOp(op) = message {
@@ -337,6 +362,9 @@ impl Brain {
     ) -> Result<Option<Input>, Ended> {
         link.tap
             .record(Pipe::Control, Direction::ToBrain, &message, len);
+        if self.erase_fenced() && reaches_out(&message) {
+            return Ok(None);
+        }
         if let Some(registration) = link.registration
             && let Some((rate, output, narration)) = registration.get().control(&message)?
         {

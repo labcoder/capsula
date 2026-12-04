@@ -23,6 +23,7 @@ use crate::platform::SessionLock;
 use crate::platform::credential::native_session_lock_path;
 use crate::platform::credential::{CredentialStore, CredentialStoreError, Owner, SecretBytes};
 
+pub(crate) mod erase;
 mod github;
 pub(crate) mod staging;
 

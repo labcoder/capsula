@@ -487,7 +487,9 @@ Every op is answered with the current view; anything else sends one only when it
 the registration is saved, the code is exchanged or the set is saved, a cancel changes nothing and
 the sign-in completes (`a_cancel_after_the_browser_finished_keeps_the_sign_in`). A first sign-in
 saves the issued registration before its code is sent, so a failed exchange still keeps the
-client. A replaced attempt's waiting code is never sent; a sent request is never aborted. An op
+client. The live attempt owns its waiting code and issuance permit, so replacement releases them
+even when the lane is held. A replaced attempt cuts off HTTP-client construction before dispatch;
+construction also has a deadline. A sent request is never aborted. An op
 arriving while the current attempt's save runs waits for it (only the newest is kept); the save is
 published first. A cancel during the save also drops a waiting Open again, so no browser opens
 after it (`a_cancel_during_the_save_keeps_the_set_and_drops_a_waiting_open_again`).
@@ -512,6 +514,9 @@ A received set never has two owners and never none. A refused save holds the set
 lane; it is tried again once when the attempt moves (as a list entry, since its attempt is gone)
 or on Retry, never on every pass. A live attempt ends then with `CredentialsUnavailable` and
 Retry, since its code could only wait behind the held set.
+A recorded Delete everything takes a held set directly for revocation rather than retrying its
+save, even if the first sign-in never committed tokens. It counts an unconfirmed revocation at
+the sign-out checkpoint; it does not block local erasure.
 A pending flag a crash left behind becomes `outcome_unknown` as soon as the next start reads the
 vault, before any save could finish it as known, and a later success never clears it.
 
@@ -1187,3 +1192,22 @@ folder can leave untracked entries in the per-user store, and enough abandoned e
 fill it. Later starts won't recover that space. Untracked entries can be removed manually
 in Credential Manager only if their exact targets are known to belong to the profile being
 erased. A missing database or a matching path stamp alone is not enough.
+
+### Erasing every credential (OSC-917)
+
+Delete everything erases the profile's credentials with `Vault::erase`, at a start that has
+opened nothing else. It opens the authority without running ordinary startup cleanup, and only
+after `credentials.db` and its SQLite side files are shown to be plain files with one name, held
+so while SQLite opens them and checked again once it has. One pass removes every kind, sweeps every Removed generation (not just
+the bounded batch), then lists `<service>/gen/*` and the 262 names earlier builds wrote: a listed
+name the authority knows, or one stamped with this authority's path, is deleted again and the pass
+isn't clean. An unstamped name earlier builds wrote may be any profile's or app's of this edition,
+since the authority records only how far an ordinary open's cleanup got, not whose names they are:
+it's never deleted and keeps the erase `Remains`. Because Credential Manager can bring back a confirmed delete, the erase
+reopens the authority and runs a verifying pass in that later lifetime: any name it finds before
+deleting, generation or legacy, keeps the erase `Remains`, and a generation it had to delete
+again stays owed. It is `Clean` only when that pass finds nothing and every generation is Swept;
+the caller records that proof before it deletes `credentials.db`. A missing authority is never
+recreated: only names stamped with its path are deleted, and an unstamped name, a generation or
+one earlier builds wrote, may be any profile's and keeps the erase `Remains` untouched. With an authority, such names are only
+counted (`unattributed`).

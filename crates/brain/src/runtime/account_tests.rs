@@ -641,7 +641,21 @@ async fn a_token_set_is_stamped_when_it_arrives_not_after_its_identity_check() {
         redirect: "http://127.0.0.1:1/auth/callback".to_owned(),
     };
     let (events, mut results) = mpsc::unbounded_channel();
-    exchange_task(1, 1, authorization, net, events).await;
+    let permit = crate::connections::issuing::Gate::default()
+        .permit()
+        .expect("unfenced");
+    let (cancel, cancelled) = oneshot::channel();
+    exchange_task(
+        permit,
+        1,
+        1,
+        authorization,
+        (Instant::now() + PATIENCE, cancelled),
+        net,
+        events,
+    )
+    .await;
+    drop(cancel);
     let Some(Input::Exchanged {
         attempt: 1,
         result: Ok(received),
@@ -819,7 +833,12 @@ fn seeded(scratch: &Scratch, store: &FakeStore, http: SharedHttp, expires_at: u6
 }
 
 /// [`seeded`], building each client with `http`.
-fn seeded_on(scratch: &Scratch, store: &FakeStore, http: HttpFactory, expires_at: u64) -> Accounts {
+pub(super) fn seeded_on(
+    scratch: &Scratch,
+    store: &FakeStore,
+    http: HttpFactory,
+    expires_at: u64,
+) -> Accounts {
     seeded_at(
         scratch,
         store,
