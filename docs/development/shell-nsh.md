@@ -483,8 +483,15 @@ The click-through overlay draws the panel's glass, Kumo and his trail. A separat
 frameless `Panel` owned by the overlay draws the Chat field at its final size; the conversation
 body is empty. A click inside the exposed peek, a double tap, the tray icon, or **Open Kumochi**
 asks for the keyboard. The bar, hover, voice and status changes cannot make that request.
+The native editor uses the theme's body font, line height, and text and hint colours. Equal
+padding above and below the line keeps the editor centred in its minimum 44-point hit area.
 The icon toggles; the menu command only opens. Dismissing an activated tray request does not
 restore focus to the taskbar.
+
+A secondary press on the shell's own notification icon is not a departure from Chat. Explorer
+can take foreground before it requests the context menu, so the adapter distinguishes that press
+from a switch to another app. When Chat owns the menu, Escape dismisses the menu and leaves
+the field in front. A click into another app still closes the panel.
 
 `presence::wanted::Surfaces` issues one opening ticket and distinguishes a request, a confirmed
 show and a confirmed activation. The native panel starts no work until a dock is placed.

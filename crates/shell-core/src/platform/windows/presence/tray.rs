@@ -5,17 +5,19 @@
 use std::cell::Cell;
 use std::fmt;
 
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
     NIN_SELECT, NINF_KEY, NOTIFY_ICON_MESSAGE, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
-    Shell_NotifyIconW,
+    NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CheckMenuRadioItem, CreatePopupMenu, DestroyMenu, GetForegroundWindow, HICON,
-    HMENU, MENU_ITEM_FLAGS, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, PostMessageW,
-    RegisterWindowMessageW, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TrackPopupMenuEx, WM_APP, WM_CONTEXTMENU, WM_NCDESTROY, WM_NULL,
+    AppendMenuW, CheckMenuRadioItem, CreatePopupMenu, DestroyMenu, GetCursorPos,
+    GetForegroundWindow, GetSystemMetrics, HICON, HMENU, MENU_ITEM_FLAGS, MF_GRAYED, MF_POPUP,
+    MF_SEPARATOR, MF_STRING, PostMessageW, RegisterWindowMessageW, SM_SWAPBUTTON,
+    SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP,
+    WM_CONTEXTMENU, WM_NCDESTROY, WM_NULL, WM_RBUTTONDOWN,
 };
 use windows::core::{HSTRING, w};
 
@@ -73,6 +75,8 @@ pub enum TrayMessage {
     NotTray,
     /// The tray's, with nothing to answer: leave it to default processing.
     Seen,
+    /// This icon's secondary button went down; no menu has been requested yet.
+    SecondaryPress,
     /// Primary activation at screen coordinates, by mouse or keyboard.
     Select([i32; 2]),
     /// Secondary activation: show the menu at these screen coordinates.
@@ -156,9 +160,12 @@ impl TrayIcon {
                 TrayMessage::Seen
             }
             Route::ReAdd if self.added.get() => TrayMessage::ReAdded(self.register()),
+            Route::SecondaryPress if self.added.get() => TrayMessage::SecondaryPress,
             Route::Select if self.added.get() => TrayMessage::Select(signed_words(wparam.0)),
             Route::Menu if self.added.get() => TrayMessage::Menu(signed_words(wparam.0)),
-            Route::Seen | Route::ReAdd | Route::Select | Route::Menu => TrayMessage::Seen,
+            Route::Seen | Route::ReAdd | Route::Select | Route::Menu | Route::SecondaryPress => {
+                TrayMessage::Seen
+            }
         }
     }
 
@@ -175,7 +182,56 @@ impl TrayIcon {
         if !self.added.get() || destroyed.get() {
             return Ok(None);
         }
-        pick(self.data.hWnd, labels, point, destroyed).map_err(WindowError::from)
+        pick(self.data.hWnd, labels, point, destroyed, None).map_err(WindowError::from)
+    }
+
+    /// Shows the requested menu on the live panel instead of borrowing foreground for the proxy.
+    /// The panel keeps focus on Escape; dismissal never restores over a newly selected app.
+    /// `from` is the foreground the caller admitted and `destroyed` tracks this panel's lifetime.
+    ///
+    /// # Errors
+    /// Fails when Windows refuses to create or populate the menu.
+    pub fn panel_menu(
+        &self,
+        labels: &TrayMenu<'_>,
+        point: [i32; 2],
+        panel: HWND,
+        from: HWND,
+        destroyed: &Cell<bool>,
+    ) -> Result<Option<TrayPick>, WindowError> {
+        if !self.added.get() || destroyed.get() {
+            return Ok(None);
+        }
+        pick(panel, labels, point, destroyed, Some(from)).map_err(WindowError::from)
+    }
+
+    /// Whether the secondary mouse button is physically held over this registered icon.
+    pub fn secondary_held(&self) -> bool {
+        if !self.added.get() {
+            return false;
+        }
+        // SAFETY: reads only the system's swapped-button setting.
+        let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+        let key = if swapped { VK_LBUTTON } else { VK_RBUTTON };
+        // SAFETY: a read of this one physical mouse button; no input is sent.
+        if unsafe { GetAsyncKeyState(i32::from(key.0)) } >= 0 {
+            return false;
+        }
+        let id = NOTIFYICONIDENTIFIER {
+            cbSize: struct_size::<NOTIFYICONIDENTIFIER>(),
+            hWnd: self.data.hWnd,
+            uID: self.data.uID,
+            ..Default::default()
+        };
+        // SAFETY: id contains the registered icon's owner and number and lives for this call.
+        let Ok(rect) = (unsafe { Shell_NotifyIconGetRect(&raw const id) }) else {
+            return false;
+        };
+        let mut at = POINT::default();
+        // SAFETY: at is writable for the duration of the call.
+        unsafe { GetCursorPos(&raw mut at) }.is_ok()
+            && (rect.left..rect.right).contains(&at.x)
+            && (rect.top..rect.bottom).contains(&at.y)
     }
 
     /// Removes the icon once; from then on the icon is inert, and neither a re-add nor the drop
@@ -254,6 +310,7 @@ fn shell_notify(message: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> bool {
 enum Route {
     NotTray,
     Seen,
+    SecondaryPress,
     Select,
     Menu,
     ReAdd,
@@ -263,6 +320,12 @@ enum Route {
 fn route(message: u32, lparam: LPARAM, taskbar_created: u32) -> Route {
     let event = u32::try_from(lparam.0 & 0xFFFF).unwrap_or(0);
     match message {
+        TRAY_MESSAGE
+            if (lparam.0 >> 16) & 0xFFFF != isize::try_from(TRAY_ID).expect("icon ID fits") =>
+        {
+            Route::Seen
+        }
+        TRAY_MESSAGE if event == WM_RBUTTONDOWN => Route::SecondaryPress,
         TRAY_MESSAGE if [NIN_SELECT, NIN_SELECT | NINF_KEY].contains(&event) => Route::Select,
         TRAY_MESSAGE if event == WM_CONTEXTMENU => Route::Menu,
         TRAY_MESSAGE => Route::Seen,
@@ -314,6 +377,7 @@ fn pick(
     labels: &TrayMenu<'_>,
     [x, y]: [i32; 2],
     destroyed: &Cell<bool>,
+    panel_from: Option<HWND>,
 ) -> windows::core::Result<Option<TrayPick>> {
     let menu = Menu::new()?;
     let positions = Menu::new()?;
@@ -345,10 +409,20 @@ fn pick(
 
     // SAFETY: reads the foreground handle without transferring ownership.
     let previous = unsafe { GetForegroundWindow() };
+    if destroyed.get() || panel_from.is_some_and(|from| from != previous) {
+        return Ok(None);
+    }
     // Without the foreground, the menu wouldn't close when the user clicks elsewhere.
     // SAFETY: `hwnd` is this thread's live window.
-    if !unsafe { SetForegroundWindow(hwnd) }.as_bool() {
+    if previous != hwnd && !unsafe { SetForegroundWindow(hwnd) }.as_bool() {
+        if panel_from.is_some() {
+            return Ok(None);
+        }
         tracing::debug!("the tray menu didn't get the foreground");
+    }
+    // SAFETY: read back the single foreground request before entering the panel's menu loop.
+    if panel_from.is_some() && (destroyed.get() || unsafe { GetForegroundWindow() } != hwnd) {
+        return Ok(None);
     }
     let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON;
     // SAFETY: the menu and `hwnd` are live; it returns the picked command, 0 for none.
@@ -366,13 +440,23 @@ fn pick(
     // A click elsewhere already chose a new foreground; never override that choice.
     // SAFETY: reads the current foreground handle.
     let current = unsafe { GetForegroundWindow() };
-    if current == hwnd && previous != hwnd && !previous.is_invalid() {
+    if let Some(previous) = borrowed_foreground(panel_from, hwnd, current, previous) {
         // SAFETY: this only requests restoration of the foreground we temporarily replaced.
         if !unsafe { SetForegroundWindow(previous) }.as_bool() {
             tracing::debug!("can't restore focus after the tray menu");
         }
     }
     Ok(pick)
+}
+
+fn borrowed_foreground(
+    panel_from: Option<HWND>,
+    owner: HWND,
+    current: HWND,
+    previous: HWND,
+) -> Option<HWND> {
+    (panel_from.is_none() && current == owner && previous != owner && !previous.is_invalid())
+        .then_some(previous)
 }
 
 /// The command a menu returned, as a pick; a Retry while it's disabled picks nothing.

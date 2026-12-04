@@ -317,7 +317,7 @@ fn messages(state: Rc<ProxyState>) -> Messages {
         if let Some(tray) = state.tray.get() {
             match tray.on_message(message, wparam, lparam) {
                 TrayMessage::NotTray => {}
-                TrayMessage::Seen => return None,
+                TrayMessage::Seen | TrayMessage::SecondaryPress => return None,
                 TrayMessage::Select(point) | TrayMessage::Menu(point) => {
                     match tray.menu(&state.menu(), point, &state.hover.destroyed) {
                         Ok(Some(TrayPick::Position(index))) => {

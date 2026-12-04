@@ -96,6 +96,32 @@ fn a_cancelled_menu_picks_nothing() {
 }
 
 #[test]
+fn tray_menu_dismissal_keeps_the_panel_and_never_overrides_another_foreground() {
+    let panel = owner();
+    let taskbar = HWND(std::ptr::without_provenance_mut(2));
+    let other = HWND(std::ptr::without_provenance_mut(3));
+    assert_eq!(
+        super::borrowed_foreground(Some(taskbar), panel, panel, taskbar),
+        None,
+        "Escape leaves the panel, not the taskbar, with the keyboard"
+    );
+    assert_eq!(
+        super::borrowed_foreground(Some(taskbar), panel, other, taskbar),
+        None,
+        "a click-away stays in the other app"
+    );
+    assert_eq!(
+        super::borrowed_foreground(None, panel, panel, taskbar),
+        Some(taskbar),
+        "the ordinary proxy menu still returns the foreground it borrowed"
+    );
+    assert_eq!(
+        super::borrowed_foreground(None, panel, other, taskbar),
+        None
+    );
+}
+
+#[test]
 fn each_of_the_nine_positions_maps_exactly() {
     let commands = [1, 2, 3, 4, 5, 6, 7, 8, 9];
     for (position, command) in commands.into_iter().enumerate() {
@@ -145,6 +171,33 @@ fn a_disabled_retry_cannot_execute() {
         "greyed when disabled"
     );
     assert_eq!(retry_flags(&enabled()), MF_STRING, "plain when enabled");
+}
+
+#[test]
+fn the_secondary_tray_gesture_is_identified_before_the_context_menu_arrives() {
+    use windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONDOWN;
+    let created = WM_APP + 0x200;
+    let own_press = route(TRAY_MESSAGE, callback(WM_RBUTTONDOWN), created);
+    assert_eq!(
+        own_press,
+        Route::SecondaryPress,
+        "a held right press precedes the menu request"
+    );
+    let other = LPARAM(isize::try_from(((TRAY_ID + 1) << 16) | WM_RBUTTONDOWN).expect("fits"));
+    assert_eq!(
+        route(TRAY_MESSAGE, other, created),
+        Route::Seen,
+        "not this icon"
+    );
+    assert_eq!(
+        route(TRAY_MESSAGE, callback(WM_MOUSEMOVE), created),
+        Route::Seen,
+        "hover is not intent"
+    );
+    assert_eq!(
+        route(TRAY_MESSAGE, callback(WM_CONTEXTMENU), created),
+        Route::Menu
+    );
 }
 
 #[test]

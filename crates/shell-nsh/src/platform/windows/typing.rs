@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use async_channel::Sender;
 use kumochi_shell_core::platform::presence::focus::{self, Foreground};
-use kumochi_shell_core::platform::presence::{self, WindowError};
+use kumochi_shell_core::platform::presence::{self, TrayIcon, TrayMenu, TrayPick, WindowError};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::RoundedRect;
 use kumochi_shell_core::presence::wanted::Front;
@@ -543,7 +543,7 @@ impl Panel {
         let due = arrival.due;
         let panel = Rc::clone(self);
         super::ask(
-            move || Some(arrival.live(Instant::now()) && is_active(opening)),
+            move || Some(arrival.live(Instant::now()) && confirm_field(opening)),
             Some(due),
             self.root,
             move |answer| {
@@ -746,7 +746,14 @@ impl Panel {
 enum Menu {
     #[default]
     Closed,
+    Pressed(Instant),
     Open,
+}
+
+impl Menu {
+    fn keeps_taskbar(self, now: Instant, held_on_icon: impl FnOnce() -> bool) -> bool {
+        self == Self::Open || matches!(self, Self::Pressed(until) if now < until) || held_on_icon()
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -755,6 +762,7 @@ enum Claim {
     Ready,
     ChangingForeground,
     Tried,
+    FieldConfirmed,
 }
 
 /// The opening the UI thread serves.
@@ -808,16 +816,18 @@ fn ensure_shape(opening: u64, place: Placement, due: Instant) -> Option<bool> {
     Some(shape::install(window, place.shape))
 }
 
-fn is_active(opening: u64) -> bool {
-    SERVING
-        .get()
-        .filter(|s| s.opening == opening)
-        .and_then(|s| s.active_window)
-        .is_some_and(|window| {
-            binding::panel() == Some(window)
-                && presence::shown(window)
-                && window == focus::foreground()
-        })
+fn confirm_field(opening: u64) -> bool {
+    let Some(mut s) = SERVING.get().filter(|s| s.opening == opening) else {
+        return false;
+    };
+    if s.return_owner(binding::panel(), focus::foreground())
+        .is_none_or(|w| !presence::shown(w))
+    {
+        return false;
+    }
+    s.claim = Claim::FieldConfirmed;
+    SERVING.set(Some(s));
+    true
 }
 
 /// Takes the foreground for the visible panel, once for the opening it serves: `Activated` once
@@ -873,16 +883,25 @@ fn location(window: HWND, front: HWND, proxy: Option<HWND>, menu: Menu) -> Locat
         return Location::Elsewhere(0);
     }
     if front == window {
-        return Location::Panel;
+        return if menu == Menu::Open {
+            Location::Transient
+        } else {
+            Location::Panel
+        };
     }
     if front.is_invalid() || focus::process_of(front) == 0 {
         return Location::Unknown;
     }
-    if menu == Menu::Open {
-        return Location::Transient;
-    }
     if Some(front) == proxy {
-        return Location::Elsewhere(front.0.addr());
+        return if menu == Menu::Open {
+            Location::Transient
+        } else {
+            Location::Elsewhere(front.0.addr())
+        };
+    }
+    if transient::taskbar(front) && menu.keeps_taskbar(Instant::now(), super::tray::secondary_held)
+    {
+        return Location::Transient;
     }
     match transient::owns(window, front) {
         Some(true) => Location::Transient,
@@ -901,18 +920,44 @@ fn departure(opening: u64) -> Option<Location> {
     ))
 }
 
-pub(super) fn tray_closed() {
-    if let Some(mut serving) = SERVING.get() {
-        serving.menu = Menu::Closed;
+pub(super) fn tray_pressed() {
+    if let Some(mut serving) = SERVING
+        .get()
+        .filter(|s| s.claim == Claim::FieldConfirmed && s.menu != Menu::Open)
+    {
+        // Cover release until Explorer delivers WM_CONTEXTMENU; a long hold needs the real button and icon.
+        serving.menu = Menu::Pressed(Instant::now() + Duration::from_millis(250));
         SERVING.set(Some(serving));
     }
 }
 
-pub(super) fn tray_opened() {
-    if let Some(mut serving) = SERVING.get() {
-        serving.menu = Menu::Open;
+pub(super) fn tray_menu(
+    tray: &TrayIcon,
+    labels: &TrayMenu<'_>,
+    point: [i32; 2],
+    proxy_gone: &Cell<bool>,
+) -> Result<Option<TrayPick>, WindowError> {
+    let Some(mut serving) = SERVING.get() else {
+        return tray.menu(labels, point, proxy_gone);
+    };
+    if serving.menu == Menu::Open || proxy_gone.get() {
+        return Ok(None);
+    }
+    let from = focus::foreground();
+    let Some((panel, gone)) = binding::witnessed(binding::Kind::Panel)
+        .filter(|(w, _)| serving.owns_menu(*w, from, transient::taskbar) && presence::shown(*w))
+    else {
+        return tray.menu(labels, point, proxy_gone);
+    };
+    let opening = serving.opening;
+    serving.menu = Menu::Open;
+    SERVING.set(Some(serving));
+    let answer = tray.panel_menu(labels, point, panel, from, &gone);
+    if let Some(mut serving) = SERVING.get().filter(|s| s.opening == opening) {
+        serving.menu = Menu::Closed;
         SERVING.set(Some(serving));
     }
+    answer
 }
 
 /// Stops serving the hide's opening, giving the foreground back first for its `restore` while the
@@ -946,6 +991,12 @@ fn hide(ask: TypingAsk) -> Option<bool> {
 }
 
 impl Serving {
+    fn owns_menu(self, panel: HWND, from: HWND, taskbar: impl FnOnce(HWND) -> bool) -> bool {
+        self.claim == Claim::FieldConfirmed
+            && self.active_window == Some(panel)
+            && (from == panel || taskbar(from))
+    }
+
     fn return_owner(self, panel: Option<HWND>, front: HWND) -> Option<HWND> {
         self.active_window
             .filter(|window| Some(*window) == panel && *window == front)

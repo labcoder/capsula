@@ -147,6 +147,16 @@ fn tray_departure_rechecks_the_confirmed_panel_not_just_the_process() {
     );
     assert_eq!(at(proxy.0, Menu::Open), Location::Transient, "tray menu");
     assert_eq!(
+        at(window.0, Menu::Open),
+        Location::Transient,
+        "keep observing until the panel-owned menu closes"
+    );
+    assert_eq!(
+        at(unrelated.0, Menu::Open),
+        Location::Elsewhere(unrelated.0.0.addr()),
+        "leaving through an unrelated foreground is still a departure"
+    );
+    assert_eq!(
         at(proxy.0, Menu::Closed),
         Location::Elsewhere(proxy.0.0.addr()),
         "menu gone"
@@ -171,6 +181,70 @@ fn tray_departure_rechecks_the_confirmed_panel_not_just_the_process() {
     assert_eq!(departure(2), None, "another opening");
     assert_eq!(hidden::<false>(1), Some(true));
     assert_eq!(departure(1), None, "retired");
+}
+
+#[test]
+fn tray_menu_joins_the_secondary_press_but_not_an_unrelated_taskbar_visit() {
+    let until = Instant::now() + Duration::from_secs(1);
+    let pressed = Menu::Pressed(until);
+    assert!(
+        pressed.keeps_taskbar(until - Duration::from_nanos(1), || false),
+        "release-to-menu handoff"
+    );
+    assert!(
+        !pressed.keeps_taskbar(until, || false),
+        "an abandoned gesture expires"
+    );
+    assert!(
+        pressed.keeps_taskbar(until, || true),
+        "still physically held on this icon"
+    );
+    assert!(
+        Menu::Closed.keeps_taskbar(until, || true),
+        "Explorer took foreground before notifying the owner"
+    );
+    assert!(
+        Menu::Open.keeps_taskbar(until, || false),
+        "tracking the menu"
+    );
+    assert!(
+        !Menu::Closed.keeps_taskbar(until, || false),
+        "menu ended; the taskbar is not generally ours"
+    );
+}
+
+#[test]
+fn tray_menu_uses_the_proxy_after_an_app_switch_even_before_chat_settles() {
+    let panel = HWND(std::ptr::without_provenance_mut(1));
+    let taskbar = HWND(std::ptr::without_provenance_mut(2));
+    let other = HWND(std::ptr::without_provenance_mut(3));
+    let is_tray = |w| w == taskbar;
+    let active = Serving {
+        claim: Claim::FieldConfirmed,
+        active_window: Some(panel),
+        ..Default::default()
+    };
+    assert!(active.owns_menu(panel, panel, is_tray));
+    assert!(
+        active.owns_menu(panel, taskbar, is_tray),
+        "the explicit icon menu belongs to Chat"
+    );
+    assert!(
+        !active.owns_menu(panel, other, is_tray),
+        "only the normal proxy menu may borrow the new foreground"
+    );
+    assert!(
+        !active.owns_menu(other, taskbar, is_tray),
+        "a replaced HWND has no claim"
+    );
+    assert!(
+        !Serving {
+            claim: Claim::Tried,
+            ..active
+        }
+        .owns_menu(panel, taskbar, is_tray),
+        "no field confirmation yet"
+    );
 }
 
 #[test]

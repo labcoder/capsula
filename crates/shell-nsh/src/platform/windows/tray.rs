@@ -30,6 +30,11 @@ pub(super) fn tooltip(text: &str) {
     }
 }
 
+pub(super) fn secondary_held() -> bool {
+    TIP.with_borrow(|(_, tray)| tray.upgrade())
+        .is_some_and(|tray| tray.secondary_held())
+}
+
 /// One dock's tray, shared by the dock and its proxy's callback.
 pub(super) struct TrayState {
     tray: OnceCell<Rc<TrayIcon>>,
@@ -114,11 +119,13 @@ impl TrayState {
                 binding::tell(NativeEvent::TrayClicked);
                 Some(LRESULT(0))
             }
+            TrayMessage::SecondaryPress => {
+                super::typing::tray_pressed();
+                None
+            }
             TrayMessage::Menu(point) => {
                 let offer = self.retry.get();
-                super::typing::tray_opened();
-                let answer = tray.menu(&self.menu(), point, destroyed);
-                super::typing::tray_closed();
+                let answer = super::typing::tray_menu(tray, &self.menu(), point, destroyed);
                 match answer {
                     Ok(pick) => {
                         if let Some(event) = pick.and_then(|pick| picked(pick, offer)) {

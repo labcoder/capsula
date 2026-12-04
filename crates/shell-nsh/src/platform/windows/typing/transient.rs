@@ -11,8 +11,29 @@ use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Input::Ime::ImmGetDefaultIMEWnd;
-use windows::Win32::UI::WindowsAndMessaging::{GW_OWNER, GetClassNameW, GetWindow};
+use windows::Win32::UI::WindowsAndMessaging::{GW_OWNER, GetClassNameW, GetShellWindow, GetWindow};
 use windows::core::PWSTR;
+
+pub(super) fn taskbar(window: HWND) -> bool {
+    // SAFETY: reads the desktop shell's window without acquiring it.
+    let shell = unsafe { GetShellWindow() };
+    let pid = focus::process_of(shell);
+    if pid == 0 || focus::process_of(window) != pid {
+        return false;
+    }
+    let mut class = [0; 64];
+    // SAFETY: the API receives the capacity of the writable slice.
+    let count = unsafe { GetClassNameW(window, &mut class) };
+    let class = &class[..usize::try_from(count).unwrap_or_default()];
+    [
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "NotifyIconOverflowWindow",
+        "TopLevelWindowForOverflowXamlIsland",
+    ]
+    .iter()
+    .any(|name| name.encode_utf16().eq(class.iter().copied()))
+}
 
 pub(super) fn owns(panel: HWND, front: HWND) -> Option<bool> {
     // SAFETY: this only queries the panel's default IME window.
