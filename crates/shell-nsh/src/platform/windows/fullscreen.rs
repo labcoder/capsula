@@ -328,11 +328,12 @@ fn classify(window: HWND) -> Option<Primary> {
 fn fills_primary(window: WINDOWINFO, primary: RECT) -> bool {
     // shortcut: windowless exclusive modes need a fullscreen signal that names their display.
     window.dwStyle.contains(WS_VISIBLE)
-        && (window.dwStyle & (WS_CHILD | WS_MAXIMIZE | WS_MINIMIZE)).0 == 0
+        && (window.dwStyle & (WS_CHILD | WS_MINIMIZE)).0 == 0
         && !window.dwExStyle.contains(WS_EX_TOOLWINDOW)
         && primary.left < primary.right
         && primary.top < primary.bottom
         && window.rcClient == primary
+        && (!window.dwStyle.contains(WS_MAXIMIZE) || window.rcWindow == primary)
 }
 
 #[derive(Default)]
@@ -401,6 +402,7 @@ impl Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::{WS_CAPTION, WS_POPUP, WS_THICKFRAME};
 
     #[test]
     fn location_events_are_observed_again_after_leaving_the_candidate() {
@@ -436,7 +438,7 @@ mod tests {
     }
 
     #[test]
-    fn fullscreen_requires_a_visible_unmaximized_client_that_fills_the_primary() {
+    fn fullscreen_requires_a_visible_client_that_fills_the_primary() {
         let primary = RECT {
             left: 0,
             top: 0,
@@ -446,16 +448,10 @@ mod tests {
         let full = WINDOWINFO {
             dwStyle: WS_VISIBLE,
             rcClient: primary,
+            rcWindow: primary,
             ..WINDOWINFO::default()
         };
         assert!(fills_primary(full, primary));
-        assert!(!fills_primary(
-            WINDOWINFO {
-                dwStyle: WS_VISIBLE | WS_MAXIMIZE,
-                ..full
-            },
-            primary
-        ));
         assert!(!fills_primary(
             WINDOWINFO {
                 rcClient: RECT {
@@ -475,5 +471,78 @@ mod tests {
             },
             primary
         ));
+    }
+
+    #[test]
+    fn primary_fullscreen_distinguishes_browser_modes_from_maximized_windows() {
+        let primary = RECT {
+            right: 2560,
+            bottom: 1440,
+            ..RECT::default()
+        };
+        let maximized_frame = RECT {
+            left: -8,
+            top: -8,
+            right: 2568,
+            bottom: 1448,
+        };
+        for (case, style, frame, client, expected) in [
+            (
+                "browser fullscreen from restored",
+                WS_VISIBLE,
+                primary,
+                primary,
+                true,
+            ),
+            (
+                "browser fullscreen from maximized",
+                WS_VISIBLE | WS_MAXIMIZE,
+                primary,
+                primary,
+                true,
+            ),
+            (
+                "ordinary maximized",
+                WS_VISIBLE | WS_MAXIMIZE | WS_CAPTION | WS_THICKFRAME,
+                RECT {
+                    bottom: 1408,
+                    ..maximized_frame
+                },
+                RECT {
+                    top: 32,
+                    bottom: 1400,
+                    ..primary
+                },
+                false,
+            ),
+            (
+                "frameless maximized with taskbar auto-hide",
+                WS_VISIBLE | WS_MAXIMIZE | WS_THICKFRAME,
+                maximized_frame,
+                primary,
+                false,
+            ),
+            (
+                "exclusive game with a fullscreen window",
+                WS_VISIBLE | WS_POPUP,
+                primary,
+                primary,
+                true,
+            ),
+        ] {
+            assert_eq!(
+                fills_primary(
+                    WINDOWINFO {
+                        dwStyle: style,
+                        rcWindow: frame,
+                        rcClient: client,
+                        ..WINDOWINFO::default()
+                    },
+                    primary,
+                ),
+                expected,
+                "{case}",
+            );
+        }
     }
 }
