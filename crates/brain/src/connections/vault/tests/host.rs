@@ -1,6 +1,5 @@
 use super::*;
 use crate::connections::account::{Done, Job, Worker};
-use crate::connections::authority::host::Policy;
 use crate::connections::clock::FixedClock;
 
 fn load_host(store: &FakeStore, service: &str, path: &Path) -> Secret<Zeroizing<String>> {
@@ -10,11 +9,7 @@ fn load_host(store: &FakeStore, service: &str, path: &Path) -> Secret<Zeroizing<
     let mut worker = Worker::new(
         Box::new(move || {
             let session = Arc::new(SessionLock::try_acquire(&path)?);
-            let authority = Authority::open_with_host(
-                &session,
-                authority::Missing::Create,
-                Policy::CreateInline,
-            )?;
+            let authority = Authority::open_with_inline_host(&session, authority::Missing::Create)?;
             Ok(Vault::with_authority(
                 store.clone(),
                 None,
@@ -40,17 +35,17 @@ fn load_host(store: &FakeStore, service: &str, path: &Path) -> Secret<Zeroizing<
 
 #[test]
 fn abandoned_fresh_profiles_do_not_grow_the_credential_store() {
-    let (_foreign, path, service, store) = setup("host-foreign");
+    let (foreign, path, service, store) = setup("host-foreign");
     open(&store, &service, &path)
         .host_id()
         .expect("foreign host");
     let before = store.names();
     assert_eq!(before.len(), 1);
+    let moved = foreign.dir().with_file_name("moved");
+    std::fs::rename(foreign.dir(), moved).expect("move the closed legacy profile");
 
-    let reused = Scratch::new("host-reused");
-    let lock = reused.dir().join(SESSION_LOCK);
-    let first = load_host(&store, &service, &lock);
-    let host_rows: i64 = raw(&lock)
+    let first = load_host(&store, &service, &path);
+    let host_rows: i64 = raw(&path)
         .query_row(
             "SELECT count(*) FROM generations WHERE kind = 'host'",
             [],
@@ -59,13 +54,17 @@ fn abandoned_fresh_profiles_do_not_grow_the_credential_store() {
         .expect("host generation count");
     assert_eq!(host_rows, 0);
     assert!(
-        load_host(&store, &service, &lock).expose() == first.expose(),
+        load_host(&store, &service, &path).expose() == first.expose(),
         "reopening retains the original host"
     );
-    std::fs::remove_dir_all(reused.dir()).expect("the test abandons its closed profile");
+    std::fs::remove_dir_all(foreign.dir()).expect("the test abandons its closed inline profile");
     assert!(
-        load_host(&store, &service, &lock).expose() != first.expose(),
+        load_host(&store, &service, &path).expose() != first.expose(),
         "a fresh authority at the same pathname gets a distinct host"
+    );
+    assert!(
+        store.names() == before,
+        "reopening the old pathname keeps the legacy entry"
     );
 
     for _ in 0..16 {

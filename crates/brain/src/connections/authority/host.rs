@@ -12,7 +12,7 @@ pub(super) const VERSION: i64 = 6;
 pub(super) const ENABLED: bool = false;
 
 #[derive(Clone, Copy)]
-pub(in crate::connections) enum Policy {
+pub(super) enum Policy {
     Legacy,
     ReadInline,
     CreateInline,
@@ -24,7 +24,7 @@ pub(super) fn initialize(conn: &Connection) -> Result<(), AuthorityError> {
     conn.execute_batch(
         "CREATE TABLE profile_host (
             singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-            host_id TEXT NOT NULL CHECK (length(CAST(host_id AS BLOB)) = 45)
+            host_id TEXT NOT NULL CHECK (octet_length(host_id) = 45)
         ) STRICT;",
     )?;
     let host = fresh()?;
@@ -38,7 +38,7 @@ pub(super) fn initialize(conn: &Connection) -> Result<(), AuthorityError> {
 pub(super) fn read(conn: &Connection) -> Result<Id, AuthorityError> {
     conn.query_row(
         "SELECT host_id FROM profile_host
-         WHERE singleton = 1 AND typeof(host_id) = 'text' AND length(CAST(host_id AS BLOB)) = 45",
+         WHERE singleton = 1 AND typeof(host_id) = 'text' AND octet_length(host_id) = 45",
         [],
         |row| row.get::<_, String>(0).map(Zeroizing::new),
     )

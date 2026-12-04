@@ -1086,7 +1086,7 @@ newer.
 Every sign-in is proved before `ChatGPT` is ready. Each time the account's connection changes
 (load, sign-in, sign-out; a refresh keeps it), `runtime::Accounts` asks the credential thread
 what that connection may read, under a fresh epoch. It asks only once the store thread runs. The
-vault answers **Ordinary** only at the ordinary schema and **Unproved** for every other state. A
+vault answers **Ordinary** only at an admitted ordinary schema and **Unproved** for every other state. A
 lost check, whose job was dropped or never taken, is Unproved too. An answer for another connection or epoch is dropped before anything
 else in the brain hears it.
 
@@ -1203,12 +1203,11 @@ causes a replacement. Older schemas keep their current host and cleanup behavior
 tokens, keys, or auth capabilities move into SQLite.
 
 The switch is off: ordinary and maintenance opens both refuse version 6. When enabled,
-maintenance could open an existing v6 authority but would never mint a host. There is no
-new deletion mechanism: tracked OS names still use the authority's recorded generations,
-and untracked entries still require independent ownership proof. Do not activate this
-format until cross-machine copy and recovery can preserve a moved profile's host or give
-a copy on another host a distinct ID. Older builds and the existing live-check admission
-do not accept version 6.
+maintenance could open an existing v6 authority but would never mint a host. This format
+grants no new deletion authority and does not fix the dormant erase's pathname fallback.
+Do not activate it until cross-machine copy and recovery can preserve a moved profile's
+host or give a copy on another host a distinct ID. Older builds and the existing live-check
+admission do not accept version 6.
 
 ### Erasing every credential (OSC-917)
 

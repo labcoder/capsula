@@ -701,6 +701,10 @@ fn only_the_enabled_opener_admits_a_fresh_inline_host() {
         Authority::open(&setup.lock, Missing::Refuse),
         Err(AuthorityError::NewerSchema)
     ));
+    assert!(matches!(
+        Authority::open_for_erase(&setup.lock),
+        Err(AuthorityError::NewerSchema)
+    ));
     let reopened =
         Authority::open_with_host(&setup.lock, Missing::Refuse, host::Policy::ReadInline)
             .expect("enabled maintenance can open v6");

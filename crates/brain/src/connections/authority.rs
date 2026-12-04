@@ -414,7 +414,15 @@ impl Authority {
         Self::open_with_host(session, Missing::Refuse, host)
     }
 
-    pub(super) fn open_with_host(
+    #[cfg(test)]
+    pub(super) fn open_with_inline_host(
+        session: &SessionLock,
+        missing: Missing,
+    ) -> Result<Self, AuthorityError> {
+        Self::open_with_host(session, missing, host::Policy::CreateInline)
+    }
+
+    fn open_with_host(
         session: &SessionLock,
         missing: Missing,
         host: host::Policy,
@@ -519,8 +527,8 @@ impl Authority {
             .transpose()
     }
 
-    /// Whether `ChatGPT`'s account can only be an ordinary one: the authority is at the ordinary
-    /// schema. A connection still inside a transaction answers nothing.
+    /// Whether the authority is still at its admitted ordinary schema, with a valid inline host
+    /// if it uses one. A connection still inside a transaction answers nothing.
     pub(in crate::connections) fn ordinary_account(&self) -> Result<bool, AuthorityError> {
         if !self.conn.is_autocommit() {
             return Err(AuthorityError::Conflict);
