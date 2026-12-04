@@ -141,9 +141,69 @@ leaving something out, when a value in the file isn't text, when the file and th
 list the same names, or when Dusk and Day don't define the same names. They check a sample of
 values against the design, not every one.
 
-The dock uses Mark for its pill and the opaque `background` for the Solid card, and Kumo's five
-tones for the cloud on the peek. It follows the system appearance. A saved look and a backdrop
-choice are not yet wired.
+The dock's pill takes the opaque `background` and Kumo's five tones draw the cloud on the peek.
+The dock follows the system appearance.
+
+### The backdrop
+
+The peek and the Chat panel are one view, `ui::card::ground`, which grows along the reveal. What
+it asks for is `ui::theme::Backdrop`: Blurred, the default, or Solid.
+
+- **Blurred:** the `glass` tint over NativeShell's per-view Windows backdrop
+  (`windows_backdrop`), a host backdrop brush placed under the view's box and corners.
+- **Solid:** the opaque `background`.
+
+Both get a one-point `border` hairline. The pill stays `background`.
+
+The root owns three values:
+
+- `requested`: the person's choice. Today only a Gate preset's `solid` option writes it. The
+  live preference, its storage and the Backdrop choice in the panel belong to the theme
+  preference work.
+- `drawable`: the richest backdrop the system can draw now. It starts at Solid.
+- `backdrop`: `requested.within(drawable)`, which the ground reads.
+
+The ground's colour and its backdrop are reactive props, so a change repaints an open peek or
+panel in place.
+
+`platform::windows::backdrop` feeds `drawable`:
+
+- It does nothing before Windows 11 (build 22000), the floor NativeShell keeps for the brush.
+- Otherwise it subscribes to `UISettings.AdvancedEffectsEnabledChanged` (Settings → Personalization
+  → Colors → Transparency effects) on the UI thread, then reads the setting once.
+- Each change re-reads the setting. One lock keeps the reads and sends in order.
+- It sends `NativeEvent::Drawable` down the shell's native channel. `Shell::native` hands
+  `Next::Drawable` to the root only on a change, and never while the dock retires or after it
+  has retired.
+- Anything it can't read leaves the dock Solid. The quit drops the subscription beside the
+  fullscreen watch.
+
+```mermaid
+flowchart LR
+    W[UISettings change] -->|thread pool, under the lock| N[NativeEvent::Drawable]
+    N --> S[Shell::native]
+    S -->|on a change, not while retiring| E[Next::Drawable]
+    E --> R[root: drawable.set]
+    Q[requested] --> X[backdrop]
+    R --> X
+    X --> G[card::ground: tint and backdrop]
+```
+
+Blurred is a request, not a result. If NativeShell can't make or place the blur, it logs once,
+stops trying for that window and tells the app nothing. The ground then shows the tint over
+unblurred content.
+
+At rest the reveal has no bounds, so the ground is hidden and no view asks for the blur.
+NativeShell then drops the brush, and nothing in the panel-sized overlay is blurred.
+
+While the ground shows Blurred, NativeShell redraws the whole overlay each frame instead of only
+what changed, since it finds the backdrop's place by drawing the views. It places the blur after
+the swap chain presents. That costs something while the peek or panel is open, not at rest.
+
+Keep the ground a plain sibling with uniform corners. A filter, a blend mode, an offscreen
+transition or a rounded clip around it would lose the blur or let it show past the corners.
+There's no `BoxShadow` on it: a shadow would be re-baked for every size the reveal passes
+through.
 
 ## The link and the pump
 
@@ -315,7 +375,7 @@ nothing.
 The dock keeps its overlay attributes: no frame, never focusable or activated, `AboveDock`
 (topmost), click-through, transparent, without a shadow or a taskbar entry, and neither resizable,
 movable, minimizable nor maximizable. `closable` keeps its default: the quit's close route doesn't
-read it. The settled 64 × 6 pill and 340 × 92 Solid card share one overlay. Both are drawn
+read it. The settled 64 × 6 pill and 340 × 92 card share one overlay. Both are drawn
 from the same physical `Position::peek_shapes` that classifies input. The dock envelope
 contains the corridor and card, with 32 logical pixels of room, and 78 above the card for Kumo
 and its light, clipped to the work area. Only the window grows for Kumo: the card, the band and

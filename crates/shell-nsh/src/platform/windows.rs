@@ -10,6 +10,11 @@
 mod announce;
 #[expect(
     unsafe_code,
+    reason = "reads the Windows build with ntdll's RtlGetVersion"
+)]
+mod backdrop;
+#[expect(
+    unsafe_code,
     reason = "makes the marker's window and checks its parent with Win32"
 )]
 mod binding;
@@ -69,7 +74,7 @@ use nsh_core::desktop::{
 use nsh_core::element::desktop::{current_window, on_quit_request, quit, set_quit_mode, window};
 use nsh_core::element::{
     Component, Element, ElementRef, IntoElement, NoEvent, Owner, Props, Scope, Signal, blocking,
-    effect, element_ref, native, run_on_main_thread, signal, spawn, timer, timer_until,
+    computed, effect, element_ref, native, run_on_main_thread, signal, spawn, timer, timer_until,
 };
 use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, Components, Root, run_app};
 
@@ -124,6 +129,9 @@ impl Component for EmptyApp {
         let geometry = signal(None);
         let preset = KUMO.get().copied();
         let reveal = crate::ui::motion::Reveal::new(geometry, preset);
+        let requested = signal(preset.and_then(|p| p.backdrop).unwrap_or_default());
+        let drawable = signal(theme::Backdrop::Solid);
+        let backdrop = computed(move || requested.get().within(drawable.get()));
         let panel = typing::Panel::new_with_reveal(natives.clone(), root, reveal);
         let owner = Rc::new(Quit::new(backstop.clone(), link.clone()));
         let asker = |owner: &Rc<Quit>| {
@@ -176,6 +184,7 @@ impl Component for EmptyApp {
                     hold_peek(placed, &poster);
                 }
                 Next::Kumo(facts) => kumo.set(facts),
+                Next::Drawable(most) => drawable.set(most),
                 Next::Announce(said) => announce::post(said),
                 Next::PeekCopy(lines) => copy.set(lines),
                 Next::Present(want) => drop(run_on_main_thread(move || dock::present(want))),
@@ -208,7 +217,7 @@ impl Component for EmptyApp {
             .content(move || {
                 current_window().hide();
                 let marker = native(binding::MARKER).element_ref(&marker);
-                dock_view::content(marker, geometry, kumo, preset, mood, copy, reveal)
+                dock_view::content(marker, geometry, kumo, preset, mood, copy, reveal, backdrop)
             })
     }
 }
@@ -219,6 +228,7 @@ fn watch_platform(link: Option<LinkHandle>, route: Sender<NativeEvent>) {
     }
     drop(run_on_main_thread(move || {
         binding::watch(route.clone());
+        backdrop::start(route.clone());
         fullscreen::start();
         if let Some(link) = link {
             keys::watch(link, route);
@@ -397,6 +407,7 @@ async fn retire(natives: &Sender<NativeEvent>) {
         || async {
             let stopped = run_on_main_thread(|| {
                 let fullscreen = fullscreen::stop();
+                backdrop::stop();
                 watch::shutdown();
                 fullscreen
             })

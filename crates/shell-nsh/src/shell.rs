@@ -37,6 +37,7 @@ use kumochi_shell_core::settings::{Save, Settings, Update};
 
 use super::backstop::{Backstop, Order};
 use super::capture::{Answer, Ask, Capture, Held, Refusal, Reply, Stand};
+use crate::ui::theme::Backdrop;
 
 /// How long a request that asks the UI thread for something new, a bind or a place, waits for its
 /// answer, and how long a quit waits for the binding's retire; an undo, a hide or a retire, has no
@@ -180,6 +181,9 @@ pub(crate) enum NativeEvent {
     ScreenWoke,
     /// The capture exclusion's bound or deadline came.
     Tick,
+    /// The richest backdrop the system can draw now: Blurred on Windows 11 with transparency
+    /// effects on.
+    Drawable(Backdrop),
 }
 
 /// What the dock's keys tell the pump: no key, layout or content.
@@ -307,6 +311,8 @@ pub(crate) enum Next {
     Kumo(Told),
     /// Have a screen reader say this, from the dock's window.
     Announce(Announcement),
+    /// The richest backdrop the system can draw changed.
+    Drawable(Backdrop),
 }
 
 /// What an event owes the root beyond its one answer, in order.
@@ -377,6 +383,8 @@ pub(crate) struct Shell {
     watch: Option<ReleaseWatch>,
     display: Option<Changed>,
     watch_failed: bool,
+    /// The richest backdrop the system can draw, as the root was last told; it starts at Solid.
+    drawable: Backdrop,
     owed: Vec<Owed>,
 }
 
@@ -407,6 +415,7 @@ impl Shell {
             watch: None,
             display: None,
             watch_failed: false,
+            drawable: Backdrop::Solid,
             owed: Vec::new(),
         }
     }
@@ -601,6 +610,14 @@ impl Shell {
                 None
             }
             NativeEvent::ScreenWoke => None,
+            NativeEvent::Drawable(drawable) => {
+                // A retiring or retired dock draws nothing more; its watch can still be heard.
+                if self.quitting.is_none() && !self.dock.settled() && self.drawable != drawable {
+                    self.drawable = drawable;
+                    self.owed.push(Owed::Next(Next::Drawable(drawable)));
+                }
+                None
+            }
             NativeEvent::Exclusion(mut answer) => {
                 // A shown panel the UI thread can't find would stay uncovered: the lease fails.
                 if self.panel().is_some_and(|panel| panel.shown)

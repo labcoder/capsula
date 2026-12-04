@@ -85,6 +85,7 @@ fn next_name(next: &Next) -> &'static str {
         Next::Kumo(_) => "kumo",
         Next::PeekCopy(_) => "peek copy",
         Next::Announce(_) => "announce",
+        Next::Drawable(_) => "drawable",
     }
 }
 
