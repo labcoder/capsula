@@ -739,34 +739,37 @@ async fn serve(
                 tracing::info!("no shell connected; exiting");
                 return Ok(None);
             }
-            Session::ShellLost => {
-                let plan = brain.crashes.plan(std::time::Instant::now());
-                if !brain.clear_before_relaunch(&plan.clear).await {
-                    tracing::error!("drawing clears were not confirmed; not relaunching the shell");
-                    continue;
-                }
-                let Some(delay) = plan.delay else {
-                    tracing::error!("the shell keeps crashing; not relaunching it");
+            Session::ShellLost | Session::Restart => {
+                let Some(delay) = relaunch_delay(brain, session == Session::Restart).await else {
                     continue;
                 };
-                tracing::warn!(?delay, "the shell died; relaunching it");
                 let (exited, exit) = oneshot::channel();
                 launched = Some(exit);
                 relaunches.spawn(relaunch(identity.shell_image.clone(), delay, exited));
             }
-            // Asked for, not a crash: no count, no backoff and no drawing clear.
-            Session::Restart => {
-                tracing::info!("the shell asked for a fresh one; starting it");
-                let (exited, exit) = oneshot::channel();
-                launched = Some(exit);
-                relaunches.spawn(relaunch(
-                    identity.shell_image.clone(),
-                    Duration::ZERO,
-                    exited,
-                ));
-            }
         }
     }
+}
+
+/// How long after its shell ended the brain starts another, or none. A shell that `asked` for a
+/// fresh one gets it at once: no crash count, no backoff and no drawing clear. A crash is counted,
+/// its drawings cleared and its relaunch backed off.
+async fn relaunch_delay(brain: &mut Brain, asked: bool) -> Option<Duration> {
+    if asked {
+        tracing::info!("the shell asked for a fresh one; starting it");
+        return Some(Duration::ZERO);
+    }
+    let plan = brain.crashes.plan(std::time::Instant::now());
+    if !brain.clear_before_relaunch(&plan.clear).await {
+        tracing::error!("drawing clears were not confirmed; not relaunching the shell");
+        return None;
+    }
+    let Some(delay) = plan.delay else {
+        tracing::error!("the shell keeps crashing; not relaunching it");
+        return None;
+    };
+    tracing::warn!(?delay, "the shell died; relaunching it");
+    Some(delay)
 }
 
 /// A fresh shell an erase that may be recorded owes: `main` starts it as the brain's last act,
@@ -827,4 +830,40 @@ async fn relaunch(shell: PathBuf, delay: Duration, exited: oneshot::Sender<()>) 
     if exited.send(()).is_err() {
         tracing::debug!("the relaunched shell had connected");
     }
+}
+
+/// A shell that asked for a fresh one starts at once, counts as no crash and clears no drawing,
+/// even after a run of crashes.
+#[cfg(all(test, windows))]
+#[tokio::test(start_paused = true)]
+async fn an_asked_for_shell_starts_at_once_and_counts_no_crash() {
+    use kumochi_protocol::message::SceneId;
+
+    let scratch = test_support::Scratch::new("relaunch-asked");
+    let mut brain = test_support::brain(&scratch, "");
+    for _ in 0..3 {
+        assert_eq!(relaunch_delay(&mut brain, true).await, Some(Duration::ZERO));
+    }
+    assert_eq!(
+        relaunch_delay(&mut brain, false).await,
+        Some(Duration::from_millis(200)),
+        "the first crash gets the shortest backoff: no asked-for start was counted"
+    );
+    for _ in 0..3 {
+        brain.crashes.plan(std::time::Instant::now());
+    }
+    brain
+        .crashes
+        .described(vec![SceneId(1)], std::time::Instant::now());
+    let before = tokio::time::Instant::now();
+    assert_eq!(
+        relaunch_delay(&mut brain, true).await,
+        Some(Duration::ZERO),
+        "a shell that keeps crashing still gets the fresh one it asked for"
+    );
+    assert_eq!(
+        tokio::time::Instant::now(),
+        before,
+        "nothing waited on a drawing clear"
+    );
 }

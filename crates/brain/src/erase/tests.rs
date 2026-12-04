@@ -337,6 +337,28 @@ fn keeping_models_with_no_settings_file_lists_nothing_and_finishes() {
     );
 }
 
+/// A roaming folder that was never made, or whose parent is gone, has no settings to erase: the
+/// erase finishes and makes neither, where a held root is emptied in place.
+#[test]
+fn a_roaming_folder_that_isnt_there_has_no_settings_and_makes_none() {
+    for (name, parent_gone) in [
+        ("erase-roaming-never", false),
+        ("erase-roaming-parent-gone", true),
+    ] {
+        let mut fixture = profile_in_use(name);
+        fs::remove_dir_all(&fixture.profile.roaming).expect("no roaming folder");
+        if parent_gone {
+            fixture.profile.roaming = fixture.scratch.dir().join("gone").join("roaming");
+        }
+        mark(&fixture.local, Models::Remove).expect("owed");
+        assert_eq!(erase(&fixture), Remaining::default(), "{name}");
+        assert!(
+            !fixture.profile.roaming.exists(),
+            "{name}: the erase makes no settings folder"
+        );
+    }
+}
+
 #[test]
 fn a_mixed_case_marker_survives_an_incomplete_erase() {
     let fixture = profile_in_use("erase-case");
