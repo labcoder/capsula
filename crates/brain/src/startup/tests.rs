@@ -481,3 +481,146 @@ fn an_owed_erase_keeps_the_profile_closed() {
         "the store is never made while the erase is owed"
     );
 }
+
+/// What the fake erase reports, and how many attempts ran.
+fn counted_erase(
+    left: Option<Category>,
+) -> (
+    Arc<std::sync::atomic::AtomicUsize>,
+    impl Fn(&Arc<SessionLock>) -> Remaining + Clone + Send + 'static,
+) {
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&runs);
+    let erase = move |_: &Arc<SessionLock>| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut remaining = Remaining::default();
+        if let Some(category) = left {
+            remaining.add(category);
+        }
+        remaining
+    };
+    (runs, erase)
+}
+
+fn maintained_profile(scratch: &Scratch) -> Arc<SessionLock> {
+    Arc::new(SessionLock::try_acquire(&scratch.dir().join(SESSION_LOCK)).expect("profile lock"))
+}
+
+const ATTEMPTS: std::sync::atomic::Ordering = std::sync::atomic::Ordering::SeqCst;
+
+/// A first attempt that leaves nothing goes straight on: no capability is ever published.
+#[tokio::test(start_paused = true)]
+async fn a_complete_first_attempt_publishes_no_capability() {
+    let scratch = Scratch::trusted("startup-maintain-complete");
+    let profile = maintained_profile(&scratch);
+    let mut lifecycle = lifecycle(60);
+    let (runs, erase) = counted_erase(None);
+    let maintained = lifecycle
+        .maintain(
+            &profile,
+            erase,
+            |_, _| panic!("a complete first attempt publishes nothing"),
+            |_| panic!("nothing was published to retract"),
+        )
+        .await;
+    assert!(
+        matches!(
+            maintained,
+            Ok(Some(EraseState::Complete {
+                remote_confirmed: false
+            }))
+        ),
+        "{maintained:?}"
+    );
+    assert_eq!(runs.load(ATTEMPTS), 1);
+    assert!(!lifecycle.published);
+}
+
+/// Maintenance publishes only after its first attempt, waits out the no-shell timeout for a shell
+/// to ask for Try again, and then retracts exactly that session's capability.
+#[tokio::test(start_paused = true)]
+async fn maintenance_publishes_after_its_first_attempt_and_retracts_it_when_it_ends() {
+    let scratch = Scratch::trusted("startup-maintain-quit");
+    let profile = maintained_profile(&scratch);
+    let mut lifecycle = lifecycle(61);
+    lifecycle.session = 7;
+    let (runs, erase) = counted_erase(Some(Category::Logs));
+    let published = std::cell::Cell::new(None);
+    let deleted = std::cell::Cell::new(None);
+    let maintained = tokio::time::timeout(
+        Duration::from_secs(60),
+        lifecycle.maintain(
+            &profile,
+            erase,
+            |session, _| {
+                published.set(Some((
+                    session,
+                    runs.load(ATTEMPTS),
+                    tokio::time::Instant::now(),
+                )));
+                Ok(())
+            },
+            |session| {
+                deleted.set(Some((session, tokio::time::Instant::now())));
+                Ok(())
+            },
+        ),
+    )
+    .await
+    .expect("maintenance with no shell ends");
+    assert!(matches!(maintained, Ok(None)), "{maintained:?}");
+    let (session, attempts, at) = published.get().expect("published");
+    assert_eq!(
+        (session, attempts),
+        (7, 1),
+        "published for its session after the first attempt"
+    );
+    let (gone, until) = deleted.get().expect("retracted");
+    assert_eq!(gone, 7, "the same session's item is retracted");
+    assert_eq!(
+        until - at,
+        Duration::from_secs(30),
+        "a slow shell gets the whole no-shell wait to ask for Try again"
+    );
+    assert!(!lifecycle.published);
+    assert_eq!(runs.load(ATTEMPTS), 1, "no shell asked for Try again");
+}
+
+/// A full Credential Manager refuses the capability, not the erase: the first attempt has run,
+/// and nothing is left published.
+#[tokio::test(start_paused = true)]
+async fn a_full_credential_store_refuses_only_after_the_first_attempt() {
+    let scratch = Scratch::trusted("startup-maintain-full");
+    let profile = maintained_profile(&scratch);
+    let mut lifecycle = lifecycle(62);
+    let (runs, erase) = counted_erase(Some(Category::Connections));
+    let refused_after = std::cell::Cell::new(None);
+    let maintained = lifecycle
+        .maintain(
+            &profile,
+            erase,
+            |_, _| {
+                const ERROR_NOT_ENOUGH_MEMORY: u32 = 8;
+                refused_after.set(Some(runs.load(ATTEMPTS)));
+                Err(
+                    keyring::Error::PlatformFailure(Box::new(keyring::windows::Error(
+                        ERROR_NOT_ENOUGH_MEMORY,
+                    )))
+                    .into(),
+                )
+            },
+            |_| panic!("nothing was published to retract"),
+        )
+        .await;
+    assert!(
+        matches!(maintained, Err(BrainError::CredentialStoreFull)),
+        "{maintained:?}"
+    );
+    assert_eq!(
+        refused_after.get(),
+        Some(1),
+        "the refusal came after the first attempt"
+    );
+    assert_eq!(runs.load(ATTEMPTS), 1);
+    assert!(!lifecycle.published);
+}
