@@ -13,8 +13,7 @@ use super::math::{Rgb, Vec2, hash, hex, mix, v2};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mood {
     Ready,
-    /// Attentive while the user talks: wide eyes, a head tilt, opening further as their voice
-    /// rises.
+    /// Attentive while the user talks: wide, level eyes, opening further as their voice rises.
     Listening,
     /// Pondering while a run works: half-lidded eyes looking up and away.
     Thinking,
@@ -42,7 +41,6 @@ impl Mood {
                 eye_w: 0.060,
                 eye_h: 0.118,
                 gaze: v2(0.0, 0.02),
-                tilt: 0.024,
                 level_open: 0.3,
                 glow: hex(0x6F_E0_EE),
                 glow_k: 0.55,
@@ -124,8 +122,6 @@ struct Pose {
     eye_y: f32,
     lid: f32,
     gaze: Vec2,
-    /// Eye height offset by side, reading as a head tilt.
-    tilt: f32,
     /// Slow side-to-side gaze drift, cloud units.
     wander: f32,
     /// Eye opening per unit of voice level: positive widens, negative squeezes.
@@ -149,7 +145,6 @@ impl Pose {
         eye_y: -0.08,
         lid: 0.0,
         gaze: v2(0.0, 0.0),
-        tilt: 0.0,
         wander: 0.0,
         level_open: 0.0,
         glow: hex(0xB7_A4_FF),
@@ -171,7 +166,6 @@ impl Pose {
             eye_y: m(self.eye_y, o.eye_y),
             lid: m(self.lid, o.lid),
             gaze: v2(m(self.gaze.x, o.gaze.x), m(self.gaze.y, o.gaze.y)),
-            tilt: m(self.tilt, o.tilt),
             wander: m(self.wander, o.wander),
             level_open: m(self.level_open, o.level_open),
             glow: self.glow.lerp(o.glow, t),
@@ -195,7 +189,6 @@ impl Pose {
             self.lid - o.lid,
             self.gaze.x - o.gaze.x,
             self.gaze.y - o.gaze.y,
-            self.tilt - o.tilt,
             self.glow_k - o.glow_k,
             self.glow.r - o.glow.r,
             self.glow.g - o.glow.g,
@@ -438,7 +431,7 @@ fn frame(p: &Pose, t: f64, open: f32, level: f32, moving: f32) -> FrameState {
     let eye = |side: f32| Eye {
         center: v2(
             side * EYE_GAP + drift + p.gaze.x,
-            p.eye_y + level * p.level_eyes - side * p.tilt + p.gaze.y,
+            p.eye_y + level * p.level_eyes + p.gaze.y,
         ),
         half_w: p.eye_w,
         half_h,
@@ -557,7 +550,7 @@ mod tests {
     #[test]
     fn each_mood_holds_its_spike_pose_when_still() {
         // (mood, glow, glow strength, glow position, left eye, right eye): x, y, half width,
-        // half height and lid, from the approved spike's pose table.
+        // half height and lid, from the approved poses, with Listening's eyes level.
         let table = [
             (
                 Mood::Ready,
@@ -572,8 +565,8 @@ mod tests {
                 0x6F_E0_EE,
                 0.55,
                 [0.0, 0.02],
-                [-0.175, -0.036, 0.060, 0.118, 0.0],
-                [0.175, -0.084, 0.060, 0.118, 0.0],
+                [-0.175, -0.06, 0.060, 0.118, 0.0],
+                [0.175, -0.06, 0.060, 0.118, 0.0],
             ),
             (
                 Mood::Thinking,
