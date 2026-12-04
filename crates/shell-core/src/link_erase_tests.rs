@@ -304,8 +304,9 @@ fn an_erase_s_connection_ending_unanswered_restarts_the_shell_but_not_after_busy
     assert!(ended(&states));
 }
 
-/// Only a status its brain sent unasked makes a maintenance connection, so a request-bearing
-/// Erasing or Incomplete, the owed request's included, lets an ordinary erase go nowhere.
+/// Only a status its brain sends unasked as the first frame makes a maintenance connection, so a
+/// later one, or a request-bearing Erasing or Incomplete, the owed request's included, lets an
+/// ordinary erase go nowhere.
 #[test]
 fn an_answer_with_a_retry_state_doesnt_make_an_ordinary_connection_maintenance() {
     let (link, states, brains) = scripted(
@@ -315,11 +316,15 @@ fn an_answer_with_a_retry_state_doesnt_make_an_ordinary_connection_maintenance()
     );
     let (control, data) = brains.recv_timeout(PATIENCE).expect("an attempt");
     let session = connected(next(&states));
+    frame::write(&mut &control, &ControlToShell::Ping, Pipe::Control).expect("an ordinary frame");
+    assert_eq!(read(&control), ControlToBrain::Pong);
     assert!(link.send_control(&session, erase(1)));
     assert_eq!(read(&control), erase(1));
     let mut remaining = Remaining::default();
     remaining.add(Category::Logs);
     for (request, state) in [
+        (None, EraseState::Erasing),
+        (None, EraseState::Incomplete { remaining }),
         (Some(2), EraseState::Incomplete { remaining }),
         (Some(1), EraseState::Erasing),
         (Some(1), EraseState::Incomplete { remaining }),

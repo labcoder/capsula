@@ -1105,12 +1105,14 @@ After `EraseProfile` on an ordinary connection, the link takes only `Quitting` t
 answer to that request is `Busy`, `Failed` or `TooOld`, which change nothing else. It owes the
 connection and the request together (`link/erase.rs`), so an answer without a request, or to any
 other request, lets nothing go, and it sends no second `EraseProfile` on a connection still
-owed one: the brain answers a second request `Busy` whatever became of the first. The fence,
-the debt and the queue change together under the outbox lock, so no write, microphone packet or
-Talk Back change queued after the erase gets past it, and an erase that couldn't be queued owes
-nothing. Only a `ProfileErase` without a request, which a brain sends unasked only from
-maintenance, makes a maintenance connection: an `Erasing` or `Incomplete` that answers a
-request on an ordinary one changes nothing. On a maintenance connection, an `Incomplete` with
+owed one: the brain answers a second request `Busy` whatever became of the first. For every
+send that goes through the outbox (control, data, microphone packets, Talk Back), the fence, the
+debt and the queue change together under its lock, so none queued after the erase gets past it,
+and an erase that couldn't be queued owes nothing. `Stop`, `StopScenes`, `ClearDrawing` and
+`SceneFailed` skip that lock and check the fence only before they queue. Maintenance's unasked
+`Erasing` or `Incomplete`, the first frame after `ShellTuning`, is the only thing that makes a
+maintenance connection: one later on the connection, or one that answers a request, changes
+nothing, and the unasked `Complete` an ordinary connection may get first is only a notice. On a maintenance connection, an `Incomplete` with
 its request lets the next Try again go out. `Restarting`, or that connection ending
 unanswered, ends the link: the shell exits with `SHELL_EXIT_RESTART` without sending `Quitting`,
 and the brain starts a fresh shell, so no state of the old profile outlives the erase. A link that

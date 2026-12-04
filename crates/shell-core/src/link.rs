@@ -2753,8 +2753,11 @@ fn watch(
     attendance: &mut Attendance,
 ) {
     let mut named = (RunId(0), ThreadId(0));
+    let mut opening = true;
     loop {
-        match frame::read::<ControlToShell>(&mut &*control, Pipe::Control) {
+        let read = frame::read::<ControlToShell>(&mut &*control, Pipe::Control);
+        let first = std::mem::take(&mut opening);
+        match read {
             Ok(None) => return,
             Ok(Some(ControlToShell::SpeechDecisionTaken(key))) => {
                 if !queued
@@ -2961,12 +2964,15 @@ fn watch(
                 }
             }
             Ok(Some(ControlToShell::ProfileErase { request, state })) => {
-                // A maintenance connection is one whose brain told it the erase unasked; only
-                // there do the retry's states mean anything. Only the answer to the request this
-                // connection owes lets it go, and maintenance's Incomplete lets the next Try again.
+                // A maintenance connection is one whose brain's first frame told it the erase
+                // unasked; only there do the retry's states mean anything. Only the answer to the
+                // request this connection owes lets it go, and maintenance's Incomplete lets the
+                // next Try again.
                 let maintenance = shared.erase_fence.load(Ordering::SeqCst) == generation;
                 match state {
-                    EraseState::Erasing | EraseState::Incomplete { .. } if request.is_none() => {
+                    EraseState::Erasing | EraseState::Incomplete { .. }
+                        if first && request.is_none() =>
+                    {
                         shared.erase_fence.store(generation, Ordering::SeqCst);
                         if queued.is_some() {
                             shared.output.excuse_registration(generation);
