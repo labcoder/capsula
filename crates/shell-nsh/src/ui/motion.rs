@@ -198,9 +198,17 @@ impl Springs {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct ComposerFrame {
+    pub(crate) glass: [f32; 5],
+    pub(crate) panel: [f32; 5],
+    pub(crate) opacity: f32,
+}
+
 /// The bounds, Kumo and both surfaces' copy read the same reversible journey.
 #[derive(Clone, Copy)]
 pub(crate) struct Reveal {
+    geometry: Signal<Option<DockGeometry>>,
     picture: Signal<Picture>,
     target: Memo<Target>,
     motion: Memo<Motion>,
@@ -296,6 +304,7 @@ impl Reveal {
             }))
         });
         Self {
+            geometry,
             picture,
             target,
             motion,
@@ -317,6 +326,16 @@ impl Reveal {
 
     pub(crate) fn panel_content(self) -> f32 {
         self.picture.get().content
+    }
+
+    pub(crate) fn composer_frame(self) -> Option<ComposerFrame> {
+        let glass = self.bounds.get()?;
+        let g = self.geometry.get()?;
+        Some(ComposerFrame {
+            glass,
+            panel: g.local_shape(g.shapes.panel()),
+            opacity: self.panel_content(),
+        })
     }
 
     pub(crate) fn visible(self) -> f32 {
