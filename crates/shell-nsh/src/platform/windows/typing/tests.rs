@@ -185,10 +185,11 @@ fn tray_departure_rechecks_the_confirmed_panel_not_just_the_process() {
 
 #[test]
 fn tray_menu_joins_the_secondary_press_but_not_an_unrelated_taskbar_visit() {
-    let until = Instant::now() + Duration::from_secs(1);
+    let before = Instant::now();
+    let until = before + Duration::from_nanos(1);
     let pressed = Menu::Pressed(until);
     assert!(
-        pressed.keeps_taskbar(until - Duration::from_nanos(1), || false),
+        pressed.keeps_taskbar(before, || false),
         "release-to-menu handoff"
     );
     assert!(
