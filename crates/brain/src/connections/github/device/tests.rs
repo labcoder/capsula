@@ -313,6 +313,11 @@ async fn sign_out_and_cancel_fence_every_live_attempt_and_all_late_completions()
             let effects = m.on(Input::Op(op), Instant::now());
             let generation = stamp.generation + 1;
             let remove = sign_out || stage == 3;
+            let intent = if sign_out {
+                Removal::ExplicitCleanup
+            } else {
+                Removal::Rollback
+            };
             let expected = GitHubView::SignedOut {
                 cleanup: remove.then_some(Cleanup::Running),
             };
@@ -321,8 +326,8 @@ async fn sign_out_and_cancel_fence_every_live_attempt_and_all_late_completions()
                 assert!(
                     matches!(
                         effects.as_slice(),
-                        [Effect::CancelAll, Effect::Remove { generation: removed }, Effect::View(view)]
-                        if *removed == generation && *view == expected
+                        [Effect::CancelAll, Effect::Remove { generation: removed, intent: actual }, Effect::View(view)]
+                        if *removed == generation && *actual == intent && *view == expected
                     ),
                     "stage {stage}: {effects:?}"
                 );
@@ -391,7 +396,7 @@ async fn removal_outcomes_and_same_process_retry_never_resume_a_connection() {
         assert_eq!(
             retry
                 .iter()
-                .filter(|e| matches!(e, Effect::Remove { generation: g } if *g == generation))
+                .filter(|e| matches!(e, Effect::Remove { generation: g, intent: Removal::ExplicitCleanup } if *g == generation))
                 .count(),
             usize::from(cleanup.is_some())
         );
@@ -955,6 +960,62 @@ async fn cleanup_running_and_not_durable_block_connect_but_refused_allows_it() {
         let mut m = empty();
         m.state = State::SignedOut(Some(cleanup));
         stale(&mut m, Input::Op(GitHubOp::Connect));
+    }
+}
+
+#[test]
+fn a_reconnect_ending_before_save_keeps_cleanup_available() {
+    for cancel in [false, true] {
+        let now = Instant::now();
+        let mut m = new_machine(None);
+        let stamp = m.stamp();
+        m.on(
+            Input::Loaded {
+                stamp,
+                result: Err(Removed::Refused),
+            },
+            now,
+        );
+        m.on(Input::Op(GitHubOp::Connect), now);
+        assert_eq!(m.view(now), GitHubView::Requesting);
+        let stamp = m.stamp();
+        let end = if cancel {
+            Input::Op(GitHubOp::CancelConnect)
+        } else {
+            Input::Code {
+                stamp,
+                result: Err(ApiError::Http(
+                    crate::connections::http_client::HttpError::Connect,
+                )),
+            }
+        };
+        m.on(end, now);
+        stale(
+            &mut m,
+            Input::Code {
+                stamp,
+                result: Ok(challenge(1, 900)),
+            },
+        );
+        assert_eq!(
+            m.view(now),
+            GitHubView::SignedOut {
+                cleanup: Some(Cleanup::Refused),
+            }
+        );
+        let effects = m.on(Input::Op(GitHubOp::RetryCleanup), now);
+        assert!(matches!(
+            effects.as_slice(),
+            [
+                Effect::Remove {
+                    intent: Removal::ExplicitCleanup,
+                    ..
+                },
+                Effect::View(GitHubView::SignedOut {
+                    cleanup: Some(Cleanup::Running)
+                }),
+            ]
+        ));
     }
 }
 

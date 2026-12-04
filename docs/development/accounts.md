@@ -1077,11 +1077,15 @@ but a terminated process can leave persistent test-only entries containing fixtu
 The owner can remove stray entries matching those exact test patterns in Windows Credential
 Manager. Each run has its own service; another run does not clean up its entries.
 
+The shell's offline replay peers hold their own scratch profile lock and open the same v5
+fixture authority as the vault tests. This path never resolves the native host anchor and
+uses a credential adapter that reads nothing and refuses writes and deletes.
+
 ## Credential authority
 
-A copied profile whose saved ChatGPT sign-in can't be read recovers by Forget, then an ordinary
-sign-in. The authority has no repair schema, and a file at version 4 is refused as
-newer.
+A legacy profile whose copied ChatGPT sign-in can't be read recovers by Forget, then an ordinary
+sign-in. A copied version 6 profile starts disconnected as described below. The authority has
+no repair schema, and a file at version 4 is refused as newer.
 
 Every sign-in is proved before `ChatGPT` is ready. Each time the account's connection changes
 (load, sign-in, sign-out; a refresh keeps it), `runtime::Accounts` asks the credential thread
@@ -1193,21 +1197,46 @@ fill it. Later starts won't recover that space. Untracked entries can be removed
 in Credential Manager only if their exact targets are known to belong to the profile being
 erased. A missing database or a matching path stamp alone is not enough.
 
-### Host ID for fresh profiles (dormant)
+### Host ID for fresh profiles
 
-The ChatGPT host ID is a random UUID, not a credential. Version 6 can keep it in the
-profile's SQLite authority, initialized with the schema before the first sign-in. Such a
-profile never allocates a host entry in Credential Manager. The authority admits only a
-valid stored ID; a missing or malformed value never falls back to Credential Manager or
-causes a replacement. Older schemas keep their current host and cleanup behavior. No
-tokens, keys, or auth capabilities move into SQLite.
+Fresh Windows authorities use schema v6. They generate a random ChatGPT host
+UUID before the first sign-in and keep it in the profile's SQLite database. The ID doesn't
+authenticate requests, so storing it here doesn't make an exception to the credential-store
+rule. It stays redacted. Tokens, keys and other credentials still live in the OS credential
+store. Deleting the profile removes its inline host ID without leaving a host entry behind.
+Existing v1–v5 authorities keep their credential-store host and current cleanup behavior.
+macOS keeps the legacy authority path and credential-store host.
 
-The switch is off: ordinary and maintenance opens both refuse version 6. When enabled,
-maintenance could open an existing v6 authority but would never mint a host. This format
-grants no new deletion authority and does not fix the dormant erase's pathname fallback.
-Do not activate it until cross-machine copy and recovery can preserve a moved profile's
-host or give a copy on another host a distinct ID. Older builds and the existing live-check
-admission do not accept version 6.
+One random non-secret anchor per user and product edition is stored in a local folder
+outside the profile and its erase roots. It doesn't depend on packaging, hardware identifiers or
+the credential store's visibility. Windows uses the same trusted-owner check as other protected
+folders, while only the current user and SYSTEM may read the anchor. The authority binds the UUID
+to that anchor and to the actual database file. Only the random host ID goes to ChatGPT; the
+anchor, file information and digests stay on the device.
+
+A profile copied from machine A to B gets a fresh UUID and starts disconnected. Copy it from
+B back to A as another file and it gets another UUID, even though A's anchor is familiar. The
+original files on A and B can still use their own credentials. Each copy retains the old
+generation references in quarantine: ordinary opens don't read, revoke or delete those
+credentials, and an unconfirmed ChatGPT revocation stays visible. You can connect again on
+the copy without adopting its source's credentials.
+
+Losing only the anchor file also reseeds the host but retains the exact credential references.
+The original database file and local anchor directory can still prove ownership. Disconnect
+can then clean up its quarantined connection by exact target; for an already disconnected
+ChatGPT record, use **Forget saved sign-in**. Delete everything uses that same proof for all
+connections. A different anchor directory or database object can't use a copied reference as
+deletion authority. If ownership is unproved, the credential and its reference stay; erase
+can't claim they were cleared. Neither cleanup claims it revoked a quarantined remote token.
+
+An unavailable anchor or structurally damaged database can't authorize sign-in. A fresh
+authority can't initialize until the anchor is readable. If the local `host.anchor` file is
+damaged, close Kumochi and remove only that file; the next ordinary open creates a replacement
+and preserves the existing credential references. Maintenance never creates an anchor or
+reseeds the host. An already owed erase can still use positively proved local references if
+only the anchor file was lost. V6 never uses fixed legacy names or pathname stamps for
+cleanup. Older builds and the existing disposable live-check gate refuse v6. Use a separate
+profile to downgrade. This does not enable Delete everything.
 
 ### Erasing every credential (OSC-917)
 

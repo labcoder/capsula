@@ -74,7 +74,7 @@ impl Setup {
 
     /// Opening again is the crash cut: every commit before it survives, nothing in memory does.
     fn open(&self) -> Authority {
-        Authority::open(&self.lock, Missing::Create).expect("open authority")
+        Authority::open_legacy_fixture(&self.lock, Missing::Create).expect("open legacy authority")
     }
 
     fn raw(&self) -> Connection {
@@ -683,31 +683,40 @@ fn an_open_that_may_not_create_leaves_a_missing_authority_missing() {
 }
 
 #[test]
-fn only_the_enabled_opener_admits_a_fresh_inline_host() {
+fn inline_creation_and_bound_maintenance_share_the_same_host() {
     let setup = Setup::new("authority-inline-host");
     drop(setup.raw());
-    let opened =
-        Authority::open_with_host(&setup.lock, Missing::Refuse, host::Policy::CreateInline)
-            .expect("ordinary open recovers an uninitialized file");
+    let mut opened = Authority::open_with_inline_host(&setup.lock, Missing::Refuse, 1)
+        .expect("ordinary open recovers an uninitialized file");
     assert_eq!(opened.schema_version, host::VERSION);
     assert!(opened.ordinary_account().expect("ordinary proof"));
     let id = opened
         .inline_host()
         .expect("host query")
         .expect("inline host");
+    let _pending = opened.begin(Kind::GitHub, 0, 1).expect("source generation");
     drop(opened);
 
     assert!(matches!(
-        Authority::open(&setup.lock, Missing::Refuse),
+        Authority::open_legacy_fixture(&setup.lock, Missing::Refuse),
         Err(AuthorityError::NewerSchema)
     ));
     assert!(matches!(
-        Authority::open_for_erase(&setup.lock),
-        Err(AuthorityError::NewerSchema)
+        Authority::open_with_host(
+            &setup.lock,
+            Missing::Refuse,
+            host::Policy::ReadInline,
+            || Some(Machine::test(2, 2))
+        ),
+        Err(AuthorityError::Corrupt)
     ));
-    let reopened =
-        Authority::open_with_host(&setup.lock, Missing::Refuse, host::Policy::ReadInline)
-            .expect("enabled maintenance can open v6");
+    let reopened = Authority::open_with_host(
+        &setup.lock,
+        Missing::Refuse,
+        host::Policy::ReadInline,
+        || Some(Machine::test(1, 1)),
+    )
+    .expect("enabled maintenance can open v6");
     assert_eq!(
         reopened.lifetime, 2,
         "a refused open did not advance the lifetime"
@@ -726,24 +735,32 @@ fn only_the_enabled_opener_admits_a_fresh_inline_host() {
 fn an_erase_open_cannot_choose_inline_host_storage() {
     let setup = Setup::new("authority-inline-erase");
     drop(setup.raw());
-    let opened = Authority::open_with_host(&setup.lock, Missing::Refuse, host::Policy::ReadInline)
-        .expect("maintenance opens the uninitialized legacy format");
+    let opened = Authority::open_with_host(
+        &setup.lock,
+        Missing::Refuse,
+        host::Policy::ReadInline,
+        || panic!("maintenance must not request a binding for a legacy file"),
+    )
+    .expect("maintenance opens the uninitialized legacy format");
     assert_eq!(opened.schema_version, VERSION);
     assert!(matches!(opened.inline_host(), Ok(None)));
 }
 
 #[test]
-fn an_invalid_inline_host_refuses_before_retiring_any_generation() {
+fn an_invalid_inline_host_requires_recovery_at_a_new_ordinary_open() {
     for damage in [
         "DELETE FROM profile_host",
         "UPDATE profile_host SET host_id = substr(host_id, 1, 44) || 'z'",
         "PRAGMA ignore_check_constraints = ON;
          UPDATE profile_host SET host_id = host_id || char(0) || 'extra'",
+        "PRAGMA ignore_check_constraints = ON;
+         UPDATE profile_host SET binding = zeroblob(31)",
+        "UPDATE profile_host SET host_id = 'urn:uuid:aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'",
     ] {
         let setup = Setup::new("authority-inline-corrupt");
-        let mut opened =
-            Authority::open_with_host(&setup.lock, Missing::Create, host::Policy::CreateInline)
-                .expect("an inline authority");
+        let mut opened = Authority::open_with_inline_host(&setup.lock, Missing::Create, 1)
+            .expect("an inline authority");
+        let first = opened.inline_host().unwrap().unwrap();
         let _pending = opened
             .begin(Kind::GitHub, 0, 1)
             .expect("pending generation");
@@ -755,7 +772,12 @@ fn an_invalid_inline_host_refuses_before_retiring_any_generation() {
         drop(opened);
 
         assert!(matches!(
-            Authority::open_with_host(&setup.lock, Missing::Refuse, host::Policy::CreateInline),
+            Authority::open_with_host(
+                &setup.lock,
+                Missing::Refuse,
+                host::Policy::ReadInline,
+                || Some(Machine::test(1, 2))
+            ),
             Err(AuthorityError::Corrupt)
         ));
         let (lifetime, state): (i64, String) = setup
@@ -767,7 +789,163 @@ fn an_invalid_inline_host_refuses_before_retiring_any_generation() {
             )
             .expect("stored lifecycle");
         assert_eq!((lifetime, state.as_str()), (1, "pending"));
+
+        let recovered = Authority::open_with_inline_host(&setup.lock, Missing::Refuse, 1)
+            .expect("only an ordinary open recovers");
+        let different_id = recovered.inline_host().unwrap().unwrap().expose() != first.expose();
+        assert!(different_id, "recovery binds a different host");
+        let state: String = setup
+            .raw()
+            .query_row("SELECT state FROM generations", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(
+            state, "quarantined",
+            "recovery retains the reference without offering it to the ordinary sweep"
+        );
     }
+}
+
+#[test]
+fn unavailable_machine_evidence_never_reuses_a_host_or_detaches_credentials() {
+    let setup = Setup::new("authority-inline-unavailable");
+    assert!(matches!(
+        Authority::open_with_host(
+            &setup.lock,
+            Missing::Create,
+            host::Policy::CreateInline,
+            || None
+        ),
+        Err(AuthorityError::HostMachine)
+    ));
+    let version: i64 = setup
+        .raw()
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        version, 0,
+        "unavailable evidence never commits a fresh schema"
+    );
+    let mut original = Authority::open_with_inline_host(&setup.lock, Missing::Refuse, 1).unwrap();
+    let id = original.inline_host().unwrap().unwrap();
+    let key = setup.save(&mut original, Kind::GitHub, &secret(7, 10));
+    drop(original);
+
+    assert!(matches!(
+        Authority::open_with_host(
+            &setup.lock,
+            Missing::Refuse,
+            host::Policy::CreateInline,
+            || None
+        ),
+        Err(AuthorityError::HostMachine)
+    ));
+    let reopened = Authority::open_with_inline_host(&setup.lock, Missing::Refuse, 1).unwrap();
+    assert_eq!(reopened.lifetime, 2);
+    let same_id = reopened.inline_host().unwrap().unwrap().expose() == id.expose();
+    assert!(
+        same_id,
+        "unavailable evidence did not change the local host"
+    );
+    assert_eq!(reopened.current(Kind::GitHub).unwrap().active, Some(key));
+}
+
+#[test]
+fn recovery_keeps_uncertain_remote_issuance_as_a_notice_only() {
+    let setup = Setup::new("authority-inline-notice");
+    let mut first = Authority::open_with_inline_host(&setup.lock, Missing::Create, 1).unwrap();
+    let mut pending = SignOutMarker::default();
+    pending.request_pending = true;
+    first.set_marker(pending).unwrap();
+    drop(first);
+
+    let recovered = Authority::open_with_inline_host(&setup.lock, Missing::Refuse, 2).unwrap();
+    let mut notice = SignOutMarker::default();
+    notice.notice = true;
+    assert_eq!(recovered.marker().unwrap(), notice);
+}
+
+#[test]
+fn a_bad_v6_marker_never_admits_ordinary_or_maintenance_work() {
+    let setup = Setup::new("authority-inline-bad-marker");
+    let opened = Authority::open_with_inline_host(&setup.lock, Missing::Create, 1).unwrap();
+    setup
+        .raw()
+        .execute("UPDATE control SET marker = '{}'", [])
+        .unwrap();
+    assert!(matches!(opened.marker(), Err(AuthorityError::Corrupt)));
+    assert!(matches!(
+        opened.ordinary_account(),
+        Err(AuthorityError::Corrupt)
+    ));
+    drop(opened);
+
+    for policy in [host::Policy::CreateInline, host::Policy::ReadInline] {
+        assert!(matches!(
+            Authority::open_with_host(&setup.lock, Missing::Refuse, policy, || Some(
+                Machine::test(1, 1)
+            )),
+            Err(AuthorityError::Corrupt)
+        ));
+    }
+    let lifetime: i64 = setup
+        .raw()
+        .query_row("SELECT lifetime FROM control", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(lifetime, 1, "refusal advances no lifetime");
+}
+
+#[test]
+fn a_v6_copy_with_damaged_metadata_is_not_reseeded() {
+    for damage in [
+        "DELETE FROM heads WHERE kind = 'anthropic'",
+        "CREATE TRIGGER ignore_detachment BEFORE DELETE ON generations BEGIN SELECT RAISE(IGNORE); END",
+        "ALTER TABLE generations DROP COLUMN store",
+    ] {
+        let setup = Setup::new("authority-inline-bad-metadata");
+        let mut original =
+            Authority::open_with_inline_host(&setup.lock, Missing::Create, 1).unwrap();
+        let id = original.inline_host().unwrap().unwrap();
+        setup.save(&mut original, Kind::GitHub, &secret(7, 10));
+        drop(original);
+        setup.raw().execute_batch(damage).unwrap();
+
+        assert!(matches!(
+            Authority::open_with_inline_host(&setup.lock, Missing::Refuse, 2),
+            Err(AuthorityError::Corrupt)
+        ));
+        let raw = setup.raw();
+        let count: i64 = raw
+            .query_row(
+                "SELECT count(*) FROM generations WHERE state = 'active'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            count, 1,
+            "only a fully admitted recovery can detach credentials"
+        );
+        let lifetime: i64 = raw
+            .query_row("SELECT lifetime FROM control", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(lifetime, 1, "refusal leaves the source lifetime intact");
+        let stored = host::read(&raw).unwrap().unwrap().into_id();
+        let same_id = stored.expose() == id.expose();
+        assert!(same_id, "refusal did not replace the bound row");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn fresh_windows_authorities_use_inline_hosts_by_default() {
+    let setup = Setup::new("authority-inline-windows");
+    let opened = Authority::open(&setup.lock, Missing::Create).unwrap();
+    let host = opened.inline_host().unwrap().expect("a fresh inline host");
+    assert_eq!(opened.schema_version, host::VERSION);
+    drop(opened);
+    let reopened = Authority::open(&setup.lock, Missing::Refuse).unwrap();
+    let same_id = reopened.inline_host().unwrap().unwrap().expose() == host.expose();
+    assert!(same_id, "a second native open reads the same host");
 }
 
 /// A version 1 file gains the legacy cleanup's columns, still owed, and keeps its rows exactly.
@@ -890,6 +1068,8 @@ fn the_marker_never_defaults_and_commits_with_its_transition() {
     let authority = Authority {
         conn: setup.raw(),
         schema_version: VERSION,
+        profile_host: None,
+        machine: None,
         lifetime: 1,
     };
     assert!(matches!(authority.marker(), Err(AuthorityError::Corrupt)));

@@ -56,6 +56,9 @@ pub const BRAIN_HELPER: &str = concat!(
 /// (config).
 pub const DATA_DIR: &str = ProductIdentity::ACTIVE.data_dir;
 
+/// The non-roaming host anchor folder, a sibling of the active edition's data folder.
+pub const HOST_ANCHOR_DIR: &str = ProductIdentity::ACTIVE.host_anchor_dir;
+
 /// Whether this build honours the application data override pair below. Gate-identity and debug
 /// builds do, so gate and test launches stay out of the real profile; a build with the release
 /// names never reads it.
@@ -74,6 +77,8 @@ pub const ROAMING_APPDATA_OVERRIDE: &str = "KUMOCHI_GATE_APPDATA";
 pub struct ProductIdentity {
     /// The data and configuration folder.
     pub data_dir: &'static str,
+    /// The independent local host anchor folder.
+    pub host_anchor_dir: &'static str,
     /// The account credential service.
     pub credential_service: &'static str,
     /// The instance capability service.
@@ -94,6 +99,7 @@ macro_rules! identity {
     ($name:literal, $prefix:literal, $app_id:literal, $container:literal) => {
         ProductIdentity {
             data_dir: $name,
+            host_anchor_dir: concat!($name, " Host Anchor"),
             credential_service: $name,
             instance_service: concat!($name, " instance"),
             object_prefix: $prefix,

@@ -40,6 +40,7 @@ pub use fault::quiet_failures;
 #[cfg(debug_assertions)]
 pub use fault::raise_access_violation;
 pub use folders::{config_dir, data_dir, product_folder, session_lock_path};
+pub(super) use fs::publish_file;
 pub use fs::{free_space, links_unsupported, model_free_space, replace_file};
 #[cfg(target_arch = "x86_64")]
 pub(crate) use job::own_process_limit;
@@ -64,6 +65,7 @@ pub(crate) use protected::local_app_data;
 pub(crate) use protected::{
     DaclEntry, dacl_entries, dacl_sddl, pause_after_check, paused, set_dacl, this_user,
 };
+pub(super) use protected::{check_marker, file_id};
 pub(crate) use protected::{
     check_model_final, create_model_dir, create_model_write, discard_model, hold_chain, hold_file,
     hold_model_chain, hold_model_creation, hold_or_create_plain, hold_plain, keep_model_final,

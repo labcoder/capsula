@@ -298,11 +298,13 @@ legacy and retired credential entries, including the old staged key name. Turnin
 Claude Code off still lets the brain sweep old launch and session files in the
 profile's Dev folder. ChatGPT may refresh a due bearer and fetch its catalog.
 
-Signing in through Kumochi with the disposable folders creates its own host and ChatGPT
+The current live-check gate accepts only version 5 authorities. A newly created version 6
+profile is refused before launch; don't edit its schema to make it pass. In an eligible
+disposable v5 profile, signing in through Kumochi creates its own host and ChatGPT
 generations in the current Windows user's Dev credential service. The disposable authority
 doesn't use the everyday profile's generations. Its vault doesn't touch the everyday
-profile's entries apart from the fixed legacy names both startups sweep. Use a fresh
-authority; don't copy the everyday authority database.
+profile's entries apart from the fixed legacy names its startup sweeps. Use only a
+previously prepared disposable profile; don't copy the everyday authority database.
 
 Before deleting the disposable folders, sign out of ChatGPT through Kumochi in that profile
 and wait for sign-out to finish. Check that the generation that held the tokens is no
