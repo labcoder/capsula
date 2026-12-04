@@ -28,7 +28,9 @@ use kumochi_shell_core::presence::role::{Capability, Report, Role};
 use kumochi_shell_core::presence::surface::{
     Binding, Failure, Op, Outcome, Receipt, Request, SurfaceId,
 };
-use kumochi_shell_core::presence::wanted::{Ending, Event as SurfaceEvent, Front, PeekEvent};
+use kumochi_shell_core::presence::wanted::{
+    Ending, Event as SurfaceEvent, Front, PeekEvent, Primary,
+};
 use kumochi_shell_core::presenter::{Naming, Refuser};
 use kumochi_shell_core::settings::{Save, Settings, Update};
 
@@ -130,6 +132,7 @@ pub(crate) enum NativeEvent {
     },
     Pointer(PeekEvent),
     PeekClicked,
+    Fullscreen(Primary),
     /// The UI thread answered a request.
     Receipt(Receipt),
     /// A request's answer was due: whatever is still out by now has failed.
@@ -523,6 +526,10 @@ impl Shell {
             }
             NativeEvent::PeekClicked => {
                 self.surface(SurfaceEvent::PeekClicked, now);
+                None
+            }
+            NativeEvent::Fullscreen(primary) => {
+                self.surface(SurfaceEvent::Fullscreen(primary), now);
                 None
             }
             NativeEvent::OpenTyping => {

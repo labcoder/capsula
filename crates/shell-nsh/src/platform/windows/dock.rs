@@ -116,7 +116,7 @@ impl DockUi {
             keys,
             proxy,
             pointer,
-            visibility: Some(Visibility::Rest),
+            visibility: None,
             confirmed: None,
             glass: Glass::Dock,
             wanted: None,
@@ -422,7 +422,7 @@ pub(super) fn hide(surface: SurfaceId) -> Outcome {
         };
         ui.wanted = None;
         ui.glass = Glass::Dock;
-        ui.visibility = Some(Visibility::Rest);
+        ui.visibility = None;
         ui.close(window)
     })
 }

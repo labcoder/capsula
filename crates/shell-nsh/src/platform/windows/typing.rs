@@ -74,6 +74,21 @@ struct Arrival {
     stop: Sender<()>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Admission {
+    #[default]
+    Placing,
+    Shaping,
+    Focusing,
+    Confirming,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Close {
+    Restoring(u64),
+    Fading(u64),
+}
+
 impl Arrival {
     fn live(&self, now: Instant) -> bool {
         !self.stop.is_closed() && now < self.due
@@ -86,7 +101,7 @@ pub(super) struct Panel {
     natives: Sender<NativeEvent>,
     /// The root, which owns the panel's tasks.
     root: Owner,
-    /// Its window, from the first open until a refusal closes it.
+    /// Its window, kept across failed reopens that don't own its lifetime.
     window: RefCell<Option<WindowRef>>,
     /// The opening it serves, until it is asked to hide.
     opening: Cell<Option<u64>>,
@@ -97,9 +112,8 @@ pub(super) struct Panel {
     reveal: Option<Reveal>,
     draft: RefCell<String>,
     placement: Cell<Option<Placement>>,
-    preparing: Cell<Option<u64>>,
-    awaiting_field: Cell<Option<u64>>,
-    closing: Cell<Option<u64>>,
+    admission: Cell<Admission>,
+    closing: Cell<Option<Close>>,
     checking: Cell<Option<u64>>,
     ended: Cell<bool>,
 }
@@ -135,8 +149,7 @@ impl Panel {
             reveal,
             draft: RefCell::default(),
             placement: Cell::default(),
-            preparing: Cell::default(),
-            awaiting_field: Cell::default(),
+            admission: Cell::default(),
             closing: Cell::default(),
             checking: Cell::default(),
             ended: Cell::default(),
@@ -150,8 +163,6 @@ impl Panel {
         match ask {
             TypingAsk::Open { opening, position } => {
                 if self.ended.get() {
-                    self.tell(TypingEvent::Refused(opening));
-                    self.tell(TypingEvent::Hidden(opening));
                     return;
                 }
                 let (arrival, stopped) = self.begin(opening, Instant::now());
@@ -175,10 +186,8 @@ impl Panel {
                     panel.open(opening, frame.flatten().flatten());
                 });
             }
-            TypingAsk::Hide { opening, .. } if self.opening.get() == Some(opening) => {
-                self.opening.set(None);
-                self.closing.set(Some(opening));
-                self.awaiting_field.set(None);
+            TypingAsk::Hide { opening, .. } if self.end_opening(opening) => {
+                self.closing.set(Some(Close::Restoring(opening)));
                 let window = self.window.borrow().clone();
                 if let Some(window) = window {
                     window.set(input_attributes(false));
@@ -186,24 +195,34 @@ impl Panel {
                 if let Some(field) = self.field.get() {
                     field.blur();
                 }
-                if self.stop_arrival() {
-                    self.discard();
-                }
                 let task = move || hide(ask);
                 super::ask(task, None, self.root, move |_| {
-                    if panel.closing.get() == Some(opening) { panel.hide_if_due(); }
+                    if panel.closing.get() == Some(Close::Restoring(opening)) {
+                        panel.closing.set(Some(Close::Fading(opening)));
+                        panel.hide_if_due();
+                    }
                 });
             }
             TypingAsk::Hide { .. } => {}
         }
     }
 
+    fn end_opening(&self, opening: u64) -> bool {
+        if self.opening.get() != Some(opening) {
+            return false;
+        }
+        self.opening.set(None);
+        if self.stop_arrival() {
+            self.discard_unfinished(opening);
+        }
+        true
+    }
+
     fn begin(&self, opening: u64, now: Instant) -> (Arrival, async_channel::Receiver<()>) {
         self.stop_arrival();
         self.closing.set(None);
         self.placement.set(None);
-        self.preparing.set(None);
-        self.awaiting_field.set(None);
+        self.admission.set(Admission::Placing);
         let (stop, stopped) = async_channel::bounded(1);
         let arrival = Arrival {
             opening,
@@ -234,6 +253,12 @@ impl Panel {
         true
     }
 
+    fn discard_unfinished(&self, opening: u64) {
+        if self.window_life.get() == Some(opening) {
+            self.discard();
+        }
+    }
+
     fn discard(&self) {
         self.window_life.set(None);
         self.field.set(None);
@@ -241,20 +266,20 @@ impl Panel {
     }
 
     fn hide_if_due(&self) {
-        let Some(opening) = self.closing.get() else { return };
+        let Some(Close::Fading(opening)) = self.closing.get() else { return };
         let window = self.window.borrow().clone();
         if let Some(window) = window {
             if !self.ended.get() && self.reveal.is_some_and(|r| r.panel_requested() || r.panel_content() > 0.0) {
                 return;
             }
             window.hide();
-            if window.state().is_some_and(|s| s.visible) { return; }
+            if window.state().is_none_or(|s| s.visible) { return; }
         }
         self.hidden(opening);
     }
 
     fn hidden(&self, opening: u64) {
-        if self.closing.get() == Some(opening) {
+        if self.closing.get() == Some(Close::Fading(opening)) {
             self.closing.set(None);
             self.tell(TypingEvent::Hidden(opening));
         }
@@ -279,7 +304,7 @@ impl Panel {
         if activated {
             self.tell(event);
         } else {
-            self.discard();
+            self.discard_unfinished(opening);
             self.tell(TypingEvent::Refused(opening));
         }
     }
@@ -350,7 +375,7 @@ impl Panel {
             let visible = watched.state().is_some_and(|state| state.visible);
             let was_visible = seen.replace(visible);
             if was_visible && !visible && panel.window_life.get() == Some(life)
-                && let Some(opening) = panel.closing.get() {
+                && let Some(Close::Fading(opening)) = panel.closing.get() {
                 panel.hidden(opening);
             }
             if !was_visible
@@ -406,14 +431,16 @@ impl Panel {
     }
 
     fn edited(&self, life: u64, text: &str) {
-        if self.window_life.get() == Some(life) {
+        if self.window_life.get() == Some(life) && (self.opening.get().is_some() || self.closing.get().is_some()) {
             text.clone_into(&mut self.draft.borrow_mut());
         }
     }
 
     fn field_focused(self: &Rc<Self>, life: u64) {
-        let Some(opening) = self.awaiting_field.take().filter(|_| self.window_life.get() == Some(life)) else { return };
+        if self.window_life.get() != Some(life) || self.admission.get() != Admission::Focusing { return; }
         let Some(arrival) = self.arriving.borrow().clone() else { return };
+        self.admission.set(Admission::Confirming);
+        let opening = arrival.opening;
         let due = arrival.due;
         let panel = Rc::clone(self);
         super::ask(move || Some(arrival.live(Instant::now()) && is_active(opening)), Some(due), self.root, move |answer| {
@@ -440,7 +467,8 @@ impl Panel {
         window.set(passive);
         place.place(&window);
         let panel = Rc::clone(self);
-        super::ask(move || install(opening, place), None, self.root, move |answer| {
+        let due = Instant::now() + ANSWER;
+        super::ask(move || ensure_shape(opening, place, due), Some(due), self.root, move |answer| {
             if panel.opening.get() == Some(opening) && panel.placement.get() == Some(place) {
                 if answer == Some(Some(true)) {
                     window.set(input_attributes(true));
@@ -462,7 +490,7 @@ impl Panel {
 
     /// Reports the visible window state and asks the UI thread to activate it for `opening`.
     /// The field takes the focus only once the panel is confirmed in
-    /// front; a refusal closes the window, so the next opening makes a new one.
+    /// front. A refusal closes the opening, keeping any window mounted by an earlier one.
     fn activate(self: &Rc<Self>, opening: u64) {
         let Some(arrival) = self
             .arriving
@@ -477,7 +505,8 @@ impl Panel {
             self.finish(opening, TypingEvent::Refused(opening), Instant::now());
             return;
         }
-        if self.preparing.replace(Some(opening)) == Some(opening) { return; }
+        if self.admission.get() != Admission::Placing { return; }
+        self.admission.set(Admission::Shaping);
         let Some(place) = self.placement.get() else {
             self.finish(opening, TypingEvent::Refused(opening), Instant::now());
             return;
@@ -485,8 +514,12 @@ impl Panel {
         let panel = Rc::clone(self);
         let due = arrival.due;
         let gate = arrival.clone();
+        let node = self.field.get().and_then(|f| f.node());
         super::ask(move || {
-            if gate.live(Instant::now()) { install(opening, place) } else { Some(false) }
+            if !gate.live(Instant::now()) { return Some(false); }
+            let shown_in = node.and_then(nsh_platform_windows::element_bounds)?;
+            if binding::panel() != Some(shown_in.window) { return None; }
+            ensure_shape(opening, place, due)
         }, Some(due), self.root, move |answer| {
             if !arrival.live(Instant::now()) || answer != Some(Some(true)) {
                 panel.finish(opening, TypingEvent::Refused(opening), Instant::now());
@@ -517,7 +550,7 @@ impl Panel {
             let event = answer.flatten().unwrap_or(TypingEvent::Refused(opening));
             if event == TypingEvent::Activated(opening) && panel.opening.get() == Some(opening)
                 && let Some(field) = panel.field.get().filter(|f| f.node().is_some()) {
-                panel.awaiting_field.set(Some(opening));
+                panel.admission.set(Admission::Focusing);
                 field.blur();
                 field.focus();
             } else if event != TypingEvent::Shown(opening) {
@@ -585,10 +618,12 @@ fn frame(opening: u64, position: Position) -> Option<Result<Placement, WindowErr
     Some(dock::panel_geometry(opening, position).map(Placement::from).ok_or(WindowError::NotWin32))
 }
 
-fn install(opening: u64, place: Placement) -> Option<bool> {
+fn ensure_shape(opening: u64, place: Placement, due: Instant) -> Option<bool> {
+    if Instant::now() >= due || !SERVING.get().is_some_and(|s| s.opening == opening) { return Some(false); }
     if dock::busy() { return None; }
-    Some(SERVING.get().is_some_and(|s| s.opening == opening)
-        && binding::panel().is_some_and(|window| presence::shown(window) && shape::install(window, place.shape)))
+    let window = binding::panel()?;
+    if !presence::shown(window) || !shape::fits(window, place.shape) || !shape::passive(window) { return None; }
+    Some(shape::install(window, place.shape))
 }
 
 fn is_active(opening: u64) -> bool {
@@ -663,6 +698,13 @@ fn departure(opening: u64) -> Option<Location> {
 pub(super) fn tray_closed() {
     if let Some(mut serving) = SERVING.get() {
         serving.menu_closed = true;
+        SERVING.set(Some(serving));
+    }
+}
+
+pub(super) fn tray_opened() {
+    if let Some(mut serving) = SERVING.get() {
+        serving.menu_closed = false;
         SERVING.set(Some(serving));
     }
 }
@@ -777,6 +819,48 @@ mod tests {
     }
 
     #[test]
+    fn hiding_or_refusing_a_reopen_keeps_the_mounted_field_and_fences_late_focus() {
+        for refused_first in [false, true] {
+            let (send, reports) = async_channel::unbounded();
+            let panel = Panel::new(send, Owner::detached());
+            let now = Instant::now();
+            panel.window_life.set(Some(1));
+            panel
+                .window
+                .replace(Some(nsh_core::element::desktop::main_window()));
+
+            let (opening, _stopped) = panel.begin(2, now);
+            assert!(opening.live(now));
+            if refused_first {
+                panel.finish(2, TypingEvent::Refused(2), now);
+                assert!(matches!(
+                    reports.try_recv(),
+                    Ok(NativeEvent::Typing(TypingEvent::Refused(2)))
+                ));
+            }
+            assert!(panel.end_opening(2));
+            assert!(
+                !opening.live(now),
+                "the pending native activation is fenced"
+            );
+
+            let (reopened, _reopened_stopped) = panel.begin(3, now);
+            panel.finish(2, TypingEvent::Activated(2), now);
+            assert!(
+                reports.is_empty(),
+                "the old activation never focuses the field"
+            );
+            assert!(reopened.live(now));
+            assert_eq!(
+                panel.window_life.get(),
+                Some(1),
+                "draft survives; refused_first={refused_first}"
+            );
+            assert!(panel.window.borrow().is_some());
+        }
+    }
+
+    #[test]
     fn tray_departure_rechecks_the_confirmed_panel_not_just_the_process() {
         let (window, proxy, unrelated) = (shown(), shown(), shown());
         let _marker = panel_under(window.0);
@@ -798,6 +882,7 @@ mod tests {
     fn a_discarded_fields_late_edit_cannot_overwrite_the_root_draft() {
         let (send, _) = async_channel::unbounded();
         let panel = Panel::new(send, Owner::detached());
+        panel.opening.set(Some(1));
         panel.window_life.set(Some(1));
         panel.edited(1, "draft");
         panel.discard();
@@ -816,7 +901,7 @@ mod tests {
         presence::place(window.0, shape.rect).expect("shown");
         assert!(shape::install(window.0, shape));
         let wider = RoundedRect { rect: [100, 100, 101, 60], ..shape };
-        assert!(!shape::install(window.0, wider));
+        assert!(!shape::fits(window.0, wider));
     }
 
     #[test]

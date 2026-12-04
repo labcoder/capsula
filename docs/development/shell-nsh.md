@@ -456,6 +456,26 @@ the link tries again on the blocking pool, the attempt limit is armed again and 
 out; the next failure asks a new offer. A refused re-add while waiting quits, so a duplicate
 `TaskbarCreated` can quit a shell whose icon is still there.
 
+### Fullscreen on the primary display
+
+The Windows adapter takes one sample at startup, then resamples on foreground, candidate-window
+and display changes. Its WinEvent callbacks run on the existing UI message loop and are removed
+at quit; there is no fullscreen poll. It compares the foreground application's client area with
+the full primary monitor rectangle in device pixels, not the work area. A maximized window,
+desktop, tool surface or fullscreen window on another display does not count. The adapter
+rechecks the previous app while the shell's tray or typing panel temporarily has the foreground.
+Exclusive modes that don't expose a matching window and background fullscreen are not detected.
+An app that keeps its maximized window style in fullscreen also reads as clear, so a maximized
+window never suppresses the dock, including with an auto-hidden taskbar.
+
+The pump passes the observation to `Surfaces`, which treats an unavailable reading as clear.
+Fullscreen hides the bar and peek, dismisses docked typing without restoring focus, and ignores
+double tap. The dock starts each placement lifetime with an empty hit mask and draws nothing
+until the pump asks it to show; keys and tray stay installed while the dock is covered. The
+existing display-change turn places the dock again when the primary display, resolution or DPI
+changes, without changing the saved dock position. Gate builds log aggregate sample and
+unavailable-state counts at exit without reporting any window identifiers.
+
 ## The typing panel
 
 The click-through overlay draws the panel's glass, Kumo and his trail. A separate, transparent,
@@ -488,8 +508,8 @@ withdrawal settles. A reversal keeps it large; a fresh display or scale ends the
 Animation does not resize the panel window and typing does not wait for the spring.
 
 The panel's native marker identifies its HWND by parent, lifetime and process. Failure to place,
-shape or activate it ends the opening. After an ordinary close, a reusable window may be hidden;
-a refusal can discard it. The root keeps committed draft text in memory across both. Enter does
+shape or activate it ends the opening. A refusal discards a partial first window but hides a reused
+window without destroying its mounted field. The root keeps committed draft text in memory across both. Enter does
 not send a request, and the draft never enters the pump, logs or storage.
 
 Escape outside composition dismisses the panel and may restore the previous window only if the
