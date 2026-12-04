@@ -43,9 +43,11 @@ pub(crate) struct Watchdog {
 }
 
 /// The stage thread's route to the pump: a lock-free queue as deep as [`SINK_EVENTS`], which the
-/// stage never has more unsettled than, and the pump's waker. A post neither waits, locks nor
-/// allocates, and one the route can't take comes back; closing it ends posts, and the pump hears
-/// the end once it has taken what was queued.
+/// stage never has more unsettled than, and the pump's waker. The queue never waits, locks or
+/// allocates, and an event it can't take comes back; closing it ends posts, and the pump hears the
+/// end once it has taken what was queued.
+// shortcut: waking a waiting pump runs NativeShell's task waker, which takes its own locks; measure
+// the stage's post through that wake before drawings are switched on (OSC-1359).
 struct Route {
     queue: ConcurrentQueue<Event>,
     waker: AtomicWaker,

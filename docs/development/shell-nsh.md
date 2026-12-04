@@ -223,8 +223,10 @@ text measure (its `Completion` comes back as `NativeEvent::Prepared`), the last 
 whether that sample changed since the painter last painted, the painter due already asked about,
 whether the host's receipts say it is shown, and whether a cut is owed. The painter posts to a
 `Sink`: a lock-free queue (`concurrent-queue`) as deep as `SINK_EVENTS`, render's limit on what the
-stage may owe at once, and the pump's `AtomicWaker`. A post never waits, locks or allocates, which
-async-channel's wake can't promise, and one the route can't take comes back to the stage. Either
+stage may owe at once, and the pump's `AtomicWaker`. The queue never waits, locks or allocates,
+which async-channel's wake can't promise, and an event it can't take comes back to the stage.
+Waking a waiting pump still runs NativeShell's task waker, which takes its own locks, so the
+stage's post through that wake is measured before drawings are switched on (OSC-1359). Either
 end's drop closes the route. `Driver` borrows the reducer's link, session and settings and the
 `Drawings`, and implements `owner::Port`. The acts it asks for (a sealed session's `Act::End`) go
 to the root through `Shell`, which forgets attention for them as the refuser's seal does:
