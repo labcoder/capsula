@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 
 use crate::config::tuning::{OAuthTuning, TokenTuning};
 use crate::connections::account::{
-    AccountState, Denied, Done, Effect, Input, Job, Listened, Received, Worker,
+    AccountState, Denied, Done, Effect, Input, Job, Listened, Opened, OpenedVault, Received, Worker,
 };
 use crate::connections::catalog::{CatalogError, Listing, default_model, read};
 use crate::connections::clock::Clock;
@@ -231,21 +231,21 @@ pub(crate) struct Accounts {
     pub(super) connections: Connections,
     /// What the current connection's sign-in may read; it isn't ready until that's known.
     proofs: proof::Proofs,
-    /// The credential thread opened a vault whose rows custody binds.
-    custody: Arc<AtomicBool>,
+    /// Which vault the credential thread opened.
+    opened: OpenedVault,
 }
 
 impl Accounts {
-    /// Whether the open vault's rows are bound to its file's custody, so nothing it deletes can be
-    /// a copied profile's: false before a vault opens and for a v5 one.
-    pub(super) fn custody(&self) -> bool {
-        self.custody.load(Ordering::Acquire)
+    /// Which vault the credential thread opened: only a v6 one's rows are bound to its file's
+    /// custody, so nothing it deletes can be a copied profile's.
+    pub(super) fn opened(&self) -> Opened {
+        self.opened.get()
     }
 
     /// Takes a test's v5 fixture vault as custody-bound.
     #[cfg(all(test, windows))]
     pub(super) fn assume_custody(&self) {
-        self.custody.store(true, Ordering::Release);
+        self.opened.set(Opened::V6);
     }
 
     #[cfg(all(test, windows))]
@@ -308,7 +308,7 @@ impl Accounts {
         let (reads_tx, reads) = mpsc::unbounded_channel();
         // Before the credential thread starts, so nothing after it can fail but its load.
         let salt = getrandom::u64().map_err(std::io::Error::other)?;
-        let custody = worker.custody();
+        let opened = worker.opened();
         let (jobs, released) = spawn(worker, loaded_tx, events_tx.clone(), reads_tx.clone())?;
         let mut accounts = Self {
             github,
@@ -328,7 +328,7 @@ impl Accounts {
             salt,
             connections: Connections::default(),
             proofs: proof::Proofs::held(),
-            custody,
+            opened,
         };
         accounts.github.gate = accounts.state.gate.clone();
         accounts.apply(started);

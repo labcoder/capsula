@@ -32,6 +32,7 @@ use zeroize::Zeroizing;
 use crate::config::tuning::TokenTuning;
 
 pub use job::{Done, Job, Snapshot, Worker};
+pub(crate) use job::{Opened, OpenedVault};
 use lane::{Deferred, Flight, Lane, Queued, Save, Waiting, listed};
 use sign_out::Leaving;
 use sweep::{Pass, Why};

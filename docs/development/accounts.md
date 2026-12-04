@@ -1257,10 +1257,13 @@ is never recreated.
 
 Only a v6 authority can prove that what it deletes is its own. Every copy of a v5 profile's folder
 holds the same generation rows, and nothing in the file, its rows or the names tells the original
-from a copy, so erasing a copy would delete the sign-ins the original still uses. Delete
-everything therefore answers Failed on a v5 profile before it signs anything out or records the
-erase, and a v5 authority's erase pass changes no row and deletes no name: it stays `Remains`,
-and Connections remain until `credentials.db` is gone. A v6 copy's references are quarantined
+from a copy, so erasing a copy would delete the sign-ins the original still uses. The credential
+worker publishes which vault it opened (`Opened`: none, v5 or v6), and Delete everything refuses
+before it signs anything out or records the erase: `TooOld` on a v5 profile, which the shell
+explains as made by an older version that can't be erased and points to a fresh profile, and
+`Failed` while no vault is open, so custody is unknown. There's no migration: a v5 profile stays
+unerasable (OSC-1352). A v5 authority's erase pass changes no row and deletes no name: it stays
+`Remains`, and Connections remain until `credentials.db` is gone. A v6 copy's references are quarantined
 at its first open and released only to the file whose custody wrote them.
 
 A pathname stamp says nothing about ownership: a profile that moved keeps its old path in its

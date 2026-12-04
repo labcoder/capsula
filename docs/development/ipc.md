@@ -1017,8 +1017,8 @@ sequenceDiagram
     participant F as Fresh shell
     participant N as Next brain start
     S->>B: EraseProfile
-    alt Busy or Failed
-        B->>S: ProfileErase Busy or Failed
+    alt Busy, Failed or TooOld
+        B->>S: ProfileErase Busy, Failed or TooOld
         Note over S,B: nothing changes; the shell carries on
     else the marker may exist
         B->>B: fence, store check, marker
@@ -1042,8 +1042,11 @@ refresh) goes out only with a permit from one gate, taken where the work is queu
 what it issued is saved; the erase is `Busy` while any permit is out, and once it fences the gate
 none is handed out. It answers `Failed` only when the erase is definitely not recorded: this
 platform's credential store can't name every entry, the profile's folders aren't the ones a start
-erases (the same check maintenance makes), or the marker's write failed and no marker is read
-back. A `Failed` lets the fence go and the shell carries on. `Restarting` follows a marker made
+erases (the same check maintenance makes), no vault is open, or the marker's write failed and no
+marker is read back. It answers `TooOld` when the open vault is v5, whose credentials every copy
+of the folder shares (`accounts.md`); like the other refusals before the fence, it records and
+changes nothing. `TooOld` is the last `EraseState` tag; Hello's exact-build check means no older
+shell ever reads it. A `Failed` lets the fence go and the shell carries on. `Restarting` follows a marker made
 and flushed, or one whose write failed but may still exist; either way the next start decides.
 
 From the fence on, the brain refuses unapplied every control that reaches a provider or makes

@@ -326,6 +326,9 @@ texts! {
     ModelOnConnection => "settings-model-on-connection",
     ModelsNotListed => "settings-models-not-listed",
 
+    // Delete everything
+    EraseTooOld => "erase-too-old",
+
     // Onboarding
     OnboardingClose => "onboarding-close",
     OnboardingContinue => "onboarding-continue",
@@ -851,6 +854,17 @@ mod tests {
             strings.with_app(Text::ScreenAccessPending),
             format!(
                 "macOS asks only once each time {app} opens, so turn on {app} in Screen Recording settings instead. Screen capture stays off until you do. If access still doesn't show after you allow it, quit and reopen {app}."
+            )
+        );
+    }
+
+    #[test]
+    fn a_too_old_profile_is_told_to_start_fresh() {
+        let app = kumochi_protocol::constants::DISPLAY_NAME;
+        assert_eq!(
+            Strings::english().with_app(Text::EraseTooOld),
+            format!(
+                "This profile was made by an older version of {app} and can't be erased, so nothing was deleted. Start a fresh profile instead."
             )
         );
     }

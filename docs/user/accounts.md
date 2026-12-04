@@ -173,6 +173,18 @@ its first words and its history can stay unshortened.
 Anthropic. Removing the key or replacing it stops a reply that is still using it. Tasks and
 their history stay.
 
+## If a profile is too old to erase
+
+A profile made by an older version of Kumochi can't use Delete everything. Every copy of that
+profile's folder holds the same records of its saved sign-ins, so Kumochi can't tell this copy's
+sign-ins from another copy's. It deletes nothing and says the profile is too old to erase.
+
+To start over, start a fresh profile: quit Kumochi, then move the `Kumochi` folders in
+`%APPDATA%` and `%LOCALAPPDATA%` somewhere else. The next start makes a new profile, which Delete
+everything can erase. The old profile's saved sign-ins stay in Credential Manager, and the new
+profile's Delete everything reports them as connections left behind. If you know they're yours,
+the next section says how to remove them.
+
 ## If Delete everything leaves connections behind
 
 Delete everything removes only the sign-ins this profile has a record of. A saved sign-in it has

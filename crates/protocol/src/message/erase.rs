@@ -25,6 +25,9 @@ pub enum EraseState {
         /// even if its local copy is gone.
         remote_confirmed: bool,
     },
+    /// Nothing was erased, and an older build made this profile, so it can't be: every copy of
+    /// its folder holds the same credential records. A fresh profile can be. Appended.
+    TooOld,
 }
 
 /// What the user is told is still on this computer.
@@ -94,5 +97,45 @@ impl Remaining {
     /// Records `category` as still there.
     pub fn add(&mut self, category: Category) {
         self.0 |= category.bit();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Category, EraseState, Remaining};
+    use crate::message::ControlToShell;
+
+    /// Erase tags are append-only: every earlier answer keeps its bytes and `TooOld` takes the
+    /// next tag, which a build without it refuses rather than misreads.
+    #[test]
+    fn too_old_appends_the_next_erase_tag() {
+        let mut history = Remaining::default();
+        history.add(Category::History);
+        for (state, wire) in [
+            (EraseState::Busy, &[0][..]),
+            (EraseState::Failed, &[1]),
+            (EraseState::Restarting, &[2]),
+            (EraseState::Erasing, &[3]),
+            (EraseState::Incomplete { remaining: history }, &[4, 1]),
+            (
+                EraseState::Complete {
+                    remote_confirmed: true,
+                },
+                &[5, 1],
+            ),
+            (EraseState::TooOld, &[6]),
+        ] {
+            assert_eq!(postcard::to_allocvec(&state).unwrap(), wire);
+            assert_eq!(postcard::from_bytes::<EraseState>(wire), Ok(state));
+        }
+        assert!(postcard::from_bytes::<EraseState>(&[7]).is_err());
+
+        let answer = ControlToShell::ProfileErase {
+            request: Some(3),
+            state: EraseState::TooOld,
+        };
+        let wire = postcard::to_allocvec(&answer).unwrap();
+        assert_eq!(wire[wire.len() - 3..], [1, 3, 6], "Some(3), then TooOld");
+        assert_eq!(postcard::from_bytes::<ControlToShell>(&wire), Ok(answer));
     }
 }

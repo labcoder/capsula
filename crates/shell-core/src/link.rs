@@ -2940,7 +2940,7 @@ fn watch(
             }
             Ok(Some(ControlToShell::ProfileErase { request, state })) => {
                 match state {
-                    EraseState::Busy | EraseState::Failed => {
+                    EraseState::Busy | EraseState::Failed | EraseState::TooOld => {
                         shared.erase_owed.store(0, Ordering::SeqCst);
                     }
                     EraseState::Restarting => {}
