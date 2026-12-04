@@ -11,7 +11,9 @@ use kumochi_scene::layout::SurfaceGeometry;
 use kumochi_scene::text::Bounded;
 use kumochi_scene::theme::Theme;
 use kumochi_shell_core::presenter::Effect;
-use kumochi_shell_core::presenter::fixture::{Charged, RUN, Shaper, commit_frame, header, rect};
+use kumochi_shell_core::presenter::fixture::{
+    Charged, RUN, Shaper, commit_frame, header, rect, step,
+};
 
 use super::*;
 
@@ -574,6 +576,49 @@ fn a_late_answer_after_a_new_connection_shows_nothing_and_owes_nothing() {
     rig.driver().settle();
     let painted = rig.answer(Outcome::Presented);
     assert_eq!((rig.heard(), painted), (Vec::new(), 0));
+}
+
+#[test]
+fn an_old_connections_late_answer_owes_no_paint_with_no_cut_pending() {
+    let mut rig = Rig::drawn();
+    rig.session = Some(Session::detached(2, Incarnation(2)));
+    rig.driver().connected();
+    rig.driver().described(2, &Bounded::default());
+    rig.driver().settle();
+    rig.heard();
+    let late = rig
+        .stage()
+        .answer(Outcome::Dropped, None)
+        .expect("the old frame");
+    rig.driver().stage(late);
+    rig.driver().settle();
+    let painted = rig.answer(Outcome::Presented);
+    assert_eq!(
+        (rig.heard(), painted),
+        (Vec::new(), 1),
+        "only the new connection's own frame"
+    );
+}
+
+#[test]
+fn a_prepared_drawing_on_the_native_route_prints_none_of_its_content() {
+    const MARK: &str = "zq-sentinel-7";
+    let mut rig = Rig::new();
+    let text = format!(
+        r#"{{"step":{{"id":"t","say":"{MARK}","put":[{{"text":{{"id":"t","at":[0,0],"text":"{MARK}"}}}}]}}}}"#
+    );
+    rig.frame(1, begin(A), 10);
+    rig.frame(1, commit_frame(A, 0, step(&text)), 20);
+    let work = rig.jobs.borrow_mut().pop().expect("the step's preparation");
+    let event = crate::platform::shell::NativeEvent::Prepared(Box::new(work(&mut Shaper)));
+    let printed = format!("{event:?}");
+    assert!(!printed.contains(MARK), "{printed}");
+    assert!(
+        !printed
+            .as_bytes()
+            .windows(MARK.len())
+            .any(|bytes| bytes == MARK.as_bytes())
+    );
 }
 
 #[test]

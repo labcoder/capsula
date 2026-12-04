@@ -8,7 +8,7 @@ use std::pin::{Pin, pin};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime};
 
-use async_channel::{Receiver, RecvError, Sender};
+use async_channel::{Receiver, RecvError, Sender, TryRecvError};
 use kumochi_protocol::message::{
     AudioSession, CaptureFor, ControlToBrain, DockPosition, GestureId, LeaseGeneration, Narration,
 };
@@ -1348,6 +1348,8 @@ pub(crate) async fn run<F: Future<Output = ()>>(
         timer: timer.as_ref(),
     };
     let mut due = pin!(None::<F>);
+    wake.settle(&mut shell, due.as_mut());
+    settle(&mut shell, &mut act, &mut post);
     let mut natives = Some(natives);
     let mut turn = Route::Link;
     let mut ready = 0;
@@ -1452,6 +1454,15 @@ fn settle(shell: &mut Shell, act: &mut impl FnMut(Act), post: &mut impl FnMut(Ne
     }
 }
 
+/// A route's queued event or its end, as a waiter would hear them; none while it is empty.
+fn taken<T>(tried: Result<T, TryRecvError>) -> Option<Result<T, RecvError>> {
+    match tried {
+        Ok(event) => Some(Ok(event)),
+        Err(TryRecvError::Closed) => Some(Err(RecvError)),
+        Err(TryRecvError::Empty) => None,
+    }
+}
+
 enum Heard {
     Link(Result<LinkEvent, RecvError>),
     Native(Result<NativeEvent, RecvError>),
@@ -1499,6 +1510,22 @@ async fn heard<F: Future<Output = ()>>(
             && timer.poll(cx).is_ready()
         {
             return Poll::Ready(Heard::Due);
+        }
+        // A queued event is taken without a waiter, so a backlog on one route registers none on
+        // the idle others.
+        for route in first.order() {
+            let queued = match route {
+                Route::Link => taken(links.try_recv()).map(Heard::Link),
+                Route::Native => natives
+                    .and_then(|natives| taken(natives.try_recv()))
+                    .map(Heard::Native),
+                Route::Stage => stage
+                    .and_then(|stage| taken(stage.try_recv()))
+                    .map(Heard::Stage),
+            };
+            if let Some(heard) = queued {
+                return Poll::Ready(heard);
+            }
         }
         for route in first.order() {
             let heard = match route {

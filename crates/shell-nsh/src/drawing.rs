@@ -38,7 +38,9 @@ pub(crate) struct Watchdog {
 }
 
 /// The stage thread's route to the pump, as deep as [`SINK_EVENTS`]: the stage never has more
-/// unsettled than that, so a post neither waits nor allocates, and one it can't take comes back.
+/// unsettled than that, so a post never waits for room or allocates, and one it can't take comes
+/// back. Waking a waiting pump takes the channel's brief listener lock, as the painter's own
+/// queues to the stage do.
 pub(crate) struct Sink(Sender<Event>);
 
 impl EventSink for Sink {
@@ -124,8 +126,10 @@ impl Drawings {
         self.shown = shown;
     }
 
-    /// Settles events the pump took but won't apply, so their leases are home.
+    /// Closes the route, so a later post comes back to the stage, then settles the events it
+    /// still holds without applying them, so their leases are home.
     pub(crate) fn drain(&mut self, events: &Receiver<Event>) {
+        events.close();
         let frames = self.presenter.frames();
         while let Ok(event) = events.try_recv() {
             let _settled = self.painter.take(event, &frames.borrow(), Instant::now());

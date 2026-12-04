@@ -203,8 +203,10 @@ with a third turn per poll. After every event of any route the pump settles the 
 (`Driver::settle`, below) and keeps one timer, made by the stage's `timer` for the deadline settle
 returns. A new deadline replaces it and the old one drops, which cancels it (NativeShell's
 `timer_until` cancels on drop). No deadline means no timer, so a drawing at rest never wakes the
-pump. When the link ends, the events still queued on the stage route are given to the painter so
-their leases come home, but they aren't applied.
+pump. The pump takes a queued event without registering a waiter, so a backlog on one route costs
+the idle ones nothing. When the link ends, the pump closes the stage route, so a later post comes
+back to the stage, and gives the events still queued to the painter so their leases come home,
+without applying them. A deadline already owed when the pump starts is armed before it first waits.
 
 A reconnect repeats the credential read and the brain launch that the start limit exists for, and
 the link's own attempt deadline can't interrupt them, so with no flag `Reconnecting` arms the
@@ -221,7 +223,8 @@ text measure (its `Completion` comes back as `NativeEvent::Prepared`), the last 
 whether that sample changed since the painter last painted, the painter due already asked about,
 whether the host's receipts say it is shown, and whether a cut is owed. The painter posts to a
 `Sink` on a bounded route of `SINK_EVENTS` (render's limit on what the stage may owe at once), so a
-post neither waits nor allocates. `Driver` borrows the reducer's link, session and settings and the
+post never waits for room or allocates; waking a waiting pump takes the channel's brief listener
+lock, as the painter's own queues to the stage do. `Driver` borrows the reducer's link, session and settings and the
 `Drawings`, and implements `owner::Port`. The acts it asks for (a sealed session's `Act::End`) go
 to the root through `Shell`, which forgets attention for them as the refuser's seal does:
 
