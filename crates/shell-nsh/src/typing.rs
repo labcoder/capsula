@@ -1,12 +1,13 @@
 //! The transparent Chat content above the dock's glass. Its composer reports committed edits
 //! only; the owner keeps the draft across window lifetimes. Enter never submits it.
 
-use crate::ui::theme::Size;
+use crate::ui::{motion::ComposerFrame, theme::Size};
 use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::theme;
 use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
 use nsh_core::element::{
-    Element, ElementRef, Interactive, IntoElement, ParentElement, Styled, color, input, px, view,
+    Element, ElementRef, Interactive, IntoElement, ParentElement, Styled, color, computed, input,
+    px, view,
 };
 
 /// The overlay owns the one glass. The text window contributes no backdrop, shadow or chrome.
@@ -19,6 +20,41 @@ pub(crate) fn panel_window_attributes() -> WindowAttributes {
     attrs.resizable = Some(false);
     attrs.movable = Some(false);
     attrs
+}
+
+pub(crate) fn composer_layer(
+    frame: impl Fn() -> Option<ComposerFrame> + 'static,
+    content: impl IntoElement,
+) -> impl IntoElement {
+    let frame = computed(frame);
+    view()
+        .absolute()
+        .overflow_hidden()
+        .style_with(move |s| {
+            let Some(f) = frame.get() else {
+                return s.opacity(0.0);
+            };
+            let [x, y, width, height, radius] = f.glass;
+            s.left(px(x - f.panel[0]))
+                .top(px(y - f.panel[1]))
+                .w(px(width))
+                .h(px(height))
+                .rounded(px(radius))
+                .opacity(f.opacity)
+        })
+        .child(
+            view()
+                .absolute()
+                .style_with(move |s| {
+                    let Some(f) = frame.get() else { return s };
+                    let [x, y, width, height, _] = f.panel;
+                    s.left(px(x - f.glass[0]))
+                        .top(px(y - f.glass[1]))
+                        .w(px(width))
+                        .h(px(height))
+                })
+                .child(content),
+        )
 }
 
 /// The composer in the empty conversation; the backdrop and Kumo belong to the overlay.
@@ -67,6 +103,86 @@ mod tests {
     use crate::ui::theme::{self as palette, Look};
 
     struct Composer;
+
+    struct Withdrawing;
+
+    impl Component for Withdrawing {
+        type Props = ();
+        type Event = NoEvent;
+
+        fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+            view().size_full().child(composer_layer(
+                || {
+                    Some(ComposerFrame {
+                        glass: [50.0, 22.0, 484.0, 553.0, 21.5],
+                        panel: [32.0, 24.0, 520.0, 600.0, 22.0],
+                        opacity: 0.8,
+                    })
+                },
+                field(element_ref(), String::new(), |_| {}, || {}, || {}),
+            ))
+        }
+    }
+
+    #[test]
+    fn the_moving_glass_clips_the_final_size_composer_in_panel_coordinates() {
+        let mut core = Core::new(
+            DWriteTextEngine::default(),
+            Extent::new(Points(520.0), Points(600.0)),
+        );
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Withdrawing>(|| ()));
+        let items = core.commit().expect("the composer mounted").items;
+        let input = items
+            .iter()
+            .find_map(|i| match i {
+                MountItem::Input { id, .. } => Some(*id),
+                _ => None,
+            })
+            .expect("the editor stays mounted");
+        let mut id = input;
+        let mut origin = nsh_core::Point::new(Points::ZERO, Points::ZERO);
+        let mut clipped = None;
+        loop {
+            let frame = items.iter().rev().find_map(|i| match i {
+                MountItem::Frame { id: node, frame } if *node == id => Some(frame),
+                _ => None,
+            });
+            if let Some(f) = frame {
+                origin.x += f.origin.x;
+                origin.y += f.origin.y;
+                if let Some(style) = items.iter().rev().find_map(|i| match i {
+                    MountItem::ViewStyle { id: node, style } if *node == id => Some(style),
+                    _ => None,
+                }) && style.overflow_hidden
+                    && id != input
+                {
+                    clipped = Some((f.origin, f.size, style.border_radius));
+                }
+            }
+            let Some(parent) = items.iter().rev().find_map(|i| match i {
+                MountItem::Insert { parent, child, .. } if *child == id => Some(*parent),
+                _ => None,
+            }) else {
+                break;
+            };
+            id = parent;
+        }
+        assert_eq!(
+            origin,
+            nsh_core::Point::new(Points(20.0), Points(536.0)),
+            "the editor does not travel with the mask"
+        );
+        assert_eq!(
+            clipped,
+            Some((
+                nsh_core::Point::new(Points(18.0), Points(-2.0)),
+                Extent::new(Points(484.0), Points(553.0)),
+                Points(21.5)
+            )),
+            "part of the editor would otherwise paint below the rounded glass"
+        );
+    }
 
     impl Component for Composer {
         type Props = ();

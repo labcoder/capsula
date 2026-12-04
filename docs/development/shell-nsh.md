@@ -527,6 +527,8 @@ a direct open), while Kumo moves to the header. On close the larger envelope sta
 withdrawal settles. A reversal keeps it large; a fresh display or scale ends the old motion.
 If placement changes while the native field is still arriving, the opening is refused.
 Animation does not resize the panel window and typing does not wait for the spring.
+Each frame clips the field to the glass's current rounded outline in panel-local coordinates.
+The editor stays mounted at its final position behind that clip, including when motion reverses.
 
 The panel's native marker identifies its HWND by parent, lifetime and process. The panel stays
 mouse-passive until its explicit foreground request succeeds. If the field then fails to confirm

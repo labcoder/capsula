@@ -513,18 +513,16 @@ impl Panel {
                             s.opacity(0.0)
                         }
                     })
-                    .child(
-                        view()
-                            .size_full()
-                            .opacity(move || presentation.map_or(0.0, |(r, _)| r.panel_content()))
-                            .child(typing_view::field(
-                                field,
-                                self.draft.borrow().clone(),
-                                move |text| changed.edited(life, text),
-                                move || focused.field_focused(life),
-                                move || told(TypingEvent::Dismissed),
-                            )),
-                    ),
+                    .child(typing_view::composer_layer(
+                        move || presentation.and_then(|(r, _)| r.composer_frame()),
+                        typing_view::field(
+                            field,
+                            self.draft.borrow().clone(),
+                            move |text| changed.edited(life, text),
+                            move || focused.field_focused(life),
+                            move || told(TypingEvent::Dismissed),
+                        ),
+                    )),
             )
     }
 
