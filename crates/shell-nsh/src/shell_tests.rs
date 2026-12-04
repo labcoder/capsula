@@ -713,11 +713,6 @@ fn every_opening_of_the_peek_announces_the_status_it_shows_once() {
         show(&mut shell, Some(rest)).is_empty(),
         "the bar at rest says nothing"
     );
-    assert_eq!(show(&mut shell, Some(open)), ["Ready"], "the first opening");
-    assert!(
-        show(&mut shell, Some(open)).is_empty(),
-        "a refreshed placement of the open peek isn't an opening"
-    );
     assert!(
         show(
             &mut shell,
@@ -727,7 +722,12 @@ fn every_opening_of_the_peek_announces_the_status_it_shows_once() {
             })
         )
         .is_empty(),
-        "Chat grown from the peek isn't the peek"
+        "Chat opened from the bar isn't the peek"
+    );
+    assert_eq!(show(&mut shell, Some(open)), ["Ready"], "the first opening");
+    assert!(
+        show(&mut shell, Some(open)).is_empty(),
+        "a refreshed placement of the open peek isn't an opening"
     );
     assert!(
         show(
