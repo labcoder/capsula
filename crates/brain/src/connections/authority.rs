@@ -45,34 +45,38 @@ CREATE TABLE control (
 ) STRICT;
 ";
 
-fn create_generations(conn: &Connection, inline: bool) -> Result<(), AuthorityError> {
-    let (state, scope, layout) = if inline {
-        (
-            ", 'quarantined'",
-            "custody BLOB NOT NULL CHECK (length(custody) = 32),",
-            "state = 'quarantined' OR (state = 'swept') = (chunks IS NULL)",
-        )
-    } else {
-        ("", "", "(state = 'swept') = (chunks IS NULL)")
-    };
-    conn.execute_batch(&format!(
-        "CREATE TABLE generations (
-            generation BLOB NOT NULL UNIQUE CHECK (length(generation) = 16),
-            kind TEXT NOT NULL REFERENCES heads (kind),
-            state TEXT NOT NULL CHECK (state IN ('pending', 'active', 'removed', 'swept'{state})),
-            chunks INTEGER CHECK (chunks BETWEEN 1 AND 64),
-            bytes INTEGER CHECK (bytes BETWEEN 0 AND 49152),
-            deleted_in INTEGER,
-            {scope}
-            CHECK ({layout}),
-            CHECK ((chunks IS NULL) = (bytes IS NULL))
-        ) STRICT;
-        CREATE UNIQUE INDEX one_active ON generations (kind) WHERE state = 'active';
-        CREATE UNIQUE INDEX one_pending ON generations (kind) WHERE state = 'pending';
-        CREATE INDEX removed ON generations (state) WHERE state = 'removed';"
-    ))?;
-    Ok(())
-}
+const GENERATIONS: &str = "
+CREATE TABLE generations (
+    generation BLOB NOT NULL UNIQUE CHECK (length(generation) = 16),
+    kind TEXT NOT NULL REFERENCES heads (kind),
+    state TEXT NOT NULL CHECK (state IN ('pending', 'active', 'removed', 'swept')),
+    chunks INTEGER CHECK (chunks BETWEEN 1 AND 64),
+    bytes INTEGER CHECK (bytes BETWEEN 0 AND 49152),
+    deleted_in INTEGER,
+    CHECK ((state = 'swept') = (chunks IS NULL)),
+    CHECK ((chunks IS NULL) = (bytes IS NULL))
+) STRICT;
+";
+
+const INLINE_GENERATIONS: &str = "
+CREATE TABLE generations (
+    generation BLOB NOT NULL UNIQUE CHECK (length(generation) = 16),
+    kind TEXT NOT NULL REFERENCES heads (kind),
+    state TEXT NOT NULL CHECK (state IN ('pending', 'active', 'removed', 'swept', 'quarantined')),
+    chunks INTEGER CHECK (chunks BETWEEN 1 AND 64),
+    bytes INTEGER CHECK (bytes BETWEEN 0 AND 49152),
+    deleted_in INTEGER,
+    custody BLOB NOT NULL CHECK (length(custody) = 32),
+    CHECK (state = 'quarantined' OR (state = 'swept') = (chunks IS NULL)),
+    CHECK ((chunks IS NULL) = (bytes IS NULL))
+) STRICT;
+";
+
+const GENERATION_INDEXES: &str = "
+CREATE UNIQUE INDEX one_active ON generations (kind) WHERE state = 'active';
+CREATE UNIQUE INDEX one_pending ON generations (kind) WHERE state = 'pending';
+CREATE INDEX removed ON generations (state) WHERE state = 'removed';
+";
 /// Version 3 to 5: which store holds each generation's chunks. Every earlier row is the brain's
 /// own; only an Anthropic paste candidate, never an active one, may be in the shell's staging store.
 const STORE: &str = "
@@ -469,6 +473,19 @@ impl Authority {
         })
     }
 
+    #[cfg(all(test, any(windows, target_os = "macos")))]
+    pub(crate) fn open_with_native_fixture(
+        session: &SessionLock,
+        machine: impl FnOnce() -> Option<Machine>,
+    ) -> Result<Self, AuthorityError> {
+        Self::open_with_host(
+            session,
+            Missing::Create,
+            host::Policy::CreateInline,
+            machine,
+        )
+    }
+
     #[cfg(test)]
     pub(crate) fn open_legacy_fixture(
         session: &SessionLock,
@@ -501,7 +518,12 @@ impl Authority {
             match version {
                 0 => {
                     tx.execute_batch(SCHEMA)?;
-                    create_generations(&tx, machine.is_some())?;
+                    tx.execute_batch(if machine.is_some() {
+                        INLINE_GENERATIONS
+                    } else {
+                        GENERATIONS
+                    })?;
+                    tx.execute_batch(GENERATION_INDEXES)?;
                     tx.execute_batch(STORE)?;
                     tx.execute(
                         "INSERT INTO control (id, lifetime, marker) VALUES (1, 0, ?1)",
@@ -602,8 +624,8 @@ impl Authority {
         Ok(true)
     }
 
-    /// Whether this authority has a row for `generation`, in any state: then it's this
-    /// profile's, and only its own sweep may delete its names.
+    /// Whether this authority has an admitted row for `generation`. Only its own sweep may
+    /// delete those names; quarantined rows are not proof of ownership.
     ///
     /// # Errors
     /// Fails on a SQLite failure.
@@ -1181,12 +1203,13 @@ fn admit_host(
         let local = machine
             .cleanup_custody()
             .ok_or(AuthorityError::HostMachine)?;
-        let owned: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM generations WHERE custody = ?1)",
+        let owned_or_empty: bool = conn.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM generations)
+                 OR EXISTS(SELECT 1 FROM generations WHERE custody = ?1)",
             [local.as_slice()],
             |row| row.get(0),
         )?;
-        if !has_host || !owned {
+        if !has_host || !owned_or_empty {
             return Err(AuthorityError::Corrupt);
         }
         conn.execute(

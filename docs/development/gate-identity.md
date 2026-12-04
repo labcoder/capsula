@@ -8,13 +8,16 @@ the build, not the environment.
 So these tools run a third identity, `Kumochi Gate`, chosen when the binaries are built, and
 never the installed `Kumochi` or the developer's `Kumochi Dev`.
 
-A Gate build takes its folders only from the override pair, `KUMOCHI_GATE_LOCALAPPDATA` and
+A Gate build takes its profile folders from the override pair, `KUMOCHI_GATE_LOCALAPPDATA` and
 `KUMOCHI_GATE_APPDATA`, both set to existing folders below the real Local AppData, or else from
 the Known Folders. Its Claude Code base and staging folder follow the same local root, so an
 overridden run writes nothing to the real `Kumochi Gate` folder. It refuses one variable alone,
 and a `LOCALAPPDATA` or `APPDATA` redirected without the pair, which is how a launcher from before
 the override would isolate it. Debug builds honour the same pair; release builds without the
 gate identity never read it. The resolver is described in [architecture](architecture.md).
+Fresh Windows authorities use a nonsecret host anchor in `Kumochi Gate Host Anchor` under the
+real Local AppData Known Folder. This stable, edition-specific sibling is outside all launch
+overrides and is never removed by gate cleanup.
 
 ## The three identities
 
@@ -159,7 +162,7 @@ flowchart TD
 3. **Its own folders.** Every launch gets its own `local` and `roaming` folders under the run's
    root, passed as `KUMOCHI_GATE_LOCALAPPDATA` and `KUMOCHI_GATE_APPDATA`. The tools leave
    `LOCALAPPDATA` and `APPDATA` as xtask got them, and a Gate image ignores them once the pair is
-   set. Everything a launch writes lands there, its session lock, Claude Code lock, shell instance
+   set. A launch's profile files land there, its session lock, Claude Code lock, shell instance
    lock and logs included, and `roaming\Kumochi Gate\config.toml` says `[claude_code] enabled = false`, so the
    brain runs no `claude.exe` and reads no Claude Code policy. It also says `onboarded = true`: a
    gate launch isn't a first-run test, and onboarding's window would take the foreground. The brain logs `Claude Code
@@ -173,39 +176,40 @@ flowchart TD
    - deletes the gate's staged and saved Anthropic key names, `anthropic-key-staged.Kumochi Gate`
      and `anthropic-key.Kumochi Gate`. A failure on one doesn't skip the other; it's named, and
      the run's folder stays so the next run tries again;
-   - reads each launch's own `credentials.db` and deletes the `Kumochi Gate/gen/<kind>/<generation>/<n>`
-     names (chunks 0 to 63) of every generation recorded there, then, after a success, that
-     launch's folders. A failed run keeps its folders, with the product logs, until the next run.
-     It never deletes by prefix or wildcard, and never an entry it can't match to its own run. A
-     launch whose authority can't be read keeps its folders and entries, and the run fails naming it;
+   - reads each launch's own `credentials.db`. For a legacy authority it deletes the recorded
+     `Kumochi Gate/gen/<kind>/<generation>/<n>` names (chunks 0 to 63), never by prefix or wildcard.
+     For a v6 authority it deletes no generation targets: this tool can't prove the original
+     authority's custody. An unreadable authority or a v6 authority with cleanup still owed keeps
+     its files and generation inventory, and the run fails naming the launch. A fresh v6 launch
+     or one with only settled records can be removed normally. A failed run keeps its folders
+     with the product logs for recovery;
    - deletes `capability-<session>.Kumochi Gate instance` by its exact name.
 
-   Nothing outside the run's root is deleted. Claude Code's lock and the speech staging folder
-   land in each launch's `local` folder, so a run makes no `Kumochi Gate` folder in the system's
-   Local AppData, and leaves one it finds there alone.
+   No files outside the run's root are deleted. Claude Code's lock and the speech staging folder
+   land in each launch's `local` folder, so a run makes no `Kumochi Gate` profile folder in the
+   system's Local AppData and leaves one it finds there alone, along with the separate host anchor.
 
 A run creates its root folder, `<task>-<time>`, in `kumochi-gate-runs` in the system's Local
 AppData, beside the lock. It first holds every folder from the volume root down to Local AppData
 and admits `kumochi-gate-runs` under them: it is created owner-only when missing, and an existing
 one that is a link or that someone else may change is refused, never followed. The root itself is
 created owner-only and exclusively, so a folder already there is refused. The run keeps these
-handles until it ends, and every folder and file it writes is under that root. A run that keeps a
+handles until it ends, and its per-run files are under that root. A run that keeps a
 transcript (`cold-start`, `gate-session`, `hover-gate`, `measure-gate`, `hold-gate`, `draw-timing`) keeps its evidence in the
 transcript's own new folder, and only the launches' data under the root. The run writes a new
 random run id into the root's
 `gate-run` file, and names both in the lock file, as one line ending in a newline, until it has
 cleaned up. If a run is interrupted (Ctrl-C, a killed xtask, a panic, or one of its processes
-still running after cleanup ended it), the next gate run cleans up that folder as above before it starts, so
-rerunning any gate tool clears an interrupted one. The instance entry goes at the end of that next
+still running after cleanup ended it), the next gate run attempts the same cleanup before it starts.
+If custody can't be proved, the kept launch still needs attention. The instance entry goes at the end of that next
 run. Recovery starts only when the lock's line is whole, the folder it names sits directly in
 `kumochi-gate-runs` and passes the same checks, opened without following a link, and only then
 the folder's `gate-run` holds the same id; nothing is read at a folder before it passes. Anything else, such as a lock cut short, a folder without that id, or one
 outside `kumochi-gate-runs` or behind a link, is refused with a message naming the lock and the folder, and then nothing is deleted. A
-recovery that starts and then keeps a launch (its authority unreadable, or another identity's
-folder in it) has already deleted the other launches and every readable launch's entries, and
-names what it kept. To finish by hand: with no gate run on, any `Kumochi Gate/gen/...` entry in
-Credential Manager is a gate run's leftover and may be deleted. Delete the kept launch folder, then
-rerun without deleting the lock, which completes the recovery. Delete the lock only after a
+recovery that starts and then keeps a launch (for example, its authority is unreadable or has
+unproved custody) still cleans up other launches that pass the same checks and names what it kept.
+Keep the refused launch's inventory. Only the original authority can prove which v6 entries it
+owns; do not delete entries based on the shared `Kumochi Gate/gen/...` prefix. Delete the lock only after a
 refusal that names a folder no gate run made, or one outside `kumochi-gate-runs` or behind a link;
 that folder is kept for you to check.
 
@@ -218,6 +222,7 @@ gate tool has a path that stores a credential.
   environment. A gate brain can't meet a dev or release brain there, but two gate runs would, which
   is why one runs at a time.
 - `kumochi-gate-runs` and the run lock in the system's Local AppData, which hold only gate runs.
+- The Gate host anchor in non-roaming Local AppData, independently of each launch's profile.
 - Credential Manager as a store, under the gate's own names only.
 - The installed `claude.exe` and the Claude Code policy reads, only if Claude Code were on; gate
   runs turn it off.
@@ -233,7 +238,7 @@ A gate image is the shipped code apart from its names: the same profile, configu
   process tree no longer holds `claude.exe`.
 - The data is fresh. All launches of one run share one data folder, so `cold-start`'s first launch
   is the first start of a profile already marked onboarded (a new store and authority, the
-  legacy-name sweep and a host write), not a first-ever run, and the other nine start on warm
+  inline host ID), not a first-ever run, and the other nine start on warm
   data. Onboarding's own start cost is unmeasured. With ten launches, p95 is the maximum, so the first launch can
   decide it.
 - `--baseline` builds that checkout's source with the current toolchain and this workspace's cargo

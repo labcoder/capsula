@@ -686,7 +686,7 @@ fn an_open_that_may_not_create_leaves_a_missing_authority_missing() {
 fn inline_creation_and_bound_maintenance_share_the_same_host() {
     let setup = Setup::new("authority-inline-host");
     drop(setup.raw());
-    let opened = Authority::open_with_inline_host(&setup.lock, Missing::Refuse, 1)
+    let mut opened = Authority::open_with_inline_host(&setup.lock, Missing::Refuse, 1)
         .expect("ordinary open recovers an uninitialized file");
     assert_eq!(opened.schema_version, host::VERSION);
     assert!(opened.ordinary_account().expect("ordinary proof"));
@@ -694,6 +694,7 @@ fn inline_creation_and_bound_maintenance_share_the_same_host() {
         .inline_host()
         .expect("host query")
         .expect("inline host");
+    let _pending = opened.begin(Kind::GitHub, 0, 1).expect("source generation");
     drop(opened);
 
     assert!(matches!(
@@ -705,7 +706,7 @@ fn inline_creation_and_bound_maintenance_share_the_same_host() {
             &setup.lock,
             Missing::Refuse,
             host::Policy::ReadInline,
-            || Some(Machine::test(2, 1))
+            || Some(Machine::test(2, 2))
         ),
         Err(AuthorityError::Corrupt)
     ));

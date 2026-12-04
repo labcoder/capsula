@@ -3,7 +3,7 @@ use crate::connections::clock::{Clock, SystemClock};
 use crate::connections::github::{
     GitHubToken, RefreshToken,
     api::{GitHubUser, Tokens},
-    device::{Account, Removed, Stamp},
+    device::{Account, Removal, Removed, Stamp},
     lane::{Job as GitHubJob, Reply},
 };
 use crate::connections::vault::{Vault, fake::FakeStore};
@@ -76,7 +76,10 @@ fn an_unopened_vault_refuses_each_github_operation_without_exposing_the_cause() 
             }
         ));
         assert!(matches!(
-            worker.github(GitHubJob::Remove { generation: 4 }),
+            worker.github(GitHubJob::Remove {
+                generation: 4,
+                intent: Removal::ExplicitCleanup,
+            }),
             Reply::Removed {
                 generation: 4,
                 result: Removed::NotDurable
@@ -130,7 +133,10 @@ async fn a_closed_save_receiver_cannot_drop_the_queued_removal() {
     .unwrap();
     let (remove_tx, remove_rx) = oneshot::channel();
     jobs.send(Work::GitHub {
-        job: GitHubJob::Remove { generation: 2 },
+        job: GitHubJob::Remove {
+            generation: 2,
+            intent: Removal::Rollback,
+        },
         reply: remove_tx,
     })
     .unwrap();
@@ -737,7 +743,11 @@ async fn stale_credential_replies_settle_without_restoring_the_canceled_account(
     drive(&mut accounts, GitHubInput::Op(GitHubOp::SignOut));
     accounts.github_session(None);
     let Work::GitHub {
-        job: GitHubJob::Remove { generation },
+        job:
+            GitHubJob::Remove {
+                generation,
+                intent: Removal::ExplicitCleanup,
+            },
         reply: remove,
     } = queued.recv().unwrap()
     else {
@@ -746,7 +756,11 @@ async fn stale_credential_replies_settle_without_restoring_the_canceled_account(
     accounts.github_session(Some(2));
     drive(&mut accounts, GitHubInput::Op(GitHubOp::SignOut));
     let Work::GitHub {
-        job: GitHubJob::Remove { generation: newer },
+        job:
+            GitHubJob::Remove {
+                generation: newer,
+                intent: Removal::ExplicitCleanup,
+            },
         reply: newer_remove,
     } = queued.recv().unwrap()
     else {
@@ -1915,7 +1929,11 @@ async fn closed_save_and_removal_replies_fail_closed_and_a_late_success_cannot_r
         ]
     );
     let Work::GitHub {
-        job: GitHubJob::Remove { generation },
+        job:
+            GitHubJob::Remove {
+                generation,
+                intent: Removal::Rollback,
+            },
         reply,
     } = queued.recv().unwrap()
     else {
@@ -1999,7 +2017,11 @@ async fn a_late_save_success_cannot_publish_a_new_attempt_that_is_still_saving()
     };
     accounts.github_session(None);
     let Work::GitHub {
-        job: GitHubJob::Remove { generation },
+        job:
+            GitHubJob::Remove {
+                generation,
+                intent: Removal::Rollback,
+            },
         reply,
     } = queued.recv().unwrap()
     else {
@@ -2042,7 +2064,10 @@ async fn a_late_save_success_cannot_publish_a_new_attempt_that_is_still_saving()
         .unwrap();
     one_reply(&mut accounts).await;
     let Work::GitHub {
-        job: GitHubJob::Remove { .. },
+        job: GitHubJob::Remove {
+            intent: Removal::Rollback,
+            ..
+        },
         reply,
     } = queued.recv().unwrap()
     else {

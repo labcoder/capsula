@@ -1,6 +1,6 @@
 //! Jobs on the existing credential worker, never on a second credential executor.
 
-use super::device::{Account, Removed, Stamp};
+use super::device::{Account, Removal, Removed, Stamp};
 use std::{
     fmt,
     sync::{Arc, atomic::AtomicU64},
@@ -17,6 +17,7 @@ pub(crate) enum Job {
     },
     Remove {
         generation: u64,
+        intent: Removal,
     },
 }
 
@@ -54,7 +55,7 @@ impl Job {
                 stamp,
                 saved: false,
             },
-            Self::Remove { generation } => Reply::Removed {
+            Self::Remove { generation, .. } => Reply::Removed {
                 generation,
                 result: Removed::NotDurable,
             },

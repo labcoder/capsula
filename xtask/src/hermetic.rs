@@ -681,10 +681,9 @@ impl Credentials for CredentialManager {
     }
 }
 
-/// For each launch folder under `root`: deletes the gate names of every generation its own
-/// authority records, then, unless `keep` says otherwise, the folder; then `root`. A launch that
-/// fails keeps its folder, and the others still run. A folder whose authority can't be read keeps
-/// its entries too, since nothing else can say which entries are its own.
+/// Deletes each launch's legacy generation targets and removes its folder unless kept. Inline
+/// authorities with cleanup still owed keep their folders and entries: this tool can't prove
+/// custody of those records. One refused launch does not stop cleanup of the others.
 fn remove_entries(root: &Path, store: &mut impl Credentials, keep: Keep) -> Result<()> {
     let mut kept = Vec::new();
     // The shell stages a pasted key under a fixed gate name that no authority records.
@@ -720,12 +719,15 @@ fn remove_entries(root: &Path, store: &mut impl Credentials, keep: Keep) -> Resu
     fs::remove_dir(root).with_context(|| format!("deleting {}", root.display()))
 }
 
-/// Deletes the entries one launch's own authority names, then, unless kept, its folders, which
-/// must hold only the gate identity's data: anything else is the only sign of what ran there.
+/// Deletes a launch's legacy generation targets, then, unless kept, its folders. A launch must
+/// hold only the gate identity's data: anything else is the only sign of what ran there.
 fn remove_launch(launch: &Path, store: &mut impl Credentials, keep: Keep) -> Result<()> {
     let local = launch.join("local");
-    let targets = own_entries(&local.join(GATE.data_dir).join(AUTHORITY_FILE))
-        .map_err(|_| anyhow!("its credential authority couldn't be read"))?;
+    let Some(targets) = own_entries(&local.join(GATE.data_dir).join(AUTHORITY_FILE))
+        .map_err(|_| anyhow!("its credential authority couldn't be read"))?
+    else {
+        bail!("its inline credential custody couldn't be proved");
+    };
     for target in &targets {
         store.delete(target)?;
     }
@@ -743,14 +745,48 @@ fn remove_launch(launch: &Path, store: &mut impl Credentials, keep: Keep) -> Res
     fs::remove_dir_all(launch).with_context(|| format!("deleting {}", launch.display()))
 }
 
-/// The gate names of every chunk of every generation `authority` records; none when it doesn't
-/// exist, since then no brain stored anything.
-fn own_entries(authority: &Path) -> Result<Vec<String>> {
+/// Legacy names from the launch authority, or no names when absent or already settled. A v6
+/// generation with work still owed is not a deletion grant, regardless of its recorded state.
+fn own_entries(authority: &Path) -> Result<Option<Vec<String>>> {
     if !authority.try_exists()? {
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
     }
-    let db = Connection::open_with_flags(authority, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    let mut query = db.prepare("SELECT generation, kind FROM generations")?;
+    let mut db = Connection::open_with_flags(authority, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let snapshot = db.transaction()?;
+    let (version, inline_host, custody) =
+        snapshot.query_row(
+            "SELECT user_version,
+                    EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'profile_host' COLLATE NOCASE),
+                    EXISTS (SELECT 1 FROM pragma_table_info('generations') WHERE name = 'custody' COLLATE NOCASE)
+             FROM pragma_user_version",
+            [],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?, row.get::<_, bool>(2)?)),
+        )?;
+    match (version, inline_host, custody) {
+        (0..=5, false, false) => {}
+        (6, true, true) => {
+            let (malformed, owed) = snapshot.query_row(
+                "SELECT EXISTS (SELECT 1 FROM generations
+                     WHERE typeof(generation) <> 'blob' OR length(generation) <> 16
+                        OR typeof(custody) <> 'blob' OR length(custody) <> 32
+                        OR typeof(kind) <> 'text'
+                        OR kind NOT IN ('host', 'chatgpt', 'revoke', 'anthropic', 'github')
+                        OR typeof(state) <> 'text'
+                        OR state NOT IN ('pending', 'active', 'removed', 'swept', 'quarantined')
+                        OR (chunks IS NULL) <> (bytes IS NULL)
+                        OR (state = 'swept') AND chunks IS NOT NULL
+                        OR state IN ('pending', 'active', 'removed') AND chunks IS NULL),
+                        EXISTS (SELECT 1 FROM generations
+                     WHERE state NOT IN ('swept', 'quarantined') OR chunks IS NOT NULL)",
+                [],
+                |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
+            )?;
+            ensure!(!malformed, "invalid inline generation metadata");
+            return Ok((!owed).then(Vec::new));
+        }
+        _ => bail!("unsupported credential authority layout"),
+    }
+    let mut query = snapshot.prepare("SELECT generation, kind FROM generations")?;
     let rows = query.query_map([], |row| {
         Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?))
     })?;
@@ -766,7 +802,7 @@ fn own_entries(authority: &Path) -> Result<Vec<String>> {
                 .map(|index| generation_target(GATE.credential_service, &kind, &hex, index)),
         );
     }
-    Ok(targets)
+    Ok(Some(targets))
 }
 
 #[cfg(test)]
@@ -1104,6 +1140,114 @@ mod tests {
                 [generation.as_slice()],
             )
             .expect("row");
+        }
+    }
+
+    fn inline_authority(launch: &Path) -> Connection {
+        authority(launch, &[]);
+        let db = Connection::open(launch.join("local/Kumochi Gate").join(AUTHORITY_FILE))
+            .expect("inline authority");
+        db.execute_batch(
+            "PRAGMA user_version = 6;
+             CREATE TABLE profile_host (singleton INTEGER PRIMARY KEY);
+             ALTER TABLE generations ADD COLUMN state TEXT;
+             ALTER TABLE generations ADD COLUMN chunks INTEGER;
+             ALTER TABLE generations ADD COLUMN bytes INTEGER;
+             ALTER TABLE generations ADD COLUMN custody BLOB;",
+        )
+        .expect("inline metadata");
+        db
+    }
+
+    #[test]
+    fn cleanup_preserves_a_copied_inline_authoritys_owed_entries() {
+        let dir = scratch::dir("gate-inline-cleanup");
+        let source = dir.join("source");
+        inline_authority(&source)
+            .execute(
+                "INSERT INTO generations VALUES (?1, 'chatgpt', 'quarantined', 1, 21, zeroblob(32))",
+                [[0x07_u8; 16].as_slice()],
+            )
+            .expect("quarantined generation");
+        let root = dir.join("run");
+        let copied = root.join("copied");
+        let leaf = Path::new("local/Kumochi Gate").join(AUTHORITY_FILE);
+        let file = copied.join(&leaf);
+        fs::create_dir_all(file.parent().expect("authority folder")).expect("copied profile");
+        fs::copy(source.join(&leaf), &file).expect("copy the authority into this run");
+        let before = fs::read(&file).expect("copied authority bytes");
+        let fresh = root.join("fresh");
+        drop(inline_authority(&fresh));
+        let settled = root.join("settled");
+        inline_authority(&settled)
+            .execute(
+                "INSERT INTO generations VALUES (?1, 'chatgpt', 'quarantined', NULL, NULL, zeroblob(32))",
+                [[0x08_u8; 16].as_slice()],
+            )
+            .expect("quarantined tombstone");
+        let inventory = [
+            "Kumochi Gate/gen/chatgpt/07070707070707070707070707070707/0".to_owned(),
+            "Kumochi Gate/gen/chatgpt/08080808080808080808080808080808/0".to_owned(),
+        ]
+        .into();
+        let mut store = Fake(BTreeSet::clone(&inventory));
+
+        let error = remove_entries(&root, &mut store, Keep::Nothing).expect_err("copied debt");
+
+        assert_eq!(
+            format!("{error:#}"),
+            format!(
+                "kept for a manual cleanup: {}: its inline credential custody couldn't be proved",
+                copied.display()
+            )
+        );
+        assert_eq!(store.0, inventory, "neither generation grants a delete");
+        assert_eq!(fs::read(file).expect("copied authority preserved"), before);
+        assert!(!fresh.exists(), "a new v6 launch is removed");
+        assert!(
+            !settled.exists(),
+            "a launch with only tombstones is removed"
+        );
+    }
+
+    #[test]
+    fn cleanup_refuses_bad_inline_generation_bytes_kind_and_legacy_headers() {
+        for (name, width, kind, bytes, version) in [
+            ("wrong-id-width", 15, "chatgpt", None, 6),
+            ("unknown-kind", 16, "foreign", None, 6),
+            ("tombstone-with-bytes", 16, "chatgpt", Some(21), 6),
+            ("downgraded-header", 16, "chatgpt", None, 5),
+        ] {
+            let scratch = scratch::dir(name);
+            let launch = scratch.join("app");
+            let db = inline_authority(&launch);
+            db.pragma_update(None, "user_version", version)
+                .expect("fixture version");
+            db.execute(
+                "INSERT INTO generations VALUES (zeroblob(?1), ?2, 'swept', NULL, ?3, zeroblob(32))",
+                rusqlite::params![width, kind, bytes],
+            )
+            .expect("malformed fixture row");
+            drop(db);
+            let target = format!("Kumochi Gate/gen/{kind}/{}/0", "0".repeat(32));
+            let mut store = Fake([target.clone()].into());
+
+            let error = remove_launch(&launch, &mut store, Keep::Nothing)
+                .expect_err("malformed inline authority");
+
+            assert_eq!(
+                error.to_string(),
+                "its credential authority couldn't be read",
+                "{name}"
+            );
+            assert_eq!(store.0, [target].into(), "no deletes for {name}");
+            assert!(
+                launch
+                    .join("local/Kumochi Gate")
+                    .join(AUTHORITY_FILE)
+                    .is_file(),
+                "{name} stayed"
+            );
         }
     }
 

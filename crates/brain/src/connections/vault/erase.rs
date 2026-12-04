@@ -192,14 +192,20 @@ mod tests {
     use crate::connections::vault::fake::FakeStore;
     use crate::test_support::Scratch;
 
+    #[derive(Clone, Copy)]
+    enum AnchorLoss {
+        BeforeOrdinaryOpen,
+        DuringOwedErase,
+    }
+
     #[test]
     fn erase_reaches_local_quarantine_and_keeps_foreign_names() {
-        for already_owed in [false, true] {
-            erase_after_anchor_loss(already_owed);
+        for loss in [AnchorLoss::BeforeOrdinaryOpen, AnchorLoss::DuringOwedErase] {
+            erase_after_anchor_loss(loss);
         }
     }
 
-    fn erase_after_anchor_loss(already_owed: bool) {
+    fn erase_after_anchor_loss(loss: AnchorLoss) {
         let profile = Scratch::new("erase-quarantine");
         let lock = Arc::new(
             SessionLock::try_acquire(
@@ -252,7 +258,7 @@ mod tests {
             )
             .unwrap();
         let open_erase = || wrap(Authority::open_for_erase_with_custody(&lock, 2, 1).unwrap());
-        let mut recovered = if already_owed {
+        let mut recovered = if matches!(loss, AnchorLoss::DuringOwedErase) {
             let vault = open_erase();
             assert!(matches!(
                 vault.authority.inline_host(),
@@ -276,7 +282,7 @@ mod tests {
                 .unwrap(),
             Erased::Remains
         );
-        assert_eq!(store.names(), [foreign.clone()]);
+        assert_eq!(store.names().as_slice(), std::slice::from_ref(&foreign));
         drop(recovered);
 
         let mut verifying = open_erase();

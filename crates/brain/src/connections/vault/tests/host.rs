@@ -185,6 +185,27 @@ fn a_profile_copied_to_another_machine_gets_a_new_host() {
         retained, 2,
         "reseeding never loses references to source entries"
     );
+    assert!(
+        load_host(&store, &service, &path, (1, 1)).expose() == original.expose(),
+        "the source reopens with its own host ID"
+    );
+    assert!(matches!(
+        open_inline(&store, &service, &path, (1, 1)).expect("source vault").load_account(),
+        Ok(Some(saved)) if saved.expose() == replacement.expose()
+    ));
+}
+
+#[test]
+fn returning_a_copy_to_a_different_profile_never_reclaims_original_credentials() {
+    let (_original, path, service, store) = setup("host-original-return");
+    let source_account = registration(&account("source"));
+    let mut source = open_inline(&store, &service, &path, (1, 1)).unwrap();
+    assert!(matches!(
+        source.save_account(&source_account),
+        SaveResult::Committed
+    ));
+    drop(source);
+    let (_copy, copied_path) = fork_dir(&path, "host-away-before-return");
     let on_other_machine = registration(&account("other-machine"));
     let mut destination = open_inline(&store, &service, &copied_path, (2, 2)).unwrap();
     assert!(matches!(
@@ -220,17 +241,9 @@ fn a_profile_copied_to_another_machine_gets_a_new_host() {
         open_inline(&store, &service, &copied_path, (2, 2)).unwrap().load_account(),
         Ok(Some(saved)) if saved.expose() == on_other_machine.expose()
     ));
-    assert!(
-        load_host(&store, &service, &path, (1, 1)).expose() == original.expose(),
-        "the source reopens with its own host ID"
-    );
     assert!(matches!(
-        open_inline(&store, &service, &path, (1, 1)).expect("source vault").load_account(),
-        Ok(Some(saved)) if saved.expose() == replacement.expose()
-    ));
-    assert!(matches!(
-        open_inline(&store, &service, &copied_path, (2, 2)).expect("destination vault").load_account(),
-        Ok(Some(saved)) if saved.expose() == on_other_machine.expose()
+        open_inline(&store, &service, &path, (1, 1)).unwrap().load_account(),
+        Ok(Some(saved)) if saved.expose() == source_account.expose()
     ));
 }
 
@@ -287,6 +300,35 @@ fn disconnect_sweeps_local_quarantine_after_losing_the_anchor() {
         recovered.marker().unwrap().notice,
         "Disconnect never claims remote revocation"
     );
+}
+
+#[test]
+fn a_staged_only_key_offers_exact_removal_on_its_origin_but_not_a_copy() {
+    use crate::connections::anthropic::{KeyError, KeyOp};
+    let (_profile, path, service, store) = setup("host-anchor-local-stage");
+    let mut original = open_inline(&store, &service, &path, (1, 1)).unwrap();
+    let staged = original.authority.begin_paste(0, 16).unwrap();
+    let target = generation_target(&service, "anthropic", &staged.generation().hex(), 0);
+    store
+        .set(&target, &Secret::new(Zeroizing::new(vec![7; 16])))
+        .unwrap();
+    drop(original);
+
+    let (_profile, copied) = fork_dir(&path, "host-anchor-foreign-stage");
+    let mut copy = open_inline(&store, &service, &copied, (2, 2)).unwrap();
+    assert!(matches!(copy.anthropic(KeyOp::Load), (_, Ok(None))));
+    assert_eq!(store.names().as_slice(), std::slice::from_ref(&target));
+    let mut origin = open_inline(&store, &service, &path, (2, 1)).unwrap();
+    let (Some(revision), Err(KeyError::Vault(VaultError::Fenced))) = origin.anthropic(KeyOp::Load)
+    else {
+        panic!("a local quarantined paste offers removal at its current revision");
+    };
+    assert_eq!(revision, 1);
+    assert!(matches!(
+        origin.anthropic(KeyOp::Remove(revision)),
+        (None, Ok(None))
+    ));
+    assert_eq!(store.names(), Vec::<String>::new());
 }
 
 #[test]

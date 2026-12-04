@@ -466,7 +466,7 @@ async fn failed_marker_and_pair_saves_retain_cleanup_and_cannot_be_revived() {
         assert_eq!(error(&effects), ErrorKey::CredentialsUnavailable);
         assert!(matches!(effects.as_slice(), [
             Effect::CancelAll,
-            Effect::Remove { generation },
+            Effect::Remove { generation, intent: Removal::Rollback },
             Effect::Error(_),
             Effect::View(GitHubView::SignedOut { cleanup: Some(Cleanup::Running) }),
         ] if *generation == stamp.generation + 1));

@@ -1223,11 +1223,14 @@ connections. A different anchor directory or database object can't use a copied 
 deletion authority. If ownership is unproved, the credential and its reference stay; erase
 can't claim they were cleared. Neither cleanup claims it revoked a quarantined remote token.
 
-An unavailable anchor or structurally damaged database can't authorize sign-in. Maintenance
-never creates an anchor or reseeds the host. An already owed erase can still use positively
-proved local references if only the anchor file was lost. V6 never uses fixed legacy names or
-pathname stamps for cleanup. Older builds and the existing disposable live-check gate refuse
-v6. Use a separate profile to downgrade. This does not enable Delete everything.
+An unavailable anchor or structurally damaged database can't authorize sign-in. A fresh
+authority can't initialize until the anchor is readable. If the local `host.anchor` file is
+damaged, close Kumochi and remove only that file; the next ordinary open creates a replacement
+and preserves the existing credential references. Maintenance never creates an anchor or
+reseeds the host. An already owed erase can still use positively proved local references if
+only the anchor file was lost. V6 never uses fixed legacy names or pathname stamps for
+cleanup. Older builds and the existing disposable live-check gate refuse v6. Use a separate
+profile to downgrade. This does not enable Delete everything.
 
 ### Erasing every credential (OSC-917)
 

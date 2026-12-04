@@ -1,7 +1,7 @@
 use super::*;
 use crate::connections::github::{
     GitHubToken, RefreshToken,
-    device::{Account, Removed, Stamp},
+    device::{Account, Removal, Removed, Stamp},
     lane::{Job, LoadError, Reply},
     record,
 };
@@ -12,6 +12,90 @@ fn bytes(value: &[u8]) -> SecretBytes {
 
 const VALID: &[u8] = br#"{"token":"ghu_fake_test_only_token","refresh":"ghr_fake_test_only_token","expires_at_s":1700028800,"refresh_expires_at_s":1715897600,"refresh_sent":false,"login":"octocat","id":7}"#;
 
+fn open_inline(
+    store: &FakeStore,
+    service: &str,
+    path: &Path,
+    anchor: u8,
+    custody: u8,
+) -> Vault<FakeStore> {
+    let session = Arc::new(SessionLock::try_acquire(path).unwrap());
+    let authority =
+        Authority::open_with_inline_custody(&session, authority::Missing::Create, anchor, custody)
+            .unwrap();
+    Vault::with_authority(store.clone(), None, service, session, authority)
+}
+
+#[test]
+fn github_load_exposes_only_local_quarantine_for_cleanup() {
+    let (_scratch, path, service, store) = setup("github-quarantine-load");
+    let mut original = open_inline(&store, &service, &path, 1, 1);
+    original.write(Kind::GitHub, &bytes(VALID), None).unwrap();
+    drop(original);
+    let (_copy, copy) = fork_dir(&path, "github-quarantine-copy");
+    let activity = store.activity();
+    let stamp = Stamp { generation: 1 };
+    assert!(matches!(
+        open_inline(&store, &service, &copy, 2, 2).github(Job::Load { stamp }),
+        Reply::Loaded {
+            result: Ok(None),
+            ..
+        }
+    ));
+    assert!(matches!(
+        open_inline(&store, &service, &path, 2, 1).github(Job::Load { stamp }),
+        Reply::Loaded {
+            result: Err(LoadError::Cleanup(Removed::Refused)),
+            ..
+        }
+    ));
+    assert_eq!(store.activity(), activity);
+}
+
+#[test]
+fn failed_github_save_rollback_leaves_local_quarantine_for_explicit_cleanup() {
+    use std::sync::atomic::AtomicU64;
+
+    let (_scratch, path, service, store) = setup("github-quarantine-rollback");
+    let mut original = open_inline(&store, &service, &path, 1, 1);
+    original.write(Kind::GitHub, &bytes(VALID), None).unwrap();
+    let quarantined = store.names();
+    drop(original);
+    let mut recovered = open_inline(&store, &service, &path, 2, 1);
+    store.arm(0, Fault::Refuse);
+    assert!(matches!(
+        recovered.github(Job::Save {
+            stamp: Stamp { generation: 1 },
+            fence: Arc::new(AtomicU64::new(1)),
+            account: record::decode(&bytes(VALID)).unwrap(),
+        }),
+        Reply::Saved { saved: false, .. }
+    ));
+    let result = recovered.github(Job::Remove {
+        generation: 2,
+        intent: Removal::Rollback,
+    });
+    assert_eq!(store.names(), quarantined);
+    assert!(matches!(
+        result,
+        Reply::Removed {
+            generation: 2,
+            result: Removed::Refused,
+        }
+    ));
+    assert!(matches!(
+        recovered.github(Job::Remove {
+            generation: 2,
+            intent: Removal::ExplicitCleanup,
+        }),
+        Reply::Removed {
+            generation: 2,
+            result: Removed::Clean,
+        }
+    ));
+    assert_eq!(store.names(), Vec::<String>::new());
+}
+
 #[test]
 fn a_refused_github_removal_stays_visible_after_restart_until_cleanup_succeeds() {
     let (_scratch, path, service, store) = setup("github-restart-refused");
@@ -19,7 +103,10 @@ fn a_refused_github_removal_stays_visible_after_restart_until_cleanup_succeeds()
     vault.write(Kind::GitHub, &bytes(VALID), None).unwrap();
     store.0.lock().unwrap().refusing = true;
     assert!(matches!(
-        vault.github(Job::Remove { generation: 1 }),
+        vault.github(Job::Remove {
+            generation: 1,
+            intent: Removal::ExplicitCleanup,
+        }),
         Reply::Removed {
             generation: 1,
             result: Removed::Refused
@@ -58,7 +145,10 @@ fn cleanup_retries_in_the_same_process_and_requires_a_later_open_to_sweep() {
     vault.write(Kind::GitHub, &bytes(VALID), None).unwrap();
     store.0.lock().unwrap().refusing = true;
     assert!(matches!(
-        vault.github(Job::Remove { generation: 1 }),
+        vault.github(Job::Remove {
+            generation: 1,
+            intent: Removal::ExplicitCleanup,
+        }),
         Reply::Removed {
             generation: 1,
             result: Removed::Refused
@@ -68,7 +158,10 @@ fn cleanup_retries_in_the_same_process_and_requires_a_later_open_to_sweep() {
     assert!(!store.names().is_empty());
     store.0.lock().unwrap().refusing = false;
     assert!(matches!(
-        vault.github(Job::Remove { generation: 2 }),
+        vault.github(Job::Remove {
+            generation: 2,
+            intent: Removal::ExplicitCleanup,
+        }),
         Reply::Removed {
             generation: 2,
             result: Removed::Clean
@@ -217,7 +310,10 @@ fn a_stale_save_cannot_write_and_a_current_save_precedes_removal() {
     }
     fence.store(3, Ordering::Release);
     assert!(matches!(
-        vault.github(Job::Remove { generation: 3 }),
+        vault.github(Job::Remove {
+            generation: 3,
+            intent: Removal::Rollback,
+        }),
         Reply::Removed {
             generation: 3,
             result: Removed::Clean

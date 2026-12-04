@@ -1,7 +1,7 @@
 use super::{Vault, generation};
 use crate::connections::authority::{self, Kind};
 use crate::connections::github::{
-    device::{Account, Removed},
+    device::{Account, Removal, Removed},
     lane::{Job, LoadError, Reply},
     record,
 };
@@ -26,12 +26,14 @@ impl<S: CredentialStore> Vault<S> {
                 });
                 Reply::Saved { stamp, saved }
             }
-            Job::Remove { generation } => Reply::Removed {
+            Job::Remove { generation, intent } => Reply::Removed {
                 generation,
-                result: if self.authority.release_quarantine(&[Kind::GitHub]).is_ok() {
-                    self.remove_github()
-                } else {
+                result: if intent == Removal::ExplicitCleanup
+                    && self.authority.release_quarantine(&[Kind::GitHub]).is_err()
+                {
                     Removed::Refused
+                } else {
+                    self.remove_github()
                 },
             },
         }
@@ -71,7 +73,7 @@ impl<S: CredentialStore> Vault<S> {
             remains |= observed == authority::Observed::Remains;
             remains |= self.authority.observed(&row, observed).is_err();
         }
-        if remains {
+        if remains || !matches!(self.authority.local_quarantine(Kind::GitHub), Ok(false)) {
             Removed::Refused
         } else {
             Removed::Clean

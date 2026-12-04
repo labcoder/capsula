@@ -31,7 +31,7 @@ mod publication {
         let barrier = Barrier::new(2);
         let create = || {
             load_anchor(
-                true,
+                Access::Ordinary,
                 || File::open(root.join(ANCHOR)),
                 |bytes| {
                     barrier.wait();
@@ -67,7 +67,7 @@ mod publication {
         fs::write(&partial, b"interrupted before rename").expect("simulate interrupted staging");
         assert_eq!(
             load_anchor(
-                false,
+                Access::Maintenance,
                 || File::open(root.join(ANCHOR)),
                 |_| panic!("maintenance may not publish")
             )
@@ -75,7 +75,7 @@ mod publication {
             .kind(),
             io::ErrorKind::NotFound,
         );
-        let bytes = load_anchor(true, || File::open(root.join(ANCHOR)), publish)
+        let bytes = load_anchor(Access::Ordinary, || File::open(root.join(ANCHOR)), publish)
             .expect("a fresh complete publication can proceed");
         assert_eq!(fs::read(root.join(ANCHOR)).expect("canonical bytes"), bytes);
         assert_eq!(
@@ -97,7 +97,7 @@ mod publication {
             fs::write(&canonical, &bytes).expect("malformed canonical fixture");
             assert_eq!(
                 load_anchor(
-                    true,
+                    Access::Ordinary,
                     || File::open(&canonical),
                     |_| panic!("existing name cannot be replaced")
                 )
@@ -118,7 +118,7 @@ mod publication {
         let canonical = scratch.join(ANCHOR);
         let publish = publisher(scratch.path());
         let result = load_anchor(
-            true,
+            Access::Ordinary,
             || File::open(&canonical),
             |bytes| {
                 let mut substituted = *bytes;
@@ -170,6 +170,39 @@ mod publication {
     }
 
     #[cfg(any(windows, target_os = "macos"))]
+    fn profile_lock(root: &Path, name: &str) -> crate::platform::SessionLock {
+        let profile = root.join(name);
+        #[cfg(windows)]
+        kumochi_storage::owner_only_dir(&profile).expect("private scratch profile");
+        #[cfg(target_os = "macos")]
+        kumochi_storage::create_private_dir(root, &profile).expect("private scratch profile");
+        crate::platform::SessionLock::try_acquire(
+            &profile.join(kumochi_protocol::constants::SESSION_LOCK),
+        )
+        .expect("hold the scratch profile")
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn open_inline_profile(session: &crate::platform::SessionLock, root: &Path) -> String {
+        use crate::connections::authority::Authority;
+        let path = session.authority_path();
+        drop(
+            Authority::open_with_native_fixture(session, || {
+                native::in_root(path, root, Access::Ordinary)
+            })
+            .expect("open actual SQLite authority under native custody"),
+        );
+        let db = rusqlite::Connection::open(path).expect("read the initialized authority");
+        assert_eq!(
+            db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            6
+        );
+        db.query_row("SELECT host_id FROM profile_host", [], |row| row.get(0))
+            .expect("persisted inline host id")
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn only_losing_the_anchor_file_preserves_original_custody() {
         let scratch = scratch();
@@ -177,21 +210,23 @@ mod publication {
         let root = scratch.path();
         #[cfg(target_os = "macos")]
         let root = &scratch.path().canonicalize().expect("plain scratch path");
-        let profile = root.join("profile");
-        #[cfg(windows)]
-        kumochi_storage::owner_only_dir(&profile).expect("private scratch profile");
-        #[cfg(target_os = "macos")]
-        kumochi_storage::create_private_dir(root, &profile).expect("private scratch profile");
-        let authority = profile.join("authority");
-        fs::write(&authority, b"authority bytes").expect("write scratch authority");
-        let copy = profile.join("copy");
-        fs::copy(&authority, &copy).expect("copy the contents to a new file");
-        let first = native::in_root(&authority, root, true).expect("admit scratch authority");
+        let session = profile_lock(root, "profile");
+        let copy_session = profile_lock(root, "copied");
+        let authority = session.authority_path();
+        let copy = copy_session.authority_path();
+        let original_id = open_inline_profile(&session, root);
+        assert_eq!(open_inline_profile(&session, root), original_id);
+        fs::copy(authority, copy).expect("copy the contents to a new file");
+        assert_ne!(open_inline_profile(&copy_session, root), original_id);
+        assert_eq!(open_inline_profile(&session, root), original_id);
+        let first =
+            native::in_root(authority, root, Access::Ordinary).expect("admit scratch authority");
         let anchor = root
             .join(kumochi_protocol::constants::HOST_ANCHOR_DIR)
             .join(ANCHOR);
         fs::remove_file(&anchor).expect("lose the anchor file only");
-        let read_only = native::in_root(&authority, root, false).expect("custody without anchor");
+        let read_only =
+            native::in_root(authority, root, Access::Maintenance).expect("custody without anchor");
         assert_eq!(read_only.binding("host"), None, "no absent-anchor sentinel");
         assert_eq!(
             read_only.cleanup_custody(),
@@ -205,8 +240,8 @@ mod publication {
             io::ErrorKind::NotFound
         );
         fs::write(&anchor, b"truncated").expect("simulate a damaged canonical file");
-        let damaged =
-            native::in_root(&authority, root, false).expect("custody with invalid anchor");
+        let damaged = native::in_root(authority, root, Access::Maintenance)
+            .expect("custody with invalid anchor");
         assert_eq!(
             damaged.binding("host"),
             None,
@@ -218,7 +253,7 @@ mod publication {
             "custody ignores anchor damage"
         );
         assert!(
-            native::in_root(&authority, root, true).is_none(),
+            native::in_root(authority, root, Access::Ordinary).is_none(),
             "ordinary open refuses malformed anchor"
         );
         assert_eq!(
@@ -231,8 +266,11 @@ mod publication {
             Some(first.custody()),
             "custody never uses anchor bytes"
         );
-        let restarted = native::in_root(&authority, root, true).expect("ordinary reopen");
-        let copied = native::in_root(&copy, root, false).expect("admit the copied authority");
+        let restarted =
+            native::in_root(authority, root, Access::Ordinary).expect("ordinary reopen");
+        let copied =
+            native::in_root(copy, root, Access::Maintenance).expect("admit the copied authority");
+        assert_ne!(open_inline_profile(&session, root), original_id);
         assert_ne!(
             first.binding("host"),
             restarted.binding("host"),
@@ -251,15 +289,16 @@ mod publication {
 
         #[cfg(windows)]
         assert_eq!(
-            fs::rename(&authority, profile.join("moved"))
+            fs::rename(authority, authority.with_file_name("moved"))
                 .expect_err("a held authority cannot move")
-                .kind(),
-            io::ErrorKind::PermissionDenied,
+                .raw_os_error(),
+            Some(i32::try_from(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION).unwrap()),
         );
         #[cfg(target_os = "macos")]
         {
-            fs::rename(&authority, profile.join("moved")).expect("move the original object");
-            fs::rename(&copy, &authority).expect("give the old name to a different object");
+            fs::rename(authority, authority.with_file_name("moved"))
+                .expect("move the original object");
+            fs::rename(copy, authority).expect("give the old name to a different object");
             assert_eq!(
                 first.cleanup_custody(),
                 None,

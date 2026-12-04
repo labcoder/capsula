@@ -133,14 +133,23 @@ impl<S: CredentialStore> Vault<S> {
             Ok(current) => current,
             Err(error) => return (None, Err(KeyError::from(VaultError::from(error)))),
         };
-        let result = current
-            .active
-            .map(|active| {
-                let bytes = generation::read(&self.store, &self.service, &active)
-                    .map_err(VaultError::from)?;
-                AnthropicKey::parse(bytes).map_err(KeyError::Rejected)
-            })
-            .transpose();
+        let Some(active) = current.active else {
+            return match self.authority.local_quarantine(Kind::AnthropicKey) {
+                Ok(true) => (
+                    Some(current.revision),
+                    Err(KeyError::from(VaultError::Fenced)),
+                ),
+                Ok(false) => (Some(current.revision), Ok(None)),
+                Err(error) => (None, Err(KeyError::from(VaultError::from(error)))),
+            };
+        };
+        let result = generation::read(&self.store, &self.service, &active)
+            .map_err(|error| KeyError::from(VaultError::from(error)))
+            .and_then(|bytes| {
+                AnthropicKey::parse(bytes)
+                    .map(Some)
+                    .map_err(KeyError::Rejected)
+            });
         (Some(current.revision), result)
     }
 

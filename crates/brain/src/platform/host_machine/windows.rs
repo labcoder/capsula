@@ -12,7 +12,7 @@ use sha2::{Digest as _, Sha256};
 use windows_sys::Win32::Storage::FileSystem::{FILE_LIST_DIRECTORY, FILE_READ_DATA, GetDriveTypeW};
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 
-use super::{ANCHOR, Machine, load_anchor, stage_name};
+use super::{ANCHOR, Access, Machine, load_anchor, stage_name};
 use crate::platform::windows::{check_marker, file_id, hold_plain, private_dir, publish_file};
 
 #[cfg(not(test))]
@@ -20,7 +20,7 @@ pub(super) fn local_root() -> Option<PathBuf> {
     kumochi_storage::known_folder(windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData).ok()
 }
 
-pub(super) fn in_root(authority_path: &Path, root: &Path, create_anchor: bool) -> Option<Machine> {
+pub(super) fn in_root(authority_path: &Path, root: &Path, access: Access) -> Option<Machine> {
     let parent = authority_path.parent()?;
     fixed_volume(parent)?;
     fixed_volume(root)?;
@@ -28,7 +28,7 @@ pub(super) fn in_root(authority_path: &Path, root: &Path, create_anchor: bool) -
     let authority = hold_plain(authority_path).ok()??;
     let root_chain = hold_chain(root).ok()?;
     let directory_path = root.join(HOST_ANCHOR_DIR);
-    if create_anchor {
+    if access == Access::Ordinary {
         owner_only_dir(&directory_path).ok()?;
     }
     let directory = private_folder(&directory_path).ok()?;
@@ -42,12 +42,12 @@ pub(super) fn in_root(authority_path: &Path, root: &Path, create_anchor: bool) -
     };
     let custody = held.custody()?;
     let anchor = load_anchor(
-        create_anchor,
+        access,
         || read_anchor(&held.directory_path.join(ANCHOR)),
         |bytes| publish(&held.directory_path, bytes),
     )
     .ok();
-    if create_anchor && anchor.is_none() {
+    if access == Access::Ordinary && anchor.is_none() {
         return None;
     }
     Some(Machine {

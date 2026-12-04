@@ -12,7 +12,7 @@ use kumochi_storage::{Seal, Untrusted, create_private_dir, hold_private_chain, o
 use rustix::fs::{AtFlags, Mode, OFlags, statat};
 use sha2::{Digest as _, Sha256};
 
-use super::{ANCHOR, Machine, load_anchor, unix};
+use super::{ANCHOR, Access, Machine, load_anchor, unix};
 
 /// A dataless file placeholder, from Darwin's sys/stat.h.
 const SF_DATALESS: u32 = 0x4000_0000;
@@ -22,7 +22,7 @@ pub(super) fn local_root() -> Option<PathBuf> {
     kumochi_storage::application_support_dir().ok()
 }
 
-pub(super) fn in_root(authority_path: &Path, root: &Path, create_anchor: bool) -> Option<Machine> {
+pub(super) fn in_root(authority_path: &Path, root: &Path, access: Access) -> Option<Machine> {
     let authority_parent = authority_path.parent()?.to_path_buf();
     let authority_chain = hold_private_chain(root, &authority_parent).ok()?;
     let parent = authority_chain.last()?;
@@ -44,7 +44,7 @@ pub(super) fn in_root(authority_path: &Path, root: &Path, create_anchor: bool) -
         .ok()?,
     );
     let directory_path = root.join(HOST_ANCHOR_DIR);
-    let directory_chain = if create_anchor {
+    let directory_chain = if access == Access::Ordinary {
         create_private_dir(root, &directory_path)
     } else {
         hold_private_chain(root, &directory_path)
@@ -63,12 +63,12 @@ pub(super) fn in_root(authority_path: &Path, root: &Path, create_anchor: bool) -
     let directory = held.directory_chain.last()?;
     let canonical = held.directory_path.join(ANCHOR);
     let anchor = load_anchor(
-        create_anchor,
+        access,
         || read_anchor(root, &canonical, directory),
         |bytes| unix::publish(directory, bytes),
     )
     .ok();
-    if create_anchor && anchor.is_none() {
+    if access == Access::Ordinary && anchor.is_none() {
         return None;
     }
     Some(Machine {

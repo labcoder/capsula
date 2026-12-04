@@ -26,6 +26,13 @@ pub(crate) const SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
 #[cfg(any(windows, target_os = "macos", all(test, target_os = "linux")))]
 const ANCHOR: &str = "host.anchor";
 
+#[cfg(any(windows, target_os = "macos", all(test, target_os = "linux")))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Ordinary,
+    Maintenance,
+}
+
 /// The host anchor and the held objects it can bind this authority to.
 pub(crate) struct Machine {
     anchor: Option<[u8; 32]>,
@@ -79,30 +86,47 @@ impl Machine {
 /// Takes custody of an existing authority. Ordinary startup requires a valid anchor and may
 /// create it at a missing canonical name. Maintenance never creates it and can hold custody alone.
 #[cfg(all(any(windows, target_os = "macos"), not(test)))]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "authority opener's creation permission"
+)]
 pub(crate) fn current(authority_path: &Path, create_anchor: bool) -> Option<Machine> {
-    native::in_root(authority_path, &native::local_root()?, create_anchor)
+    let access = if create_anchor {
+        Access::Ordinary
+    } else {
+        Access::Maintenance
+    };
+    native::in_root(authority_path, &native::local_root()?, access)
 }
 
 /// Unit-test startup never touches an installed anchor; native filesystem tests use scratch.
 #[cfg(all(any(windows, target_os = "macos"), test))]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "shares the production signature"
+)]
 pub(crate) fn current(authority_path: &Path, _: bool) -> Option<Machine> {
     authority_path.is_absolute().then_some(Machine::test(1, 1))
 }
 
 /// Unsupported platforms don't configure an inline host.
 #[cfg(not(any(windows, target_os = "macos")))]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "shares the production signature"
+)]
 pub(crate) const fn current(_: &Path, _: bool) -> Option<Machine> {
     None
 }
 
 #[cfg(any(windows, target_os = "macos", all(test, target_os = "linux")))]
 fn load_anchor(
-    create: bool,
+    access: Access,
     open: impl Fn() -> io::Result<File>,
     publish: impl FnOnce(&[u8; 32]) -> io::Result<()>,
 ) -> io::Result<[u8; 32]> {
     let (mut file, expected) = match open() {
-        Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
+        Err(error) if access == Access::Ordinary && error.kind() == io::ErrorKind::NotFound => {
             let bytes = random_bytes()?;
             if bytes == [0; 32] {
                 return Err(io::ErrorKind::InvalidData.into());
