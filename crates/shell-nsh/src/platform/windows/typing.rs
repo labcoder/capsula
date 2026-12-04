@@ -48,7 +48,7 @@ pub(super) struct Panel {
     natives: Sender<NativeEvent>,
     /// The root, which owns the panel's tasks.
     root: Owner,
-    /// Its window, from the first open until a refusal closes it.
+    /// Its window, kept across failed reopens that don't own its lifetime.
     window: RefCell<Option<WindowRef>>,
     /// The opening it serves, until it is asked to hide.
     opening: Cell<Option<u64>>,
@@ -120,8 +120,8 @@ impl Panel {
             return false;
         }
         self.opening.set(None);
-        if self.stop_arrival() && self.window_life.get() == Some(opening) {
-            self.discard();
+        if self.stop_arrival() {
+            self.discard_unfinished(opening);
         }
         true
     }
@@ -158,10 +158,12 @@ impl Panel {
         true
     }
 
-    fn discard(&self) {
-        self.window_life.set(None);
-        self.field.set(None);
-        self.window.take().iter().for_each(WindowRef::close);
+    fn discard_unfinished(&self, opening: u64) {
+        if self.window_life.get() == Some(opening) {
+            self.window_life.set(None);
+            self.field.set(None);
+            self.window.take().iter().for_each(WindowRef::close);
+        }
     }
 
     fn finish(&self, opening: u64, event: TypingEvent, now: Instant) {
@@ -174,7 +176,7 @@ impl Panel {
             self.field.get().iter().for_each(ElementRef::focus);
             self.tell(event);
         } else {
-            self.discard();
+            self.discard_unfinished(opening);
             self.tell(TypingEvent::Refused(opening));
         }
     }
@@ -298,7 +300,7 @@ impl Panel {
 
     /// Reports the visible window state and asks the UI thread to activate it for `opening`.
     /// The field takes the focus only once the panel is confirmed in
-    /// front; a refusal closes the window, so the next opening makes a new one.
+    /// front. A refusal closes the opening, keeping any window mounted by an earlier one.
     fn activate(self: &Rc<Self>, opening: u64) {
         let Some(arrival) = self
             .arriving
@@ -566,36 +568,45 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_a_reopening_keeps_the_mounted_field_and_refuses_late_focus() {
-        let (send, reports) = async_channel::unbounded();
-        let panel = Panel::new(send, Owner::detached());
-        let now = Instant::now();
-        panel.window_life.set(Some(1));
-        panel
-            .window
-            .replace(Some(nsh_core::element::desktop::main_window()));
+    fn hiding_or_refusing_a_reopen_keeps_the_mounted_field_and_fences_late_focus() {
+        for refused_first in [false, true] {
+            let (send, reports) = async_channel::unbounded();
+            let panel = Panel::new(send, Owner::detached());
+            let now = Instant::now();
+            panel.window_life.set(Some(1));
+            panel
+                .window
+                .replace(Some(nsh_core::element::desktop::main_window()));
 
-        let (opening, _stopped) = panel.begin(2, now);
-        assert!(opening.live(now));
-        assert!(panel.end_opening(2));
-        assert!(
-            !opening.live(now),
-            "the pending native activation is fenced"
-        );
+            let (opening, _stopped) = panel.begin(2, now);
+            assert!(opening.live(now));
+            if refused_first {
+                panel.finish(2, TypingEvent::Refused(2), now);
+                assert!(matches!(
+                    reports.try_recv(),
+                    Ok(NativeEvent::Typing(TypingEvent::Refused(2)))
+                ));
+            }
+            assert!(panel.end_opening(2));
+            assert!(
+                !opening.live(now),
+                "the pending native activation is fenced"
+            );
 
-        let (reopened, _reopened_stopped) = panel.begin(3, now);
-        panel.finish(2, TypingEvent::Activated(2), now);
-        assert!(
-            reports.is_empty(),
-            "the old activation never focuses the field"
-        );
-        assert!(reopened.live(now));
-        assert_eq!(
-            panel.window_life.get(),
-            Some(1),
-            "the mounted draft's lifetime stays"
-        );
-        assert!(panel.window.borrow().is_some());
+            let (reopened, _reopened_stopped) = panel.begin(3, now);
+            panel.finish(2, TypingEvent::Activated(2), now);
+            assert!(
+                reports.is_empty(),
+                "the old activation never focuses the field"
+            );
+            assert!(reopened.live(now));
+            assert_eq!(
+                panel.window_life.get(),
+                Some(1),
+                "draft survives; refused_first={refused_first}"
+            );
+            assert!(panel.window.borrow().is_some());
+        }
     }
 
     #[test]

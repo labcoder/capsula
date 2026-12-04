@@ -465,6 +465,8 @@ the full primary monitor rectangle in device pixels, not the work area. A maximi
 desktop, tool surface or fullscreen window on another display does not count. The adapter
 rechecks the previous app while the shell's tray or typing panel temporarily has the foreground.
 Exclusive modes that don't expose a matching window and background fullscreen are not detected.
+An app that keeps its maximized window style in fullscreen also reads as clear, so a maximized
+window never suppresses the dock, including with an auto-hidden taskbar.
 
 The pump passes the observation to `Surfaces`, which treats an unavailable reading as clear.
 Fullscreen hides the bar and peek, dismisses docked typing without restoring focus, and ignores
@@ -526,7 +528,8 @@ every activation, never searched for.
 Each time the pin reports the window visible, the root asks the UI thread to activate it for the
 opening it serves, once per opening. It refuses when the panel isn't identified or read back
 shown, when `SetForegroundWindow` fails (core's `focus::activate`), or when the foreground read
-back after it isn't the panel; a refusal closes the window, and `Typing` closes with no restore.
+back after it isn't the panel. A refusal discards a partial first window, or hides a reused panel
+without dropping its draft or restoring focus.
 Only once the panel is confirmed in front does the root focus the field and the pump record the
 activation. The UI thread marks the opening's one try before it calls `SetForegroundWindow`, and
 the root drops the answer when it no longer serves that opening, so a hide or the quit while
