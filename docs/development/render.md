@@ -435,6 +435,11 @@ on the small surface failed on the large one. Rest reached before the removal wa
 whether a marker, a blocking poll or a timed rest showed it, and every such run that asked for a
 new device got one and presented to it.
 
+On a hardware adapter (an NVIDIA GeForce RTX 3090, driver 32.0.16.1088) the tests' own cases of a
+loss at rest were run with their device opened on the default adapter: the three stage cases and
+the `Gpu` case, five times each. All 20 gave the surface back, opened a new device and presented
+to it. A loss with work in flight was not induced on hardware.
+
 ## The pictures a host shows
 
 `Show` (`src/stage/show.rs`) is what the stage thread keeps for its one host: the shown list,
