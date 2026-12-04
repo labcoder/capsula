@@ -652,7 +652,10 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Exclusion(ask, _)) => format!("{:?} {:?}", ask.op, ask.slot),
             Owed::Next(Next::Wake(_)) => "wake".to_owned(),
             Owed::Next(Next::DockPlaced(_)) => "placed".to_owned(),
-            Owed::Next(Next::Peek(want)) => format!("peek {want:?}"),
+            Owed::Next(Next::Present(want)) => match want.panel {
+                Some(id) => format!("panel {id} mask {:?}", want.peek),
+                None => format!("peek {:?}", want.peek),
+            },
             Owed::Next(Next::SettleBar(stamp)) => format!("settled bar {stamp}"),
             Owed::Next(Next::Watch(_)) => "watch".to_owned(),
             Owed::Next(Next::Kumo(_)) => "kumo".to_owned(),
@@ -1092,6 +1095,43 @@ fn a_deactivation_before_the_activation_keeps_the_panel() {
 }
 
 #[test]
+fn leaving_active_chat_retargets_the_picture_directly_to_the_bar() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    let dock = DockGeometry::new(
+        Position::Center,
+        [0, 0, 1440, 900],
+        1.0,
+        Some(Visibility::Rest),
+    )
+    .expect("valid monitor");
+    shell.native(NativeEvent::DockPlaced(Some(dock)), now);
+    shell.native(NativeEvent::OpenTyping, now);
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
+    let covered = DockGeometry {
+        panel: Some(1),
+        visibility: None,
+        ..dock
+    };
+    shell.native(NativeEvent::DockPlaced(Some(covered)), now);
+    shell.owed.clear();
+    shell.native(
+        NativeEvent::Typing(TypingEvent::Deactivated(1, Front::Other)),
+        now,
+    );
+    let published: Vec<_> = shell
+        .owed
+        .iter()
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Present(want)) => Some((want.panel, want.peek)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(published, [(None, Some(Visibility::Rest))]);
+}
+
+#[test]
 fn nothing_hides_the_panel_before_it_shows() {
     let (mut shell, _) = placed(LinkHandle::detached(), Instant::now());
     assert_eq!(open(&mut shell).len(), 1);
@@ -1232,11 +1272,17 @@ fn fullscreen_at_placement_keeps_the_bar_hidden_and_a_live_peek_closes() {
     shell.native(NativeEvent::Fullscreen(Primary::Unknown), now);
     assert_eq!(owed(&mut shell), ["peek Some(Rest)"], "unknown is clear");
     keyed(&mut shell, 1, KeyEffect::OpenInput);
-    assert_eq!(owed(&mut shell), ["Open { opening: 1, position: Center }"]);
+    assert_eq!(
+        owed(&mut shell),
+        [
+            "panel 1 mask Some(Rest)",
+            "Open { opening: 1, position: Center }"
+        ]
+    );
     shell.native(NativeEvent::Fullscreen(Primary::Fullscreen), now);
     assert_eq!(
         owed(&mut shell),
-        ["Hide { opening: 1, restore: false }", "peek None"]
+        ["peek None", "Hide { opening: 1, restore: false }"]
     );
 }
 
@@ -1297,12 +1343,18 @@ fn passive_input_keeps_the_peek_but_only_an_explicit_request_opens_typing() {
     shell.native(NativeEvent::PeekClicked, later + Duration::from_secs(1));
     assert_eq!(
         owed(&mut shell),
-        ["Open { opening: 1, position: TopCenter }"]
+        [
+            "panel 1 mask Some(Open)",
+            "Open { opening: 1, position: TopCenter }"
+        ]
     );
-    assert_eq!(typed(&mut shell, [TypingEvent::Shown(1)]), ["peek None"]);
+    assert_eq!(
+        typed(&mut shell, [TypingEvent::Shown(1)]),
+        ["panel 1 mask None"]
+    );
     assert_eq!(
         typed(&mut shell, [TypingEvent::Dismissed(1)]),
-        ["Hide { opening: 1, restore: true }", "peek Some(Rest)"]
+        ["peek Some(Rest)", "Hide { opening: 1, restore: true }"]
     );
 }
 

@@ -852,8 +852,8 @@ pub(super) mod tests {
     fn peek_changes_preserve_the_display_and_hide_discards_stale_peeks() {
         use kumochi_shell_core::presence::geometry::peek::Visibility;
 
-        use super::super::dock::{peek, tests};
-        use crate::platform::shell::DockGeometry;
+        use super::super::dock::{present, tests};
+        use crate::platform::shell::{DockGeometry, Presentation};
 
         let _turn = tests::turn();
         let (notices, told) = async_channel::unbounded();
@@ -876,6 +876,7 @@ pub(super) mod tests {
         let expect_peek = |visibility| {
             assert_eq!(placed(), Some(DockGeometry { visibility, ..rest }));
         };
+        let peek = |peek| present(Presentation { panel: None, peek });
         expect_peek(None);
         peek(Some(Visibility::Rest));
         expect_peek(Some(Visibility::Rest));

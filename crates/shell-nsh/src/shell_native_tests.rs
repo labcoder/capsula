@@ -20,11 +20,11 @@ const DOCK: SurfaceId = SurfaceId {
 #[test]
 fn the_visible_line_keeps_its_paint_and_placement_through_scale_changes() {
     let mut shell = Shell::new(LinkHandle::detached());
-    let first = (1.0, [-1002, -900, 404, 188], [170., 5., 64., 6., 3.]);
+    let first = (1.0, [-1092, -900, 584, 656], [260., 5., 64., 6., 3.]);
     for (scale, envelope, paint) in [
         first,
-        (1.25, [-1052, -900, 505, 235], [169.6, 4.8, 64., 6.4, 3.]),
-        (1.5, [-1103, -900, 606, 282], [170., 8. / 1.5, 64., 6., 3.]),
+        (1.25, [-1165, -900, 730, 820], [260., 4.8, 64., 6.4, 3.]),
+        (1.5, [-1238, -900, 876, 900], [260., 8. / 1.5, 64., 6., 3.]),
         first,
     ] {
         let geometry = DockGeometry::new(
@@ -80,7 +80,7 @@ fn next_name(next: &Next) -> &'static str {
         Next::Watch(_) => "watch",
         Next::Wake(_) => "wake",
         Next::DockPlaced(_) => "placed",
-        Next::Peek(_) => "peek",
+        Next::Present(_) => "peek",
         Next::SettleBar(_) => "settled bar",
         Next::Kumo(_) => "kumo",
         Next::PeekCopy(_) => "peek copy",

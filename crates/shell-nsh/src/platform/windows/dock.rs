@@ -18,7 +18,7 @@ use super::binding;
 use super::keys::KeysUi;
 use super::tray::TrayState;
 use super::watch::Display;
-use crate::platform::shell::{DockGeometry, Glass, NativeEvent};
+use crate::platform::shell::{DockGeometry, NativeEvent, Presentation};
 
 /// The dock's native half for one bound surface, made at its first placement.
 struct DockUi {
@@ -28,9 +28,8 @@ struct DockUi {
     keys: Option<Rc<KeysUi>>,
     proxy: Proxy,
     pointer: Rc<Pointer>,
-    visibility: Option<Visibility>,
+    presentation: Presentation,
     confirmed: Option<DockGeometry>,
-    glass: Glass,
     wanted: Option<Position>,
     /// Set once the proxy's window is destroyed.
     destroyed: Rc<Cell<bool>>,
@@ -52,10 +51,7 @@ enum Turn {
 #[derive(Clone, Copy)]
 enum Change {
     Display,
-    Peek(Option<Visibility>),
-    Grow(u64),
-    Withdraw(u64),
-    Settled(u64),
+    Present(Presentation),
     Preview(Option<u64>),
 }
 
@@ -65,9 +61,7 @@ thread_local! {
     static TURN: Cell<Turn> = const { Cell::new(Turn::Idle) };
     static DISPLAY_CHANGED: Cell<bool> = const { Cell::new(false) };
     static PENDING_PREVIEW: Cell<Option<Change>> = const { Cell::new(None) };
-    static PENDING_PEEK: Cell<Option<Change>> = const { Cell::new(None) };
-    static PENDING_WITHDRAW: Cell<Option<u64>> = const { Cell::new(None) };
-    static PENDING_SETTLE: Cell<Option<u64>> = const { Cell::new(None) };
+    static PENDING_PRESENTATION: Cell<Option<Presentation>> = const { Cell::new(None) };
     /// The proxy's window and destruction witness while its dock lives, for capture receipts,
     /// which a dock turn doesn't hold up.
     pub(super) static PROXY: RefCell<Option<(HWND, Rc<Cell<bool>>)>> = const { RefCell::new(None) };
@@ -116,9 +110,8 @@ impl DockUi {
             keys,
             proxy,
             pointer,
-            visibility: None,
+            presentation: Presentation::default(),
             confirmed: None,
-            glass: Glass::Dock,
             wanted: None,
             destroyed,
             tray,
@@ -259,36 +252,19 @@ fn geometry(
     )
 }
 
-pub(super) fn peek(visibility: Option<Visibility>) {
+pub(super) fn present(want: Presentation) {
     if busy() {
-        PENDING_PEEK.set(Some(Change::Peek(visibility)));
+        PENDING_PRESENTATION.set(Some(want));
         return;
     }
-    current(Change::Peek(visibility));
+    current(Change::Present(want));
 }
 
 pub(super) fn panel_geometry(ticket: u64, position: Position) -> Option<DockGeometry> {
-    current(Change::Grow(ticket));
     let held = DOCK.take();
     let geometry = held.as_ref().and_then(|ui| ui.confirmed);
     DOCK.set(held);
     geometry.filter(|g| g.panel == Some(ticket) && g.position == position && g.preview.is_none())
-}
-
-pub(super) fn withdraw(ticket: u64) {
-    if busy() {
-        PENDING_WITHDRAW.set(Some(ticket));
-    } else {
-        current(Change::Withdraw(ticket));
-    }
-}
-
-pub(super) fn settled(ticket: u64) {
-    if busy() {
-        PENDING_SETTLE.set(Some(ticket));
-    } else {
-        current(Change::Settled(ticket));
-    }
 }
 
 pub(super) fn preview(settle: Option<u64>) {
@@ -330,21 +306,13 @@ pub(super) fn display_changed(surface: SurfaceId, window: HWND) {
 fn apply(held: &mut Option<DockUi>, window: HWND, change: Change) -> Outcome {
     if let Some(ui) = held.as_mut() {
         match change {
-            Change::Grow(ticket) => {
-                if ui.pointer.preview().is_some() {
-                    return Outcome::Done;
-                }
-                ui.glass = Glass::Panel(ticket);
-            }
-            Change::Withdraw(ticket) => ui.glass.withdraw(ticket),
-            Change::Settled(ticket) => ui.glass.settle(ticket),
             Change::Display => {
                 ui.pointer.cancel();
                 return refresh(held, window);
             }
-            Change::Peek(visibility) => {
-                ui.visibility = visibility;
-                if visibility.is_none() {
+            Change::Present(want) => {
+                ui.presentation = want;
+                if want.peek.is_none() {
                     ui.pointer.cancel();
                 }
             }
@@ -355,16 +323,18 @@ fn apply(held: &mut Option<DockUi>, window: HWND, change: Change) -> Outcome {
         }
         if let (Some(old), Some(position)) = (ui.confirmed, ui.wanted) {
             let preview = ui.pointer.preview();
-            let visibility = preview.map_or(ui.visibility, |_| Some(Visibility::Rest));
-            let Some(mut g) =
-                DockGeometry::new(preview.unwrap_or(position), old.area, old.scale, visibility)
-            else {
+            let Some(mut g) = DockGeometry::new(
+                preview.unwrap_or(position),
+                old.area,
+                old.scale,
+                ui.presentation.peek,
+            ) else {
                 return ui.failed(window);
             };
             g.position = position;
             g.preview = preview;
-            let g = ui.glass.place(g);
-            if old == g && !matches!(change, Change::Peek(_)) {
+            let g = ui.presentation.place(g);
+            if old == g && !matches!(change, Change::Present(_)) {
                 return Outcome::Done;
             }
             if binding::bounds(window) == Some(g.envelope)
@@ -399,11 +369,11 @@ fn refresh(held: &mut Option<DockUi>, window: HWND) -> Outcome {
         return Outcome::Failed(Failure::Gone);
     }
     ui.display.end();
-    if let Some(Change::Peek(change)) = PENDING_PEEK.take() {
-        ui.visibility = change;
+    if let Some(want) = PENDING_PRESENTATION.take() {
+        ui.presentation = want;
     }
-    match geometry(window, position, ui.visibility) {
-        Some(g) => ui.place(window, ui.glass.place(g)),
+    match geometry(window, position, ui.presentation.peek) {
+        Some(g) => ui.place(window, ui.presentation.place(g)),
         None => ui.failed(window),
     }
 }
@@ -419,8 +389,7 @@ pub(super) fn hide(surface: SurfaceId) -> Outcome {
             return Outcome::Done;
         };
         ui.wanted = None;
-        ui.glass = Glass::Dock;
-        ui.visibility = None;
+        ui.presentation = Presentation::default();
         ui.close(window)
     })
 }
@@ -448,12 +417,8 @@ fn with_dock(
     {
         let change = if DISPLAY_CHANGED.replace(false) {
             Change::Display
-        } else if let Some(change) = PENDING_PEEK.take() {
-            change
-        } else if let Some(ticket) = PENDING_WITHDRAW.take() {
-            Change::Withdraw(ticket)
-        } else if let Some(ticket) = PENDING_SETTLE.take() {
-            Change::Settled(ticket)
+        } else if let Some(want) = PENDING_PRESENTATION.take() {
+            Change::Present(want)
         } else if let Some(change) = PENDING_PREVIEW.take() {
             change
         } else {
@@ -463,9 +428,7 @@ fn with_dock(
     }
     DISPLAY_CHANGED.set(false);
     PENDING_PREVIEW.set(None);
-    PENDING_PEEK.set(None);
-    PENDING_WITHDRAW.set(None);
-    PENDING_SETTLE.set(None);
+    PENDING_PRESENTATION.set(None);
     let turn = TURN.replace(Turn::Idle);
     if turn == Turn::Open
         && outcome != Outcome::Failed(Failure::Refused)
@@ -1294,12 +1257,9 @@ pub(super) mod tests {
         assert_eq!(
             with_dock(surface, window, |held| {
                 let ui = held.as_mut().expect("made dock");
-                let geometry = DockGeometry {
-                    visibility: ui.visibility,
-                    ..geometry
-                };
+                let geometry = ui.presentation.place(geometry);
                 ui.upload(geometry).expect("hidden proxy mask");
-                assert_eq!(binding::bounds(ui.proxy.hwnd()), Some(geometry.envelope));
+                assert_eq!(binding::bounds(ui.proxy.hwnd()), Some(geometry.proxy));
                 ui.wanted = Some(geometry.position);
                 ui.confirmed = Some(geometry);
                 Outcome::Done

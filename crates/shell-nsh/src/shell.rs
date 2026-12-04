@@ -21,6 +21,7 @@ use kumochi_shell_core::platform::screen_watch::Changed;
 use kumochi_shell_core::presence::dock::{Dock, Shown};
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::geometry::Position;
+#[cfg(test)]
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::kumo::task::Attention;
 use kumochi_shell_core::presence::kumo::{Facts, Run, Voice};
@@ -117,7 +118,7 @@ mod copy;
 pub(crate) use copy::PeekCopy;
 #[path = "shell/peek.rs"]
 mod peek;
-pub(crate) use peek::{DockGeometry, Glass};
+pub(crate) use peek::{DockGeometry, Presentation};
 
 /// What reaches the pump beside the link: the UI thread's answers, their deadlines, the bound
 /// window's end, and the quit.
@@ -277,7 +278,7 @@ pub(crate) struct Post {
 #[derive(Debug)]
 pub(crate) enum Next {
     DockPlaced(Option<DockGeometry>),
-    Peek(Option<Visibility>),
+    Present(Presentation),
     PeekCopy(PeekCopy),
     /// Replay did not need a placement; return any released preview to its saved place.
     SettleBar(u64),

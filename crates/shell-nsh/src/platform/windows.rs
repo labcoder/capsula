@@ -71,8 +71,7 @@ use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, Components, Root
 use super::backstop::{Backstop, Order};
 use super::capture::{Answer, Ask, Held, Op, Reply};
 use super::shell::{
-    self, ANSWER, Act, Begun, DockGeometry, NativeEvent, Next, Post, Quit, TypingAsk, Verdict,
-    before,
+    self, ANSWER, Act, Begun, DockGeometry, NativeEvent, Next, Post, Quit, Verdict, before,
 };
 use crate::launch::{Launch, LaunchError};
 use crate::ui::kumo::Preset;
@@ -119,9 +118,7 @@ impl Component for EmptyApp {
         let (natives, heard) = async_channel::unbounded();
         let geometry = signal(None);
         let preset = KUMO.get().copied();
-        let reveal = crate::ui::motion::Reveal::new(geometry, preset, |ticket| {
-            drop(run_on_main_thread(move || dock::settled(ticket)));
-        });
+        let reveal = crate::ui::motion::Reveal::new(geometry, preset);
         let panel = typing::Panel::new_with_reveal(natives.clone(), root, reveal);
         let owner = Rc::new(Quit::new(backstop.clone(), link.clone()));
         let asker = |owner: &Rc<Quit>| {
@@ -175,16 +172,11 @@ impl Component for EmptyApp {
                 }
                 Next::Kumo(facts) => kumo.set(facts),
                 Next::PeekCopy(lines) => copy.set(lines),
-                Next::Peek(want) => drop(run_on_main_thread(move || dock::peek(want))),
+                Next::Present(want) => drop(run_on_main_thread(move || dock::present(want))),
                 Next::SettleBar(id) => drop(run_on_main_thread(move || dock::preview(Some(id)))),
                 Next::Post(next) => post(&next, &poster, root, marker),
                 Next::Offer(id) => offer(id, &poster, root),
-                Next::Typing(ask) => {
-                    if let TypingAsk::Hide { opening, .. } = ask {
-                        drop(run_on_main_thread(move || dock::withdraw(opening)));
-                    }
-                    panel.ask(ask);
-                }
+                Next::Typing(ask) => panel.ask(ask),
                 Next::Exclusion(ask, held) => exclude(ask, held, &poster, root),
                 Next::Watch(ask) => {
                     let route = poster.clone();

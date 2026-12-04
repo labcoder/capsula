@@ -45,7 +45,7 @@ enum Target {
     Hidden,
     Rest,
     Peek,
-    Panel(u64),
+    Panel,
 }
 
 /// Two coordinates of one picture: how far it is from the bar, and how much of that
@@ -64,7 +64,7 @@ impl Target {
             .filter(|g| g.preview.is_none())
             .map(|g| (g.panel, g.visibility))
         {
-            Some((Some(ticket), _)) => Self::Panel(ticket),
+            Some((Some(_), _)) => Self::Panel,
             Some((_, Some(Visibility::Open))) => Self::Peek,
             Some((_, Some(Visibility::Rest))) => Self::Rest,
             _ => Self::Hidden,
@@ -73,7 +73,7 @@ impl Target {
 
     fn picture(self) -> Picture {
         let peek = self == Self::Peek;
-        let panel = matches!(self, Self::Panel(_));
+        let panel = self == Self::Panel;
         Picture {
             visible: f32::from(peek || panel),
             panel: f32::from(panel),
@@ -93,7 +93,7 @@ impl Picture {
         };
         let content = if motion == Motion::Reduced {
             panel
-        } else if matches!(target, Target::Panel(_)) {
+        } else if target == Target::Panel {
             // A reopen can start partway through a closing fade.
             let onset = self.panel.max(0.5);
             let gain = ((panel - onset) / (1.0 - onset).max(f32::EPSILON)).clamp(0.0, 1.0);
@@ -216,11 +216,7 @@ pub(crate) struct Reveal {
 }
 
 impl Reveal {
-    pub(crate) fn new(
-        geometry: Signal<Option<DockGeometry>>,
-        preset: Option<Preset>,
-        finish: impl Fn(u64) + 'static,
-    ) -> Self {
+    pub(crate) fn new(geometry: Signal<Option<DockGeometry>>, preset: Option<Preset>) -> Self {
         let motion = computed(move || {
             if preset.is_some_and(|p| p.still) || reduce_motion() {
                 Motion::Reduced
@@ -233,8 +229,6 @@ impl Reveal {
         let previous = Cell::new(placement.get_untracked());
         let picture = signal(target.get_untracked().picture());
         let springs = Rc::new(RefCell::new(Springs::new(picture.get_untracked())));
-        let held = Rc::new(Cell::new(None));
-        let finish = Rc::new(finish);
         let epoch = now();
         effect(move || {
             let target = target.get();
@@ -243,24 +237,12 @@ impl Reveal {
             let moved = previous.replace(display) != display;
             let start = picture.get_untracked();
             let end = target.picture();
-            if let Target::Panel(ticket) = target {
-                held.set(Some(ticket));
-            }
-            let (held, finish) = (Rc::clone(&held), Rc::clone(&finish));
-            let settled = move || {
-                if !matches!(target, Target::Panel(_))
-                    && let Some(ticket) = held.take()
-                {
-                    finish(ticket);
-                }
-            };
             let springs = Rc::clone(&springs);
             if moved || target == Target::Hidden || start == end {
                 springs.borrow_mut().snap(end);
                 if start != end {
                     picture.set(end);
                 }
-                settled();
                 return;
             }
             springs.borrow_mut().aim(
@@ -280,7 +262,6 @@ impl Reveal {
                     );
                     if next == end {
                         picture.set(end);
-                        settled();
                         break;
                     }
                     if picture.get_untracked() != next {
@@ -321,7 +302,7 @@ impl Reveal {
     }
 
     pub(crate) fn panel_requested(self) -> bool {
-        matches!(self.target.get(), Target::Panel(_))
+        self.target.get() == Target::Panel
     }
 
     pub(crate) fn panel_content(self) -> f32 {
@@ -353,7 +334,7 @@ impl Reveal {
 
 fn layout(p: Picture, target: Target, motion: Motion) -> (f32, f32) {
     if motion == Motion::Reduced {
-        let header = matches!(target, Target::Panel(_)) || target == Target::Rest && p.panel > 0.0;
+        let header = target == Target::Panel || target == Target::Rest && p.panel > 0.0;
         (1.0, f32::from(header))
     } else {
         (
@@ -384,7 +365,7 @@ mod tests {
     #[test]
     fn from_the_bar_the_panel_takes_one_path_without_flashing_the_hint() {
         let rest = Target::Rest.picture();
-        let panel = Target::Panel(9);
+        let panel = Target::Panel;
         let mut springs = Springs::new(rest);
         springs.aim(rest, panel.picture(), Motion::Full, 0.0);
         let mut halfway = false;
