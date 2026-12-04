@@ -176,6 +176,48 @@ async fn a_marker_that_may_be_made_answers_restarting_keeps_the_fence_and_stops_
     );
 }
 
+/// Fences an erase on `brain` and returns the key the store would admit.
+fn fenced(brain: &mut Brain, request: u32) -> EraseKey {
+    match brain.erase_profile(request, Models::Keep).as_slice() {
+        [Effect::Store(StoreOp::EraseAdmits { key })] => *key,
+        other => panic!("the erase is fenced and sent to the store, not {other:?}"),
+    }
+}
+
+/// A marker that failed answers Failed and lets the fence go only when none is read back; one
+/// written despite the failure keeps the fence and ends serving with Restarting.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_failed_marker_is_failed_only_when_none_was_written() {
+    use crate::platform::Untrusted;
+
+    let scratch = Scratch::trusted("erase-marker-unwritten");
+    let mut brain = erasable(&scratch);
+    let key = fenced(&mut brain, 4);
+    assert_eq!(
+        brain.record_erase_by(key, |_, _| Err(Untrusted::Io)),
+        [Effect::Control(answered(4, EraseState::Failed))]
+    );
+    assert!(!brain.erase_fenced(), "the fence goes");
+    assert!(brain.erase_ended().is_none(), "serving goes on");
+    assert_eq!(owed(scratch.dir()), None);
+
+    let scratch = Scratch::trusted("erase-marker-written");
+    let mut brain = erasable(&scratch);
+    let key = fenced(&mut brain, 5);
+    assert_eq!(
+        brain.record_erase_by(key, |local, models| {
+            crate::erase::mark(local, models).expect("the marker is made");
+            Err(Untrusted::Io)
+        }),
+        [Effect::Control(answered(5, EraseState::Restarting))]
+    );
+    assert!(brain.erase_fenced(), "the fence stays");
+    let deadline = brain.erase_ended().expect("serving ends");
+    assert_eq!(owed(scratch.dir()), Some(Models::Keep));
+    brain.quit(deadline).await;
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn a_store_refusal_lets_the_fence_go_and_uses_up_the_connections_request() {

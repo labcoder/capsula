@@ -152,9 +152,18 @@ impl Brain {
     /// the fence go with Failed; one that may still have been made keeps it and ends serving with
     /// Restarting, so the next start decides.
     fn record_erase(&mut self, key: EraseKey) -> Vec<Effect> {
+        self.record_erase_by(key, crate::erase::mark)
+    }
+
+    /// [`Self::record_erase`] with the marker made by `mark`; tests pass failing ones.
+    pub(super) fn record_erase_by(
+        &mut self,
+        key: EraseKey,
+        mark: impl FnOnce(&Path, Models) -> Result<(), crate::platform::Untrusted>,
+    ) -> Vec<Effect> {
         let deadline = Instant::now() + close_wait();
         let local = self.profile.data_dir();
-        if let Err(error) = crate::erase::mark(local, key.models) {
+        if let Err(error) = mark(local, key.models) {
             if matches!(crate::erase::owed(local), Ok(None)) {
                 tracing::warn!(?error, "the erase couldn't be recorded");
                 self.release_erase();

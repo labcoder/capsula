@@ -130,7 +130,7 @@ Code names a token and never writes a raw colour, length or timing:
   `ui::theme::Size`; each has its name in the file as `token()`. The first surface adds their
   readers, and decides what a token the theme lacks reads as.
 - The look a person picks is `ui::theme::Look`: Match system, Dusk or Day.
-- The springs are `ui::motion`'s `open`, `expand`, `window` and `kumo`, each a response (how
+- The springs are `ui::motion`'s `window` and `kumo`, each a response (how
   long one swing would take undamped) and a damping ratio, made by NativeShell's
   `Spring::new(response).damping_ratio(ratio)`.
 
@@ -473,10 +473,11 @@ the standing notice in the light, tooltip and card. The second row reports voice
 and the saved default model only when known. A failed shortcut or connection has its own
 wording; only an offered link Retry is actionable. Task titles and model names aren't logged.
 
-One reversible spring moves the card from the pill to its settled bounds. Kumo follows the
-card, and his light touches the edge on the way out and back. The text fades in at full size.
-Reduced motion keeps the geometry still and fades the card over 120 ms. Neither mode uploads
-a new hit mask on an animation frame.
+One 150 ms path moves the card between the pill and its settled bounds. Growth uses
+NativeShell's `EaseOut`; shrinking uses `EaseIn`. Kumo follows the card, and his light touches
+the edge on the way out and back. The text fades in at full size. Reduced motion keeps the
+geometry still and fades the card linearly over 120 ms. Neither mode uploads a new hit mask on
+an animation frame.
 
 ### What a screen reader hears
 
@@ -619,10 +620,11 @@ The reducer publishes the opening ticket and the proxy's wanted input mask as on
 Only the still-live opening can take the dock for Chat; an obsolete receipt cannot paint it.
 Closing an active Chat therefore goes directly from panel to bar, not through a hidden picture
 while waiting for the bar's mask. Fullscreen still requests a hidden picture. The glass grows
-from the peek (from the pill on a direct open), while Kumo moves to the header. Reopening
-during withdrawal retargets that spring; a fresh display or scale ends the old motion.
+from the peek (from the pill on a direct open), while Kumo moves to the header. The same 150 ms
+curves drive Chat growth and withdrawal. Every retarget starts a new path from the last drawn
+picture, so reopening during withdrawal does not snap. A fresh display or scale ends the old motion.
 The field rechecks its dock placement before installing its shape and again before taking foreground.
-Animation does not resize the panel window and typing does not wait for the spring.
+Animation does not resize the panel window and typing does not wait for the motion to finish.
 Each field frame clips to its sampled rounded outline in panel-local coordinates. The overlay
 and the field window present independently; a shared sample does not synchronize their scanout.
 The editor stays mounted at its final position behind that clip, including when motion reverses.
