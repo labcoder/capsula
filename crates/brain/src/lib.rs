@@ -740,7 +740,7 @@ async fn serve(
                 return Ok(None);
             }
             Session::ShellLost | Session::Restart => {
-                let Some(delay) = relaunch_delay(brain, session == Session::Restart).await else {
+                let Some(delay) = relaunch_delay(brain, &session).await else {
                     continue;
                 };
                 let (exited, exit) = oneshot::channel();
@@ -751,11 +751,11 @@ async fn serve(
     }
 }
 
-/// How long after its shell ended the brain starts another, or none. A shell that `asked` for a
-/// fresh one gets it at once: no crash count, no backoff and no drawing clear. A crash is counted,
-/// its drawings cleared and its relaunch backed off.
-async fn relaunch_delay(brain: &mut Brain, asked: bool) -> Option<Duration> {
-    if asked {
+/// How long after its shell ended the brain starts another, or none. A shell that asked for a
+/// fresh one (`Session::Restart`) gets it at once: no crash count, no backoff and no drawing
+/// clear. A lost shell is a crash: counted, its drawings cleared and its relaunch backed off.
+async fn relaunch_delay(brain: &mut Brain, ended: &Session) -> Option<Duration> {
+    if *ended == Session::Restart {
         tracing::info!("the shell asked for a fresh one; starting it");
         return Some(Duration::ZERO);
     }
@@ -830,40 +830,4 @@ async fn relaunch(shell: PathBuf, delay: Duration, exited: oneshot::Sender<()>) 
     if exited.send(()).is_err() {
         tracing::debug!("the relaunched shell had connected");
     }
-}
-
-/// A shell that asked for a fresh one starts at once, counts as no crash and clears no drawing,
-/// even after a run of crashes.
-#[cfg(all(test, windows))]
-#[tokio::test(start_paused = true)]
-async fn an_asked_for_shell_starts_at_once_and_counts_no_crash() {
-    use kumochi_protocol::message::SceneId;
-
-    let scratch = test_support::Scratch::new("relaunch-asked");
-    let mut brain = test_support::brain(&scratch, "");
-    for _ in 0..3 {
-        assert_eq!(relaunch_delay(&mut brain, true).await, Some(Duration::ZERO));
-    }
-    assert_eq!(
-        relaunch_delay(&mut brain, false).await,
-        Some(Duration::from_millis(200)),
-        "the first crash gets the shortest backoff: no asked-for start was counted"
-    );
-    for _ in 0..3 {
-        brain.crashes.plan(std::time::Instant::now());
-    }
-    brain
-        .crashes
-        .described(vec![SceneId(1)], std::time::Instant::now());
-    let before = tokio::time::Instant::now();
-    assert_eq!(
-        relaunch_delay(&mut brain, true).await,
-        Some(Duration::ZERO),
-        "a shell that keeps crashing still gets the fresh one it asked for"
-    );
-    assert_eq!(
-        tokio::time::Instant::now(),
-        before,
-        "nothing waited on a drawing clear"
-    );
 }

@@ -536,8 +536,8 @@ async fn a_complete_first_attempt_publishes_no_capability() {
     assert!(!lifecycle.published);
 }
 
-/// Maintenance publishes only after its first attempt, and retracts exactly that session's
-/// capability when it ends with no shell.
+/// Maintenance publishes only after its first attempt, waits out the no-shell timeout for a shell
+/// to ask for Try again, and then retracts exactly that session's capability.
 #[tokio::test(start_paused = true)]
 async fn maintenance_publishes_after_its_first_attempt_and_retracts_it_when_it_ends() {
     let scratch = Scratch::trusted("startup-maintain-quit");
@@ -547,30 +547,40 @@ async fn maintenance_publishes_after_its_first_attempt_and_retracts_it_when_it_e
     let (runs, erase) = counted_erase(Some(Category::Logs));
     let published = std::cell::Cell::new(None);
     let deleted = std::cell::Cell::new(None);
-    let maintained = lifecycle
-        .maintain(
+    let maintained = tokio::time::timeout(
+        Duration::from_secs(60),
+        lifecycle.maintain(
             &profile,
             erase,
             |session, _| {
-                published.set(Some((session, runs.load(ATTEMPTS))));
+                published.set(Some((
+                    session,
+                    runs.load(ATTEMPTS),
+                    tokio::time::Instant::now(),
+                )));
                 Ok(())
             },
             |session| {
-                deleted.set(Some(session));
+                deleted.set(Some((session, tokio::time::Instant::now())));
                 Ok(())
             },
-        )
-        .await;
+        ),
+    )
+    .await
+    .expect("maintenance with no shell ends");
     assert!(matches!(maintained, Ok(None)), "{maintained:?}");
+    let (session, attempts, at) = published.get().expect("published");
     assert_eq!(
-        published.get(),
-        Some((7, 1)),
+        (session, attempts),
+        (7, 1),
         "published for its session after the first attempt"
     );
+    let (gone, until) = deleted.get().expect("retracted");
+    assert_eq!(gone, 7, "the same session's item is retracted");
     assert_eq!(
-        deleted.get(),
-        Some(7),
-        "the same session's item is retracted"
+        until - at,
+        Duration::from_secs(30),
+        "a slow shell gets the whole no-shell wait to ask for Try again"
     );
     assert!(!lifecycle.published);
     assert_eq!(runs.load(ATTEMPTS), 1, "no shell asked for Try again");
@@ -584,12 +594,14 @@ async fn a_full_credential_store_refuses_only_after_the_first_attempt() {
     let profile = maintained_profile(&scratch);
     let mut lifecycle = lifecycle(62);
     let (runs, erase) = counted_erase(Some(Category::Connections));
+    let refused_after = std::cell::Cell::new(None);
     let maintained = lifecycle
         .maintain(
             &profile,
             erase,
             |_, _| {
                 const ERROR_NOT_ENOUGH_MEMORY: u32 = 8;
+                refused_after.set(Some(runs.load(ATTEMPTS)));
                 Err(
                     keyring::Error::PlatformFailure(Box::new(keyring::windows::Error(
                         ERROR_NOT_ENOUGH_MEMORY,
@@ -603,6 +615,11 @@ async fn a_full_credential_store_refuses_only_after_the_first_attempt() {
     assert!(
         matches!(maintained, Err(BrainError::CredentialStoreFull)),
         "{maintained:?}"
+    );
+    assert_eq!(
+        refused_after.get(),
+        Some(1),
+        "the refusal came after the first attempt"
     );
     assert_eq!(runs.load(ATTEMPTS), 1);
     assert!(!lifecycle.published);

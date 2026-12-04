@@ -1245,3 +1245,47 @@ async fn a_typed_restart_describes_and_queues_the_original_log_with_scene_owners
     assert_eq!(queue.borrow().bytes(), 0);
     brain.close().await;
 }
+
+/// A shell that asked for a fresh one starts at once and its drawing stays: between two crashes it
+/// counts as none, so the second crash still gets the second backoff, and clears nothing.
+#[tokio::test]
+async fn an_asked_for_shell_starts_at_once_keeping_its_drawing_and_the_crash_count() {
+    use std::time::Duration;
+
+    use crate::ipc::Session;
+
+    let scratch = Scratch::new("typed-asked-restart");
+    let (mut brain, scene) = typed_brain(&scratch, None);
+    brain
+        .crashes
+        .described(vec![scene], std::time::Instant::now());
+    assert_eq!(
+        crate::relaunch_delay(&mut brain, &Session::ShellLost).await,
+        Some(Duration::from_millis(200)),
+        "the first crash"
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            crate::relaunch_delay(&mut brain, &Session::Restart).await,
+            Some(Duration::ZERO)
+        );
+    }
+    assert_eq!(
+        crate::relaunch_delay(&mut brain, &Session::ShellLost).await,
+        Some(Duration::from_secs(1)),
+        "the second crash: the asked-for starts counted none and reset nothing"
+    );
+    brain.close().await;
+    let store = Store::open(&scratch.db()).expect("reopen");
+    assert_eq!(
+        store
+            .drawing_scenes()
+            .expect("scenes")
+            .scenes
+            .iter()
+            .map(|stored| stored.scene)
+            .collect::<Vec<_>>(),
+        [scene],
+        "the drawing stays"
+    );
+}

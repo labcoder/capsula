@@ -356,6 +356,11 @@ fn a_roaming_folder_that_isnt_there_has_no_settings_and_makes_none() {
             !fixture.profile.roaming.exists(),
             "{name}: the erase makes no settings folder"
         );
+        assert_eq!(
+            fixture.profile.roaming.parent().expect("a parent").exists(),
+            !parent_gone,
+            "{name}: nor the folder above it"
+        );
     }
 }
 

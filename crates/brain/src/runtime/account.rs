@@ -279,10 +279,20 @@ impl Accounts {
         worker: Worker<S>,
         net: Net,
     ) -> std::io::Result<Self> {
+        Self::spawn_for_test(worker, net, github::GitHub::with_client(None))
+    }
+
+    /// As [`Accounts::spawn_unconfigured`], with `github` in place of an unconfigured one.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    fn spawn_for_test<S: CredentialStore + 'static>(
+        worker: Worker<S>,
+        net: Net,
+        github: github::GitHub,
+    ) -> std::io::Result<Self> {
         let mut accounts = Self::spawn_with_github(
             worker,
             net,
-            github::GitHub::with_client(None),
+            github,
             OAuthTuning::default(),
             TokenTuning::default().chatgpt_refresh_lead,
         )?;

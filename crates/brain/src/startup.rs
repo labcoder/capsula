@@ -231,8 +231,8 @@ impl Lifecycle {
     /// Serves a start that owes an erase until it's complete or the shell quits: the `Complete` it
     /// reached, or none. It runs before logging and before anything else of the profile opens.
     /// `erase` erases the profile, `store` publishes the capability and `delete` retracts it.
-    /// Whichever way maintenance ends, the capability it published goes; the ordinary start
-    /// publishes anew.
+    /// Whichever way maintenance ends, it asks `delete` to retract the capability it published; the
+    /// ordinary start publishes anew.
     async fn maintain(
         &mut self,
         profile: &Arc<SessionLock>,

@@ -1873,9 +1873,18 @@ async fn an_erase_fence_holds_an_automatic_poll_until_it_lets_go() {
     let http = SharedHttp::new(DeviceHttp(polls));
     let mut net = crate::test_support::net();
     net.http = Arc::new(move || Ok(http.clone()));
-    let mut accounts = owner_accounts(&scratch, ObservedStore::default(), net);
-    accounts.github = super::github::GitHub::with_client(Some("fixture-client"));
-    accounts.github.gate = accounts.state.gate.clone();
+    let lock = owner_lock(&scratch);
+    let store = ObservedStore::default();
+    let worker = Worker::new(
+        Box::new(move || Vault::with_service(store.clone(), "github-owner-test", &lock)),
+        Arc::new(crate::connections::clock::SystemClock),
+    );
+    let mut accounts = Accounts::spawn_for_test(
+        worker,
+        net,
+        super::github::GitHub::with_client(Some("fixture-client")),
+    )
+    .unwrap();
     accounts.github_session(Some(1));
     drive(
         &mut accounts,
@@ -1896,19 +1905,40 @@ async fn an_erase_fence_holds_an_automatic_poll_until_it_lets_go() {
         !accounts.github.verifying(),
         "the fenced wake sends no poll"
     );
-    tokio::time::advance(Duration::from_secs(5)).await;
+    let held = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match accounts.next().await {
+                Event::Verification(event) => break event,
+                event => {
+                    accounts.handle(event);
+                }
+            }
+        }
+    })
+    .await;
+    assert!(
+        held.is_err(),
+        "the held wake isn't delivered again: {held:?}"
+    );
     assert_eq!(seen.try_recv(), Err(mpsc::error::TryRecvError::Empty));
 
     accounts.release_issuing();
-    let wake = tokio::time::timeout(Duration::from_secs(30), verification_event(&mut accounts))
-        .await
-        .expect("letting go re-arms the held wake");
-    assert_eq!(wake.stage, VerificationStage::Wake);
+    let wake = verification_event(&mut accounts).await;
+    assert_eq!(
+        wake.stage,
+        VerificationStage::Wake,
+        "letting go re-arms the held wake"
+    );
     accounts.handle(Event::Verification(wake));
-    let poll = tokio::time::timeout(Duration::from_secs(30), device_response(&mut accounts))
-        .await
-        .expect("the re-armed wake polls");
-    assert!(matches!(poll.outcome, VerificationOutcome::Poll(Ok(_))));
+    let poll = device_response(&mut accounts).await;
+    assert!(matches!(
+        poll.outcome,
+        VerificationOutcome::Poll(Ok(crate::connections::github::api::TokenReply::Error {
+            code: crate::connections::github::api::TokenError::AuthorizationPending,
+            ..
+        }))
+    ));
+    assert_eq!(poll.session, Some(1));
     assert_eq!(seen.try_recv(), Ok(()), "the held poll goes out once");
     assert_eq!(seen.try_recv(), Err(mpsc::error::TryRecvError::Empty));
     accounts.handle(Event::Verification(poll));
