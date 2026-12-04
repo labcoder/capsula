@@ -379,11 +379,16 @@ async fn retire(natives: &Sender<NativeEvent>) {
     let asked = natives.try_send(NativeEvent::Quitting(told)).is_ok();
     shell::retired(
         asked.then_some(async move { settled.recv().await }),
-        || {
-            run_on_main_thread(|| {
-                fullscreen::stop();
+        || async {
+            let stopped = run_on_main_thread(|| {
+                let fullscreen = fullscreen::stop();
                 watch::shutdown();
+                fullscreen
             })
+            .await;
+            if let Ok(Some(summary)) = stopped {
+                let _logged = blocking(move || summary.log()).await;
+            }
         },
         timer_until(Instant::now() + ANSWER),
     )
@@ -476,7 +481,7 @@ pub(crate) fn run(deadline: Option<Instant>, backstop: Backstop) -> ExitCode {
     // shortcut: NativeShell's own `log` lines go nowhere, since their content (paths, foreign
     // error text) isn't vetted for Kumochi's log; bridge them through an allow-list of targets
     // once the shell shows something worth diagnosing.
-    let exit = run_app(
+    run_app(
         AppSource::Rust(root),
         AppOptions {
             app_id: constants::SHELL_APP_ID.to_owned(),
@@ -486,10 +491,7 @@ pub(crate) fn run(deadline: Option<Instant>, backstop: Backstop) -> ExitCode {
             cache: CacheOptions::off(),
             ..AppOptions::default()
         },
-    );
-    fullscreen::stop();
-    fullscreen::log_gate();
-    exit
+    )
 }
 
 #[cfg(test)]

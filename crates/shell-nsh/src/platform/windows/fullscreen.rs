@@ -1,6 +1,6 @@
 //! Primary-display fullscreen observation, owned by the Win32 message loop.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::time::Instant;
 
 use kumochi_protocol::constants::GATE_IDENTITY;
@@ -50,12 +50,12 @@ struct Watch {
     revision: u64,
     foreground: Foreground,
     last: Option<Primary>,
+    cleanup_refused: bool,
+    gate: GateStats,
 }
 
 thread_local! {
     static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
-    static CLEANUP_REFUSED: Cell<bool> = const { Cell::new(false) };
-    static GATE: RefCell<GateStats> = RefCell::default();
 }
 
 pub(super) fn start() {
@@ -74,40 +74,45 @@ pub(super) fn start() {
         }
     });
     let live = hooks.iter().all(|hook| !hook.is_invalid());
-    if !live {
-        unhook(&mut hooks);
-    }
+    let cleanup_refused = !live && unhook(&mut hooks);
     WATCH.replace(Some(Watch {
         hooks,
         live,
         revision: 0,
         foreground: Foreground::default(),
         last: None,
+        cleanup_refused,
+        gate: GateStats::default(),
     }));
     report();
 }
 
-pub(super) fn stop() {
-    if let Some(mut watch) = WATCH.take() {
-        unhook(&mut watch.hooks);
-        if GATE_IDENTITY {
-            GATE.with_borrow_mut(|gate| {
-                gate.unknown_at_stop = gate.unknown_from.is_some();
-                gate.end_unknown(Instant::now());
-            });
-        }
-    }
+pub(super) fn stop() -> Option<Summary> {
+    let mut watch = WATCH.take()?;
+    let cleanup_refused = unhook(&mut watch.hooks) || watch.cleanup_refused;
+    let gate = GATE_IDENTITY.then(|| {
+        let mut gate = watch.gate;
+        gate.unknown_at_stop = gate.unknown_from.is_some();
+        gate.end_unknown(Instant::now());
+        gate
+    });
+    (cleanup_refused || gate.is_some()).then_some(Summary {
+        cleanup_refused,
+        gate,
+    })
 }
 
-fn unhook(hooks: &mut [HWINEVENTHOOK]) {
+fn unhook(hooks: &mut [HWINEVENTHOOK]) -> bool {
+    let mut refused = false;
     for hook in hooks.iter_mut().filter(|hook| !hook.is_invalid()) {
         // SAFETY: this is the thread that installed the hook; the callback is still live code.
         if unsafe { UnhookWinEvent(*hook) }.as_bool() {
             *hook = HWINEVENTHOOK::default();
         } else {
-            CLEANUP_REFUSED.set(true);
+            refused = true;
         }
     }
+    refused
 }
 
 unsafe extern "system" fn on_event(
@@ -176,7 +181,7 @@ pub(super) fn report() {
         };
         watch.foreground = foreground;
         if GATE_IDENTITY {
-            GATE.with_borrow_mut(|gate| gate.sample(primary, Instant::now()));
+            watch.gate.sample(primary, Instant::now());
         }
         watch.last.replace(primary) != Some(primary)
     });
@@ -307,12 +312,17 @@ impl GateStats {
     }
 }
 
-pub(super) fn log_gate() {
-    if CLEANUP_REFUSED.get() {
-        tracing::warn!("a fullscreen hook couldn't be uninstalled");
-    }
-    if GATE_IDENTITY {
-        GATE.with_borrow(|gate| {
+pub(super) struct Summary {
+    cleanup_refused: bool,
+    gate: Option<GateStats>,
+}
+
+impl Summary {
+    pub(super) fn log(self) {
+        if self.cleanup_refused {
+            tracing::warn!("a fullscreen hook couldn't be uninstalled");
+        }
+        if let Some(gate) = self.gate {
             tracing::info!(
                 first = ?gate.first,
                 samples = gate.samples,
@@ -323,7 +333,7 @@ pub(super) fn log_gate() {
                 unknown_at_stop = gate.unknown_at_stop,
                 "primary fullscreen observation"
             );
-        });
+        }
     }
 }
 
