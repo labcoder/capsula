@@ -1,11 +1,8 @@
 //! Non-roaming generic credentials, read, written and deleted only by exact target name. The
-//! orphan sweep's one listing copies names and owner stamps, never a value.
+//! one listing copies names and owner stamps, never a value.
 
 use std::fmt;
-use std::fs;
 use std::io;
-use std::os::windows::fs::MetadataExt as _;
-use std::path::Path;
 use std::ptr::{self, NonNull};
 use std::slice;
 
@@ -19,13 +16,10 @@ use windows_sys::Win32::Security::Credentials::{
     CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredEnumerateW,
     CredFree, CredReadW, CredWriteW,
 };
-use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, GetDriveTypeW};
-use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::platform::credential::{
-    CredentialError, CredentialStore, CredentialStoreError, Entry as PathEntry, Owner, SecretBytes,
-    Stamped, gone,
+    CredentialError, CredentialStore, CredentialStoreError, Owner, SecretBytes, Stamped,
 };
 
 /// Stores the capability for Windows session `session`, replacing the previous brain's there.
@@ -212,32 +206,6 @@ unsafe fn wide(text: *const u16, max: u32) -> Option<String> {
         units.push(unit);
     }
     None
-}
-
-/// Whether the authority a stamp names is gone for good: a plain `X:\…` path on a fixed
-/// drive, walked from its root through plain directories to a missing component. A removable or
-/// network drive, another path form, a junction, symbolic link or mount point on the way, or any
-/// error but not-found keeps the names.
-pub(crate) fn authority_gone(path: &Path) -> bool {
-    gone(
-        path,
-        |root| {
-            // SAFETY: `root` is a live NUL-terminated drive-root string.
-            unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED }
-        },
-        |path| {
-            let metadata = fs::symlink_metadata(path)?;
-            Ok(
-                if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                    PathEntry::Reparse
-                } else if metadata.is_dir() {
-                    PathEntry::Directory
-                } else {
-                    PathEntry::Other
-                },
-            )
-        },
-    )
 }
 
 fn target_wide(target: &str) -> Result<Vec<u16>, CredentialStoreError> {
