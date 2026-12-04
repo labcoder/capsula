@@ -1,4 +1,4 @@
-//! The Solid peek, its edge light and its full-size, passive text.
+//! The shared Solid surface, its edge light and the peek's full-size, passive text.
 
 use std::sync::{Arc, Weak};
 
@@ -32,7 +32,7 @@ fn surface(layer: View, reveal: Reveal) -> View {
 pub(crate) fn solid(reveal: Reveal) -> View {
     surface(view().bg(|| theme().background), reveal).opacity(move || {
         if reveal.reduced.get() {
-            reveal.fraction.get()
+            reveal.visible()
         } else {
             1.0
         }
@@ -57,7 +57,7 @@ pub(crate) fn contact(geometry: Signal<Option<DockGeometry>>, reveal: Reveal) ->
             let Some(g) = geometry.get().filter(|g| g.visibility.is_some()) else {
                 return s.hidden();
             };
-            let p = reveal.fraction.get();
+            let p = reveal.visible();
             let strength = if reveal.reduced.get() {
                 p * 0.4
             } else {
@@ -136,7 +136,7 @@ pub(crate) fn lines(
         let id = copy.with(|c| (!c.second.is_empty()).then_some(c.retry).flatten())?;
         let [_, _, width, height, _] = reveal.bounds.get()?;
         (reveal.open()
-            && reveal.fraction.get() >= 1.0
+            && reveal.words() >= 1.0
             && width >= RETRY_WIDTH
             && height >= RETRY_TOP + RETRY_HEIGHT)
             .then_some(id)

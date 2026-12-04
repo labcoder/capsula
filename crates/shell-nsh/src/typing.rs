@@ -1,19 +1,38 @@
-//! The typing panel's field, the one surface that takes typing. The draft lives in the field
-//! alone: Enter keeps it, nothing reads or logs it, and Escape outside a composition dismisses the
-//! panel.
+//! The transparent Chat content above the dock's glass. Its composer reports committed edits
+//! only; the owner keeps the draft across window lifetimes. Enter never submits it.
 
 use kumochi_shell_core::strings::{Strings, Text};
-use nsh_core::element::{Element, ElementRef, IntoElement, Styled, input};
+use nsh_base::theme;
+use nsh_core::element::{Element, ElementRef, IntoElement, ParentElement, Styled, input, px, view};
+use crate::ui::theme::Size;
 
-/// The field filling its panel, carrying `field` for the focus, with `dismiss` run on Escape.
-pub(crate) fn field(field: ElementRef, dismiss: impl Fn() + 'static) -> impl IntoElement {
-    input()
+/// The composer in the empty conversation; the backdrop and Kumo belong to the overlay.
+pub(crate) fn field(
+    field: ElementRef,
+    draft: String,
+    changed: impl Fn(&str) + 'static,
+    focused: impl Fn() + 'static,
+    dismiss: impl Fn() + 'static,
+) -> impl IntoElement {
+    let inset = || px(theme().number(Size::PadPanel.token()).unwrap_or(16.0));
+    view().size_full().child(input()
         .element_ref(&field)
         .placeholder(Strings::english().get(Text::ChatEmpty))
+        .default_value(draft)
+        .on_change(changed)
+        .on_focus(focused)
         .on_key_press(move |key: &str| {
             if key == "Escape" {
                 dismiss();
             }
         })
-        .size_full()
+        .absolute()
+        .left(inset)
+        .right(inset)
+        .bottom(inset)
+        .h(px(44.0))
+        .px(px(12.0))
+        .rounded(|| px(theme().number(Size::RadiusBox.token()).unwrap_or(8.0)))
+        .bg(|| theme().muted)
+        .text_color(|| theme().foreground))
 }

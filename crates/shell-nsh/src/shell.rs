@@ -115,7 +115,7 @@ mod copy;
 pub(crate) use copy::PeekCopy;
 #[path = "shell/peek.rs"]
 mod peek;
-pub(crate) use peek::DockGeometry;
+pub(crate) use peek::{DockGeometry, Glass};
 
 /// What reaches the pump beside the link: the UI thread's answers, their deadlines, the bound
 /// window's end, and the quit.
@@ -152,6 +152,8 @@ pub(crate) enum NativeEvent {
     Noted(&'static str),
     /// The one explicit request to type: the typing panel opens, if it can.
     OpenTyping,
+    TrayClicked,
+    TrayOpen,
     /// The typing panel reported on one of its openings.
     Typing(TypingEvent),
     /// The dock's keys, from the `stamp`th keys made on the UI thread.
@@ -209,6 +211,8 @@ pub(crate) enum TypingEvent {
     Deactivated(u64, Front),
     /// Escape in its field.
     Dismissed(u64),
+    /// The retiring window no longer owns pixels, including during its closing fade.
+    Hidden(u64),
 }
 
 /// Whether the hold a capture is for was admitted as a screen hold.
@@ -525,6 +529,14 @@ impl Shell {
                 self.surface(SurfaceEvent::DoubleTap, now);
                 None
             }
+            NativeEvent::TrayClicked | NativeEvent::TrayOpen => {
+                self.surface(if matches!(event, NativeEvent::TrayOpen) {
+                    SurfaceEvent::TrayOpen
+                } else {
+                    SurfaceEvent::TrayClicked
+                }, now);
+                None
+            }
             NativeEvent::Typing(event) => {
                 self.typed(event, now);
                 None
@@ -757,8 +769,8 @@ impl Shell {
         if self.quit || self.peek.is_none() {
             return Err(Refusal::Quitting);
         }
-        if self.panel().is_some_and(|panel| !panel.shown) {
-            return Err(Refusal::TypingAsked);
+        if self.panel_hiding() || self.panel().is_some_and(|panel| !panel.shown) {
+            return Err(Refusal::TypingChanging);
         }
         let Some(display) = self.display.as_ref().filter(|d| !d.is_set()) else {
             return Err(Refusal::NoWatch);

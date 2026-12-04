@@ -46,6 +46,7 @@ texts! {
     Retry => "action-retry",
     Stop => "action-stop",
     Quit => "action-quit",
+    OpenApp => "action-open-app",
     Chat => "action-chat",
 
     // Dock

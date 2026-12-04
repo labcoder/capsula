@@ -55,6 +55,7 @@ static NO_LABELS: [String; 9] = [const { String::new() }; 9];
 /// A menu with Retry enabled.
 fn enabled() -> TrayMenu<'static> {
     TrayMenu {
+        open: None,
         position_menu: "",
         positions: &NO_LABELS,
         retry: "",
@@ -71,12 +72,8 @@ fn disabled() -> TrayMenu<'static> {
     }
 }
 
-fn no_menu<'a>() -> TrayMenu<'a> {
-    panic!("this message opens no menu")
-}
-
 fn send(tray: &TrayIcon, message: u32) -> TrayMessage {
-    tray.on_message(message, WPARAM(0), LPARAM(0), &Cell::new(false), no_menu)
+    tray.on_message(message, WPARAM(0), LPARAM(0))
 }
 
 /// The version 4 callback's `lParam`: the icon in the high word, the event in the low one.
@@ -126,7 +123,7 @@ fn each_of_the_nine_positions_maps_exactly() {
             "command {command} is no position"
         );
     }
-    assert_eq!(picked(&enabled(), 12), None, "an unknown command");
+    assert_eq!(picked(&enabled(), 12), None, "Open wasn't offered");
 }
 
 #[test]
@@ -148,6 +145,16 @@ fn a_disabled_retry_cannot_execute() {
         "greyed when disabled"
     );
     assert_eq!(retry_flags(&enabled()), MF_STRING, "plain when enabled");
+}
+
+#[test]
+fn open_is_a_pick_only_when_the_menu_offers_it() {
+    let menu = TrayMenu {
+        open: Some("Open"),
+        ..disabled()
+    };
+    assert_eq!(picked(&menu, 12), Some(TrayPick::Open));
+    assert_eq!(picked(&menu, 13), None, "past the last command");
 }
 
 #[test]
@@ -205,13 +212,19 @@ fn a_forgotten_icon_is_removed_once_and_never_again() {
 #[test]
 fn the_icon_routes_only_its_own_messages() {
     let created = WM_APP + 0x200;
-    for event in [NIN_SELECT, NIN_SELECT | NINF_KEY, WM_CONTEXTMENU] {
-        assert_eq!(
-            route(TRAY_MESSAGE, callback(event), created),
-            Route::Menu,
-            "event {event:#x} opens the menu"
+    let tray = add(None).expect("an icon");
+    assert_eq!(taken(), [NIM_ADD, NIM_SETVERSION], "added with its version");
+    let action = |event| tray.on_message(TRAY_MESSAGE, WPARAM(0x0014_FFF6), callback(event));
+    for event in [NIN_SELECT, NIN_SELECT | NINF_KEY] {
+        assert!(
+            matches!(action(event), TrayMessage::Select([-10, 20])),
+            "event {event:#x} activates the icon"
         );
     }
+    assert!(
+        matches!(action(WM_CONTEXTMENU), TrayMessage::Menu([-10, 20])),
+        "the secondary action requests the menu"
+    );
     for event in [NIN_BALLOONSHOW, WM_MOUSEMOVE, WM_LBUTTONUP] {
         assert_eq!(
             route(TRAY_MESSAGE, callback(event), created),
@@ -240,8 +253,6 @@ fn the_icon_routes_only_its_own_messages() {
         "the owner's"
     );
 
-    let tray = add(None).expect("an icon");
-    assert_eq!(taken(), [NIM_ADD, NIM_SETVERSION], "added with its version");
     assert!(
         matches!(send(&tray, WM_APP + 2), TrayMessage::NotTray),
         "the owner's message"
@@ -251,6 +262,7 @@ fn the_icon_routes_only_its_own_messages() {
         "the window's end"
     );
     assert_eq!(taken(), [NIM_DELETE], "forgotten while the window exists");
+    assert!(matches!(action(NIN_SELECT), TrayMessage::Seen));
     drop(tray);
     assert_eq!(taken(), [], "and never removed again");
 }

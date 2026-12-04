@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use kumochi_shell_core::link::LinkState;
 use kumochi_shell_core::presence::frame_rate::{Focus, FrameLoop, KumoRate};
-use kumochi_shell_core::presence::geometry::peek::{RoundedRect, Visibility};
+use kumochi_shell_core::presence::geometry::peek::RoundedRect;
 use kumochi_shell_core::presence::kumo::{
     Animator, DONE, Facts, FrameState, Mood, Motion, Run, Voice, Wake,
 };
@@ -161,26 +161,32 @@ impl Place {
 /// preset's `width` points, with three still puffs from its crown, or from the card's side
 /// nearest the bar, to where the bar was. Where the window leaves less room above the card than
 /// the tallest pose needs, Kumo sits deeper in the card, so nothing is cut. `None` unless the
-/// peek is open or visibly returning.
-pub(crate) fn place(geometry: DockGeometry, width: Option<f32>, travel: f32) -> Option<Place> {
+/// dock's picture has left the bar. `header` blends the peek perch into the panel header.
+pub(crate) fn place(
+    geometry: DockGeometry,
+    width: Option<f32>,
+    travel: f32,
+    header: f32,
+) -> Option<Place> {
     let local = |rect| geometry.local_shape(RoundedRect { rect, radius: 0.0 });
     let [square_left, _, square_width, ..] = local(geometry.shapes.kumo());
     let width = width.unwrap_or(square_width);
-    if geometry.visibility.is_none()
-        || (geometry.visibility == Some(Visibility::Rest) && travel <= 0.0)
-        || !width.is_finite()
-        || width <= 0.0
-    {
+    if travel <= 0.0 || !width.is_finite() || width <= 0.0 {
         return None;
     }
     let [left, top, card_width, card_height, _] = geometry.local_shape(geometry.shapes.card());
     let [bar_left, bar_top, bar_width, bar_height, _] =
         geometry.local_shape(geometry.shapes.pill());
     let [_, _, window_width, window_height, _] = local(geometry.envelope);
-    let settled_unit = width / BODY;
+    let [px, py, pw, ph, _] = geometry.local_shape(geometry.shapes.panel());
+    let settled_unit = between(width, 40.0, header) / BODY;
+    let header_x = px + 40.0_f32.min(pw * 0.5);
+    let header_y = py + 41.0_f32.min(ph);
+    let peek_x = square_left + square_width / 2.0;
+    let peek_y = (top + SINK * (width / BODY)).max(HEAD * (width / BODY));
     let (perch_x, perch_y) = (
-        square_left + square_width / 2.0,
-        (top + SINK * settled_unit).max(HEAD * settled_unit),
+        between(peek_x, header_x, header),
+        between(peek_y, header_y, header),
     );
     // A work area too small for the card can leave a window too small for Kumo: its word alone
     // then, not a cut cloud.
@@ -192,37 +198,33 @@ pub(crate) fn place(geometry: DockGeometry, width: Option<f32>, travel: f32) -> 
         });
     }
     let bar = [bar_left + bar_width / 2.0, bar_top + bar_height / 2.0];
-    let unit = settled_unit * between(0.35, 1.0, travel);
+    let unit = between(width * 0.35 / BODY, settled_unit, travel);
     let x = between(bar[0], perch_x, travel);
     let y = between(bar[1], perch_y, travel);
     let reach = (BOX[1] * unit).min(y);
-    let surface = between(bar[1], top, travel);
+    let surface = between(bar[1], between(top, header_y, header), travel);
     let near = if bar[1] < top {
-        [perch_x, perch_y - 1.014 * settled_unit]
+        [peek_x, peek_y - 1.014 * (width / BODY)]
     } else if bar[1] > top + card_height {
-        [perch_x, top + card_height]
+        [peek_x, top + card_height]
     } else if bar[0] < left {
         [left, top + card_height / 2.0]
     } else {
         [left + card_width, top + card_height / 2.0]
     };
     let near = [
-        between(bar[0], near[0], travel),
-        between(bar[1], near[1], travel),
+        between(
+            bar[0],
+            between(near[0], bar[0].clamp(px, px + pw), header),
+            travel,
+        ),
+        between(
+            bar[1],
+            between(near[1], bar[1].clamp(py, py + ph), header),
+            travel,
+        ),
     ];
-    let (across, down) = (bar[0] - near[0], bar[1] - near[1]);
-    let length = across.hypot(down).max(1.0);
-    let mut puffs = [(0.2_f32, 0.0_f32), (0.5, 2.1), (0.8, 4.2)].map(|(along, turn)| {
-        // Smaller toward the bar, and a little off the line so it isn't a row of circles.
-        let unit = (15.0 - 9.0 * along) * (length / 26.0).clamp(0.3, 1.5) / BODY;
-        let wobble = (along * TAU + turn).sin() * 2.0 / length;
-        [
-            near[0] + across * along - down * wobble,
-            near[1] + down * along + across * wobble + 0.54 * unit,
-            unit,
-            if length > 10.0 { travel } else { 0.0 },
-        ]
-    });
+    let mut puffs = trail(near, bar, travel);
     let mut edges = [
         x - BOX[0] * unit,
         y - reach,
@@ -251,18 +253,35 @@ pub(crate) fn place(geometry: DockGeometry, width: Option<f32>, travel: f32) -> 
         puff[0] -= x0;
         puff[1] -= y0;
     }
+    let landing = if header > 0.0 { header * travel } else { travel };
     Some(Place {
         frame: [x0, y0, x1 - x0, y1 - y0],
         k: [x - x0, y - y0, unit, (y - surface) / unit],
         reach: reach / unit,
-        squash: if travel > 0.8 && travel < 1.0 {
-            let phase = (travel - 0.8) / 0.2;
+        squash: if landing > 0.8 && landing < 1.0 {
+            let phase = (landing - 0.8) / 0.2;
             0.08 * (1.0 - phase) * crate::ui::motion::kumo().progress(phase * 300.0)
         } else {
             0.0
         },
         puffs,
         card: [left, top, card_width],
+    })
+}
+
+fn trail(near: [f32; 2], bar: [f32; 2], travel: f32) -> [[f32; 4]; 3] {
+    let (across, down) = (bar[0] - near[0], bar[1] - near[1]);
+    let length = across.hypot(down).max(1.0);
+    [(0.2_f32, 0.0_f32), (0.5, 2.1), (0.8, 4.2)].map(|(along, turn)| {
+        // Smaller toward the bar, and a little off the line so it isn't a row of circles.
+        let unit = (15.0 - 9.0 * along) * (length / 26.0).clamp(0.3, 1.5) / BODY;
+        let wobble = (along * TAU + turn).sin() * 2.0 / length;
+        [
+            near[0] + across * along - down * wobble,
+            near[1] + down * along + across * wobble + 0.54 * unit,
+            unit,
+            if length > 10.0 { travel } else { 0.0 },
+        ]
     })
 }
 

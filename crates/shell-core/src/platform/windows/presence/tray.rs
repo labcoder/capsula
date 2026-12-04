@@ -30,6 +30,7 @@ const TRAY_ID: u32 = 1;
 const RETRY_COMMAND: usize = 10;
 /// See [`RETRY_COMMAND`].
 const QUIT_COMMAND: usize = 11;
+const OPEN_COMMAND: usize = 12;
 
 /// Sends one notification-area request and says whether the shell took it.
 type Notify = fn(NOTIFY_ICON_MESSAGE, &NOTIFYICONDATAW) -> bool;
@@ -37,6 +38,8 @@ type Notify = fn(NOTIFY_ICON_MESSAGE, &NOTIFYICONDATAW) -> bool;
 /// What one menu shows, borrowed from the owner for as long as the menu is open.
 #[derive(Debug)]
 pub struct TrayMenu<'a> {
+    /// The Open item, if this shell offers it.
+    pub open: Option<&'a str>,
     /// The title of the submenu that holds `positions`.
     pub position_menu: &'a str,
     /// The nine dock positions, in the order [`TrayPick::Position`] indexes.
@@ -54,6 +57,7 @@ pub struct TrayMenu<'a> {
 /// What the user picked from the menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayPick {
+    Open,
     /// One of the nine positions, `0..9`.
     Position(usize),
     /// Retry, only while it was enabled.
@@ -69,8 +73,10 @@ pub enum TrayMessage {
     NotTray,
     /// The tray's, with nothing to answer: leave it to default processing.
     Seen,
-    /// The menu ran: what was picked, if anything. Answer the message with 0.
-    Answered(Result<Option<TrayPick>, WindowError>),
+    /// Primary activation at screen coordinates, by mouse or keyboard.
+    Select([i32; 2]),
+    /// Secondary activation: show the menu at these screen coordinates.
+    Menu([i32; 2]),
     /// Explorer restarted and the icon was added again, or refused. Default processing follows.
     ReAdded(Result<(), WindowError>),
 }
@@ -140,18 +146,9 @@ impl TrayIcon {
         Ok(tray)
     }
 
-    /// Answers the owner window's `message` when it's the tray's: the icon's callback opens
-    /// the menu built by `menu`, Explorer's restart adds the icon back, and `WM_NCDESTROY`
-    /// forgets it while the handle still names the window. `destroyed` is the window's
-    /// destruction witness, which the menu's nested message loop may set.
-    pub fn on_message<'a>(
-        &self,
-        message: u32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-        destroyed: &Cell<bool>,
-        menu: impl FnOnce() -> TrayMenu<'a>,
-    ) -> TrayMessage {
+    /// Decodes the icon's callback, re-adds it on Explorer's restart and forgets it on
+    /// `WM_NCDESTROY` while the handle still names the window.
+    pub fn on_message(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> TrayMessage {
         match route(message, lparam, self.taskbar_created) {
             Route::NotTray => TrayMessage::NotTray,
             Route::Destroyed => {
@@ -159,12 +156,26 @@ impl TrayIcon {
                 TrayMessage::Seen
             }
             Route::ReAdd if self.added.get() => TrayMessage::ReAdded(self.register()),
-            Route::Seen | Route::ReAdd => TrayMessage::Seen,
-            Route::Menu => TrayMessage::Answered(
-                pick(self.data.hWnd, &menu(), signed_words(wparam.0), destroyed)
-                    .map_err(WindowError::from),
-            ),
+            Route::Select if self.added.get() => TrayMessage::Select(signed_words(wparam.0)),
+            Route::Menu if self.added.get() => TrayMessage::Menu(signed_words(wparam.0)),
+            Route::Seen | Route::ReAdd | Route::Select | Route::Menu => TrayMessage::Seen,
         }
+    }
+
+    /// Shows the menu at `point`. Its nested loop can set the window's destruction witness.
+    ///
+    /// # Errors
+    /// Fails when Windows refuses to create or populate the menu.
+    pub fn menu(
+        &self,
+        labels: &TrayMenu<'_>,
+        point: [i32; 2],
+        destroyed: &Cell<bool>,
+    ) -> Result<Option<TrayPick>, WindowError> {
+        if !self.added.get() || destroyed.get() {
+            return Ok(None);
+        }
+        pick(self.data.hWnd, labels, point, destroyed).map_err(WindowError::from)
     }
 
     /// Removes the icon once; from then on the icon is inert, and neither a re-add nor the drop
@@ -243,6 +254,7 @@ fn shell_notify(message: NOTIFY_ICON_MESSAGE, data: &NOTIFYICONDATAW) -> bool {
 enum Route {
     NotTray,
     Seen,
+    Select,
     Menu,
     ReAdd,
     Destroyed,
@@ -251,9 +263,8 @@ enum Route {
 fn route(message: u32, lparam: LPARAM, taskbar_created: u32) -> Route {
     let event = u32::try_from(lparam.0 & 0xFFFF).unwrap_or(0);
     match message {
-        TRAY_MESSAGE if [NIN_SELECT, NIN_SELECT | NINF_KEY, WM_CONTEXTMENU].contains(&event) => {
-            Route::Menu
-        }
+        TRAY_MESSAGE if [NIN_SELECT, NIN_SELECT | NINF_KEY].contains(&event) => Route::Select,
+        TRAY_MESSAGE if event == WM_CONTEXTMENU => Route::Menu,
         TRAY_MESSAGE => Route::Seen,
         WM_NCDESTROY => Route::Destroyed,
         _ if message == taskbar_created && message != 0 => Route::ReAdd,
@@ -316,6 +327,9 @@ fn pick(
     if labels.retry_enabled {
         menu.append(MF_STRING, RETRY_COMMAND, labels.retry)?;
     }
+    if let Some(open) = labels.open {
+        menu.append(MF_STRING, OPEN_COMMAND, open)?;
+    }
     menu.append(
         MF_POPUP,
         positions.0.0.expose_provenance(),
@@ -364,6 +378,7 @@ fn pick(
 /// The command a menu returned, as a pick; a Retry while it's disabled picks nothing.
 fn picked(menu: &TrayMenu<'_>, command: usize) -> Option<TrayPick> {
     match command {
+        OPEN_COMMAND if menu.open.is_some() => Some(TrayPick::Open),
         position @ 1..=9 => Some(TrayPick::Position(position - 1)),
         RETRY_COMMAND if menu.retry_enabled => Some(TrayPick::Retry),
         QUIT_COMMAND => Some(TrayPick::Quit),

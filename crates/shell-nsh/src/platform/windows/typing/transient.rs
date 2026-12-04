@@ -1,0 +1,73 @@
+//! Positive identity for panel-owned UI and Windows text-service windows.
+
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
+
+use kumochi_shell_core::platform::presence::focus;
+use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
+use windows::Win32::UI::Input::Ime::ImmGetDefaultIMEWnd;
+use windows::Win32::UI::WindowsAndMessaging::{GW_OWNER, GetClassNameW, GetWindow};
+use windows::core::PWSTR;
+
+pub(super) fn owns(panel: HWND, front: HWND) -> bool {
+    // SAFETY: this only queries the panel's default IME window.
+    if !front.is_invalid() && front == unsafe { ImmGetDefaultIMEWnd(panel) } {
+        return true;
+    }
+    let pid = focus::process_of(front);
+    if pid == std::process::id() {
+        let mut owner = front;
+        while let Ok(parent) = {
+            // SAFETY: a query on a borrowed HWND; an invalid window has no owner.
+            unsafe { GetWindow(owner, GW_OWNER) }
+        } {
+            if parent == panel {
+                return true;
+            }
+            if focus::process_of(parent) != pid || parent == owner {
+                break;
+            }
+            owner = parent;
+        }
+        return false;
+    }
+    let mut class = [0; 128];
+    // SAFETY: the API receives the size of the writable slice.
+    let count = unsafe { GetClassNameW(front, &mut class) };
+    let class = &class[..usize::try_from(count).unwrap_or_default()];
+    let named = |name: &str| name.encode_utf16().eq(class.iter().copied());
+    if !named("Windows.UI.Core.CoreWindow") && !named("Microsoft.UI.Content.PopupWindowSiteBridge")
+        && !named("CiceroUIWndFrame") && !named("MSCTFIME UI")
+    {
+        return false;
+    }
+    // SAFETY: this opens a query-only handle for the owner of the observed foreground HWND.
+    let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        return false;
+    };
+    let mut image = [0u16; 1024];
+    let mut length = u32::try_from(image.len()).expect("fixed image buffer");
+    // SAFETY: length is the capacity of the live, writable image buffer.
+    let read = unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(image.as_mut_ptr()), &raw mut length) };
+    // SAFETY: this is our single query handle, no longer needed.
+    let _ = unsafe { CloseHandle(process) };
+    let mut system = [0u16; 512];
+    // SAFETY: the API receives the capacity of the writable buffer.
+    let windows = unsafe { GetSystemWindowsDirectoryW(Some(&mut system)) };
+    let Some(root) = usize::try_from(windows).ok().filter(|&n| n > 0 && n < system.len()) else { return false };
+    let Some(image) = usize::try_from(length).ok().and_then(|n| image.get(..n)).filter(|_| read.is_ok()) else { return false };
+    let root = PathBuf::from(OsString::from_wide(&system[..root]));
+    let image = OsString::from_wide(image);
+    let path = |tail| root.join(tail).as_os_str().eq_ignore_ascii_case(&image);
+    if named("CiceroUIWndFrame") || named("MSCTFIME UI") {
+        path(r"System32\ctfmon.exe")
+    } else {
+        path(r"SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\TextInputHost.exe")
+            || path(r"SystemApps\InputApp_cw5n1h2txyewy\TextInputHost.exe")
+    }
+}

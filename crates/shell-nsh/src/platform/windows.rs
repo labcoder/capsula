@@ -65,7 +65,7 @@ use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, Components, Root
 use super::backstop::{Backstop, Order};
 use super::capture::{Answer, Ask, Held, Op, Reply};
 use super::shell::{
-    self, ANSWER, Act, Begun, DockGeometry, NativeEvent, Next, Post, Quit, Verdict, before,
+    self, ANSWER, Act, Begun, DockGeometry, NativeEvent, Next, Post, Quit, TypingAsk, Verdict, before,
 };
 use crate::launch::{Launch, LaunchError};
 use crate::ui::kumo::Preset;
@@ -110,11 +110,18 @@ impl Component for EmptyApp {
         let root = Owner::current();
         let (link, events) = shell::started();
         let (natives, heard) = async_channel::unbounded();
+        let geometry = signal(None);
+        let preset = KUMO.get().copied();
+        let reveal = crate::ui::motion::Reveal::new(geometry, preset, |ticket| {
+            drop(run_on_main_thread(move || dock::settled(ticket)));
+        });
+        let panel = typing::Panel::new_with_reveal(natives.clone(), root, reveal);
         let owner = Rc::new(Quit::new(backstop.clone(), link.clone()));
         let asker = |owner: &Rc<Quit>| {
             let owner = Rc::clone(owner);
             let natives = natives.clone();
-            move || ask_quit(&owner, root, &natives)
+            let panel = Rc::clone(&panel);
+            move || ask_quit(&owner, root, &natives, &panel)
         };
         let close = asker(&owner);
         on_quit_request(asker(&owner));
@@ -132,10 +139,8 @@ impl Component for EmptyApp {
         }
         let poster = natives.clone();
         let marker = element_ref();
-        let geometry = signal(None);
         let copy = signal(shell::PeekCopy::default());
         let (kumo, mood) = bar_status(natives.clone());
-        let panel = typing::Panel::new(natives.clone(), root);
         // Queued before the pump's first request, so the marker's end is told from the bind on, and
         // the dock's keys have their link and route before its first placement makes them.
         let watcher = natives.clone();
@@ -146,10 +151,11 @@ impl Component for EmptyApp {
                 keys::watch(link, route);
             }
         }));
+        let quit_panel = Rc::clone(&panel);
         let acts = move |act: Act| match act {
             Act::Opened => backstop.tell(Order::Connected(Instant::now())),
             Act::Reconnecting => backstop.tell(Order::Reconnecting(Instant::now())),
-            Act::Quit => ask_quit(&owner, root, &natives),
+            Act::Quit => ask_quit(&owner, root, &natives, &quit_panel),
             // Detached: ending waits briefly on the output owner's lock, never on this thread.
             Act::End(link, session) => drop(blocking(move || {
                 link.end(&session);
@@ -167,6 +173,7 @@ impl Component for EmptyApp {
             move |next| match next {
                 Next::DockPlaced(placed) => {
                     geometry.set(placed);
+                    panel.placed(placed);
                     hold_peek(placed, &poster);
                 }
                 Next::Kumo(facts) => kumo.set(facts),
@@ -175,7 +182,12 @@ impl Component for EmptyApp {
                 Next::SettleBar(id) => drop(run_on_main_thread(move || dock::preview(Some(id)))),
                 Next::Post(next) => post(&next, &poster, root, marker),
                 Next::Offer(id) => offer(id, &poster, root),
-                Next::Typing(ask) => panel.ask(ask),
+                Next::Typing(ask) => {
+                    if let TypingAsk::Hide { opening, .. } = ask {
+                        drop(run_on_main_thread(move || dock::withdraw(opening)));
+                    }
+                    panel.ask(ask);
+                }
                 Next::Exclusion(ask, held) => exclude(ask, held, &poster, root),
                 Next::Watch(ask) => {
                     let route = poster.clone();
@@ -201,7 +213,7 @@ impl Component for EmptyApp {
             .content(move || {
                 current_window().hide();
                 let marker = native(binding::MARKER).element_ref(&marker);
-                dock_view::content(marker, geometry, kumo, KUMO.get().copied(), mood, copy)
+                dock_view::content(marker, geometry, kumo, preset, mood, copy, reveal)
             })
     }
 }
@@ -347,10 +359,11 @@ fn offer(id: Option<u64>, natives: &Sender<NativeEvent>, root: Owner) {
 /// Asks the one quit. The first ask waits for the link's quit on the blocking pool, since it can
 /// take 13 s and quit hooks get 200 ms, then for the binding's retire, then calls `quit()`, once,
 /// in a task `root` owns.
-fn ask_quit(owner: &Quit, root: Owner, natives: &Sender<NativeEvent>) {
+fn ask_quit(owner: &Quit, root: Owner, natives: &Sender<NativeEvent>, panel: &Rc<typing::Panel>) {
     let Some(begun) = owner.begin() else {
         return;
     };
+    panel.end();
     let natives = natives.clone();
     root.run(|| {
         spawn(async move {

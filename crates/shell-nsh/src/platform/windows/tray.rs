@@ -42,6 +42,7 @@ pub(super) struct TrayState {
 }
 
 struct Labels {
+    open: String,
     position_menu: String,
     positions: [String; 9],
     retry: String,
@@ -55,6 +56,7 @@ impl TrayState {
         Self {
             tray: OnceCell::new(),
             labels: Labels {
+                open: strings.with_app(Text::OpenApp),
                 position_menu: strings.get(Text::DockPosition),
                 positions: Text::POSITIONS.map(|text| strings.get(text)),
                 retry: strings.get(Text::Retry),
@@ -93,8 +95,7 @@ impl TrayState {
         }
     }
 
-    /// Answers the proxy's `message` when it's the tray's: `Some` once the menu ran, `None` for
-    /// default processing or the proxy's own.
+    /// Answers a primary activation or menu request; everything else gets default processing.
     pub(super) fn on_message(
         &self,
         message: u32,
@@ -103,19 +104,25 @@ impl TrayState {
         destroyed: &Cell<bool>,
     ) -> Option<LRESULT> {
         let tray = self.tray.get()?;
-        let offer = self.retry.get();
-        match tray.on_message(message, wparam, lparam, destroyed, || self.menu()) {
+        match tray.on_message(message, wparam, lparam) {
             TrayMessage::NotTray | TrayMessage::Seen | TrayMessage::ReAdded(Ok(())) => None,
             TrayMessage::ReAdded(Err(_)) => {
                 self.lose("the tray icon couldn't be added back");
                 None
             }
-            TrayMessage::Answered(answer) => {
+            TrayMessage::Select(_) => {
+                binding::tell(NativeEvent::TrayClicked);
+                Some(LRESULT(0))
+            }
+            TrayMessage::Menu(point) => {
+                let offer = self.retry.get();
+                super::typing::tray_opened();
+                let answer = tray.menu(&self.menu(), point, destroyed);
                 super::typing::tray_closed();
                 match answer {
                     Ok(pick) => {
-                        if let Some(pick) = pick.and_then(|pick| picked(pick, offer)) {
-                            binding::tell(NativeEvent::Picked(pick));
+                        if let Some(event) = pick.and_then(|pick| picked(pick, offer)) {
+                            binding::tell(event);
                         }
                     }
                     Err(_) => binding::tell(NativeEvent::Noted("the tray menu failed")),
@@ -127,6 +134,7 @@ impl TrayState {
 
     fn menu(&self) -> TrayMenu<'_> {
         TrayMenu {
+            open: Some(&self.labels.open),
             position_menu: &self.labels.position_menu,
             positions: &self.labels.positions,
             retry: &self.labels.retry,
@@ -142,13 +150,15 @@ impl TrayState {
     }
 }
 
-/// A menu pick as the shell's.
-fn picked(pick: TrayPick, offer: Option<u64>) -> Option<Pick> {
-    match pick {
-        TrayPick::Position(index) => DockPosition::ALL.get(index).copied().map(Pick::Position),
-        TrayPick::Retry => offer.map(Pick::Retry),
-        TrayPick::Quit => Some(Pick::Quit),
-    }
+fn picked(pick: TrayPick, offer: Option<u64>) -> Option<NativeEvent> {
+    Some(match pick {
+        TrayPick::Open => NativeEvent::TrayOpen,
+        TrayPick::Position(index) => {
+            NativeEvent::Picked(Pick::Position(*DockPosition::ALL.get(index)?))
+        }
+        TrayPick::Retry => NativeEvent::Picked(Pick::Retry(offer?)),
+        TrayPick::Quit => NativeEvent::Picked(Pick::Quit),
+    })
 }
 
 #[cfg(not(test))]
@@ -199,25 +209,36 @@ pub(super) mod tests {
             DockPosition::BottomRight,
         ];
         for (index, position) in positions.into_iter().enumerate() {
-            assert_eq!(
+            assert!(matches!(
                 picked(TrayPick::Position(index), None),
-                Some(Pick::Position(position))
-            );
+                Some(NativeEvent::Picked(Pick::Position(p))) if p == position
+            ));
         }
-        assert_eq!(
-            picked(TrayPick::Position(9), None),
-            None,
+        assert!(
+            picked(TrayPick::Position(9), None).is_none(),
             "no tenth position"
         );
-        assert_eq!(picked(TrayPick::Retry, Some(7)), Some(Pick::Retry(7)));
-        assert_eq!(picked(TrayPick::Retry, None), None);
-        assert_eq!(picked(TrayPick::Quit, None), Some(Pick::Quit));
+        assert!(matches!(
+            picked(TrayPick::Retry, Some(7)),
+            Some(NativeEvent::Picked(Pick::Retry(7)))
+        ));
+        assert!(picked(TrayPick::Retry, None).is_none());
+        assert!(matches!(
+            picked(TrayPick::Quit, None),
+            Some(NativeEvent::Picked(Pick::Quit))
+        ));
+        assert!(matches!(
+            picked(TrayPick::Open, None),
+            Some(NativeEvent::TrayOpen)
+        ));
     }
 
     #[test]
     fn a_new_trays_menu_checks_nothing_and_an_offer_enables_retry() {
         let state = TrayState::new();
         let menu = state.menu();
+        let open = format!("Open {}", kumochi_protocol::constants::DISPLAY_NAME);
+        assert_eq!(menu.open, Some(open.as_str()));
         assert_eq!((menu.position, menu.retry_enabled), (usize::MAX, false));
         assert!(!state.offer(Some(1)), "no icon, so nothing to offer it in");
         assert!(state.menu().retry_enabled);

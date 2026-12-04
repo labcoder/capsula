@@ -25,13 +25,14 @@ use crate::ui::{card, theme};
 
 thread_local! {
     static OFFER: RefCell<Weak<u64>> = const { RefCell::new(Weak::new()) };
+    static SETTLED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 }
 
 /// A preset's name and the visibility changes after mounting, in milliseconds.
 #[derive(Clone, PartialEq, Props)]
 struct PeekProps {
     preset: String,
-    changes: Vec<u64>,
+    changes: Vec<(u64, Option<DockGeometry>)>,
 }
 
 /// The open peek on a placed dock, as the dock's view mounts it.
@@ -44,22 +45,17 @@ impl Component for Peek {
     fn view(props: PeekProps, _: Scope<NoEvent>) -> impl IntoElement {
         let open = open();
         let geometry = signal(Some(open));
-        for (i, after) in props.changes.into_iter().enumerate() {
+        for (after, placed) in props.changes {
             spawn(async move {
                 timer(Duration::from_millis(after)).await;
-                geometry.set(Some(DockGeometry {
-                    visibility: Some(if i % 2 == 1 {
-                        Visibility::Open
-                    } else {
-                        Visibility::Rest
-                    }),
-                    ..open
-                }));
+                geometry.set(placed);
             });
         }
         let facts = signal(Told::only(Facts::READY));
         let preset = Preset::parse(&props.preset);
-        let reveal = Reveal::new(geometry, preset);
+        let reveal = Reveal::new(geometry, preset, |ticket| {
+            SETTLED.with_borrow_mut(|settled| settled.push(ticket));
+        });
         let copy = signal(PeekCopy {
             first: "Test failure".into(),
             state_end: None,
@@ -101,6 +97,31 @@ struct Mounted {
 
 /// Mounts the peek on a clock that moves only with `step`: the mount and what it committed.
 fn mount(preset: &str, changes: &[u64]) -> (Mounted, Vec<MountItem>) {
+    let changes = changes
+        .iter()
+        .enumerate()
+        .map(|(i, &ms)| {
+            (
+                ms,
+                Some(DockGeometry {
+                    visibility: Some(if i % 2 == 1 {
+                        Visibility::Open
+                    } else {
+                        Visibility::Rest
+                    }),
+                    ..open()
+                }),
+            )
+        })
+        .collect();
+    mount_placed(preset, changes)
+}
+
+fn mount_placed(
+    preset: &str,
+    changes: Vec<(u64, Option<DockGeometry>)>,
+) -> (Mounted, Vec<MountItem>) {
+    SETTLED.with_borrow_mut(Vec::clear);
     let clock = Clock::manual(SystemTime::UNIX_EPOCH);
     // An hour ahead of the system's clock, so a step that read that one comes before the mount.
     clock.advance_to(clock.now() + Duration::from_secs(3600));
@@ -108,7 +129,6 @@ fn mount(preset: &str, changes: &[u64]) -> (Mounted, Vec<MountItem>) {
     let mut core = Core::new(ApproxTextEngine, Size::new(Points(404.0), Points(188.0)));
     core.set_tokens(theme::tokens().expect("the theme reads"));
     let preset = preset.to_owned();
-    let changes = changes.to_vec();
     core.mount_root(&Root::new::<Peek>(move || PeekProps {
         preset: preset.clone(),
         changes: changes.clone(),
@@ -246,7 +266,7 @@ fn the_renderer_gets_the_placement_words_at_the_expected_offsets() {
     };
     // `kumo.wgsl` reads 18 words of four numbers: the pose's eight, then `K`, `REACH` and the
     // three of `PUFF`, then the palette's five. The peek's Kumo is 64 points wide.
-    let place = super::place(open(), Some(64.0), 1.0).expect("the peek holds Kumo");
+    let place = super::place(open(), Some(64.0), 1.0, 0.0).expect("the peek holds Kumo");
     let [near, mid, far] = place.puffs;
     let placed = [place.k, [place.reach, 0.0, 0.0, 0.0], near, mid, far];
     assert_eq!(sent.len(), 4 * 18);
@@ -370,6 +390,116 @@ fn card_id(items: &[MountItem]) -> u32 {
             _ => None,
         })
         .expect("a settled card")
+}
+
+#[test]
+fn the_panel_survives_mask_surrender_and_reversal_and_retires_only_the_last_ticket() {
+    let dock = open();
+    let panel = DockGeometry {
+        envelope: dock.shapes.panel_envelope(dock.area, dock.scale),
+        panel: Some(11),
+        ..dock
+    };
+    let closed = DockGeometry {
+        panel: None,
+        visibility: Some(Visibility::Rest),
+        ..panel
+    };
+    let (mut mounted, first) = mount_placed(
+        "quiet",
+        vec![
+            (100, Some(panel)),
+            (
+                150,
+                Some(DockGeometry {
+                    visibility: None,
+                    ..panel
+                }),
+            ),
+            (230, Some(closed)),
+            (
+                300,
+                Some(DockGeometry {
+                    panel: Some(12),
+                    visibility: None,
+                    ..panel
+                }),
+            ),
+            (1000, Some(closed)),
+            (1035, None),
+        ],
+    );
+    let card = card_id(&first);
+    let mut widths = vec![340.0];
+    for _ in 0..57 {
+        for item in mounted.step() {
+            if let MountItem::Frame { id, frame } = item
+                && id == card
+            {
+                widths.push(frame.size.width.0);
+            }
+        }
+    }
+    assert!(
+        widths.iter().any(|w| (345.0..510.0).contains(w)),
+        "{widths:?}"
+    );
+    assert!(widths.windows(2).any(|w| w[1] < w[0]), "{widths:?}");
+    assert!(
+        widths.windows(2).all(|w| (w[1] - w[0]).abs() < 100.0),
+        "{widths:?}"
+    );
+    assert_eq!(widths.last(), Some(&520.0));
+    SETTLED.with_borrow(|tickets| assert!(tickets.is_empty()));
+    for _ in 0..9 {
+        mounted.step();
+    }
+    SETTLED.with_borrow(|tickets| assert_eq!(tickets, &[12]));
+    assert!(!mounted.core.wants_frame());
+}
+
+#[test]
+fn a_display_change_lands_on_the_new_panel_and_a_reduced_close_keeps_it_still() {
+    let dock = open();
+    let other = DockGeometry::new(Position::MiddleRight, [0, 0, 800, 900], 2.0, None)
+        .expect("a second display");
+    let panel = |d: DockGeometry| DockGeometry {
+        envelope: d.shapes.panel_envelope(d.area, d.scale),
+        panel: Some(7),
+        ..d
+    };
+    let new = panel(other);
+    let width = new.local_shape(new.shapes.panel())[2];
+    let closed = DockGeometry {
+        panel: None,
+        visibility: Some(Visibility::Rest),
+        ..new
+    };
+    for preset in ["quiet", "quiet:still"] {
+        let (mut mounted, first) = mount_placed(
+            preset,
+            vec![
+                (100, Some(panel(dock))),
+                (175, Some(new)),
+                (500, Some(closed)),
+            ],
+        );
+        let card = card_id(&first);
+        let mut drawn = 340.0;
+        for frame in 0..75 {
+            for item in mounted.step() {
+                if let MountItem::Frame { id, frame } = item
+                    && id == card
+                {
+                    drawn = frame.size.width.0;
+                }
+            }
+            if (13..30).contains(&frame) || (preset == "quiet:still" && (32..36).contains(&frame)) {
+                assert_eq!(drawn.to_bits(), width.to_bits(), "{preset} at {frame}");
+            }
+        }
+        SETTLED.with_borrow(|tickets| assert_eq!(tickets, &[7]));
+    }
 }
 
 #[test]

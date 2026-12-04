@@ -99,7 +99,7 @@ impl Pointer {
         if previous != geometry {
             self.pressed.set(None);
         }
-        if previous.map(|g| g.envelope) != geometry.map(|g| g.envelope) {
+        if previous.map(|g| g.proxy) != geometry.map(|g| g.proxy) {
             self.leave();
         }
     }
@@ -128,7 +128,7 @@ impl Pointer {
 
     fn point(g: DockGeometry, lparam: LPARAM) -> Option<[i32; 2]> {
         let [x, y] = signed_words(lparam.0.cast_unsigned());
-        let [left, top, ..] = g.envelope;
+        let [left, top, ..] = g.proxy;
         Some([left.checked_add(x)?, top.checked_add(y)?])
     }
 
@@ -419,7 +419,7 @@ impl Pointer {
             }
             return Some(LRESULT(0));
         }
-        let point = Self::point(g, lparam).filter(|_| binding::bounds(hwnd) == Some(g.envelope));
+        let point = Self::point(g, lparam).filter(|_| binding::bounds(hwnd) == Some(g.proxy));
         let Some(point) = point else {
             self.interrupt();
             self.leave();

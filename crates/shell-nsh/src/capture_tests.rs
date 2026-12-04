@@ -412,6 +412,22 @@ fn pick_position(shell: &mut Shell, now: Instant) -> Post {
 }
 
 #[test]
+fn a_closing_panels_last_pixels_stay_fenced_until_its_own_hidden_receipt() {
+    let now = Instant::now();
+    let (mut shell, _) = connected(now);
+    shell.native(NativeEvent::OpenTyping, now);
+    for event in [
+        TypingEvent::Shown(1), TypingEvent::Activated(1), TypingEvent::Dismissed(1),
+        TypingEvent::Hidden(0),
+    ] {
+        shell.native(NativeEvent::Typing(event), now);
+    }
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Err(Refusal::TypingChanging));
+    shell.native(NativeEvent::Typing(TypingEvent::Hidden(1)), now);
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
+}
+
+#[test]
 fn a_failed_restore_is_debt_until_a_late_one_lands() {
     let now = Instant::now();
     let (mut shell, heard) = connected(now);
@@ -466,7 +482,7 @@ fn a_typing_open_only_asked_refuses_and_a_shown_panel_is_covered_first() {
     shell.owed.clear();
     assert_eq!(
         shell.request_capture(HOLD, ADMITTED, now),
-        Err(Refusal::TypingAsked)
+        Err(Refusal::TypingChanging)
     );
     assert!(asks(&mut shell).is_empty());
     assert!(

@@ -46,22 +46,13 @@ struct ProxyState {
 impl ProxyState {
     fn menu(&self) -> TrayMenu<'_> {
         TrayMenu {
+            open: None,
             position_menu: &self.labels.position_menu,
             positions: &self.labels.positions,
             retry: &self.labels.retry,
             quit: &self.labels.quit,
             position: self.position.get(),
             retry_enabled: self.retry_enabled.get(),
-        }
-    }
-}
-
-impl From<TrayPick> for PresenceEvent {
-    fn from(pick: TrayPick) -> Self {
-        match pick {
-            TrayPick::Position(position) => Self::Position(position),
-            TrayPick::Retry => Self::Retry,
-            TrayPick::Quit => Self::Quit,
         }
     }
 }
@@ -324,15 +315,19 @@ fn messages(state: Rc<ProxyState>) -> Messages {
             return Some(LRESULT(0));
         }
         if let Some(tray) = state.tray.get() {
-            match tray.on_message(message, wparam, lparam, &state.hover.destroyed, || {
-                state.menu()
-            }) {
+            match tray.on_message(message, wparam, lparam) {
                 TrayMessage::NotTray => {}
                 TrayMessage::Seen => return None,
-                TrayMessage::Answered(answer) => {
-                    match answer {
-                        Ok(Some(pick)) => send(&state.hover.events, PresenceEvent::from(pick)),
-                        Ok(None) => {}
+                TrayMessage::Select(point) | TrayMessage::Menu(point) => {
+                    match tray.menu(&state.menu(), point, &state.hover.destroyed) {
+                        Ok(Some(TrayPick::Position(index))) => {
+                            send(&state.hover.events, PresenceEvent::Position(index));
+                        }
+                        Ok(Some(TrayPick::Retry)) => {
+                            send(&state.hover.events, PresenceEvent::Retry)
+                        }
+                        Ok(Some(TrayPick::Quit)) => send(&state.hover.events, PresenceEvent::Quit),
+                        Ok(None | Some(TrayPick::Open)) => {}
                         Err(error) => tracing::warn!(?error, "the tray menu failed"),
                     }
                     return Some(LRESULT(0));

@@ -9,6 +9,42 @@ use kumochi_shell_core::presence::wanted::{
 
 use super::{Next, Owed, Shell, TypingAsk, TypingEvent};
 
+/// Placement outlives intent during withdrawal so the last spring frame still fits.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Glass {
+    #[default]
+    Dock,
+    Panel(u64),
+    Withdrawing(u64),
+}
+
+impl Glass {
+    pub(crate) fn withdraw(&mut self, ticket: u64) {
+        if *self == Self::Panel(ticket) {
+            *self = Self::Withdrawing(ticket);
+        }
+    }
+
+    pub(crate) fn settle(&mut self, ticket: u64) {
+        if *self == Self::Withdrawing(ticket) {
+            *self = Self::Dock;
+        }
+    }
+
+    pub(crate) fn place(self, mut geometry: DockGeometry) -> DockGeometry {
+        geometry.envelope = if self == Self::Dock {
+            geometry.proxy
+        } else {
+            geometry.shapes.panel_envelope(geometry.area, geometry.scale)
+        };
+        geometry.panel = match self {
+            Self::Panel(ticket) => Some(ticket),
+            Self::Dock | Self::Withdrawing(_) => None,
+        };
+        geometry
+    }
+}
+
 /// Physical geometry and input ownership accepted together by the UI thread.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DockGeometry {
@@ -19,6 +55,9 @@ pub(crate) struct DockGeometry {
     pub scale: f32,
     pub shapes: Shapes,
     pub envelope: [i32; 4],
+    pub proxy: [i32; 4],
+    /// The opening whose glass this confirmed overlay can draw.
+    pub panel: Option<u64>,
     pub visibility: Option<Visibility>,
 }
 
@@ -30,13 +69,16 @@ impl DockGeometry {
         visibility: Option<Visibility>,
     ) -> Option<Self> {
         let shapes = position.peek_shapes(area, scale)?;
+        let proxy = shapes.envelope(area, scale);
         Some(Self {
             position,
             preview: None,
             area,
             scale,
             shapes,
-            envelope: shapes.envelope(area, scale),
+            envelope: proxy,
+            proxy,
+            panel: None,
             visibility,
         })
     }
@@ -66,6 +108,7 @@ impl DockGeometry {
 pub(super) struct Peek {
     surfaces: Surfaces,
     mask: Option<Mask>,
+    hiding: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -79,6 +122,7 @@ impl Default for Peek {
         Self {
             surfaces: Surfaces::unplaced(),
             mask: None,
+            hiding: None,
         }
     }
 }
@@ -119,7 +163,7 @@ impl Shell {
             }
             _ => {}
         }
-        if matches!(event, Event::PeekClicked | Event::DoubleTap)
+        if matches!(event, Event::PeekClicked | Event::DoubleTap | Event::TrayClicked | Event::TrayOpen)
             && (self.quit || self.dock.settled() || !matches!(position, Shown::At(_)))
         {
             return;
@@ -133,15 +177,17 @@ impl Shell {
                     };
                     debug_assert_eq!(ask.tab, Tab::Chat, "the existing field serves Chat only");
                     self.capture.revoke();
+                    peek.hiding = None;
                     TypingAsk::Open {
                         opening: opening.id(),
                         position,
                     }
                 }
-                Effect::HidePanel { opening, restore } => TypingAsk::Hide {
-                    opening: opening.id(),
-                    restore,
-                },
+                Effect::HidePanel { opening, restore } => {
+                    self.capture.revoke();
+                    peek.hiding = Some(opening.id());
+                    TypingAsk::Hide { opening: opening.id(), restore }
+                }
                 Effect::ShowWindow { .. } | Effect::HideWindow(_) | Effect::Wake(_) => {
                     unreachable!("this host requests only the Chat field")
                 }
@@ -165,6 +211,12 @@ impl Shell {
 
     pub(super) fn typed(&mut self, event: TypingEvent, now: Instant) {
         let (id, report) = match event {
+            TypingEvent::Hidden(id) => {
+                if let Some(peek) = &mut self.peek && peek.hiding == Some(id) {
+                    peek.hiding = None;
+                }
+                return;
+            }
             TypingEvent::Shown(id) => (id, PanelReport::Shown),
             TypingEvent::Activated(id) => (id, PanelReport::Activated),
             TypingEvent::Refused(id) => (id, PanelReport::Refused),
@@ -176,6 +228,10 @@ impl Shell {
         }
     }
 
+    pub(super) fn panel_hiding(&self) -> bool {
+        self.peek.as_ref().is_some_and(|p| p.hiding.is_some())
+    }
+
     /// Ends the host once; late receipts and requests cannot revive it.
     pub(super) fn close_panel(&mut self) -> Option<Next> {
         let panel = self.peek.take()?.surfaces.panel()?;
@@ -183,5 +239,37 @@ impl Shell {
             opening: panel.opening.id(),
             restore: false,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_picture_outgrows_the_proxy_and_only_its_last_withdrawal_can_shrink_it() {
+        let dock = DockGeometry::new(
+            Position::TopCenter,
+            [0, 0, 1440, 900],
+            1.0,
+            Some(Visibility::Open),
+        )
+        .expect("valid monitor");
+        let mut glass = Glass::Panel(1);
+        assert_eq!(glass.place(dock).proxy, [518, 0, 404, 188]);
+        let large = [428, 0, 584, 656];
+        assert_eq!(glass.place(dock).envelope, large);
+        glass.withdraw(1);
+        assert_eq!(glass.place(dock).panel, None);
+        assert_eq!(glass.place(dock).envelope, large);
+        glass = Glass::Panel(2);
+        glass.settle(1);
+        glass.withdraw(1);
+        assert_eq!(glass.place(dock).panel, Some(2));
+        glass.withdraw(2);
+        glass.settle(1);
+        assert_eq!(glass.place(dock).envelope, large);
+        glass.settle(2);
+        assert_eq!(glass.place(dock), dock);
     }
 }

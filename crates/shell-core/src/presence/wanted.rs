@@ -129,7 +129,7 @@ pub enum Tab {
 pub enum Asker {
     Peek,
     DoubleTap,
-    /// The tray's icon.
+    /// The tray's icon or its Open command.
     Tray,
     /// The window's "Back to the dock".
     BackToDock,
@@ -233,6 +233,8 @@ pub enum Event {
     DoubleTap,
     /// The tray's icon: a request to type, or the panel's toggle.
     TrayClicked,
+    /// The tray menu's Open command: a request to type, never a toggle.
+    TrayOpen,
     OpenWindow(Tab),
     /// The window's "Back to the dock": a request to type into the docked panel.
     BackToDock(Tab),
@@ -396,6 +398,10 @@ impl Surfaces {
             }
             Event::PeekClicked | Event::DoubleTap | Event::Tick => None,
             Event::TrayClicked => self.tray(now),
+            Event::TrayOpen => {
+                self.departed = None;
+                self.ask(Tab::Chat, Asker::Tray)
+            }
             Event::OpenWindow(tab) => self.open_window(tab),
             Event::BackToDock(tab) => match self.open {
                 Open::Window(window) if window.shown && !window.minimized => {
