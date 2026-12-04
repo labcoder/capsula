@@ -76,14 +76,18 @@ fn chatgpt_signed_out(view: &AccountView) -> Option<bool> {
 
 impl Brain {
     /// The shell asked to delete everything: Failed where the credential store can't list what an
-    /// erase must find or the folders aren't the ones a start erases, Busy while network work,
+    /// erase must find, the folders aren't the ones a start erases or no open vault binds its
+    /// credentials to custody, so they may be a copied profile's too (OSC-1345), Busy while network work,
     /// credential-issuing work or a key paste is under way, otherwise fenced and sent to the store.
     /// Each connection gets one request, so a refused one isn't retried on it.
     pub(super) fn erase_profile(&mut self, request: u32, models: Models) -> Vec<Effect> {
         if self.erase.asked.replace(self.epoch) == Some(self.epoch) {
             return answer(request, EraseState::Busy);
         }
-        if !crate::platform::credential::LISTS_NAMES || !self.erase.roots_fit {
+        if !crate::platform::credential::LISTS_NAMES
+            || !self.erase.roots_fit
+            || !self.account.custody()
+        {
             return answer(request, EraseState::Failed);
         }
         let key = EraseKey {
