@@ -460,13 +460,15 @@ out; the next failure asks a new offer. A refused re-add while waiting quits, so
 
 The Windows adapter takes one sample at startup, then resamples on foreground, candidate-window
 and display changes. Its WinEvent callbacks run on the existing UI message loop and are removed
-at quit; there is no fullscreen poll. It compares the foreground application's client area with
-the full primary monitor rectangle in device pixels, not the work area. A maximized window,
-desktop, tool surface or fullscreen window on another display does not count. The adapter
-rechecks the previous app while the shell's tray or typing panel temporarily has the foreground.
-Exclusive modes that don't expose a matching window and background fullscreen are not detected.
-An app that keeps its maximized window style in fullscreen also reads as clear, so a maximized
-window never suppresses the dock, including with an auto-hidden taskbar.
+at quit; there is no fullscreen poll. The foreground application's client area must match
+the full primary monitor rectangle in device pixels, not the work area. If the window retains
+its maximized style, its outer rectangle must also match the monitor. Chromium sets those bounds
+in fullscreen, while a normally maximized resize frame overhangs the display even when its
+client area reaches every edge with taskbar auto-hide. A custom maximizer whose client and outer
+bounds both exactly match the monitor is indistinguishable from fullscreen by geometry alone.
+The adapter excludes the desktop and tool surfaces, and rechecks the previous app while the
+shell's tray or typing panel temporarily has the foreground. Fullscreen on other displays,
+background fullscreen, and exclusive modes without a matching window are not detected.
 
 The pump passes the observation to `Surfaces`, which treats an unavailable reading as clear.
 Fullscreen hides the bar and peek, dismisses docked typing without restoring focus, and ignores
