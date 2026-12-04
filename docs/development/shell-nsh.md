@@ -472,6 +472,12 @@ The adapter excludes the desktop and tool surfaces, and rechecks the previous ap
 shell's tray or typing panel temporarily has the foreground. Fullscreen on other displays,
 background fullscreen, and exclusive modes without a matching window are not detected.
 
+Only the process whose window is being checked supplies location-change events. A foreground
+switch updates that subscription and reads the new window's current bounds. While the tray
+proxy or typing panel holds focus, the subscription stays with the previous app because its
+window can still affect the dock. Foreground, desktop, minimize, visibility, destroy and cloak
+events remain global.
+
 The pump passes the observation to `Surfaces`, which treats an unavailable reading as clear.
 Fullscreen hides the bar and peek, dismisses docked typing without restoring focus, and ignores
 double tap. The tray remains usable, but cannot open a docked panel over the fullscreen app.
