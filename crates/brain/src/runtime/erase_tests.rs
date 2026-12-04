@@ -384,6 +384,7 @@ async fn a_request_outside_the_folders_a_start_erases_fails_and_fences_nothing()
     let scratch = Scratch::trusted("erase-roots");
     let local = scratch.dir().to_owned();
     let mut brain = patient_brain(&scratch, "");
+    brain.account.assume_custody();
     assert!(
         !brain.erase.roots_fit,
         "Claude Code's base is never a scratch folder"

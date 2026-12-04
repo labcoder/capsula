@@ -735,15 +735,24 @@ fn inline_creation_and_bound_maintenance_share_the_same_host() {
 fn an_erase_open_cannot_choose_inline_host_storage() {
     let setup = Setup::new("authority-inline-erase");
     drop(setup.raw());
-    let opened = Authority::open_with_host(
-        &setup.lock,
-        Missing::Refuse,
-        host::Policy::ReadInline,
-        || panic!("maintenance must not request a binding for a legacy file"),
-    )
-    .expect("maintenance opens the uninitialized legacy format");
-    assert_eq!(opened.schema_version, VERSION);
-    assert!(matches!(opened.inline_host(), Ok(None)));
+    assert!(matches!(
+        Authority::open_with_host(
+            &setup.lock,
+            Missing::Refuse,
+            host::Policy::ReadInline,
+            || panic!("maintenance must not request a binding for a file that isn't v6"),
+        ),
+        Err(AuthorityError::HostMachine)
+    ));
+    let (version, tables): (i64, i64) = setup
+        .raw()
+        .query_row(
+            "SELECT (SELECT user_version FROM pragma_user_version), count(*) FROM sqlite_master",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((version, tables), (0, 0), "an empty file stays untouched");
 }
 
 #[test]

@@ -430,8 +430,9 @@ impl Authority {
         })
     }
 
-    /// Opens for an erase only a file whose rows custody binds: every copy of a v5 profile's folder
-    /// holds the same rows, so a v1–v5 file is refused before anything in it changes (OSC-1345).
+    /// Opens for an erase only a v6 file, whose rows custody binds: every copy of a v5 profile's
+    /// folder holds the same rows, so any other file is refused before anything in it changes
+    /// (OSC-1345).
     pub(super) fn open_for_erase(session: &SessionLock) -> Result<Self, AuthorityError> {
         Self::open_with_host(session, Missing::Refuse, host::Policy::ReadInline, || {
             host_machine::current(session.authority_path(), Access::Maintenance)
@@ -1013,7 +1014,7 @@ fn open_connection(
             }
             Some(local)
         }
-        (1..=VERSION, host::Policy::ReadInline) => return Err(AuthorityError::HostMachine),
+        (_, host::Policy::ReadInline) => return Err(AuthorityError::HostMachine),
         _ => None,
     };
     let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
