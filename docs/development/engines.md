@@ -44,9 +44,10 @@ text interleaved between those lines as live Chat and saved history do.
 Narration without a matching native call stays with the saved reply text. The page reader
 resolves image capability for the selected model on the run's sign-in. Without a positive
 catalog entry, the builder uses the screen-free drawings line and omits stored ChatGPT screen-draw
-calls together with their results; it keeps ordinary calls and narration. A stored draw whose
-arguments no longer identify an overlay is treated as a screen draw, since a scrubbed call
-can still have a result that gives picture dimensions. Image capability doesn't relax the
+calls together with their results; it keeps ordinary calls and narration. The writer marks a
+draw public only if its records identify an overlay and its run received no protected context.
+An overlay drawn using a picture, an ambiguous or scrubbed draw, and a legacy draw without
+provenance are all protected. Image capability doesn't relax the
 existing sign-in check for replay or the exact-recipient check for a live drawing digest.
 An Anthropic key round
 stores only its calls, each a `tool_use` item of its id,

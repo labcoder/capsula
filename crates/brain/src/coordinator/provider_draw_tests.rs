@@ -156,7 +156,7 @@ fn pictured_answer_replay_marks_only_when_called_and_keeps_text_and_say() {
     const MARK: &str = r#"{"records":[{"begin":{"scene":"marks","surface":"screen","alt":"first item"}},{"step":{"id":"first","say":"Here is the first item.","put":[{"highlight":{"id":"item","target":{"box":[186,598,450,78]},"style":"box"}}]}},{"end":{}}]}"#;
     for mark in [false, true] {
         let scratch = Scratch::new("pictured-answer");
-        let (mut core, mut store, _, _) = pictured_run(&scratch, ConnectionKind::ChatGpt);
+        let (mut core, mut store, _, recipient) = pictured_run(&scratch, ConnectionKind::ChatGpt);
         let mut effects = Vec::new();
         if mark {
             start(&mut core, "mark-first");
@@ -186,6 +186,16 @@ fn pictured_answer_replay_marks_only_when_called_and_keeps_text_and_say() {
             })
             .collect();
         if mark {
+            let committed = result(&effects);
+            let settled = commit_result(&mut core, &mut store, &scratch, &committed);
+            let round = settled
+                .iter()
+                .find_map(|effect| match effect {
+                    Effect::Store(StoreOp::RoundItems(round)) => Some(round),
+                    _ => None,
+                })
+                .expect("the pictured Responses round");
+            assert_eq!(round.picture_model.as_ref(), Some(&recipient.model));
             let [step] = commits.as_slice() else {
                 panic!("one committed mark");
             };
@@ -2369,7 +2379,7 @@ fn pictured_key_storage_and_wire_are_scrubbed_but_the_live_round_gets_its_result
     let [Effect::Store(StoreOp::RoundItems(round))] = effects.as_slice() else {
         panic!("a completed round: {effects:?}");
     };
-    assert_eq!(round.pictured_key_model.as_ref().unwrap().as_str(), "m");
+    assert_eq!(round.picture_model.as_ref().unwrap().as_str(), "m");
     store
         .append_key_round_events(
             (T, R),
@@ -2377,7 +2387,7 @@ fn pictured_key_storage_and_wire_are_scrubbed_but_the_live_round_gets_its_result
             &[],
             &round.key_calls,
             &round.calls,
-            round.pictured_key_model.as_ref(),
+            round.picture_model.as_ref(),
         )
         .unwrap();
     assert_eq!(
@@ -2614,7 +2624,7 @@ fn a_typed_key_turn_sent_a_protected_digest_stamps_what_it_authors() {
     let [Effect::Store(StoreOp::RoundItems(round))] = effects.as_slice() else {
         panic!("a completed round: {effects:?}");
     };
-    assert_eq!(round.pictured_key_model.as_ref().unwrap().as_str(), "m");
+    assert_eq!(round.picture_model.as_ref().unwrap().as_str(), "m");
     store
         .append_key_round_events(
             (T, next),
@@ -2622,7 +2632,7 @@ fn a_typed_key_turn_sent_a_protected_digest_stamps_what_it_authors() {
             &[],
             &round.key_calls,
             &round.calls,
-            round.pictured_key_model.as_ref(),
+            round.picture_model.as_ref(),
         )
         .unwrap();
     store.end_run(T, next, &[], RunEnd::Done).unwrap();
@@ -2702,7 +2712,7 @@ fn end_pictured_key_run(core: &mut Coordinator, store: &mut Store, snapshot: &Ru
             &[],
             &round.key_calls,
             &round.calls,
-            round.pictured_key_model.as_ref(),
+            round.picture_model.as_ref(),
         )
         .unwrap();
     core.handle(Input::RoundStored { run: R, round: 1 })
@@ -2919,7 +2929,7 @@ fn a_key_continuation_stops_when_its_first_round_screen_digest_is_cleared() {
                 &[],
                 &round.key_calls,
                 &round.calls,
-                round.pictured_key_model.as_ref(),
+                round.picture_model.as_ref(),
             )
             .unwrap();
         if !after_grant {
@@ -3484,7 +3494,7 @@ fn a_key_continuation_validates_round_one_scenes_and_latched_authority() {
                 &[],
                 &round.key_calls,
                 &round.calls,
-                round.pictured_key_model.as_ref(),
+                round.picture_model.as_ref(),
             )
             .unwrap();
 
@@ -4171,7 +4181,7 @@ fn a_standalone_key_inline_rewrite_succeeds_and_keeps_continuation_guard() {
                 &[],
                 &round.key_calls,
                 &round.calls,
-                round.pictured_key_model.as_ref(),
+                round.picture_model.as_ref(),
             )
             .unwrap();
         let effects = core
@@ -4649,7 +4659,7 @@ fn a_digest_eligible_only_in_a_later_key_round_leaves_the_run_unmarked() {
     let [Effect::Store(StoreOp::RoundItems(round))] = effects.as_slice() else {
         panic!("a completed round: {effects:?}");
     };
-    assert_eq!(round.pictured_key_model, None);
+    assert_eq!(round.picture_model, None);
     store
         .append_key_round_events(
             (T, next),
@@ -4703,7 +4713,7 @@ fn a_digest_eligible_only_in_a_later_key_round_leaves_the_run_unmarked() {
     let [Effect::Store(StoreOp::RoundItems(round))] = effects.as_slice() else {
         panic!("a completed round: {effects:?}");
     };
-    assert_eq!(round.pictured_key_model, None);
+    assert_eq!(round.picture_model, None);
 }
 
 #[test]

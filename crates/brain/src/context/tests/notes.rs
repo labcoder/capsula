@@ -58,6 +58,7 @@ fn responses_replays_the_native_note_once_and_fallback_keeps_three_text_items() 
             &[row(EventKind::Note, NOTE)],
             &items,
             &[(call("retry"), ToolOutput::Text("repaired".into()))],
+            None,
         )
         .expect("note round");
     world

@@ -1941,6 +1941,75 @@ fn screen_scene_context_requires_the_selected_chatgpt_model_to_take_images() {
 }
 
 #[test]
+fn a_private_or_legacy_overlay_is_not_sent_to_a_text_model() {
+    let mut world = world("ctx-protected-overlay");
+    let main = world.main;
+    let overlay = json!({
+        "type": "function_call", "id": "fc_private", "call_id": "private", "name": "draw",
+        "arguments": r#"{"records":[{"begin":{"scene":"card","surface":"overlay","alt":"private-title"}},{"end":{}}]}"#,
+    });
+    let reply = said("assistant", "Drew.");
+    let output = "protected item id";
+    let authored = ModelSlug::new("vision").unwrap();
+    let text = [NewEvent {
+        kind: EventKind::AssistantText,
+        text: Some("Drew."),
+        body: None,
+    }];
+    for (run, legacy) in [(RunId(1), true), (RunId(2), false)] {
+        world.store.begin_turn(main, None, run, "draw").unwrap();
+        if legacy {
+            let items = [&reply, &overlay]
+                .map(|item| json!({"connection": 7, "kind": "chatgpt", "item": item}).to_string());
+            let result = json!({"call": "private", "output": output}).to_string();
+            let events = text
+                .into_iter()
+                .chain(items.iter().map(|body| NewEvent {
+                    kind: EventKind::OutputItem,
+                    text: None,
+                    body: Some(body),
+                }))
+                .chain([NewEvent {
+                    kind: EventKind::ToolResult,
+                    text: None,
+                    body: Some(&result),
+                }])
+                .collect::<Vec<_>>();
+            world.store.append(main, run, &events).unwrap();
+        } else {
+            let items = [&reply, &overlay]
+                .map(|item| Opaque::new(serde_json::to_vec(item).unwrap()).unwrap());
+            world
+                .store
+                .append_round_events(
+                    (main, run),
+                    Route::chatgpt(7),
+                    &text,
+                    &items,
+                    &[(
+                        call("private"),
+                        crate::dispatch::ToolOutput::Text(output.into()),
+                    )],
+                    Some(&authored),
+                )
+                .unwrap();
+        }
+        world.store.end_run(main, run, &[], RunEnd::Done).unwrap();
+    }
+    let (_, next) = world.run(Some(main), "next", None);
+    assert_eq!(
+        next_input(&world, next, 7),
+        [
+            said("user", "draw"),
+            reply.clone(),
+            said("user", "draw"),
+            reply,
+            next_ask()
+        ]
+    );
+}
+
+#[test]
 fn a_done_run_ending_on_a_draw_result_replays_the_result_then_the_next_ask() {
     let mut world = world("ctx-draw-result-final");
     let (_, high) = world.store.high_water().expect("ids");

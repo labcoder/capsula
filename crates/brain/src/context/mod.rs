@@ -159,7 +159,7 @@ pub(crate) enum Body {
         kind: Option<ConnectionKind>,
         connection: ConnectionTag,
         screen_model: Option<ModelSlug>,
-        /// A Responses draw whose stored records don't establish that it was overlay-only.
+        /// A Responses draw not proven to be an overlay authored without protected context.
         screen_draw: bool,
         item: Opaque,
     },
