@@ -55,8 +55,7 @@ impl LocationHook {
         if self.process.is_some() && self.process == process {
             return true;
         }
-        self.process = None;
-        if unhook(std::slice::from_mut(&mut self.handle)) {
+        if !self.retire() {
             return false;
         }
         let Some(process) = process else {
@@ -77,16 +76,20 @@ impl LocationHook {
     fn accepts(&self, handle: HWINEVENTHOOK) -> bool {
         self.process.is_some() && self.handle == handle
     }
+
+    fn retire(&mut self) -> bool {
+        self.process = None;
+        !unhook(std::slice::from_mut(&mut self.handle))
+    }
 }
 
 impl Drop for LocationHook {
     fn drop(&mut self) {
-        if unhook(std::slice::from_mut(&mut self.handle)) {
-            tracing::warn!("a fullscreen location hook couldn't be uninstalled");
-        }
+        self.retire();
     }
 }
 
+#[derive(Default)]
 struct Watch {
     hooks: [HWINEVENTHOOK; EVENTS.len()],
     location: LocationHook,
@@ -108,13 +111,9 @@ pub(super) fn start() {
     let cleanup_refused = !live && unhook(&mut hooks);
     WATCH.replace(Some(Watch {
         hooks,
-        location: LocationHook::default(),
         live,
-        revision: 0,
-        foreground: Foreground::default(),
-        last: None,
         cleanup_refused,
-        gate: GateStats::default(),
+        ..Watch::default()
     }));
     report();
 }
@@ -137,7 +136,8 @@ fn hook(first: u32, last: u32, process: u32) -> HWINEVENTHOOK {
 pub(super) fn stop() -> Option<Summary> {
     super::typing::reset_foregrounds();
     let mut watch = WATCH.take()?;
-    let cleanup_refused = unhook(&mut watch.hooks) || watch.cleanup_refused;
+    let location_refused = !watch.location.retire();
+    let cleanup_refused = unhook(&mut watch.hooks) || location_refused || watch.cleanup_refused;
     let gate = GATE_IDENTITY.then(|| {
         let mut gate = watch.gate;
         gate.unknown_at_stop = gate.unknown_from.is_some();
@@ -417,6 +417,22 @@ mod tests {
 
         assert!(location.follow(process));
         assert!(location.accepts(location.handle));
+    }
+
+    #[test]
+    fn location_cleanup_refusals_reach_the_shutdown_summary() {
+        let mut location = LocationHook::default();
+        assert!(location.follow(NonZeroU32::new(std::process::id())));
+        let retired = location.handle;
+        assert!(location.retire());
+        location.handle = retired;
+        WATCH.replace(Some(Watch {
+            location,
+            ..Watch::default()
+        }));
+
+        let summary = stop().expect("scoped hook cleanup refusal");
+        assert!(summary.cleanup_refused);
     }
 
     #[test]
