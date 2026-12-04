@@ -1256,20 +1256,22 @@ async fn an_asked_for_shell_starts_at_once_keeping_its_drawing_and_the_crash_cou
 
     let scratch = Scratch::new("typed-asked-restart");
     let (mut brain, scene) = typed_brain(&scratch, None);
-    brain
-        .crashes
-        .described(vec![scene], std::time::Instant::now());
     assert_eq!(
         crate::relaunch_delay(&mut brain, &Session::ShellLost).await,
         Some(Duration::from_millis(200)),
         "the first crash"
     );
+    brain
+        .crashes
+        .described(vec![scene], std::time::Instant::now());
     for _ in 0..2 {
         assert_eq!(
             crate::relaunch_delay(&mut brain, &Session::Restart).await,
             Some(Duration::ZERO)
         );
     }
+    // A new shell showing nothing, so the second crash has nothing of its own to clear.
+    brain.crashes.begin_session();
     assert_eq!(
         crate::relaunch_delay(&mut brain, &Session::ShellLost).await,
         Some(Duration::from_secs(1)),
