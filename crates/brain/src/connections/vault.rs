@@ -225,6 +225,17 @@ impl<S: CredentialStore> Vault<S> {
         path: &Path,
     ) -> Result<Self, VaultError> {
         let session = Arc::new(SessionLock::try_acquire(path)?);
+        Self::with_fixture_lock(store, staging, service, session)
+    }
+
+    /// Opens a fixture authority under its held scratch lock without machine custody.
+    #[cfg(any(test, all(windows, debug_assertions, feature = "test-support")))]
+    pub(crate) fn with_fixture_lock(
+        store: S,
+        staging: Option<S>,
+        service: &str,
+        session: Arc<SessionLock>,
+    ) -> Result<Self, VaultError> {
         let authority = Authority::open_legacy_fixture(&session, authority::Missing::Create)?;
         Ok(Self::with_authority(
             store, staging, service, session, authority,

@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use kumochi_protocol::constants::CONFIG_FILE;
+use kumochi_protocol::constants::{CONFIG_FILE, SESSION_LOCK};
 use kumochi_protocol::frame::{self, Pipe};
 use kumochi_protocol::message::{
     ControlToBrain, ControlToShell, Cursor, DataToShell, GestureId, RunId, SceneId, SegmentStart,
@@ -19,6 +19,7 @@ use crate::connections::vault::Vault;
 use crate::engines::fixture::Fixture;
 use crate::engines::responses::replay::Turns;
 use crate::platform::credential::{CredentialStore, CredentialStoreError, SecretBytes};
+use crate::store::Store;
 use crate::voice::download::{DownloadError, Fetch, Progress};
 use crate::voice::installer::{Durable, Installer};
 use crate::voice::pump::Pump;
@@ -663,8 +664,8 @@ async fn attach_hold_input(brain: &mut Brain, dir: &Path, probe: Arc<AudioProbe>
     reason = "the offline fixture brain is assembled in one place, part by part"
 )]
 pub(crate) async fn brain(dir: &Path, script: &str, tone_chunks: usize) -> Brain {
-    let (profile, mut store) = crate::open_profile(&dir.join("store.db"))
-        .expect("take the profile and open the test store");
+    let profile = crate::profile_lock(&dir.join(SESSION_LOCK)).expect("hold the test profile");
+    let mut store = Store::open(&dir.join("store.db")).expect("open the test store");
     store.recover().expect("recover the test store");
     let main = store.main_thread().expect("test store main thread");
     let high = store.high_water().expect("test store high water");
@@ -694,13 +695,7 @@ pub(crate) async fn brain(dir: &Path, script: &str, tone_chunks: usize) -> Brain
     let held = Arc::clone(&profile);
     let worker = Worker::new(
         Box::new(move || {
-            Vault::with_lock(
-                Offline,
-                None,
-                "test-accounts",
-                Arc::clone(&held),
-                crate::connections::authority::Missing::Create,
-            )
+            Vault::with_fixture_lock(Offline, None, "test-accounts", Arc::clone(&held))
         }),
         Arc::clone(&clock),
     );

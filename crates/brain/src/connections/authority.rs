@@ -486,7 +486,7 @@ impl Authority {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, all(windows, debug_assertions, feature = "test-support")))]
     pub(crate) fn open_legacy_fixture(
         session: &SessionLock,
         missing: Missing,

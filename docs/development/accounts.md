@@ -1077,6 +1077,10 @@ but a terminated process can leave persistent test-only entries containing fixtu
 The owner can remove stray entries matching those exact test patterns in Windows Credential
 Manager. Each run has its own service; another run does not clean up its entries.
 
+The shell's offline replay peers hold their own scratch profile lock and open the same v5
+fixture authority as the vault tests. This path never resolves the native host anchor and
+uses a credential adapter that reads nothing and refuses writes and deletes.
+
 ## Credential authority
 
 A legacy profile whose copied ChatGPT sign-in can't be read recovers by Forget, then an ordinary
