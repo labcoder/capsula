@@ -183,7 +183,7 @@ impl HitMask {
                 hwnd,
                 None,
                 moved.then_some(&raw const position),
-                moved.then_some(&raw const size),
+                Some(&raw const size),
                 Some(self.dc),
                 Some(&raw const source),
                 COLORREF(0),
