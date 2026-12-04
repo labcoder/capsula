@@ -12,7 +12,7 @@ use std::sync::Arc;
 use kumochi_protocol::constants::account_targets;
 
 use super::{Vault, VaultError, generation};
-use crate::connections::authority::{self, Authority, Kind, Observed};
+use crate::connections::authority::{Authority, Kind, Observed};
 use crate::platform::credential::{CredentialStore, Owner};
 use crate::platform::{self, SessionLock};
 
@@ -85,7 +85,7 @@ impl<S: CredentialStore> Vault<S> {
         if checked().is_err() || vault.erase_pass(&own, Lifetime::First).is_err() {
             return Erased::Remains;
         }
-        let Ok(reopened) = Authority::open(&lock, authority::Missing::Refuse) else {
+        let Ok(reopened) = Authority::open_for_erase(&lock) else {
             return Erased::Remains;
         };
         vault.authority = reopened;
@@ -98,7 +98,7 @@ impl<S: CredentialStore> Vault<S> {
     }
 
     fn for_erase(store: S, service: &str, session: Arc<SessionLock>) -> Result<Self, VaultError> {
-        let authority = Authority::open(&session, authority::Missing::Refuse)?;
+        let authority = Authority::open_for_erase(&session)?;
         Ok(Self {
             authority,
             store,
