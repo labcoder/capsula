@@ -586,6 +586,24 @@ fn a_fullscreen_report_closes_the_panel_in_either_order_with_the_departure() {
 }
 
 #[test]
+fn both_tray_requests_respect_fullscreen_without_disabling_the_tray() {
+    for request in [Event::TrayClicked, Event::TrayOpen] {
+        let mut dock = Run::new();
+        dock.play(&[
+            (0, Event::Fullscreen(Primary::Fullscreen), None, None, None),
+            (10, request, None, None, None),
+            (20, Event::Fullscreen(Primary::Clear), None, None, REST),
+            (30, request, Some(ask_panel(O1, Asker::Tray)), None, REST),
+        ]);
+        let mut window = Run::window_shown();
+        window.play(&[
+            (0, Event::Fullscreen(Primary::Fullscreen), None, None, None),
+            (10, request, Some(show_window(Tab::Chat)), None, None),
+        ]);
+    }
+}
+
+#[test]
 fn an_unknown_fullscreen_state_counts_as_clear() {
     let mut run = Run::new();
     assert_eq!(run.surfaces.wanted().peek, REST, "before the first report");

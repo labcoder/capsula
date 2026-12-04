@@ -95,6 +95,7 @@ enum Admission {
     #[default]
     Placing,
     Shaping,
+    Acquiring,
     Focusing,
     Confirming,
     Refused,
@@ -208,37 +209,47 @@ impl Panel {
                     panel.open(opening, frame.flatten().flatten());
                 });
             }
-            TypingAsk::Hide { opening, .. } if self.end_opening(opening) => {
+            TypingAsk::Hide { opening, .. } => {
+                let Some(ask) = self.end_opening(ask) else {
+                    return;
+                };
                 self.closing.set(Some(Close::Restoring(opening)));
                 let window = self.window.borrow().clone();
                 if let Some(window) = window {
-                    window.set(input_attributes(WindowPointerEvents::None));
-                }
-                if let Some(field) = self.field.get() {
-                    field.blur();
+                    let mut passive = WindowAttributes::default();
+                    passive.pointer_events = Some(WindowPointerEvents::None);
+                    window.set(passive);
                 }
                 let task = move || hide(ask);
                 super::ask(task, None, self.root, move |_| {
                     if panel.closing.get() == Some(Close::Restoring(opening)) {
+                        if let Some(field) = panel.field.get() {
+                            field.blur();
+                        }
+                        if panel.admission.get() == Admission::Refused {
+                            panel.discard_unfinished(opening);
+                        }
                         panel.closing.set(Some(Close::Fading(opening)));
                         panel.hide_if_due();
                     }
                 });
             }
-            TypingAsk::Hide { .. } => {}
         }
     }
 
-    fn end_opening(&self, opening: u64) -> bool {
+    fn end_opening(&self, ask: TypingAsk) -> Option<TypingAsk> {
+        let TypingAsk::Hide { opening, restore } = ask else {
+            return None;
+        };
         if self.opening.get() != Some(opening) {
-            return false;
+            return None;
         }
         self.opening.set(None);
         if self.stop_arrival() {
-            self.admission.set(Admission::Refused);
-            self.discard_unfinished(opening);
+            self.refuse_arrival(opening);
         }
-        true
+        let restore = restore || self.admission.get() == Admission::Refused;
+        Some(TypingAsk::Hide { opening, restore })
     }
 
     fn begin(&self, opening: u64, now: Instant) -> (Arrival, async_channel::Receiver<()>) {
@@ -356,9 +367,19 @@ impl Panel {
         if activated {
             self.tell(event);
         } else {
-            self.admission.set(Admission::Refused);
-            self.discard_unfinished(opening);
+            self.refuse_arrival(opening);
             self.tell(TypingEvent::Refused(opening));
+        }
+    }
+
+    fn refuse_arrival(&self, opening: u64) {
+        // The UI thread may already hold the foreground before the engine receives its reply.
+        let stage = self.admission.replace(Admission::Refused);
+        if !matches!(
+            stage,
+            Admission::Acquiring | Admission::Focusing | Admission::Confirming
+        ) {
+            self.discard_unfinished(opening);
         }
     }
 
@@ -637,15 +658,15 @@ impl Panel {
                     panel.finish(opening, TypingEvent::Refused(opening), Instant::now());
                     return;
                 }
-                let Some(window) = panel.window.borrow().clone() else {
+                if panel.window.borrow().is_none() {
                     panel.finish(opening, TypingEvent::Refused(opening), Instant::now());
                     return;
-                };
+                }
                 if let Some((_, shown)) = panel.presentation {
                     shown.set(Some(opening));
                 }
                 panel.tell(TypingEvent::Shown(opening));
-                window.set(input_attributes(WindowPointerEvents::Auto));
+                panel.admission.set(Admission::Acquiring);
                 panel.take_foreground(arrival);
             },
         );
@@ -668,8 +689,10 @@ impl Panel {
             if event == TypingEvent::Activated(opening)
                 && arrival.live(Instant::now())
                 && panel.opening.get() == Some(opening)
+                && let Some(window) = panel.window.borrow().clone()
                 && let Some(field) = panel.field.get().filter(|f| f.node().is_some())
             {
+                window.set(input_attributes(WindowPointerEvents::Auto));
                 panel.admission.set(Admission::Focusing);
                 field.blur();
                 field.focus();
@@ -726,12 +749,19 @@ enum Menu {
     Open,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Claim {
+    #[default]
+    Ready,
+    Acquiring,
+    Tried,
+}
+
 /// The opening the UI thread serves.
 #[derive(Clone, Copy, Default)]
 struct Serving {
     opening: u64,
-    /// Its one activation was tried.
-    activated: bool,
+    claim: Claim,
     active_window: Option<HWND>,
     menu: Menu,
     /// The window in front before it.
@@ -746,7 +776,7 @@ thread_local! {
 /// `position` in the primary work area, at the dock's scale; `NotWin32` without the dock to
 /// measure, and `None` inside a dock turn, to ask again.
 fn frame(opening: u64, position: Position) -> Option<Result<Placement, WindowError>> {
-    if dock::busy() {
+    if dock::busy() || SERVING.get().is_some_and(|s| s.claim == Claim::Acquiring) {
         return None;
     }
     SERVING.set(Some(Serving {
@@ -799,18 +829,20 @@ fn show(
     }
     let Some(mut serving) = SERVING
         .get()
-        .filter(|s| s.opening == opening && !s.activated)
+        .filter(|s| s.opening == opening && s.claim == Claim::Ready)
     else {
         return Some(TypingEvent::Shown(opening));
     };
-    serving.activated = true;
+    serving.claim = Claim::Acquiring;
     SERVING.set(Some(serving));
-    let window = binding::panel().filter(|&window| presence::shown(window));
+    let window =
+        binding::panel().filter(|&window| presence::shown(window) && shape::passive(window));
     let activated = window.map(|window| (window, activate(window)));
     let active_window = activated
         .as_ref()
         .and_then(|(window, result)| (result.is_ok() && front() == *window).then_some(*window));
-    if SERVING.get().is_some_and(|s| s.opening == opening) {
+    if let Some(mut serving) = SERVING.get().filter(|s| s.opening == opening) {
+        serving.claim = Claim::Tried;
         serving.previous = activated
             .as_ref()
             .and_then(|(_, activation)| activation.as_ref().ok().copied().flatten());
@@ -892,11 +924,24 @@ fn hide(ask: TypingAsk) -> Option<bool> {
     let Some(serving) = SERVING.get().filter(|s| s.opening == opening) else {
         return Some(false);
     };
+    if serving.claim == Claim::Acquiring {
+        return None;
+    }
     SERVING.set(None);
-    if restore && let (Some(previous), Some(window)) = (serving.previous, binding::panel()) {
+    if restore
+        && let Some(previous) = serving.previous
+        && let Some(window) = serving.return_owner(binding::panel(), focus::foreground())
+    {
         focus::restore(window, previous);
     }
     Some(true)
+}
+
+impl Serving {
+    fn return_owner(self, panel: Option<HWND>, front: HWND) -> Option<HWND> {
+        self.active_window
+            .filter(|window| Some(*window) == panel && *window == front)
+    }
 }
 
 #[cfg(test)]

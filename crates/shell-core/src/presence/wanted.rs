@@ -499,6 +499,7 @@ impl Surfaces {
     /// panel is asked or a handover runs.
     fn ask(&mut self, tab: Tab, from: Asker) -> Option<Effect> {
         match self.open {
+            Open::Dock if self.fullscreen => None,
             Open::Dock => {
                 let (panel, ask) = self.new_panel(tab, from);
                 self.open = Open::Panel(panel);

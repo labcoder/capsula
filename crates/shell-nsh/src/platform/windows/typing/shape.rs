@@ -39,6 +39,16 @@ pub(super) fn passive(hwnd: HWND) -> bool {
     ex & bits == bits
 }
 
+#[cfg(test)]
+pub(super) fn make_passive(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, WS_EX_NOACTIVATE};
+    let style = isize::try_from((WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE).0)
+        .expect("the test panel styles fit");
+    // SAFETY: this fresh, hidden test window has no initial extended style.
+    unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style) };
+    assert!(passive(hwnd));
+}
+
 pub(super) fn fits(hwnd: HWND, shape: RoundedRect) -> bool {
     let mut actual = RECT::default();
     // SAFETY: the marker identifies the window, and the output lives for this call.

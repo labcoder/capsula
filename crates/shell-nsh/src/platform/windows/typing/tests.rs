@@ -13,6 +13,7 @@ use super::*;
 /// shows the panel.
 fn shown() -> Window {
     let window = Window::top_level();
+    shape::make_passive(window.0);
     presence::place(window.0, [0, 0, 0, 0]).expect("shown");
     window
 }
@@ -105,7 +106,14 @@ fn hiding_or_refusing_a_reopen_keeps_the_mounted_field_and_fences_late_focus() {
                 Ok(NativeEvent::Typing(TypingEvent::Refused(2)))
             ));
         }
-        assert!(panel.end_opening(2));
+        assert!(
+            panel
+                .end_opening(TypingAsk::Hide {
+                    opening: 2,
+                    restore: false
+                })
+                .is_some()
+        );
         assert!(
             !opening.live(now),
             "the pending native activation is fenced"
@@ -198,6 +206,159 @@ fn an_opening_activates_once() {
 }
 
 #[test]
+fn foreground_transaction_refuses_a_mouse_active_window_before_sampling_the_front() {
+    let window = Window::top_level();
+    presence::place(window.0, [0, 0, 0, 0]).expect("shown");
+    let _marker = panel_under(window.0);
+    serve(1);
+    let tries = Cell::new(0);
+    assert_eq!(
+        show(1, counted(&tries), || window.0),
+        Some(TypingEvent::Refused(1))
+    );
+    assert_eq!(
+        tries.get(),
+        0,
+        "a click could already have replaced the foreground"
+    );
+}
+
+#[test]
+fn foreground_transaction_keeps_the_acquired_window_until_field_rollback() {
+    for (stage, late) in [
+        (Admission::Acquiring, false),
+        (Admission::Focusing, false),
+        (Admission::Confirming, true),
+    ] {
+        let (send, reports) = async_channel::unbounded();
+        let panel = Panel::new(send, Owner::detached());
+        let now = Instant::now();
+        let (arrival, _stopped) = panel.begin(7, now);
+        panel.window_life.set(Some(7));
+        panel
+            .window
+            .replace(Some(nsh_core::element::desktop::main_window()));
+        panel.admission.set(stage);
+        if late {
+            panel.finish(7, TypingEvent::Activated(7), arrival.due);
+        } else {
+            panel.finish(7, TypingEvent::Refused(7), now);
+        }
+        assert!(matches!(
+            reports.try_recv(),
+            Ok(NativeEvent::Typing(TypingEvent::Refused(7)))
+        ));
+        assert_eq!(
+            panel.window_life.get(),
+            Some(7),
+            "the acquired HWND must survive until rollback"
+        );
+        panel.finish(7, TypingEvent::Activated(7), now);
+        assert!(
+            reports.is_empty(),
+            "a late callback cannot complete a refused opening"
+        );
+        assert_eq!(
+            panel.end_opening(TypingAsk::Hide {
+                opening: 7,
+                restore: false
+            }),
+            Some(TypingAsk::Hide {
+                opening: 7,
+                restore: true
+            })
+        );
+        assert_eq!(
+            panel.end_opening(TypingAsk::Hide {
+                opening: 7,
+                restore: true
+            }),
+            None,
+            "the failed opening retires only once"
+        );
+        assert_eq!(
+            panel.window_life.get(),
+            Some(7),
+            "hide must not discard before its native restore turn"
+        );
+    }
+}
+
+#[test]
+fn foreground_transaction_confirmed_and_cancelled_openings_respect_the_dismissal_origin() {
+    for (restore, confirmed, expected_restore) in [
+        (false, true, false),
+        (true, true, true),
+        (false, false, true),
+    ] {
+        let (send, reports) = async_channel::unbounded();
+        let panel = Panel::new(send, Owner::detached());
+        let now = Instant::now();
+        let (_arrival, _stopped) = panel.begin(2, now);
+        panel.admission.set(Admission::Confirming);
+        if confirmed {
+            panel.finish(2, TypingEvent::Activated(2), now);
+            assert!(matches!(
+                reports.try_recv(),
+                Ok(NativeEvent::Typing(TypingEvent::Activated(2)))
+            ));
+        }
+        assert_eq!(
+            panel.end_opening(TypingAsk::Hide {
+                opening: 1,
+                restore: !restore
+            }),
+            None,
+            "a stale close does not change ownership"
+        );
+        assert_eq!(
+            panel.end_opening(TypingAsk::Hide {
+                opening: 2,
+                restore
+            }),
+            Some(TypingAsk::Hide {
+                opening: 2,
+                restore: expected_restore
+            })
+        );
+        panel.finish(2, TypingEvent::Activated(2), now);
+        assert!(reports.is_empty(), "a late receipt cannot reactivate");
+    }
+}
+
+#[test]
+fn foreground_transaction_returns_only_from_the_verified_panel_that_still_owns_focus() {
+    // These handles are identity tokens only; no OS call ever receives them.
+    let panel = HWND(std::ptr::without_provenance_mut(1));
+    let other = HWND(std::ptr::without_provenance_mut(2));
+    let held = Serving {
+        active_window: Some(panel),
+        ..Default::default()
+    };
+    assert_eq!(held.return_owner(Some(panel), panel), Some(panel));
+    assert_eq!(
+        held.return_owner(Some(panel), other),
+        None,
+        "the user switched away"
+    );
+    assert_eq!(
+        held.return_owner(Some(other), other),
+        None,
+        "a replacement marker is not the acquired window"
+    );
+    assert_eq!(
+        held.return_owner(None, panel),
+        None,
+        "a discarded window no longer proves ownership"
+    );
+    assert_eq!(
+        Serving::default().return_owner(Some(panel), panel),
+        None,
+        "the panel never acquired focus"
+    );
+}
+
+#[test]
 fn an_activation_that_asks_again_inside_it_is_not_repeated() {
     let window = shown();
     let _marker = panel_under(window.0);
@@ -205,6 +366,15 @@ fn an_activation_that_asks_again_inside_it_is_not_repeated() {
     let inner = Cell::new(None);
     serve(1);
     let reentered = |hwnd| {
+        assert_eq!(
+            hidden::<true>(1),
+            None,
+            "retirement waits for the saved foreground"
+        );
+        assert!(
+            frame(2, Position::Center).is_none(),
+            "a superseding ticket cannot erase an in-flight claim"
+        );
         inner.set(show(1, counted(&tries), || window.0));
         counted(&tries)(hwnd)
     };

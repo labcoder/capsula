@@ -470,7 +470,8 @@ window never suppresses the dock, including with an auto-hidden taskbar.
 
 The pump passes the observation to `Surfaces`, which treats an unavailable reading as clear.
 Fullscreen hides the bar and peek, dismisses docked typing without restoring focus, and ignores
-double tap. The dock starts each placement lifetime with an empty hit mask and draws nothing
+double tap. The tray remains usable, but cannot open a docked panel over the fullscreen app.
+The dock starts each placement lifetime with an empty hit mask and draws nothing
 until the pump asks it to show; keys and tray stay installed while the dock is covered. The
 existing display-change turn places the dock again when the primary display, resolution or DPI
 changes, without changing the saved dock position. Gate builds log aggregate sample and
@@ -482,11 +483,13 @@ The click-through overlay draws the panel's glass, Kumo and his trail. A separat
 frameless `Panel` owned by the overlay draws the Chat field at its final size; the conversation
 body is empty. A click inside the exposed peek, a double tap, the tray icon, or **Open Kumochi**
 asks for the keyboard. The bar, hover, voice and status changes cannot make that request.
-The icon toggles; the menu command only opens. A tray request never restores focus to the taskbar.
+The icon toggles; the menu command only opens. Dismissing an activated tray request does not
+restore focus to the taskbar.
 
 `presence::wanted::Surfaces` issues one opening ticket and distinguishes a request, a confirmed
 show and a confirmed activation. The native panel starts no work until a dock is placed.
-Each callback names its opening; a late hide, focus or refusal cannot act on a reopened panel.
+Native requests and their replies carry that ticket. Callbacks from the mounted field belong
+to the window lifetime; discarding the window retires its callbacks.
 
 ```mermaid
 sequenceDiagram
@@ -505,15 +508,20 @@ The overlay takes the panel envelope before its first spring frame. The proxy ke
 bitmap; only its input rows change. The glass grows from the peek's rectangle (from the pill on
 a direct open), while Kumo moves to the header. On close the larger envelope stays until the
 withdrawal settles. A reversal keeps it large; a fresh display or scale ends the old motion.
+If placement changes while the native field is still arriving, the opening is refused.
 Animation does not resize the panel window and typing does not wait for the spring.
 
-The panel's native marker identifies its HWND by parent, lifetime and process. Failure to place,
+The panel's native marker identifies its HWND by parent, lifetime and process. The panel stays
+mouse-passive until its explicit foreground request succeeds. If the field then fails to confirm
+focus, the panel returns the foreground it acquired before retiring, unless the user has already
+switched away. Failure to place,
 shape or activate it ends the opening. A refusal discards a partial first window but hides a reused
 window without destroying its mounted field. The root keeps committed draft text in memory across both. Enter does
 not send a request, and the draft never enters the pump, logs or storage.
 
-Escape outside composition dismisses the panel and may restore the previous window only if the
-panel still has the foreground and the previous HWND still belongs to its original process.
+The field handles Escape outside composition directly; the shared keyboard map and its ordering
+with other panel actions are not implemented here. Escape may restore the previous window only
+if the panel still has the foreground and the previous HWND still belongs to its original process.
 A confirmed departure to another app closes without restoring. An activation change within
 Kumochi or an input-method interaction is not by itself evidence of departure.
 
