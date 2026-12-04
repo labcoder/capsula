@@ -3,11 +3,11 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use kumochi_protocol::Secret;
-use kumochi_protocol::message::SavedSignInFailure;
+use kumochi_protocol::message::{EraseState, SavedSignInFailure};
 use zeroize::Zeroizing;
 
 use crate::connections::clock::Clock;
@@ -175,16 +175,62 @@ pub struct Worker<S: CredentialStore> {
     /// Whether this worker holds the vault, and so the session lock: set once it opens, and
     /// cleared before it drops. Claude Code's lane reads it before taking its own lock.
     held: Arc<AtomicBool>,
-    /// Whether the vault this worker opened binds its rows to the file's custody (v6): set once it
-    /// opens one, cleared before it drops. Delete everything reads it before it records anything.
-    custody: Arc<AtomicBool>,
+    /// Which vault this worker opened: set once it opens, cleared before it drops. Delete
+    /// everything reads it before it records anything.
+    opened: OpenedVault,
+}
+
+/// The vault a credential worker holds, as Delete everything must know it (OSC-1352).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Opened {
+    /// None is open yet, or the worker is gone, so its custody is unknown.
+    Nothing,
+    /// A v5 vault, made before custody: every copy of its folder holds the same rows, so nothing
+    /// tells this profile's credentials from a copy's (OSC-1345).
+    V5,
+    /// A v6 vault, whose rows custody binds to its own file.
+    V6,
+}
+
+impl Opened {
+    /// Why Delete everything refuses this vault before it records anything; none for v6.
+    pub(crate) fn erase_refusal(self) -> Option<EraseState> {
+        match self {
+            Self::Nothing => Some(EraseState::Failed),
+            Self::V5 => Some(EraseState::TooOld),
+            Self::V6 => None,
+        }
+    }
+}
+
+/// [`Opened`], shared from the credential thread with the brain's loop.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OpenedVault(Arc<AtomicU8>);
+
+impl OpenedVault {
+    pub(crate) fn get(&self) -> Opened {
+        match self.0.load(Ordering::Acquire) {
+            1 => Opened::V5,
+            2 => Opened::V6,
+            _ => Opened::Nothing,
+        }
+    }
+
+    pub(crate) fn set(&self, opened: Opened) {
+        let tag = match opened {
+            Opened::Nothing => 0,
+            Opened::V5 => 1,
+            Opened::V6 => 2,
+        };
+        self.0.store(tag, Ordering::Release);
+    }
 }
 
 impl<S: CredentialStore> Drop for Worker<S> {
     fn drop(&mut self) {
         // Cleared first: the vault, and with it the lock, drops after this.
         self.held.store(false, Ordering::Release);
-        self.custody.store(false, Ordering::Release);
+        self.opened.set(Opened::Nothing);
     }
 }
 
@@ -278,7 +324,7 @@ impl<S: CredentialStore> Worker<S> {
             clock,
             jumped: false,
             held: Arc::new(AtomicBool::new(false)),
-            custody: Arc::new(AtomicBool::new(false)),
+            opened: OpenedVault::default(),
         }
     }
 
@@ -287,9 +333,9 @@ impl<S: CredentialStore> Worker<S> {
         Arc::clone(&self.held)
     }
 
-    /// Whether the vault this worker opened binds its rows to custody, for Delete everything.
-    pub(crate) fn custody(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.custody)
+    /// Which vault this worker opened, for Delete everything.
+    pub(crate) fn opened(&self) -> OpenedVault {
+        self.opened.clone()
     }
 
     /// Runs one job to its end. Blocking: call it off the core loop.
@@ -436,9 +482,11 @@ impl<S: CredentialStore> Worker<S> {
                     opened => break opened?,
                 }
             };
-            if vault.binds_custody() {
-                self.custody.store(true, Ordering::Release);
-            }
+            self.opened.set(if vault.binds_custody() {
+                Opened::V6
+            } else {
+                Opened::V5
+            });
             self.vault = Some(vault);
             self.held.store(true, Ordering::Release);
         }

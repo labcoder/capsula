@@ -151,6 +151,25 @@ fn one_erase_per_connection_fences_writes_until_its_answer() {
     assert_eq!(runs.check_draft("restarting"), Err(Refused::Busy));
 }
 
+/// OSC-1352: a too-old profile's answer ends the request like Busy, and a start never sends one.
+#[test]
+fn a_too_old_answer_ends_the_request_and_spends_the_connection() {
+    let paste = KeyPaste::default();
+    let mut runs = ready(3);
+    runs.confirm_erase(true, &paste, |_| true).unwrap();
+    assert_eq!(runs.profile_erased(3, None, EraseState::TooOld), None);
+    assert_eq!(runs.check_draft("fenced"), Err(Refused::Busy));
+    assert_eq!(
+        runs.profile_erased(3, Some(1), EraseState::TooOld),
+        Some(EraseUpdate::TooOld)
+    );
+    assert_eq!(runs.check_draft("open again"), Ok(()));
+    assert_eq!(
+        runs.confirm_erase(true, &paste, |_| panic!("spent on this connection")),
+        Err(Refused::Busy)
+    );
+}
+
 #[test]
 fn a_maintenance_start_retries_after_incomplete_until_complete() {
     let paste = KeyPaste::default();
