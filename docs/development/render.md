@@ -296,25 +296,29 @@ the stage side sits; off Windows the same names exist and `Visual::new` answers 
   caught at the present poisons: on Direct3D 12 every failing `Present` loses the device, so a
   caught error with the device live is one of core's own refusals before the native call, which
   leaves the image in doubt.
-- **Release.** `Gpu::release_surface` polls without blocking, up to 2,000 times a millisecond
-  apart, about 2 s, until every submission the device counted has retired by its own callback,
-  then drops the surface and gives its charge back (`Released::Dropped`). Otherwise it forgets
-  the surface, keeps the charge and poisons (`Forgotten`). A lost device, latched or reported
-  removed by Direct3D, answers `Forgotten` too unless its rest was proved before the loss: the
-  release checks before each poll and again just before it would drop the surface, since
-  unconfiguring a swap chain whose device was removed with work in flight, or tearing that
-  device down, can crash the process. A surface dropped without a release poisons too, since a
-  drop can't prove the GPU is done with it.
+- **Release.** `Gpu::release_surface` reads the device's watch and polls without blocking, up to
+  2,000 times a millisecond apart, about 2 s, until the device's rest is proved (see "A device
+  lost at rest") and every submission it counted has retired by its own callback, then drops the
+  surface and gives its charge back (`Released::Dropped`). Otherwise it forgets the surface,
+  keeps the charge and poisons (`Forgotten`). A device still there owes the proof like a lost
+  one: unconfiguring a swap chain whose device was removed with work in flight, or tearing that
+  device down, can crash the process, and a check that finds the device there can't rule out a
+  removal just after it. A lost device, latched or reported removed by Direct3D, answers
+  `Forgotten` unless its rest was proved before the loss. A surface dropped without a release
+  poisons too, since a drop can't prove the GPU is done with it.
 - **Poison.** One flag for the process, never cleared, set by whatever leaves an image or a
   submission in doubt: no image with something seen, a latch set after the draw or its
   submission, a submission not counted while a surface is configured, an error caught at the
   present with the device live, a panic or early return with the image held, a release
-  whose work didn't retire, and a device lost while a surface is configured and its rest not
-  proved, decided at the surface's release. It forgets a clone of the device and the queue so wgpu-core never tears
-  them down, `Gpu::open` answers `NoDevice` and every other call `Poisoned`, and a poisoned
-  device is never polled. A loss seen at the records' write or Direct3D's present answers
-  `Lost` and doesn't poison there; the surface's release poisons, since the frame before it is
-  unproved.
+  whose work didn't retire or whose device's rest stayed unproved through its polls, and a
+  device lost while a surface is configured and its rest not proved, decided at the surface's
+  release. It forgets a clone of the device and the queue so wgpu-core never tears them down,
+  `Gpu::open` answers `NoDevice` and every other call `Poisoned`, and a poisoned device is
+  never polled. A loss seen at the records' write or Direct3D's present answers
+  `Lost` and doesn't poison there; the surface's release decides. A loss at the write, with
+  nothing handed since rest was last proved, leaves that proof standing and the surface is
+  dropped. A loss at the present comes after the frame was handed, so nothing proves its rest
+  and the release poisons.
 - **Waits.** Taking an image can wait up to 1 s for a free buffer, and Direct3D 12 swallows the
   timeout, so there is no status to act on. A configure first waits, without bound, for every
   earlier submission core tracks. Presenting and configuring wait as long as Direct3D does, and
@@ -359,8 +363,9 @@ still poisons; that is a stated limit (below).
 - **Why rest decides.** With a frame in flight at the removal, Microsoft's software renderer
   keeps running that frame on its worker threads, while wgpu, seeing the device lost, skips its
   waits and frees the swap chain's buffers under them: a use after free inside `d3d10warp.dll`.
-  No order of teardown avoids it, and forgetting the device doesn't help, since Direct3D 12 keeps
-  one device per adapter per process and opens no new one while a removed one is still held.
+  No order of teardown that was tried avoided it (the table below), and forgetting the device
+  doesn't help, since Direct3D 12 keeps one device per adapter per process and opens no new one
+  while a removed one is still held.
   With nothing in flight there is nothing to free under, and the same teardown is safe.
 - **The proof.** Rest has to be proved before the loss: after a removal every fence reads
   complete, so nothing read then can tell finished work from abandoned work. `Gpu` keeps one
@@ -380,19 +385,25 @@ still poisons; that is a stated limit (below).
   more wake, when its marker is reached.
 - **The read.** `Gpu::observe` reads the watch without polling wgpu: it latches a removal as
   `Lost`, queues a marker behind handed work, or proves rest. The stage calls it once a turn,
-  where the turn is about to wait, after any frame's answer.
-- **The release.** `Gpu::release_surface` on a lost device whose rest is proved polls as it does
-  on a live one; wgpu's own count retires at the first poll, the surface is dropped and its
-  charge comes back (`Released::Dropped`). Lost without the proof, it forgets and poisons as
-  before.
+  where the turn is about to wait, after any frame's answer. A marker the queue or the wake
+  refuses leaves the work handed: the next read tries again, nothing wakes for it meanwhile, and
+  a loss before then counts as one with work in flight.
+- **The release.** `Gpu::release_surface` makes the same read at each poll and drops a surface
+  only once rest is proved, on a device still there as on a lost one, so a removal at any moment
+  of the teardown finds nothing in flight. On a lost device whose rest is proved, wgpu's own
+  count retires at the first poll, the surface is dropped and its charge comes back
+  (`Released::Dropped`). Lost without the proof, it forgets and poisons as before.
 - **A new device.** The stage drops a device that is lost at rest with no surface left on it
-  (`Gpu::spent`), after the read that found the loss or after the retire's release, and the next
-  `Open` makes a new one. Direct3D 12 opens it only once nothing in the process holds the
-  removed device; until then an open answers `Device`, and each later open tries again.
+  (`Gpu::spent`): after the read that found the loss, after the retire's release, or as an
+  `Open` is about to use it. That `Open`, or the next, makes a new one. Direct3D 12 opens it
+  only once nothing in the process holds the removed device; until then an open answers
+  `Device`, and each later open tries again.
 - **The stated limit.** A loss with work in flight, from a submission until its marker is read
   as reached, forgets the surface and poisons: drawing stays off until restart. That includes a
-  marker reached but not yet read, a window of one wake. Only a renderer in a process of its
-  own would recover it (OSC-1344).
+  marker reached but not yet read, a window of one wake, and an `Open` whose configure meets
+  the removal: the lost device then has work handed, no proof and no surface, so it is kept and
+  every later open answers `Device`. No teardown tried in the process recovered a frame in
+  flight; a renderer in a process of its own would (OSC-1344).
 - **Another system's watch.** The contract is the platform module's: a wake when the device
   finished what it was handed or is gone, and one read that tells the two apart. Metal has a
   completed handler on the present's command buffer and a removal notification for the device.
@@ -417,9 +428,11 @@ adapter (`d3d10warp.dll` 10.0.26100.9818), the device removed through
 | The same with no frame presented, or a write queued | not run | 0 of 60 |
 | Removed after a blocking poll or a rest, no marker | 0 of 120 | 0 of 140 |
 
-Every order that passed on the small surface was a delay that failed on the large one; only
-proved rest passed on both, and every run that asked for a new device then got one and presented
-to it.
+These are removals induced on one build of the software renderer, not driver resets. No teardown
+tried after a removal with a frame in flight was clean at both sizes: the delays that were clean
+on the small surface failed on the large one. Rest reached before the removal was clean at both,
+whether a marker, a blocking poll or a timed rest showed it, and every such run that asked for a
+new device got one and presented to it.
 
 ## The pictures a host shows
 
