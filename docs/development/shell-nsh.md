@@ -196,6 +196,16 @@ order. A poll that finds nothing waiting starts the count again. Only the link's
 the native senders the root keeps never hold a dead link open, and the native route's end only
 stops its reads. There is no timer or tick in the pump: a deadline arrives as `Due`.
 
+**The drawing's route.** `serve` is `run` with no stage route, which is what production runs, so
+the two routes and `TURNS` above are unchanged. Given a `Stage` (the drawing owner's tests do),
+`run` takes a third route, the stage thread's events, in the same rotation (link, native, stage),
+with a third turn per poll. After every event of any route the pump settles the drawing
+(`Driver::settle`, below) and keeps one timer, made by the stage's `timer` for the deadline settle
+returns. A new deadline replaces it and the old one drops, which cancels it (NativeShell's
+`timer_until` cancels on drop). No deadline means no timer, so a drawing at rest never wakes the
+pump. When the link ends, the events still queued on the stage route are given to the painter so
+their leases come home, but they aren't applied.
+
 A reconnect repeats the credential read and the brain launch that the start limit exists for, and
 the link's own attempt deadline can't interrupt them, so with no flag `Reconnecting` arms the
 attempt limit again until the next open `Connected`.
@@ -203,12 +213,30 @@ attempt limit again until the next open `Connected`.
 ### The drawing owner's port
 
 `drawing.rs` is shell-core's drawing owner (`presenter::owner`) over this shell, built ahead of the
-switch: nothing constructs it yet, `Shell` still holds the `Refuser`, and `main.rs` declares it
-under `expect(dead_code)`. `Drawings` holds the presenter, its frame loop, the scene watchdog's
-deadline with the session it was armed in, the queued preparations (`Work`, each run off the engine
-thread with a text measure), the last synced sample, whether the host's receipts say it is shown,
-and whether a cut is owed. `Driver` borrows the reducer's link, session and settings, the
-`Drawings` and the root's acts, and implements `owner::Port`:
+switch. `Shell` holds `Scenes::Refused` (the `Refuser`) or `Scenes::Drawn`, the owner, but only tests
+build the second (`Shell::drawing`), so production still refuses every drawing. `Drawings` holds the
+presenter, its frame loop, the scene watchdog's deadline with the session it was armed in, the
+renderer's `Painter`, the `Spawn` that runs each preparation (`Work`) off the engine thread with a
+text measure (its `Completion` comes back as `NativeEvent::Prepared`), the last synced sample,
+whether that sample changed since the painter last painted, the painter due already asked about,
+whether the host's receipts say it is shown, and whether a cut is owed. The painter posts to a
+`Sink` on a bounded route of `SINK_EVENTS` (render's limit on what the stage may owe at once), so a
+post neither waits nor allocates. `Driver` borrows the reducer's link, session and settings and the
+`Drawings`, and implements `owner::Port`. The acts it asks for (a sealed session's `Act::End`) go
+to the root through `Shell`, which forgets attention for them as the refuser's seal does:
+
+```mermaid
+flowchart LR
+  link[link events] --> pump
+  natives["native events (Prepared)"] --> pump
+  stage[stage thread events] --> pump
+  timer[one drawing timer] --> pump
+  pump -->|each event| driver[Driver]
+  driver -->|settle: cut, paint, deadline| painter[Painter]
+  painter -->|requests| stagethread[stage thread]
+  stagethread -->|Sink| stage
+  driver -->|deadline| timer
+```
 
 - **Intake.** `connected` starts the presenter on the session's generation. `described` passes the
   connection's `ScenesV1`, or an empty list for a legacy `Scenes`. `scene` passes every scene
@@ -224,9 +252,22 @@ and whether a cut is owed. `Driver` borrows the reducer's link, session and sett
   step, and again when it forgets a connection. A `ConsumptionReady` re-enters the batch, so one
   dispatch can cut twice. `cut` sets a flag and `take_cut` takes it, so any number of cuts before
   the painter takes one owe one.
-- **Not wired yet.** `place` does nothing until the dock's geometry reaches the engine, `arm_frame`
-  asks for no frame callback until the painter's ticks do, and `counted` is false until the host's
-  receipts say it is shown. Narration, the plain escape, line repaints, activity and run changes
+- **Stage events.** `stage` gives each event to the painter (`Painter::take`). A paint that failed or
+  counted is acknowledged to the owner (`owner::ack_paint`); a tick draws a frame (`owner::frame_at`)
+  and asks for another only while the drawing moves and the painter is open; a barrier's report asks
+  after an overdue host (`owner::overdue`). `prepared` hands a worker's `Completion` to the owner.
+  Any other data frame credits its bytes only on its own connection.
+- **Settle.** After every event, `settle` takes the owed cut first, so it fences every later
+  submission, then paints the committed sample once if it changed (`sync` latches that, never
+  painting inside an owner sequence) or the painter owes a paint. A picture that fails to record is
+  refused through `ack_paint`, which can cut, so the cut is retaken and the paint tried again, at
+  most once per picture. It returns the earliest deadline: the watchdog's or the painter's next
+  due. A due already asked about is left out, so a stuck one never wakes the pump again but can't
+  hide the watchdog, and a closed painter has none while the watchdog still stands. `due` fires
+  the watchdog if its deadline is past and asks after an overdue host if a painter due is.
+- **Not wired yet.** `place` does nothing until the dock's geometry reaches the engine, and
+  `counted` follows `host_shown`, which nothing calls until the host's receipts reach it.
+  Narration, the plain escape, line repaints, activity and run changes
   do nothing: this shell asks for plain narration and has no run state to update. What the next
   parts inherit:
   - Every frame is a live run's (`RunDisposition::Live`), so a stopped run's late commit is still
@@ -237,9 +278,8 @@ and whether a cut is owed. `Driver` borrows the reducer's link, session and sett
     that can't be shown can't fire here; the overdue path is the refusal.
   - When `place` becomes real, the intake sites must place or clear too: `scene` places before a
     current frame and `connected` clears the stage, as the GPUI shell's do.
-  - The painter takes the cut once after each dispatch, `ended`'s included, before the next event,
-    and `take_work` runs every turn, after `ended` too, since a queued job holds a presenter worker
-    slot.
+  - Nothing opens the host, measures text or stages with the renderer's `Stager` in production yet;
+    those come with the host and the switch.
 
 ## The hidden window's binding
 

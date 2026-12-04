@@ -68,9 +68,9 @@ pub struct Tick {
 }
 
 /// The host shell's route for events. It is called on the stage thread, must not block, must not
-/// allocate once warm and must keep the order it is given, and it must hold twelve events at once:
-/// three frames, one each of barrier, open, retire, restack and tick, an `Ended`, a `Stopped`,
-/// and two kept for the capture cover's receipts.
+/// allocate once warm and must keep the order it is given, and it must hold twelve events at once
+/// ([`SINK_EVENTS`](crate::limits::SINK_EVENTS)): three frames, one each of barrier, open, retire,
+/// restack and tick, an `Ended`, a `Stopped`, and two kept for the capture cover's receipts.
 pub trait EventSink: Send + 'static {
     /// Delivers one event.
     ///

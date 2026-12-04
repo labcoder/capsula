@@ -4352,6 +4352,7 @@ version = "0.1.2"
 dependencies = [
  "async-channel",
  "kumochi-protocol",
+ "kumochi-render",
  "kumochi-scene",
  "kumochi-shell-core",
  "nsh-base",

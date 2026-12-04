@@ -46,6 +46,10 @@ windows-core = { version = "0.62", default-features = false }
 # The point `DrawTextLayout` takes, which `windows` doesn't re-export; the version it resolves.
 windows-numerics = { version = "0.3.1", default-features = false }
 
+[features]
+# The fake stage other crates' tests drive a painter with.
+test-support = []
+
 [dev-dependencies]
 # The presenter fixtures the painter's tests drive.
 kumochi-shell-core = { workspace = true, features = ["test-support"] }
