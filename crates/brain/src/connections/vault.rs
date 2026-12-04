@@ -27,13 +27,6 @@ use crate::platform::credential::{
     CredentialStore, CredentialStoreError, Owner, SecretBytes, authority_gone,
 };
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the maintenance start that erases lands in the next change"
-    )
-)]
 pub(crate) mod erase;
 mod github;
 pub(crate) mod staging;

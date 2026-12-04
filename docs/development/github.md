@@ -32,6 +32,11 @@ Deactivation only updates focus: switching to the browser leaves Settings open.
 The brain's durable Connected transition is completion. A later CancelConnect is
 ignored and EOF preserves that credential, even if its view has not reached the
 shell; reopening Settings shows it and Sign out removes it.
+Client construction has at most 15 seconds. A device attempt builds once, before
+requesting the code, and uses that client for each poll and the approving identity
+check. Cancellation retires its unsent operation immediately. An issuing request
+already dispatched keeps its erase permit until it settles; its result cannot revive
+a canceled attempt.
 
 ## Shell snapshots
 
@@ -249,10 +254,12 @@ remaining lifetime has a positive delay. An access token already unusable when r
 verification or a successful fresh-pair save completes ends in NeedsSignIn. A fresh
 pair that expires during its identity check still gets its one credential save first.
 An expired stored pair found at startup still gets one automatic recovery; an
-expired fresh replacement cannot chain that recovery. The machine first advances
-its fence, revokes consumers and saves `refresh_sent=true` on the existing
-credential FIFO. Only that save's acknowledgment admits one refresh request. The
-returned pair is verified against the same numeric account and saved atomically
+expired fresh replacement cannot chain that recovery. The machine advances its
+fence and revokes consumers, then the runtime builds the rotation's client before
+the machine can save `refresh_sent=true` on the existing credential FIFO. A build
+failure or timeout leaves the original pair unspent and unverified. Only the mark's
+acknowledgment admits one refresh request. The same client verifies the returned
+pair against the same numeric account, then the pair is saved atomically
 with `refresh_sent=false` before Connected returns. Failed or lost rotation cannot
 resend the old refresh token. Restart with a spent marker or expired refresh
 credential shows NeedsSignIn instead. Explicit cancellation retires the rotation;
@@ -298,8 +305,10 @@ stateDiagram-v2
     NotVerified --> SignedOut: Sign out
     Verifying --> NeedsSignIn: saved bearer refused
     Saving --> Connected: saved
-    Connected --> MarkingRefresh: access renewal due
-    Loading --> MarkingRefresh: access expired, refresh usable
+    Connected --> PreparingRefresh: access renewal due
+    Loading --> PreparingRefresh: access expired, refresh usable
+    PreparingRefresh --> MarkingRefresh: client built
+    PreparingRefresh --> NotVerified: canceled or local construction failed
     MarkingRefresh --> Refreshing: spent marker saved
     Refreshing --> Verifying: rotated pair
     Refreshing --> NeedsSignIn: failed or lost result

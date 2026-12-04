@@ -177,6 +177,21 @@ fn allow(h: &Harness) {
     h.store.0.lock().expect("fake lock").refusing = false;
 }
 
+#[test]
+fn a_superseded_queued_exchange_cannot_pin_a_fence_behind_a_refused_save() {
+    let mut h = Harness::new("account-superseded-permit");
+    h.op(AccountOp::SignIn);
+    h.callback("client-issued");
+    h.op(AccountOp::SignIn);
+    h.callback("client-issued");
+    h.op(AccountOp::SignIn);
+    refuse_all(&h);
+    h.reply(received(Some("refresh-first"), "subject-1", PLAN));
+    assert!(h.state.held(), "A's issued set stays in memory");
+    assert_eq!(h.sent.len(), 1, "B's queued code never went out");
+    assert!(h.state.gate.fence(), "B no longer owns a permit");
+}
+
 /// H1: a held set is saved again once per attempt move or Retry, never on every pass, however
 /// long the store keeps refusing.
 #[test]

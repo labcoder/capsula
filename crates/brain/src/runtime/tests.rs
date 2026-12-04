@@ -38,6 +38,8 @@ mod claude_publish;
 mod deletes;
 #[path = "drawing_tests.rs"]
 mod drawings;
+#[path = "erase_tests.rs"]
+mod erases;
 #[path = "github_tests.rs"]
 mod github;
 #[path = "hold_tests.rs"]
