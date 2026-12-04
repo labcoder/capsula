@@ -350,7 +350,7 @@ impl Accounts {
         self.state.gate.fence()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn gate(&self) -> &crate::connections::issuing::Gate {
         &self.state.gate
     }
