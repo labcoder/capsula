@@ -26,6 +26,11 @@ mod capture;
 mod dock;
 #[path = "../dock.rs"]
 mod dock_view;
+#[expect(
+    unsafe_code,
+    reason = "observes the foreground window and its display through Win32"
+)]
+mod fullscreen;
 mod keys;
 #[cfg_attr(
     not(test),
@@ -142,6 +147,7 @@ impl Component for EmptyApp {
         let keyed = link.clone().map(|link| (link, natives.clone()));
         drop(run_on_main_thread(move || {
             binding::watch(watcher);
+            fullscreen::start();
             if let Some((link, route)) = keyed {
                 keys::watch(link, route);
             }
@@ -373,7 +379,12 @@ async fn retire(natives: &Sender<NativeEvent>) {
     let asked = natives.try_send(NativeEvent::Quitting(told)).is_ok();
     shell::retired(
         asked.then_some(async move { settled.recv().await }),
-        || run_on_main_thread(watch::shutdown),
+        || {
+            run_on_main_thread(|| {
+                fullscreen::stop();
+                watch::shutdown();
+            })
+        },
         timer_until(Instant::now() + ANSWER),
     )
     .await;
@@ -465,7 +476,7 @@ pub(crate) fn run(deadline: Option<Instant>, backstop: Backstop) -> ExitCode {
     // shortcut: NativeShell's own `log` lines go nowhere, since their content (paths, foreign
     // error text) isn't vetted for Kumochi's log; bridge them through an allow-list of targets
     // once the shell shows something worth diagnosing.
-    run_app(
+    let exit = run_app(
         AppSource::Rust(root),
         AppOptions {
             app_id: constants::SHELL_APP_ID.to_owned(),
@@ -475,7 +486,10 @@ pub(crate) fn run(deadline: Option<Instant>, backstop: Backstop) -> ExitCode {
             cache: CacheOptions::off(),
             ..AppOptions::default()
         },
-    )
+    );
+    fullscreen::stop();
+    fullscreen::log_gate();
+    exit
 }
 
 #[cfg(test)]
