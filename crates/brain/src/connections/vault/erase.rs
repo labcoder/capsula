@@ -38,7 +38,7 @@ enum Lifetime {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Erased {
     /// Nothing of this profile's, or that may be, is left. `unattributed` counts the listed
-    /// generation chunk names a v6 authority has no row for, which are never touched.
+    /// generation chunk names a v6 authority has no admitted row for, which are never touched.
     Clean { unattributed: usize },
     /// A name of this profile's, or its authority's record of one, is still there, or whose a
     /// name is can't be told.

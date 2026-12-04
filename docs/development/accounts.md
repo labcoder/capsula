@@ -1259,18 +1259,19 @@ A pathname stamp says nothing about ownership: a profile that moved keeps its ol
 stamps, a fresh profile at that path would match them, and this profile's own names may carry a
 path it no longer has. Each listed name is classified on its own:
 
-- A generation name with a row: deleted.
-- With a v6 authority: a generation name without a row is left untouched and counted
+- A generation name with an admitted row: deleted. A quarantined row isn't admitted until the
+  custody proof releases it.
+- With a v6 authority: a generation name without an admitted row is left untouched and counted
   (`unattributed`, one per chunk name), and any other listed name, including one earlier builds
   wrote, is ignored. V6 records every name before it writes it, so its erase follows the rows
   alone.
-- With a v5 authority or none: a generation name without a row, or a name earlier builds wrote,
-  is left untouched whatever its stamp says, and keeps the erase `Remains`, which reports
-  **Connections remaining**.
+- With a v5 authority or none: a generation name without an admitted row, or a name earlier
+  builds wrote, is left untouched whatever its stamp says, and keeps the erase `Remains`, which
+  reports **Connections remaining**.
 
 What a v5 profile loses: names only its path stamp tied to it, such as those written before its
 `credentials.db` was lost and recreated, are no longer erased. Its names earlier builds wrote are
-not erased either, since nothing records whose they are. And any other profile's names under the
-same service now keep a v5 erase incomplete, because nothing tells them from this profile's.
-Delete everything reports these as remaining until they're removed in Credential Manager or by
-the profile that wrote them.
+not erased either, since nothing records whose they are. And any other profile's generation
+names, or names earlier builds wrote, under the same service now keep a v5 erase incomplete,
+because nothing tells them from this profile's. Delete everything reports these as remaining
+until they're removed in Credential Manager or by the profile that wrote them.
