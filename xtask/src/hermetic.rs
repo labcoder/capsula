@@ -770,12 +770,12 @@ fn own_entries(authority: &Path) -> Result<Option<Vec<String>>> {
                  AND EXISTS(SELECT 1 FROM pragma_table_list
                      WHERE schema = 'main' AND name = 'generations' AND type = 'table'
                        AND ncol = 8 AND strict = 1)
-                 AND (SELECT count(*) FROM pragma_table_xinfo('generations', 'main')
-                     WHERE hidden = 0 AND (
-                         (type = 'BLOB' AND name IN ('generation', 'custody'))
-                         OR (type = 'TEXT' AND name IN ('kind', 'state', 'store'))
-                         OR (type = 'INTEGER' AND name IN ('chunks', 'bytes', 'deleted_in'))
-                     )) = 8",
+                 AND NOT EXISTS(SELECT 1 FROM pragma_table_xinfo('generations', 'main')
+                     WHERE hidden <> 0 OR type IS NOT CASE
+                         WHEN name IN ('generation', 'custody') THEN 'BLOB'
+                         WHEN name IN ('kind', 'state', 'store') THEN 'TEXT'
+                         WHEN name IN ('chunks', 'bytes', 'deleted_in') THEN 'INTEGER'
+                     END)",
                 [],
                 |row| row.get(0),
             )?;
@@ -804,15 +804,10 @@ fn own_entries(authority: &Path) -> Result<Option<Vec<String>>> {
         _ => bail!("unsupported credential authority layout"),
     }
     let mut query = snapshot.prepare("SELECT generation, kind FROM generations")?;
-    let rows = query.query_map([], |row| {
-        Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?))
-    })?;
+    let rows = query.query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?;
     let mut targets = Vec::new();
     for row in rows {
         let (generation, kind) = row?;
-        let generation: [u8; 16] = generation
-            .try_into()
-            .map_err(|_| anyhow!("a generation id isn't 16 bytes"))?;
         let hex = generation_hex(&generation);
         targets.extend(
             (0..ACCOUNT_MAX_CHUNKS)
@@ -1160,62 +1155,46 @@ mod tests {
         }
     }
 
-    fn inline_authority(launch: &Path) -> Connection {
-        let data = launch.join("local/Kumochi Gate");
-        fs::create_dir_all(&data).expect("data folder");
-        let db = Connection::open(data.join(AUTHORITY_FILE)).expect("inline authority");
-        db.execute_batch(
-            "PRAGMA user_version = 6;
-             CREATE TABLE profile_host (singleton INTEGER PRIMARY KEY) STRICT;
-             CREATE TABLE generations (
-                 generation BLOB NOT NULL,
-                 kind TEXT NOT NULL,
-                 state TEXT NOT NULL,
-                 chunks INTEGER,
-                 bytes INTEGER,
-                 deleted_in INTEGER,
-                 custody BLOB NOT NULL,
-                 store TEXT NOT NULL DEFAULT 'private'
-             ) STRICT;",
-        )
-        .expect("inline metadata");
-        db
+    const SETTLED: &str = "INSERT INTO generations VALUES
+        (zeroblob(16), 'chatgpt', 'quarantined', NULL, NULL, NULL, zeroblob(32), 'private');";
+
+    fn inline_authority(file: &Path, seed: &str) {
+        fs::create_dir_all(file.parent().expect("data folder path")).expect("data folder");
+        Connection::open(file)
+            .expect("inline authority")
+            .execute_batch(&format!(
+                "PRAGMA user_version = 6;
+                 CREATE TABLE profile_host (singleton INTEGER PRIMARY KEY) STRICT;
+                 CREATE TABLE generations (generation BLOB NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL,
+                     chunks INTEGER, bytes INTEGER, deleted_in INTEGER, custody BLOB NOT NULL, store TEXT NOT NULL) STRICT;
+                 {seed}"
+            ))
+            .expect("inline authority contents");
     }
 
     #[test]
     fn cleanup_preserves_a_copied_inline_authoritys_owed_entries() {
         let dir = scratch::dir("gate-inline-cleanup");
-        let source = dir.join("source");
-        inline_authority(&source)
-            .execute(
-                "INSERT INTO generations VALUES
-                 (?1, 'chatgpt', 'quarantined', 1, 21, NULL, zeroblob(32), 'private')",
-                [[0x07_u8; 16].as_slice()],
-            )
-            .expect("quarantined generation");
+        let leaf = Path::new("local").join(GATE.data_dir).join(AUTHORITY_FILE);
+        let source = dir.join("source").join(&leaf);
+        inline_authority(
+            &source,
+            "INSERT INTO generations VALUES
+             (x'07070707070707070707070707070707', 'chatgpt', 'quarantined', 1, 21, NULL, zeroblob(32), 'private');",
+        );
         let root = dir.join("run");
         let copied = root.join("copied");
-        let leaf = Path::new("local/Kumochi Gate").join(AUTHORITY_FILE);
         let file = copied.join(&leaf);
-        fs::create_dir_all(file.parent().expect("authority folder")).expect("copied profile");
-        fs::copy(source.join(&leaf), &file).expect("copy the authority into this run");
-        let before = fs::read(&file).expect("copied authority bytes");
-        let fresh = root.join("fresh");
-        drop(inline_authority(&fresh));
-        let settled = root.join("settled");
-        inline_authority(&settled)
-            .execute(
-                "INSERT INTO generations VALUES
-                 (?1, 'chatgpt', 'quarantined', NULL, NULL, NULL, zeroblob(32), 'private')",
-                [[0x08_u8; 16].as_slice()],
-            )
-            .expect("quarantined tombstone");
-        let inventory = [
+        fs::create_dir_all(file.parent().expect("copied data folder")).expect("copied profile");
+        fs::copy(&source, &file).expect("copy the authority into this run");
+        let before = fs::read(&source).expect("original authority bytes");
+        inline_authority(&root.join("fresh").join(&leaf), "");
+        inline_authority(&root.join("settled").join(&leaf), SETTLED);
+        let inventory = BTreeSet::from([
             "Kumochi Gate/gen/chatgpt/07070707070707070707070707070707/0".to_owned(),
-            "Kumochi Gate/gen/chatgpt/08080808080808080808080808080808/0".to_owned(),
-        ]
-        .into();
-        let mut store = Fake(BTreeSet::clone(&inventory));
+            "Kumochi Gate/gen/chatgpt/00000000000000000000000000000000/0".to_owned(),
+        ]);
+        let mut store = Fake(inventory.clone());
 
         let error = remove_entries(&root, &mut store, Keep::Nothing).expect_err("copied debt");
 
@@ -1228,86 +1207,53 @@ mod tests {
         );
         assert_eq!(store.0, inventory, "neither generation grants a delete");
         assert_eq!(fs::read(file).expect("copied authority preserved"), before);
-        assert!(!fresh.exists(), "a new v6 launch is removed");
-        assert!(
-            !settled.exists(),
-            "a launch with only tombstones is removed"
-        );
+        assert!(!root.join("fresh").exists(), "empty v6 removed");
+        assert!(!root.join("settled").exists(), "tombstone-only v6 removed");
     }
 
     #[test]
-    fn cleanup_refuses_bad_inline_generation_bytes_kind_and_legacy_headers() {
-        for (name, width, kind, bytes, version) in [
-            ("wrong-id-width", 15, "chatgpt", None, 6),
-            ("unknown-kind", 16, "foreign", None, 6),
-            ("tombstone-with-bytes", 16, "chatgpt", Some(21), 6),
-            ("downgraded-header", 16, "chatgpt", None, 5),
+    fn cleanup_refuses_malformed_inline_inventories() {
+        let root = scratch::dir("gate-malformed-inline");
+        let inventory = BTreeSet::from([
+            "Kumochi Gate/gen/chatgpt/00000000000000000000000000000000/0".to_owned(),
+            "Kumochi Gate/gen/foreign/00000000000000000000000000000000/0".to_owned(),
+        ]);
+        for (name, mutation) in [
+            (
+                "wrong-id-width",
+                "UPDATE generations SET generation = zeroblob(15)",
+            ),
+            ("unknown-kind", "UPDATE generations SET kind = 'foreign'"),
+            ("tombstone-with-bytes", "UPDATE generations SET bytes = 21"),
+            ("downgraded-header", "PRAGMA user_version = 5"),
+            ("missing-store", "ALTER TABLE generations DROP COLUMN store"),
+            (
+                "hidden-debt",
+                "UPDATE generations SET chunks = 1, bytes = 21;
+                 ALTER TABLE generations RENAME TO hidden;
+                 CREATE VIEW generations AS SELECT * FROM hidden WHERE chunks IS NULL",
+            ),
         ] {
-            let scratch = scratch::dir(name);
-            let launch = scratch.join("app");
-            let db = inline_authority(&launch);
-            db.pragma_update(None, "user_version", version)
-                .expect("fixture version");
-            db.execute(
-                "INSERT INTO generations VALUES
-                 (zeroblob(?1), ?2, 'swept', NULL, ?3, NULL, zeroblob(32), 'private')",
-                rusqlite::params![width, kind, bytes],
-            )
-            .expect("malformed fixture row");
-            drop(db);
-            let target = format!("Kumochi Gate/gen/{kind}/{}/0", "0".repeat(32));
-            let mut store = Fake([target.clone()].into());
-
-            let error = remove_launch(&launch, &mut store, Keep::Nothing)
-                .expect_err("malformed inline authority");
-
+            let launch = root.join(name);
+            let file = launch
+                .join("local")
+                .join(GATE.data_dir)
+                .join(AUTHORITY_FILE);
+            inline_authority(&file, &format!("{SETTLED}{mutation}"));
+            let before = fs::read(&file).expect("malformed authority bytes");
+            let mut store = Fake(inventory.clone());
+            let error = remove_launch(&launch, &mut store, Keep::Nothing).expect_err(name);
             assert_eq!(
                 error.to_string(),
                 "its credential authority couldn't be read",
                 "{name}"
             );
-            assert_eq!(store.0, [target].into(), "no deletes for {name}");
-            assert!(
-                launch
-                    .join("local/Kumochi Gate")
-                    .join(AUTHORITY_FILE)
-                    .is_file(),
-                "{name} stayed"
-            );
-        }
-    }
-
-    #[test]
-    fn cleanup_refuses_unproved_inline_inventory_shape() {
-        for (name, schema) in [
-            ("missing-store", "ALTER TABLE generations DROP COLUMN store"),
-            (
-                "hidden-debt",
-                "INSERT INTO generations VALUES
-                     (zeroblob(16), 'chatgpt', 'quarantined', 1, 21, NULL, zeroblob(32), 'private');
-                 ALTER TABLE generations RENAME TO hidden;
-                 CREATE VIEW generations AS SELECT * FROM hidden WHERE chunks IS NULL",
-            ),
-        ] {
-            let scratch = scratch::dir(name);
-            let launch = scratch.join("app");
-            inline_authority(&launch)
-                .execute_batch(schema)
-                .expect("unproved inventory schema");
-            let file = launch.join("local/Kumochi Gate").join(AUTHORITY_FILE);
-            let before = fs::read(&file).expect("unproved authority bytes");
-            let target = "Kumochi Gate/gen/chatgpt/00000000000000000000000000000000/0";
-            let mut store = Fake([target.to_owned()].into());
-
-            let error = remove_launch(&launch, &mut store, Keep::Nothing)
-                .expect_err("unproved inventory must not be discarded");
-
+            assert_eq!(store.0, inventory, "{name} grants no delete");
             assert_eq!(
-                error.to_string(),
-                "its credential authority couldn't be read"
+                fs::read(file).expect("authority preserved"),
+                before,
+                "{name}"
             );
-            assert_eq!(store.0, [target.to_owned()].into());
-            assert_eq!(fs::read(file).expect("authority preserved"), before);
         }
     }
 
