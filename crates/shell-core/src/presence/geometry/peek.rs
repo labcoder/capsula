@@ -301,8 +301,8 @@ impl Shapes {
         span(self.corridor, y).is_some_and(|[left, right]| (left..right).contains(&x))
     }
 
-    /// The overlay while the panel is wanted: the dock's envelope out to the panel, padded the
-    /// same way and clipped to the same work area. It only grows the dock's.
+    /// The visual overlay in every pose: the union of the dock envelope and the padded panel,
+    /// clipped to the same work area. The hit proxy uses the smaller dock envelope.
     pub fn panel_envelope(&self, area: [i32; 4], scale: f32) -> [i32; 4] {
         let [ax, ay, aw, ah] = area;
         let [dx, dy, dw, dh] = self.envelope(area, scale);

@@ -535,7 +535,8 @@ from the peek (from the pill on a direct open), while Kumo moves to the header. 
 during withdrawal retargets that spring; a fresh display or scale ends the old motion.
 If placement changes while the native field is still arriving, the opening is refused.
 Animation does not resize the panel window and typing does not wait for the spring.
-Each frame clips the field to the glass's current rounded outline in panel-local coordinates.
+Each field frame clips to its sampled rounded outline in panel-local coordinates. The overlay
+and the field window present independently; a shared sample does not synchronize their scanout.
 The editor stays mounted at its final position behind that clip, including when motion reverses.
 
 The panel's native marker identifies its HWND by parent, lifetime and process. The panel stays
