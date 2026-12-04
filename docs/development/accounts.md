@@ -1243,16 +1243,34 @@ profile to downgrade. This does not enable Delete everything.
 Delete everything erases the profile's credentials with `Vault::erase`, at a start that has
 opened nothing else. It opens the authority without running ordinary startup cleanup, and only
 after `credentials.db` and its SQLite side files are shown to be plain files with one name, held
-so while SQLite opens them and checked again once it has. One pass removes every kind, sweeps every Removed generation (not just
-the bounded batch), then lists `<service>/gen/*` and the 262 names earlier builds wrote: a listed
-name the authority knows, or one stamped with this authority's path, is deleted again and the pass
-isn't clean. An unstamped name earlier builds wrote may be any profile's or app's of this edition,
-since the authority records only how far an ordinary open's cleanup got, not whose names they are:
-it's never deleted and keeps the erase `Remains`. Because Credential Manager can bring back a confirmed delete, the erase
-reopens the authority and runs a verifying pass in that later lifetime: any name it finds before
-deleting, generation or legacy, keeps the erase `Remains`, and a generation it had to delete
-again stays owed. It is `Clean` only when that pass finds nothing and every generation is Swept;
-the caller records that proof before it deletes `credentials.db`. A missing authority is never
-recreated: only names stamped with its path are deleted, and an unstamped name, a generation or
-one earlier builds wrote, may be any profile's and keeps the erase `Remains` untouched. With an authority, such names are only
-counted (`unattributed`).
+so while SQLite opens them and checked again once it has. One pass removes every kind, sweeps
+every Removed generation (not just the bounded batch), then lists every name under
+`<service>/`, plus, for a v5 or missing authority, the names earlier builds wrote outside it.
+Only a generation name the authority has a row for is deleted, including a v6 quarantined
+reference released with the custody proof above, and then the pass isn't clean. Because
+Credential Manager can bring back a confirmed delete, the erase reopens the authority and runs
+a verifying pass in that later lifetime: any
+name it finds before deleting keeps the erase `Remains`, and a generation it had to delete again
+stays owed. It is `Clean` only when that pass finds nothing it may still owe and every generation
+is Swept; the caller records that proof before it deletes `credentials.db`. A missing authority
+is never recreated.
+
+A pathname stamp says nothing about ownership: a profile that moved keeps its old path in its
+stamps, a fresh profile at that path would match them, and this profile's own names may carry a
+path it no longer has. Each listed name is classified on its own:
+
+- A generation name with an admitted row: deleted. A quarantined row isn't admitted until the
+  custody proof releases it.
+- Any other generation name, and with a v5 authority or none any name earlier builds wrote: left
+  untouched whatever its stamp says, and the erase stays `Remains`, which reports
+  **Connections remaining**. It may be this profile's from before its `credentials.db` was lost
+  and recreated, including as v6.
+- With a v6 authority, other listed names, including those earlier builds wrote, are ignored: v6
+  never writes them.
+
+What this costs: names only a path stamp tied to the profile are no longer erased, and a v5
+profile's names earlier builds wrote aren't either, since nothing records whose they are. Any
+other profile's generation names under the same service, and for v5 its names earlier builds
+wrote, keep the erase incomplete too, because nothing tells them from this profile's. Delete
+everything reports these as remaining until they're removed in Credential Manager or by the
+profile that wrote them.

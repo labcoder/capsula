@@ -52,7 +52,7 @@ fn erase_without_protected_files_refuses_without_changes() {
 
 #[cfg(windows)]
 #[test]
-fn every_name_goes_and_an_unstamped_stranger_stays_counted() {
+fn recorded_names_go_and_a_name_without_a_row_keeps_the_erase_owed() {
     let (_scratch, path, service, store) = setup("erase-clean");
     signed_in(&store, &service, &path);
     let stranger = plant(&store, &service, 9, None);
@@ -64,7 +64,11 @@ fn every_name_goes_and_an_unstamped_stranger_stays_counted() {
 
     let erased = Vault::erase(store.clone(), &service, lock(&path));
 
-    assert_eq!(erased, Erased::Clean { unattributed: 1 });
+    assert_eq!(
+        erased,
+        Erased::Remains,
+        "the stranger may be this profile's"
+    );
     assert_eq!(ours(&store, &service), [stranger]);
     let left: i64 = raw(&path)
         .query_row(
@@ -93,17 +97,25 @@ fn inline_erase_only_accepts_recorded_credential_names() {
     vault.save_anthropic_key(b"offline-key-fixture").unwrap();
     let mine = ours(&store, &service).pop().expect("own key");
     let foreign = plant(&store, &service, 1, Some(held.authority_path()));
-    let fixed = kumochi_protocol::constants::anthropic_staging_target(&service);
+    let fixed = kumochi_protocol::constants::account_target(&service, "host");
     plant_named(&store, &fixed, Some(held.authority_path()));
     let host = vault.host_id().expect("inline host");
     drop(vault);
 
     assert_eq!(
         Vault::erase(store.clone(), &service, Arc::clone(&held)),
-        Erased::Clean { unattributed: 1 }
+        Erased::Remains,
+        "a generation without a row may be this profile's, whatever its stamp"
     );
     assert!(!present(&store, &mine));
     assert!(present(&store, &foreign) && present(&store, &fixed));
+    store.delete(&foreign).expect("its owner deletes it");
+    assert_eq!(
+        Vault::erase(store.clone(), &service, Arc::clone(&held)),
+        Erased::Clean,
+        "v6 never writes the names earlier builds wrote"
+    );
+    assert!(present(&store, &fixed));
     let reopened = Authority::open(&held, authority::Missing::Refuse).unwrap();
     let same_id = reopened.inline_host().unwrap().unwrap().expose() == host.expose();
     assert!(same_id, "maintenance does not reseed the inline host");
@@ -129,7 +141,7 @@ fn a_name_that_comes_back_remains_until_a_later_erase_finds_it_gone() {
     );
     assert_eq!(
         Vault::erase(store, &service, lock(&path)),
-        Erased::Clean { unattributed: 0 },
+        Erased::Clean,
         "a retry proves the absence in a later lifetime"
     );
 }
@@ -158,38 +170,26 @@ fn a_refused_delete_remains_and_keeps_its_row() {
 
 #[cfg(windows)]
 #[test]
-fn with_no_authority_only_its_own_stamps_go() {
+fn with_no_authority_every_name_stays_and_keeps_the_erase_owed() {
     let (_scratch, path, service, store) = setup("erase-no-authority");
-    let held = lock(&path);
-    let own = held.authority_path().to_path_buf();
-    let mine = plant(&store, &service, 1, Some(&own));
-    let theirs = plant(
-        &store,
-        &service,
-        2,
-        Some(&path.with_file_name("elsewhere.db")),
-    );
-    let stranger = plant(&store, &service, 3, None);
-
-    assert_eq!(
-        Vault::erase(store.clone(), &service, held),
-        Erased::Remains,
-        "a name was still there to delete"
-    );
-    assert!(!present(&store, &mine));
-    assert!(present(&store, &theirs) && present(&store, &stranger));
+    let own = lock(&path).authority_path().to_path_buf();
+    let elsewhere = path.with_file_name("elsewhere.db");
+    for (seed, stamp) in [
+        (1, Some(own.as_path())),
+        (2, Some(elsewhere.as_path())),
+        (3, None),
+    ] {
+        let name = plant(&store, &service, seed, stamp);
+        assert_eq!(
+            Vault::erase(store.clone(), &service, lock(&path)),
+            Erased::Remains,
+            "a stamp names a path, not a profile, so any name may be this profile's"
+        );
+        assert!(present(&store, &name), "and it's never touched");
+        store.delete(&name).expect("its owner deletes it");
+    }
     assert!(!own.exists(), "an erase never makes an authority");
-    assert_eq!(
-        Vault::erase(store.clone(), &service, lock(&path)),
-        Erased::Remains,
-        "with no authority, an unstamped name can't be told from another profile's"
-    );
-    assert!(present(&store, &stranger), "and it's never touched");
-    store.delete(&stranger).expect("its owner deletes it");
-    assert_eq!(
-        Vault::erase(store, &service, lock(&path)),
-        Erased::Clean { unattributed: 0 }
-    );
+    assert_eq!(Vault::erase(store, &service, lock(&path)), Erased::Clean);
 }
 
 #[cfg(windows)]
@@ -206,10 +206,7 @@ fn a_name_deleted_again_in_the_verifying_lifetime_is_not_yet_proved_gone() {
         Erased::Remains
     );
     assert_eq!(ours(&store, &service).len(), 0);
-    assert_eq!(
-        Vault::erase(store, &service, lock(&path)),
-        Erased::Clean { unattributed: 0 }
-    );
+    assert_eq!(Vault::erase(store, &service, lock(&path)), Erased::Clean);
 }
 
 #[test]
@@ -239,22 +236,20 @@ fn an_authority_with_a_second_name_is_never_opened() {
 
 #[cfg(windows)]
 #[test]
-fn an_earlier_builds_name_goes_only_when_its_stamp_says_its_ours() {
+fn an_earlier_builds_name_stays_and_keeps_the_erase_owed() {
     let (_scratch, path, service, store) = setup("erase-legacy");
     open(&store, &service, &path).host_id().expect("host");
-    let mut legacy = account_targets(&service);
-    let anyones = legacy.next().expect("a legacy name");
-    let mine = legacy.next().expect("another");
-    let held = lock(&path);
-    plant_named(&store, &anyones, None);
-    plant_named(&store, &mine, Some(held.authority_path()));
-
-    assert_eq!(Vault::erase(store.clone(), &service, held), Erased::Remains);
-    assert!(
-        present(&store, &anyones),
-        "another profile of this edition may own it"
-    );
-    assert!(!present(&store, &mine));
+    let own = lock(&path).authority_path().to_path_buf();
+    for (name, stamp) in account_targets(&service).zip([Some(own.as_path()), None]) {
+        plant_named(&store, &name, stamp);
+        assert_eq!(
+            Vault::erase(store.clone(), &service, lock(&path)),
+            Erased::Remains,
+            "another profile of this edition may own it, whatever its stamp says"
+        );
+        assert!(present(&store, &name), "and it's never touched");
+        store.delete(&name).expect("its owner deletes it");
+    }
 }
 
 #[test]

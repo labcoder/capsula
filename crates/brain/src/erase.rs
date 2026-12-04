@@ -185,7 +185,7 @@ pub(crate) fn run<S: CredentialStore>(
     let proved = owed.proved
         || (matches!(
             Vault::erase(credentials, service, Arc::clone(lock)),
-            Erased::Clean { .. }
+            Erased::Clean
         ) && platform::mark(&local.join(owed.models.proved())).is_ok());
     if !proved {
         remaining.add(Category::Connections);

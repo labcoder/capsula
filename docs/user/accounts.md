@@ -175,17 +175,27 @@ their history stay.
 
 ## If Delete everything leaves connections behind
 
-Older versions of Kumochi saved sign-ins in a form that doesn't record whose they are. When
-Delete everything finds one, it can't be sure the sign-in is yours, so it leaves it in place and
-reports that connections were left behind. To remove those sign-ins yourself:
+Delete everything removes only the sign-ins this profile has a record of. A saved sign-in it has
+no record for stays in place, and it reports that connections were left behind. That sign-in may
+be one an older version saved, one left from before this profile's data was lost or moved, or
+one that belongs to another Kumochi profile on this Windows account. Kumochi can't tell which,
+so it can't tell you whose it is either.
+
+If another Kumochi profile on this Windows account, for example a copy in another folder, still
+has connections you want to keep, leave the entries as they are: Delete everything stays
+incomplete, but nothing of the other profile's is lost.
+
+If you know the remaining sign-ins are yours, for example because this is the only Kumochi
+profile you've used on this Windows account, you can remove them yourself:
 
 1. Quit Kumochi.
 2. Open Control Panel → Credential Manager → Windows Credentials.
-3. Under **Generic Credentials**, find entries with one of these names:
+3. Under **Generic Credentials**, find entries with exactly one of these name forms:
+   - `Kumochi/gen/`, then a kind, 32 letters and digits and a number, such as
+     `Kumochi/gen/anthropic/0123456789abcdef0123456789abcdef/0`
    - `Kumochi/host` or `Kumochi/signout`
    - `Kumochi/chatgpt` or `Kumochi/revoke`, alone or followed by more, such as
      `Kumochi/chatgpt/0/3`
    - `anthropic-key.Kumochi` or `anthropic-key-staged.Kumochi`
-4. Expand each one and choose **Remove**. Leave every other entry alone, including those that
-   start with `Kumochi/gen/` and `Kumochi instance`.
+4. Expand each one and choose **Remove**. Leave every other entry alone.
 5. Start Kumochi and choose Delete everything again.
