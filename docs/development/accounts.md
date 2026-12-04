@@ -922,9 +922,11 @@ brain instances; it does not provide isolation from other processes running as t
 
 Account targets belong under `CREDENTIAL_SERVICE` (`Kumochi Dev` in debug builds), never
 `INSTANCE_SERVICE`. A caller supplies the full target, and the store doesn't rewrite it. Its
-one enumeration, `owned`, lists the names under one prefix with their comments for the orphan
-sweep and never reads a value. Secret bytes are held as `Secret<Zeroizing<Vec<u8>>>`; temporary
-copies are bounded and wiped, and debug/error output contains no credential data.
+one enumeration, `owned`, lists the names under one prefix with their comments. On Windows
+it copies those fields from `CredEnumerateW` and wipes every returned blob before freeing the
+results. Stores that can't enumerate return `Unsupported`. Secret bytes are held as
+`Secret<Zeroizing<Vec<u8>>>`; temporary copies are bounded and wiped, and debug/error output
+contains no credential data.
 
 The credentials thread is the production caller. Callers must run these synchronous operations
 off the core loop and retain the vault, including its session lock, until all blocking work
@@ -1073,8 +1075,7 @@ The real Windows persistence tests run on every `cargo test`, under isolated ran
 `<CREDENTIAL_SERVICE>-vault-test-<nonce>/...`. Cleanup follows assertions and panic unwinding,
 but a terminated process can leave persistent test-only entries containing fixture strings.
 The owner can remove stray entries matching those exact test patterns in Windows Credential
-Manager. Nothing cleans up other test runs automatically: the orphan sweep lists only its own
-service's names, and each run has its own service.
+Manager. Each run has its own service; another run does not clean up its entries.
 
 ## Credential authority
 
@@ -1170,69 +1171,34 @@ The vault reads and writes every record through the authority. It runs one sweep
 generations (`SWEEP`) when it opens and after each commit or removal. Generations past a
 pass's 16, and any whose names come back, stay owed to later passes and opens.
 
-### Owner stamps and the orphan sweep (OSC-1252)
+### Owner stamps and startup cleanup
 
-A name says nothing about which profile wrote it, and only that profile's authority can retire
-it. So when a profile folder was deleted, wiped or reinstalled, its names stayed for good:
-`gen/host` always, and the account records when it was signed in. Throwaway Gate profiles left
-199 `gen/host` names on Rez, and with other apps' names they filled the per-user store
-(OSC-1253 shows that as its own message).
-
-Every generation write now stamps each name's Credential Manager comment with
+Vault generation writes stamp each name's Credential Manager comment with
 `kumochi-owner/1:<absolute authority path>`. The vault builds the stamp once, at open, from the
 lock's `authority_path`. A stamp longer than 255 UTF-16 units, the comment's limit without its
 terminator, isn't written, and then the name is written unstamped, like every name from before
 stamps. The stamp never fails a write, and on macOS `set_owned` just calls `set`. Names keep
 their shape, so nothing migrates.
 
-After its own sweep, each open lists `<service>/gen/*` with the store's one enumeration,
-`CredentialStore::owned`. On Windows that is `CredEnumerateW`: it copies each generic name and
-its comment and nothing else, and it wipes every returned blob before `CredFree` on every exit.
-Other stores answer `Unsupported`, which turns the sweep off. Only a name of exactly
-`generation_target`'s shape counts. It's then judged in this order:
+Ordinary startup sweeps only generations recorded as removed by the authority it opened
+under the profile lock. It does not enumerate generation names or use owner stamps to
+decide what to delete. A path stamp is not a profile ID: a missing database may have
+moved or be temporarily unavailable, and a different profile can reuse its old path.
+Untracked generation names are left alone whether or not they have a stamp. Cleanup of
+fixed legacy names and staged paste names is unchanged.
 
-1. A generation with a row in this profile's authority, in any state, is kept. Its own sweep
-   owns it.
-2. An unstamped name is kept and counted. That covers the owner's names from before stamps
-   (left to OSC-124's manual cleanup) and the shell's staged pastes, which carry no stamp.
-3. An unknown generation stamped with this profile's own path is an orphan. Its authority was
-   recreated, for example by a reinstall.
-4. Any other stamp is an orphan only when its path has the plain `X:\…` form on a
-   `DRIVE_FIXED` volume and is missing for good. The check walks the path from the drive root
-   one component at a time with `symlink_metadata`, which never follows a link, and answers
-   missing only when the first component that is `NotFound` sits under plain directories all
-   the way up. A junction, symbolic link or mount point on the way, a file where a folder
-   should be, a path that exists in full, and any other error all keep the name, so a profile
-   behind a link that is offline or not yet mounted keeps its sign-ins. Each distinct path is
-   checked once per open. A removable or network drive and any other path form keep the name
-   too.
-
-An open deletes at most 64 orphaned names (`ORPHAN_LIMIT`), in name order, and tries at most
-as many refused deletes. The rest wait for the next open. It logs one line of counts:
-`orphans_seen`, `deleted`, `refused`, `kept_unstamped`.
-
-A live profile creates `credentials.db` before its first name, so its names are never orphans
-while its file exists. Three cases cost the user a sign-in. A profile restored from a backup
-taken before a sweep comes back signed out. A drive letter remapped to another fixed volume,
-where the stamped path doesn't exist, has the same effect. A moved or renamed tool profile (Gate
-or Dev overrides) can lose its sign-ins to another same-service profile's sweep. The cost is a
-sign-out, with no data loss. A release profile lives at a fixed Known Folder path, and each
-edition has its own service. All three follow from "a deleted profile's credentials don't
-outlive it".
-
-Two limits of the path walk can cost a sign-in too. The walk looks each component up again by
-path and holds no handle, so an ancestor swapped for a junction between two lookups isn't
-caught; that's a race. A removed volume mount point leaves a plain empty folder, which reads as
-a deleted profile. An offline target behind a reparse point that's still present stays
-protected.
+Remove credentials while the profile's authority is still available. Deleting only the profile
+folder can leave untracked entries in the per-user store, and enough abandoned entries can
+fill it. Later starts won't recover that space. Untracked entries can be removed manually
+in Credential Manager only if their exact targets are known to belong to the profile being
+erased. A missing database or a matching path stamp alone is not enough.
 
 ### Erasing every credential (OSC-917)
 
 Delete everything erases the profile's credentials with `Vault::erase`, at a start that has
-opened nothing else. It opens the authority without an ordinary open's legacy, generation or
-orphan sweeps, so it never judges another profile's names, and only after `credentials.db` and its
-SQLite side files are shown to be plain files with one name, held so while SQLite opens them and
-checked again once it has. One pass removes every kind, sweeps every Removed generation (not just
+opened nothing else. It opens the authority without running ordinary startup cleanup, and only
+after `credentials.db` and its SQLite side files are shown to be plain files with one name, held
+so while SQLite opens them and checked again once it has. One pass removes every kind, sweeps every Removed generation (not just
 the bounded batch), then lists `<service>/gen/*` and the 262 names earlier builds wrote: a listed
 name the authority knows, or one stamped with this authority's path, is deleted again and the pass
 isn't clean. An unstamped name earlier builds wrote may be any profile's or app's of this edition,

@@ -20,6 +20,35 @@ mod staging;
 
 const SERVICE: &str = "authority-test";
 
+#[test]
+fn generation_names_must_match_the_writers_shape() {
+    assert_eq!(
+        io::MAX_CHUNKS,
+        Layout::for_len(MAX_RECORD_BYTES)
+            .expect("the record cap")
+            .chunks()
+    );
+    let hex = "ab".repeat(16);
+    let malformed = [
+        format!("{SERVICE}/gen/host/{hex}/01"),
+        format!("{SERVICE}/gen/host/{hex}/25"),
+        format!("{SERVICE}/gen/host/{hex}/0/0"),
+        format!("{SERVICE}/gen/other/{hex}/0"),
+        format!("{SERVICE}/gen/host/{}/0", hex.to_uppercase()),
+        format!("{SERVICE}/gen/host/{}/0", &hex[1..]),
+        format!("{SERVICE}/gen/host/{hex}"),
+        format!("{SERVICE}/gen//{hex}/0"),
+    ];
+    for name in malformed {
+        assert_eq!(io::generation_of(SERVICE, &name), None);
+    }
+    let last = generation_target(SERVICE, "anthropic", &hex, 24);
+    assert_eq!(
+        io::generation_of(SERVICE, &last),
+        Some(Generation([0xab; 16]))
+    );
+}
+
 struct Setup {
     lock: SessionLock,
     scratch: Scratch,
