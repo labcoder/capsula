@@ -613,6 +613,15 @@ pub enum ControlToBrain {
         /// Screen recognition time and offer revision; absent for a voice-only hold.
         screen: Option<Box<(u64, Option<NoticeRevision>)>>,
     },
+    /// Delete everything: chats, tasks, drawings, connections, settings and logs, and the speech
+    /// models when `remove_models`. Answered by [`ControlToShell::ProfileErase`] on this
+    /// connection. Never replay this command on a later connection. Appended.
+    EraseProfile {
+        /// This connection's request number.
+        request: u32,
+        /// Also delete the downloaded speech models.
+        remove_models: bool,
+    },
 }
 
 /// A main chat clear distinguishes the logical commit from removal of old disk copies.
@@ -922,6 +931,15 @@ pub enum ControlToShell {
         task: Option<Box<ThreadRow>>,
         /// The newly committed Done to announce on this pair; never replayed on reconnect.
         completed: Option<Box<ThreadRow>>,
+    },
+    /// Where a Delete everything stands: the answer to [`ControlToBrain::EraseProfile`] with its
+    /// `request`, and, while an erase is owed, the first message on every connection with none.
+    /// Appended.
+    ProfileErase {
+        /// The request it answers; `None` from a start that found the erase owed.
+        request: Option<u32>,
+        /// Where the erase stands.
+        state: EraseState,
     },
 }
 

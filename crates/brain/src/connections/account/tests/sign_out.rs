@@ -47,6 +47,43 @@ fn signed_out_with(revocation_unconfirmed: bool) -> AccountView {
     }
 }
 
+#[test]
+fn erase_revokes_a_first_sign_ins_held_set_or_latches_it_unconfirmed() {
+    for (signing_out_already, confirmed) in [(false, false), (false, true), (true, true)] {
+        let mut h = Harness::new("erase-held-first-sign-in");
+        h.op(AccountOp::SignIn);
+        h.callback("client-issued");
+        h.hold = true;
+        h.reply(received(Some("held-refresh"), "subject-1", PLAN));
+        if signing_out_already {
+            h.op(AccountOp::SignOut);
+        }
+        h.store.0.lock().unwrap().refusing = true;
+        h.release();
+        assert!(h.state.held(), "the issued set's save was refused");
+        assert!(
+            h.state.gate.fence(),
+            "a refused save doesn't block Delete everything"
+        );
+        h.feed(Input::Erase);
+        assert_eq!(h.view(), &signing_out(Cleanup::Running, true));
+        assert_eq!(
+            h.revoking.len(),
+            1,
+            "revocation starts without another save"
+        );
+        assert_eq!(
+            tokens(&h.revoking[0]),
+            [("held-refresh".to_owned(), Origin::Exchange)]
+        );
+        h.store.0.lock().unwrap().refusing = false;
+        assert_eq!(answer(&mut h, confirmed, 0), 1);
+        assert_eq!(h.view(), &signed_out_with(!confirmed));
+        assert_eq!(names(&h), left(signing_out_already));
+        assert!(!h.state.held(), "the lane no longer owns the set");
+    }
+}
+
 fn account_only(vault: &mut Vault<FakeStore>) {
     committed(&vault.save_account(&saved_account("subject-1", "refresh-old")));
 }

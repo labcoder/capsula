@@ -5,7 +5,7 @@ use std::{ffi::OsString, io, process::ExitCode};
 
 use kumochi_brain::platform::{Mode, admits_parent_bound, supports};
 use kumochi_brain::{
-    BrainError, MCP_BRIDGE, PARENT_BOUND, ParentBoundError, SCREEN_WORKER, SPEECH_WORKER,
+    BrainError, MCP_BRIDGE, PARENT_BOUND, ParentBoundError, Restart, SCREEN_WORKER, SPEECH_WORKER,
     VOICE_WORKER, logging,
 };
 use kumochi_protocol::constants::{self, BRAIN_EXIT_BUSY, BRAIN_EXIT_STORE_FULL, ProductIdentity};
@@ -178,12 +178,27 @@ fn run_diagnostic(_: DevCheck) -> ExitCode {
 }
 
 fn run_detached() -> ExitCode {
-    if logging::init(constants::BRAIN_LOG).is_err() {
+    // Unlogged when it fails: nothing is written before the profile is known to owe no erase.
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
         return ExitCode::FAILURE;
+    };
+    // Logging starts only once the profile owes no erase, so an erase never writes a new log.
+    let ran = runtime.block_on(kumochi_brain::run(start_logging));
+    kumochi_brain::shut_down(runtime);
+    ExitCode::from(detached_exit(ran))
+}
+
+/// Starts the brain's log and the scene thread. False when either can't start.
+fn start_logging() -> bool {
+    if logging::init(constants::BRAIN_LOG).is_err() {
+        return false;
     }
     if let Err(error) = kumochi_scene::deferred::start() {
         log_scene_start_failed(&error);
-        return ExitCode::FAILURE;
+        return false;
     }
     tracing::info!(
         build = kumochi_protocol::BUILD_ID,
@@ -191,26 +206,20 @@ fn run_detached() -> ExitCode {
         edition = constants::EDITION,
         "brain started"
     );
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            log_runtime_start_failed(&error);
-            return ExitCode::FAILURE;
-        }
-    };
-    let ran = runtime.block_on(kumochi_brain::run());
-    kumochi_brain::shut_down(runtime);
-    ExitCode::from(detached_exit(ran))
+    true
 }
 
-/// The detached brain's exit code for how `run` ended: a busy profile and a full credential store
-/// are refusals with codes of their own, which the shell that started it reads.
-fn detached_exit(ran: Result<(), BrainError>) -> u8 {
+/// The detached brain's exit code for how `run` ended, after starting a fresh shell an erase
+/// owes: a busy profile and a full credential store are refusals with codes of their own, which
+/// the shell that started it reads.
+fn detached_exit(ran: Result<Option<Restart>, BrainError>) -> u8 {
     match ran {
-        Ok(()) => 0,
+        Ok(restart) => {
+            if let Some(restart) = restart {
+                restart.launch();
+            }
+            0
+        }
         Err(BrainError::ProfileBusy) => {
             tracing::warn!("another session is using this profile");
             BRAIN_EXIT_BUSY
@@ -236,14 +245,6 @@ fn log_scene_start_failed(error: &io::Error) {
         kind = "scene_thread",
         os_code = error.raw_os_error(),
         "can't start scene destruction"
-    );
-}
-
-fn log_runtime_start_failed(error: &io::Error) {
-    tracing::error!(
-        kind = "async_runtime",
-        os_code = error.raw_os_error(),
-        "can't start the async runtime"
     );
 }
 

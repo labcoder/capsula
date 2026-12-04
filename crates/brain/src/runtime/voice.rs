@@ -223,8 +223,13 @@ fn deleted(
 /// Deletes `part`'s folder under `models`, and says whether it's still there. Every folder from the
 /// volume root down to `models` is held while the part's folder is deleted through handles that
 /// never follow a reparse point, so a junction on the way, or a folder someone else could change,
-/// deletes nothing. A folder that's already gone counts as deleted. It blocks.
-pub(super) fn delete(models: &Path, part: VoicePart) -> Folder {
+/// deletes nothing. A folder that's already gone counts as deleted. It blocks, holding
+/// `_profile`, the profile lock's clone, until it ends, so a restart's next brain waits for it.
+pub(super) fn delete(
+    models: &Path,
+    part: VoicePart,
+    _profile: Arc<platform::SessionLock>,
+) -> Folder {
     let deleted = match platform::validate_model_path(models)
         .and_then(|()| platform::hold_model_chain(models))
     {
@@ -415,7 +420,8 @@ impl Brain {
                 }),
                 Effect::Delete { part, token } => {
                     let models = voice.models.clone();
-                    let task = tokio::task::spawn_blocking(move || delete(&models, part));
+                    let profile = Arc::clone(&self.profile);
+                    let task = tokio::task::spawn_blocking(move || delete(&models, part, profile));
                     voice.deletes[installer::index(part)] = Some(Deleting { token, task });
                 }
                 Effect::Clear { part } => self.settings_ops.push_back(Queued {
@@ -496,6 +502,13 @@ impl Brain {
         let before = voice.installer.view();
         let effects = op(&mut voice.installer);
         self.voice_apply(before, effects, link)
+    }
+
+    /// A model download is out.
+    pub(super) fn voice_fetching(&self) -> bool {
+        self.voice
+            .as_ref()
+            .is_some_and(|voice| voice.installer.fetching())
     }
 
     pub(super) fn fence_voice_installs(&mut self) -> Option<VoiceView> {

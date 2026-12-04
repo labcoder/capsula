@@ -34,6 +34,9 @@ const REMOVE_PENDING: &str = "erase-remove-models.pending";
 const KEEP_PROVED: &str = "erase-keep-models.proved";
 const REMOVE_PROVED: &str = "erase-remove-models.proved";
 const MARKERS: [&str; 4] = [KEEP_PENDING, REMOVE_PENDING, KEEP_PROVED, REMOVE_PROVED];
+/// Made by the brain that accepted the erase once every remote sign-out confirmed; absent after a
+/// crash or a timeout, so the next start reports them unconfirmed. It goes with everything else.
+const REMOTE_CONFIRMED: &str = "erase-remote.confirmed";
 /// How long a file another process still holds may take to lose its name [guess]. It bounds
 /// when another pass starts, not one slow call.
 const SETTLE: Duration = Duration::from_secs(2);
@@ -122,6 +125,22 @@ pub(crate) fn owed(local: &Path) -> Result<Option<Owed>, Untrusted> {
 pub(crate) fn mark(local: &Path, models: Models) -> Result<(), Untrusted> {
     let _held = platform::hold_chain(local)?;
     platform::mark(&local.join(models.pending()))
+}
+
+/// Records that every remote sign-out of an accepted erase was confirmed.
+///
+/// # Errors
+/// The marker's refusal; the next start then reports the sign-outs unconfirmed.
+pub(crate) fn confirm_remote(local: &Path) -> Result<(), Untrusted> {
+    let _held = platform::hold_chain(local)?;
+    platform::mark(&local.join(REMOTE_CONFIRMED))
+}
+
+/// Whether the brain that accepted the owed erase confirmed its remote sign-outs. Read before
+/// [`run`], which deletes the record with everything else.
+pub(crate) fn remote_confirmed(local: &Path) -> bool {
+    platform::hold_chain(local).is_ok()
+        && matches!(platform::marker(&local.join(REMOTE_CONFIRMED)), Ok(Some(_)))
 }
 
 /// Erases the profile `lock` holds, which must owe an erase, and removes its markers once

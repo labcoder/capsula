@@ -313,6 +313,12 @@ impl Connections {
         self.verified.is_some()
     }
 
+    /// A pasted key's plan is being made or waits for the shell's write, so its names may still
+    /// be written.
+    pub(super) fn pasting(&self) -> bool {
+        self.stage_request.is_some() || self.stage_admission.is_some()
+    }
+
     pub(super) fn stage_session(&mut self, epoch: Option<u64>) {
         self.stage_link = epoch;
         self.stage_request = None;

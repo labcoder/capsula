@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kumochi_protocol::BUILD_ID;
+use kumochi_protocol::constants::SHELL_EXIT_RESTART;
 use kumochi_protocol::frame::{self, FrameError, HEADER_LEN, Pipe};
 use kumochi_protocol::message::{
     AudioSession, CAPABILITY_LEN, Capability, ControlToBrain, ControlToShell, DataToBrain, Hello,
@@ -24,6 +25,9 @@ use tokio::time::{Instant, timeout_at};
 use crate::platform::{self, Instance, PipeServer};
 use crate::runtime::{Brain, Ended, PairStart};
 use crate::tap::Tap;
+
+mod maintenance;
+pub(crate) use maintenance::{Maintained, attempt};
 
 #[cfg(all(windows, debug_assertions, feature = "test-support"))]
 #[path = "ipc/audio_fixture.rs"]
@@ -86,6 +90,8 @@ pub(crate) enum Session {
     BuildMismatch,
     /// The shell went away without `Quitting`: it crashed or was killed.
     ShellLost,
+    /// The shell ended with [`SHELL_EXIT_RESTART`], asking for a fresh one.
+    Restart,
     /// No shell connected for [`NO_SHELL_TIMEOUT`].
     NoShell,
 }
@@ -247,11 +253,15 @@ impl Pipes {
                 () = brain.idle() => {}
                 () = exited(launched) => return Ok(Session::ShellLost),
                 () = ended(self.served.as_ref()) => {
-                    // A shell that ended on purpose, such as a Quit from Retry, isn't relaunched.
-                    if self.served.take().is_some_and(|shell| !shell.quit_cleanly()) {
-                        return Ok(Session::ShellLost);
+                    // A shell that ended on purpose, such as a Quit from Retry, isn't relaunched;
+                    // one that asked for a fresh shell is, as no crash.
+                    match self.served.take().and_then(|shell| shell.exit_code()) {
+                        Some(0) => continue,
+                        Some(code) if code == u32::from(SHELL_EXIT_RESTART) => {
+                            return Ok(Session::Restart);
+                        }
+                        _ => return Ok(Session::ShellLost),
                     }
-                    continue;
                 }
                 () = tokio::time::sleep(NO_SHELL_TIMEOUT), if idle => return Ok(Session::NoShell),
             }
@@ -272,6 +282,11 @@ impl Pipes {
                 Err(error) => tracing::warn!(%error, "connection refused"),
             }
         }
+    }
+
+    /// The last admitted shell, until its exit is handled.
+    pub(crate) fn served(&self) -> Option<&platform::ShellProcess> {
+        self.served.as_ref()
     }
 
     async fn session(
@@ -574,7 +589,7 @@ async fn exited(launched: &mut Option<oneshot::Receiver<()>>) {
 }
 
 /// Resolves once `shell` has exited or can no longer be checked; never without a shell.
-async fn ended(shell: Option<&platform::ShellProcess>) {
+pub(crate) async fn ended(shell: Option<&platform::ShellProcess>) {
     let Some(shell) = shell else {
         return std::future::pending().await;
     };
@@ -608,6 +623,12 @@ async fn send(
     message: &ControlToShell,
     tap: &mut Tap,
 ) -> Result<(), SessionError> {
+    legs.write_control(&framed(message, tap)?).await?;
+    Ok(())
+}
+
+/// `message` as one control frame, recorded on `tap`.
+fn framed(message: &ControlToShell, tap: &mut Tap) -> Result<Vec<u8>, SessionError> {
     let frame = frame::encode(message, Pipe::Control)?;
     tap.record(
         Pipe::Control,
@@ -615,8 +636,7 @@ async fn send(
         message,
         frame.len() - HEADER_LEN,
     );
-    legs.write_control(&frame).await?;
-    Ok(())
+    Ok(frame)
 }
 
 /// Reads one frame. `None` means the client closed between frames, which on a named pipe
@@ -1488,7 +1508,7 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test(start_paused = true)]
-    async fn only_a_served_shell_that_exits_abnormally_is_relaunched() {
+    async fn a_served_shell_is_relaunched_by_its_exit_code() {
         use std::sync::Arc;
         use std::sync::atomic::AtomicU8;
 
@@ -1500,6 +1520,7 @@ mod tests {
             (0, 1, Session::ShellLost),
             (1, 2, Session::ShellLost),
             (2, ShellProcess::CLEAN, Session::NoShell),
+            (3, ShellProcess::RESTART, Session::Restart),
         ] {
             let mut pipes = Pipes::create(u32::MAX - 40 - slot - std::process::id())
                 .expect("the test pipes are free");

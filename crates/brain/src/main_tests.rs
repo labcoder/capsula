@@ -4,7 +4,7 @@ use kumochi_brain::ipc::IpcError;
 
 use super::{
     BrainError, DevCheck, Route, constants, detached_exit, log_brain_stopped,
-    log_runtime_start_failed, log_scene_start_failed, logging, route,
+    log_scene_start_failed, logging, route,
 };
 
 #[path = "../../../tests/support/scratch.rs"]
@@ -170,15 +170,6 @@ fn scene_start_log_excludes_error_text() {
     );
 }
 
-#[test]
-fn runtime_start_log_excludes_error_text() {
-    check_startup_log(
-        "can't start the async runtime",
-        "async_runtime",
-        log_runtime_start_failed,
-    );
-}
-
 fn check_startup_log(message: &str, kind: &str, emit: fn(&io::Error)) {
     const SENTINEL: &str = "private-startup-error";
     let bytes = format!("{:?}", SENTINEL.as_bytes());
@@ -213,7 +204,7 @@ fn check_startup_log(message: &str, kind: &str, emit: fn(&io::Error)) {
 
 #[test]
 fn only_a_full_credential_store_exits_with_its_own_code() {
-    assert_eq!(detached_exit(Ok(())), 0);
+    assert_eq!(detached_exit(Ok(None)), 0);
     assert_eq!(
         detached_exit(Err(BrainError::ProfileBusy)),
         constants::BRAIN_EXIT_BUSY

@@ -122,8 +122,13 @@ mod unsupported {
         Err(Untrusted::Unsupported)
     }
 
-    pub(crate) fn marker(_: &Path) -> Result<Option<File>, Untrusted> {
-        Err(Untrusted::Unsupported)
+    /// No marker reads as none, so a profile that never owed anything opens; one that exists
+    /// can't be trusted here, so it never reads as nothing owed.
+    pub(crate) fn marker(path: &Path) -> Result<Option<File>, Untrusted> {
+        match std::fs::symlink_metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            _ => Err(Untrusted::Unsupported),
+        }
     }
 
     pub(crate) fn unmark(_: File) -> Result<(), Untrusted> {
@@ -204,7 +209,15 @@ mod unsupported {
                 assert_eq!(owner_only_dir(&absent).err(), Some(Untrusted::Unsupported));
                 assert_eq!(private_dir(&file()), Err(Untrusted::Unsupported));
             }
-            assert_eq!(marker(&absent).err(), Some(Untrusted::Unsupported));
+            assert!(
+                matches!(marker(&absent), Ok(None)),
+                "no marker owes nothing"
+            );
+            assert_eq!(
+                marker(&kept).err(),
+                Some(Untrusted::Unsupported),
+                "one that exists can't be read as nothing"
+            );
             assert_eq!(open_model_write(&kept).err(), Some(Untrusted::Unsupported));
             assert_eq!(
                 resume_model_write(file(), &kept).err(),

@@ -549,12 +549,14 @@ impl Harness {
                 Effect::Exchange {
                     attempt,
                     authorization,
+                    ..
                 } => self.sent.push((attempt, authorization)),
                 Effect::Revoke(entries) => self.revoking.push(entries),
                 Effect::Refresh {
                     generation,
                     client,
                     refresh_token,
+                    ..
                 } => self.refreshes.push((
                     generation,
                     client.expose().to_string(),
@@ -715,6 +717,34 @@ impl Harness {
     fn view(&self) -> &AccountView {
         self.views.last().expect("a view")
     }
+}
+
+/// The callback's exchange holds the issuing gate from its queue until its set is saved, so an
+/// erase can't fence while it's out; while the gate is fenced a callback sends nothing and its
+/// attempt ends, the way one left listening by an erase's sign-out does.
+#[test]
+fn an_exchange_holds_the_gate_until_its_set_is_saved_and_a_fenced_gate_sends_none() {
+    let mut h = Harness::new("account-gate-exchange");
+    h.op(AccountOp::SignIn);
+    assert!(h.state.gate.fence());
+    h.callback("client-issued");
+    assert!(h.sent.is_empty(), "nothing goes out while fenced");
+    assert_eq!(
+        h.errors,
+        [user_error(ErrorKey::SignInFailed, &[Action::SignIn])]
+    );
+    h.state.gate.release();
+    h.op(AccountOp::SignIn);
+    h.callback("client-issued");
+    assert_eq!(h.sent.len(), 1);
+    assert!(!h.state.gate.fence(), "the exchange is out");
+    h.hold = true;
+    h.reply(received(Some("refresh-new"), "subject-1", PLAN));
+    assert!(h.held.is_some(), "the set's save is in flight");
+    assert!(!h.state.gate.fence(), "the set has no durable owner yet");
+    h.release();
+    assert_eq!(h.view(), &signed_in(PlanState::Enabled, None));
+    assert!(h.state.gate.fence(), "saved, nothing issuing is left");
 }
 
 /// A sign-in through a new registration: the issued client is saved before the code is sent,
