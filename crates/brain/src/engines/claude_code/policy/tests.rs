@@ -251,7 +251,7 @@ fn sign_in_gets_the_users_own_folders_and_kumochis_config() {
 )]
 fn the_system_values_come_from_the_os_and_no_parent_path_entry_reaches_the_child() {
     const PROBE: &str = "KUMOCHI_TEST_CLAUDE_PARENT_PATH";
-    let planted = Path::new(r"C:\kumochi-test-parent-path");
+    let planted = r"c:\kumochi-test-parent-path";
     let respelled = "C:/KUMOCHI-TEST-PARENT-PATH";
     if std::env::var_os(PROBE).is_none() {
         let exe = std::env::current_exe().expect("test binary");
@@ -296,14 +296,16 @@ fn the_system_values_come_from_the_os_and_no_parent_path_entry_reaches_the_child
         "the system folder first"
     );
 
-    let on_path = |entry: &Path| PathBuf::from(entry.to_string_lossy().to_lowercase()) == planted;
+    let normalized_path =
+        |value: &std::ffi::OsStr| value.to_string_lossy().to_lowercase().replace('/', "\\");
     assert!(
-        on_path(Path::new(respelled)),
+        normalized_path(Path::new(respelled).as_os_str()).contains(planted),
         "a forward-slash, upper-case spelling is the same folder"
     );
     let parent = std::env::var_os("PATH").expect("a parent PATH");
-    assert!(
-        std::env::split_paths(&parent).any(|entry| on_path(&entry)),
+    assert_eq!(
+        normalized_path(&parent),
+        planted,
         "the probe planted its sentinel on PATH"
     );
     let tools = BTreeSet::new();
@@ -318,11 +320,9 @@ fn the_system_values_come_from_the_os_and_no_parent_path_entry_reaches_the_child
             effort: None,
         },
     );
-    let planted = planted.to_string_lossy().replace('/', "\\");
     for (name, value) in &data.env {
-        let value = value.to_string_lossy().to_lowercase().replace('/', "\\");
         assert!(
-            !value.contains(&planted),
+            !normalized_path(value).contains(planted),
             "{name:?} carries a parent PATH entry"
         );
     }
