@@ -3,6 +3,7 @@
 //! bytes, and nothing it returns changes what this file says, so a stale, resurrected or missing
 //! name can hide a credential but never authorize one.
 
+pub(super) mod host;
 pub(crate) mod io;
 #[cfg(test)]
 mod tests;
@@ -20,7 +21,7 @@ use io::Verified;
 /// tests name it: production reaches it through the held lock's `authority_path`.
 #[cfg(test)]
 pub(crate) const FILE: &str = kumochi_protocol::constants::AUTHORITY_FILE;
-/// The newest schema this build knows; a newer file is refused, never downgraded.
+/// The ordinary schema with host IDs in the OS credential store.
 const VERSION: i64 = 5;
 /// The removed repair schema's number; skipped, so a file it wrote is still refused as newer.
 const REPAIR_VERSION: i64 = 4;
@@ -375,6 +376,7 @@ pub(crate) enum Missing {
 /// The open authority, held by the credential worker under its session lock.
 pub(crate) struct Authority {
     conn: Connection,
+    schema_version: i64,
     /// This open's count; a sweep in a later one is what turns Removed into Swept.
     lifetime: i64,
 }
@@ -395,6 +397,28 @@ impl Authority {
     /// Fails on a SQLite failure, a missing file it may not create, a file from a newer build, or
     /// missing or invalid rows.
     pub(crate) fn open(session: &SessionLock, missing: Missing) -> Result<Self, AuthorityError> {
+        let host = if host::ENABLED {
+            host::Policy::CreateInline
+        } else {
+            host::Policy::Legacy
+        };
+        Self::open_with_host(session, missing, host)
+    }
+
+    pub(super) fn open_for_erase(session: &SessionLock) -> Result<Self, AuthorityError> {
+        let host = if host::ENABLED {
+            host::Policy::ReadInline
+        } else {
+            host::Policy::Legacy
+        };
+        Self::open_with_host(session, Missing::Refuse, host)
+    }
+
+    pub(super) fn open_with_host(
+        session: &SessionLock,
+        missing: Missing,
+        host: host::Policy,
+    ) -> Result<Self, AuthorityError> {
         let create = match missing {
             Missing::Create => OpenFlags::SQLITE_OPEN_CREATE,
             Missing::Refuse => OpenFlags::empty(),
@@ -411,6 +435,13 @@ impl Authority {
             "PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;",
         )?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let schema_version = match (version, host) {
+            (0, host::Policy::CreateInline)
+            | (host::VERSION, host::Policy::CreateInline | host::Policy::ReadInline) => {
+                host::VERSION
+            }
+            _ => VERSION,
+        };
         if matches!(version, 1 | 2) {
             conn.pragma_update(None, "foreign_keys", false)?;
         }
@@ -425,6 +456,9 @@ impl Authority {
                         "INSERT INTO control (id, lifetime, marker) VALUES (1, 0, ?1)",
                         [marker_json(SignOutMarker::default())?],
                     )?;
+                    if schema_version == host::VERSION {
+                        host::initialize(&tx)?;
+                    }
                 }
                 1 => {
                     tx.execute_batch(LEGACY)?;
@@ -436,7 +470,11 @@ impl Authority {
                     tx.execute_batch(STORE)?;
                 }
                 3 => tx.execute_batch(STORE)?,
-                VERSION => {}
+                current if current == schema_version => {
+                    if current == host::VERSION {
+                        drop(host::read(&tx)?);
+                    }
+                }
                 REPAIR_VERSION => return Err(AuthorityError::NewerSchema),
                 newer if newer > VERSION => return Err(AuthorityError::NewerSchema),
                 _ => return Err(AuthorityError::Corrupt),
@@ -449,7 +487,7 @@ impl Authority {
                 if violations != 0 {
                     return Err(AuthorityError::Corrupt);
                 }
-                tx.pragma_update(None, "user_version", VERSION)?;
+                tx.pragma_update(None, "user_version", schema_version)?;
             }
             let lifetime = tx
                 .query_row(
@@ -468,7 +506,17 @@ impl Authority {
         })();
         conn.pragma_update(None, "foreign_keys", true)?;
         let lifetime = opening?;
-        Ok(Self { conn, lifetime })
+        Ok(Self {
+            conn,
+            schema_version,
+            lifetime,
+        })
+    }
+
+    pub(super) fn inline_host(&self) -> Result<Option<host::Id>, AuthorityError> {
+        (self.schema_version == host::VERSION)
+            .then(|| host::read(&self.conn))
+            .transpose()
     }
 
     /// Whether `ChatGPT`'s account can only be an ordinary one: the authority is at the ordinary
@@ -480,7 +528,11 @@ impl Authority {
         let version: i64 = self
             .conn
             .pragma_query_value(None, "user_version", |row| row.get(0))?;
-        Ok(version == VERSION)
+        if version != self.schema_version {
+            return Ok(false);
+        }
+        drop(self.inline_host()?);
+        Ok(true)
     }
 
     /// Whether this authority has a row for `generation`, in any state: then it's this

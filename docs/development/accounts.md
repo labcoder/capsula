@@ -1193,6 +1193,23 @@ fill it. Later starts won't recover that space. Untracked entries can be removed
 in Credential Manager only if their exact targets are known to belong to the profile being
 erased. A missing database or a matching path stamp alone is not enough.
 
+### Host ID for fresh profiles (dormant)
+
+The ChatGPT host ID is a random UUID, not a credential. Version 6 can keep it in the
+profile's SQLite authority, initialized with the schema before the first sign-in. Such a
+profile never allocates a host entry in Credential Manager. The authority admits only a
+valid stored ID; a missing or malformed value never falls back to Credential Manager or
+causes a replacement. Older schemas keep their current host and cleanup behavior. No
+tokens, keys, or auth capabilities move into SQLite.
+
+The switch is off: ordinary and maintenance opens both refuse version 6. When enabled,
+maintenance could open an existing v6 authority but would never mint a host. There is no
+new deletion mechanism: tracked OS names still use the authority's recorded generations,
+and untracked entries still require independent ownership proof. Do not activate this
+format until cross-machine copy and recovery can preserve a moved profile's host or give
+a copy on another host a distinct ID. Older builds and the existing live-check admission
+do not accept version 6.
+
 ### Erasing every credential (OSC-917)
 
 Delete everything erases the profile's credentials with `Vault::erase`, at a start that has
