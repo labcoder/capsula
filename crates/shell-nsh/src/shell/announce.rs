@@ -40,7 +40,10 @@ impl PeekVoice {
         geometry: Option<&DockGeometry>,
         status: impl FnOnce() -> String,
     ) -> Option<Announcement> {
-        let was = std::mem::replace(&mut self.open, geometry.is_some_and(DockGeometry::peek_open));
+        let was = std::mem::replace(
+            &mut self.open,
+            geometry.is_some_and(DockGeometry::peek_open),
+        );
         (self.open && !was).then(|| Announcement(status()))
     }
 }

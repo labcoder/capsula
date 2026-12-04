@@ -23,7 +23,9 @@ use crate::platform::shell::Announcement;
 pub(super) fn post(said: Announcement) {
     drop(run_on_main_thread(move || {
         if say(&said).is_err() {
-            drop(blocking(|| tracing::warn!("can't announce the peek's status")));
+            drop(blocking(|| {
+                tracing::warn!("can't announce the peek's status")
+            }));
         }
     }));
 }

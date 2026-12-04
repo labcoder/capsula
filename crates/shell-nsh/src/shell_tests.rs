@@ -689,7 +689,11 @@ fn every_opening_of_the_peek_announces_the_status_it_shows_once() {
     shell.apply(LinkEvent::Connected(session(1)));
     shell.apply(settings_at(1, DockPosition::TopCenter));
     let (_, ready) = said(&mut shell);
-    assert_eq!(ready.as_deref(), Some("Ready"), "the peek's copy once connected");
+    assert_eq!(
+        ready.as_deref(),
+        Some("Ready"),
+        "the peek's copy once connected"
+    );
     let rest = DockGeometry::new(
         Position::TopCenter,
         [0, 0, 800, 600],
@@ -705,29 +709,42 @@ fn every_opening_of_the_peek_announces_the_status_it_shows_once() {
         shell.native(NativeEvent::DockPlaced(geometry), now);
         said(shell).0
     };
-    assert!(show(&mut shell, Some(rest)).is_empty(), "the bar at rest says nothing");
+    assert!(
+        show(&mut shell, Some(rest)).is_empty(),
+        "the bar at rest says nothing"
+    );
     assert_eq!(show(&mut shell, Some(open)), ["Ready"], "the first opening");
     assert!(
         show(&mut shell, Some(open)).is_empty(),
         "a refreshed placement of the open peek isn't an opening"
     );
     assert!(
-        show(&mut shell, Some(DockGeometry {
-            panel: Some(1),
-            ..open
-        }))
+        show(
+            &mut shell,
+            Some(DockGeometry {
+                panel: Some(1),
+                ..open
+            })
+        )
         .is_empty(),
         "Chat grown from the peek isn't the peek"
     );
     assert!(
-        show(&mut shell, Some(DockGeometry {
-            preview: Some(Position::Center),
-            ..open
-        }))
+        show(
+            &mut shell,
+            Some(DockGeometry {
+                preview: Some(Position::Center),
+                ..open
+            })
+        )
         .is_empty(),
         "nor is a drag preview"
     );
-    assert_eq!(show(&mut shell, Some(open)), ["Ready"], "the peek shows again");
+    assert_eq!(
+        show(&mut shell, Some(open)),
+        ["Ready"],
+        "the peek shows again"
+    );
     assert!(show(&mut shell, Some(rest)).is_empty());
     assert_eq!(show(&mut shell, Some(open)), ["Ready"], "a later opening");
     assert!(show(&mut shell, None).is_empty(), "the dock went");
