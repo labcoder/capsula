@@ -176,7 +176,7 @@ pub struct Worker<S: CredentialStore> {
     /// cleared before it drops. Claude Code's lane reads it before taking its own lock.
     held: Arc<AtomicBool>,
     /// Whether the vault this worker opened binds its rows to the file's custody (v6): set once it
-    /// opens one, which it keeps for its life. Delete everything reads it before it records anything.
+    /// opens one, cleared before it drops. Delete everything reads it before it records anything.
     custody: Arc<AtomicBool>,
 }
 
@@ -184,6 +184,7 @@ impl<S: CredentialStore> Drop for Worker<S> {
     fn drop(&mut self) {
         // Cleared first: the vault, and with it the lock, drops after this.
         self.held.store(false, Ordering::Release);
+        self.custody.store(false, Ordering::Release);
     }
 }
 

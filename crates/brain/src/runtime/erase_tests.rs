@@ -234,7 +234,8 @@ async fn an_unadopted_key_paste_keeps_an_erase_busy() {
     let mut brain = erasable(&scratch);
     super::admit_staging_fixture(&mut brain);
     let (sender, _queued) = std::sync::mpsc::channel();
-    brain.account.jobs = Some(sender);
+    // Kept, so the credential thread and its vault's custody outlive the stand-in queue.
+    let original = brain.account.jobs.replace(sender);
     brain.account.connections.stage_session(Some(brain.epoch));
     let busy = vec![Effect::Control(answered(4, EraseState::Busy))];
     brain.account.stage_op(
@@ -278,6 +279,7 @@ async fn an_unadopted_key_paste_keeps_an_erase_busy() {
         brain.erase_profile(4, Models::Keep),
         [Effect::Store(StoreOp::EraseAdmits { key })]
     );
+    brain.account.jobs = original;
     brain.close().await;
 }
 
