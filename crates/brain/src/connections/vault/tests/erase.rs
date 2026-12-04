@@ -29,6 +29,28 @@ fn ours(store: &FakeStore, service: &str) -> Vec<String> {
         .collect()
 }
 
+#[cfg(not(windows))]
+#[test]
+fn erase_without_protected_files_refuses_without_changes() {
+    let (scratch, path, service, store) = setup("erase-unsupported");
+    let held = lock(&path);
+    let authority = held.authority_path();
+    assert!(matches!(
+        crate::platform::hold_plain(authority),
+        Err(crate::platform::Untrusted::Unsupported)
+    ));
+    let target = plant(&store, &service, 1, Some(authority));
+
+    assert_eq!(Vault::erase(store.clone(), &service, held), Erased::Remains);
+    assert_eq!(ours(&store, &service), [target]);
+    let files: Vec<_> = std::fs::read_dir(scratch.dir())
+        .expect("profile directory")
+        .map(|entry| entry.expect("profile entry").file_name())
+        .collect();
+    assert_eq!(files, [SESSION_LOCK], "only the pre-existing lock remains");
+}
+
+#[cfg(windows)]
 #[test]
 fn every_name_goes_and_an_unstamped_stranger_stays_counted() {
     let (_scratch, path, service, store) = setup("erase-clean");
@@ -54,6 +76,7 @@ fn every_name_goes_and_an_unstamped_stranger_stays_counted() {
     assert_eq!(left, 0, "every generation is swept, not just deleted");
 }
 
+#[cfg(windows)]
 #[test]
 fn a_name_that_comes_back_remains_until_a_later_erase_finds_it_gone() {
     let (_scratch, path, service, store) = setup("erase-sticky");
@@ -78,6 +101,7 @@ fn a_name_that_comes_back_remains_until_a_later_erase_finds_it_gone() {
     );
 }
 
+#[cfg(windows)]
 #[test]
 fn a_refused_delete_remains_and_keeps_its_row() {
     let (_scratch, path, service, store) = setup("erase-refused");
@@ -99,6 +123,7 @@ fn a_refused_delete_remains_and_keeps_its_row() {
     assert_eq!(owed, 3, "the authority still lists what it owes");
 }
 
+#[cfg(windows)]
 #[test]
 fn with_no_authority_only_its_own_stamps_go() {
     let (_scratch, path, service, store) = setup("erase-no-authority");
@@ -134,6 +159,7 @@ fn with_no_authority_only_its_own_stamps_go() {
     );
 }
 
+#[cfg(windows)]
 #[test]
 fn a_name_deleted_again_in_the_verifying_lifetime_is_not_yet_proved_gone() {
     let (_scratch, path, service, store) = setup("erase-verify");
@@ -178,6 +204,7 @@ fn an_authority_with_a_second_name_is_never_opened() {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn an_earlier_builds_name_goes_only_when_its_stamp_says_its_ours() {
     let (_scratch, path, service, store) = setup("erase-legacy");
