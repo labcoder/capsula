@@ -359,6 +359,39 @@ fn foreground_transaction_returns_only_from_the_verified_panel_that_still_owns_f
 }
 
 #[test]
+fn foreground_transaction_a_reopen_waits_for_the_deferred_native_retirement() {
+    let active = HWND(std::ptr::without_provenance_mut(1));
+    SERVING.set(Some(Serving {
+        opening: 1,
+        claim: Claim::Tried,
+        active_window: Some(active),
+        ..Default::default()
+    }));
+    let surface = SurfaceId {
+        slot: Slot::Dock,
+        life: 1,
+    };
+    assert_eq!(
+        inside(surface, HWND::default(), Outcome::Done, || assert_eq!(
+            hidden::<true>(1),
+            None
+        )),
+        Outcome::Done
+    );
+    assert!(
+        frame(2, Position::Center).is_none(),
+        "the next frame cannot replace the unretired claim"
+    );
+    assert_eq!(
+        hidden::<true>(1),
+        Some(true),
+        "rollback still owns the first ticket"
+    );
+    serve(2);
+    assert_eq!(hidden::<false>(2), Some(true));
+}
+
+#[test]
 fn an_activation_that_asks_again_inside_it_is_not_repeated() {
     let window = shown();
     let _marker = panel_under(window.0);

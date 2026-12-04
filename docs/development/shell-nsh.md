@@ -514,8 +514,9 @@ Animation does not resize the panel window and typing does not wait for the spri
 The panel's native marker identifies its HWND by parent, lifetime and process. The panel stays
 mouse-passive until its explicit foreground request succeeds. If the field then fails to confirm
 focus, the panel returns the foreground it acquired before retiring, unless the user has already
-switched away. Failure to place,
-shape or activate it ends the opening. A refusal discards a partial first window but hides a reused
+switched away. A reopen waits for the previous opening to retire its foreground claim, including
+a return deferred by a dock placement. Failure to place, shape or activate it ends the opening.
+A refusal discards a partial first window but hides a reused
 window without destroying its mounted field. The root keeps committed draft text in memory across both. Enter does
 not send a request, and the draft never enters the pump, logs or storage.
 

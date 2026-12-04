@@ -753,7 +753,7 @@ enum Menu {
 enum Claim {
     #[default]
     Ready,
-    Acquiring,
+    ChangingForeground,
     Tried,
 }
 
@@ -776,7 +776,11 @@ thread_local! {
 /// `position` in the primary work area, at the dock's scale; `NotWin32` without the dock to
 /// measure, and `None` inside a dock turn, to ask again.
 fn frame(opening: u64, position: Position) -> Option<Result<Placement, WindowError>> {
-    if dock::busy() || SERVING.get().is_some_and(|s| s.claim == Claim::Acquiring) {
+    if dock::busy()
+        || SERVING
+            .get()
+            .is_some_and(|s| s.claim == Claim::ChangingForeground || s.active_window.is_some())
+    {
         return None;
     }
     SERVING.set(Some(Serving {
@@ -833,7 +837,7 @@ fn show(
     else {
         return Some(TypingEvent::Shown(opening));
     };
-    serving.claim = Claim::Acquiring;
+    serving.claim = Claim::ChangingForeground;
     SERVING.set(Some(serving));
     let window =
         binding::panel().filter(|&window| presence::shown(window) && shape::passive(window));
@@ -924,16 +928,20 @@ fn hide(ask: TypingAsk) -> Option<bool> {
     let Some(serving) = SERVING.get().filter(|s| s.opening == opening) else {
         return Some(false);
     };
-    if serving.claim == Claim::Acquiring {
+    if serving.claim == Claim::ChangingForeground {
         return None;
     }
-    SERVING.set(None);
     if restore
         && let Some(previous) = serving.previous
         && let Some(window) = serving.return_owner(binding::panel(), focus::foreground())
     {
+        SERVING.set(Some(Serving {
+            claim: Claim::ChangingForeground,
+            ..serving
+        }));
         focus::restore(window, previous);
     }
+    SERVING.set(None);
     Some(true)
 }
 
