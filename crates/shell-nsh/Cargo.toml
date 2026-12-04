@@ -13,6 +13,10 @@ path = "src/main.rs"
 
 [dependencies]
 async-channel = "2"
+# The drawing stage's route to the pump: a post must never wait, lock or allocate, which
+# async-channel's wake can't promise; both are already in the tree under async-channel.
+atomic-waker = "1.1"
+concurrent-queue = "2.5"
 kumochi-protocol.workspace = true
 # The drawing owner's painter and the stage's events, which the pump carries.
 kumochi-render = { path = "../render" }

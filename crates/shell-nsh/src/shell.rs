@@ -39,7 +39,7 @@ use kumochi_shell_core::settings::{Save, Settings, Update};
 
 use super::backstop::{Backstop, Order};
 use super::capture::{Answer, Ask, Capture, Held, Refusal, Reply, Stand};
-use crate::drawing::{Drawings, Driver};
+use crate::drawing::{Drawings, Driver, Events};
 
 /// How long a request that asks the UI thread for something new, a bind or a place, waits for its
 /// answer, and how long a quit waits for the binding's retire; an undo, a hide or a retire, has no
@@ -511,7 +511,7 @@ impl Shell {
     }
 
     /// Settles the stage's events the pump took but won't apply.
-    fn drain(&mut self, events: &Receiver<StageEvent>) {
+    fn drain(&mut self, events: &Events) {
         if let Scenes::Drawn(drawings) = &mut self.scenes {
             drawings.drain(events);
         }
@@ -1286,7 +1286,7 @@ pub(crate) async fn pump(
 /// The drawing's own route into the pump: the stage thread's events, and the one timer the
 /// pump keeps for the drawing's earliest deadline, made by `timer` and dropped when replaced.
 pub(crate) struct Stage<T> {
-    pub(crate) events: Receiver<StageEvent>,
+    pub(crate) events: Events,
     pub(crate) timer: T,
 }
 
@@ -1497,14 +1497,13 @@ impl Route {
 async fn heard<F: Future<Output = ()>>(
     links: &Receiver<LinkEvent>,
     natives: Option<&Receiver<NativeEvent>>,
-    stage: Option<&Receiver<StageEvent>>,
+    stage: Option<&Events>,
     mut due: Pin<&mut Option<F>>,
     first: Route,
     (ready, turns): (&mut usize, usize),
 ) -> Heard {
     let mut link = pin!(links.recv());
     let mut native = pin!(natives.map(Receiver::recv));
-    let mut staged = pin!(stage.map(Receiver::recv));
     let mut next = |cx: &mut Context<'_>| {
         if let Some(timer) = due.as_mut().as_pin_mut()
             && timer.poll(cx).is_ready()
@@ -1534,8 +1533,8 @@ async fn heard<F: Future<Output = ()>>(
                     Some(native) => native.poll(cx).map(Heard::Native),
                     None => Poll::Pending,
                 },
-                Route::Stage => match staged.as_mut().as_pin_mut() {
-                    Some(staged) => staged.poll(cx).map(Heard::Stage),
+                Route::Stage => match stage {
+                    Some(stage) => stage.poll_recv(cx).map(Heard::Stage),
                     None => Poll::Pending,
                 },
             };

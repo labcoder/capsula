@@ -16,6 +16,7 @@ use kumochi_shell_core::presenter::fixture::{
 };
 
 use super::*;
+use crate::platform::shell::NativeEvent;
 
 const A: SceneId = SceneId(1);
 const B: SceneId = SceneId(2);
@@ -609,16 +610,27 @@ fn a_prepared_drawing_on_the_native_route_prints_none_of_its_content() {
     );
     rig.frame(1, begin(A), 10);
     rig.frame(1, commit_frame(A, 0, step(&text)), 20);
-    let work = rig.jobs.borrow_mut().pop().expect("the step's preparation");
-    let event = crate::platform::shell::NativeEvent::Prepared(Box::new(work(&mut Shaper)));
-    let printed = format!("{event:?}");
-    assert!(!printed.contains(MARK), "{printed}");
+    let mut printed = Vec::new();
+    loop {
+        let Some(work) = rig.jobs.borrow_mut().pop() else {
+            break;
+        };
+        let event = NativeEvent::Prepared(Box::new(work(&mut Shaper)));
+        printed.push(format!("{event:?}"));
+        let NativeEvent::Prepared(done) = event else {
+            unreachable!("built as a preparation");
+        };
+        rig.driver().prepared(*done);
+    }
+    let printed = printed.join("\n");
+    let bytes = format!("{:?}", MARK.as_bytes());
+    let bytes = bytes.trim_matches(['[', ']']);
     assert!(
-        !printed
-            .as_bytes()
-            .windows(MARK.len())
-            .any(|bytes| bytes == MARK.as_bytes())
+        printed.contains("Prepared(Prepared {"),
+        "the step's layout was printed: {printed}"
     );
+    assert!(!printed.contains(MARK), "{printed}");
+    assert!(!printed.contains(bytes), "{printed}");
 }
 
 #[test]
@@ -708,6 +720,28 @@ fn the_route_holds_every_event_the_stage_may_owe_in_order() {
         .map(|event| *event.as_report())
         .collect();
     assert_eq!((delivered, refused), (posted, true));
+}
+
+#[test]
+fn a_post_wakes_the_waiting_pump_and_the_stages_end_is_heard_after_its_events() {
+    struct Woken(std::sync::atomic::AtomicUsize);
+    impl std::task::Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let (sink, heard) = route();
+    let (_painter, stage) = fixture::painter();
+    let woken = Arc::new(Woken(std::sync::atomic::AtomicUsize::new(0)));
+    let waker = std::task::Waker::from(Arc::clone(&woken));
+    let mut cx = Context::from_waker(&waker);
+    let waited = heard.poll_recv(&mut cx).is_pending();
+    assert!(sink.post(stage.tick(None)).is_ok());
+    let after_post = woken.0.load(std::sync::atomic::Ordering::Relaxed);
+    drop(sink);
+    let taken = matches!(heard.poll_recv(&mut cx), Poll::Ready(Ok(_)));
+    let ended = matches!(heard.poll_recv(&mut cx), Poll::Ready(Err(RecvError)));
+    assert_eq!((waited, after_post, taken, ended), (true, 1, true, true));
 }
 
 #[test]

@@ -222,9 +222,10 @@ renderer's `Painter`, the `Spawn` that runs each preparation (`Work`) off the en
 text measure (its `Completion` comes back as `NativeEvent::Prepared`), the last synced sample,
 whether that sample changed since the painter last painted, the painter due already asked about,
 whether the host's receipts say it is shown, and whether a cut is owed. The painter posts to a
-`Sink` on a bounded route of `SINK_EVENTS` (render's limit on what the stage may owe at once), so a
-post never waits for room or allocates; waking a waiting pump takes the channel's brief listener
-lock, as the painter's own queues to the stage do. `Driver` borrows the reducer's link, session and settings and the
+`Sink`: a lock-free queue (`concurrent-queue`) as deep as `SINK_EVENTS`, render's limit on what the
+stage may owe at once, and the pump's `AtomicWaker`. A post never waits, locks or allocates, which
+async-channel's wake can't promise, and one the route can't take comes back to the stage. Either
+end's drop closes the route. `Driver` borrows the reducer's link, session and settings and the
 `Drawings`, and implements `owner::Port`. The acts it asks for (a sealed session's `Act::End`) go
 to the root through `Shell`, which forgets attention for them as the refuser's seal does:
 

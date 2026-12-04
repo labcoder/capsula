@@ -6,7 +6,12 @@
 use std::convert::Infallible;
 use std::time::{Duration, Instant};
 
-use async_channel::{Receiver, Sender, TrySendError};
+use std::sync::Arc;
+use std::task::{Context, Poll};
+
+use async_channel::{RecvError, TryRecvError};
+use atomic_waker::AtomicWaker;
+use concurrent_queue::{ConcurrentQueue, PopError, PushError};
 use kumochi_protocol::message::{
     ControlToBrain, DataToShell, MAX_VISIBLE_SCENES, MaxFrameRate, SceneDescriptorV1,
 };
@@ -37,15 +42,31 @@ pub(crate) struct Watchdog {
     pub(crate) generation: Option<u64>,
 }
 
-/// The stage thread's route to the pump, as deep as [`SINK_EVENTS`]: the stage never has more
-/// unsettled than that, so a post never waits for room or allocates, and one it can't take comes
-/// back. Waking a waiting pump takes the channel's brief listener lock, as the painter's own
-/// queues to the stage do.
-pub(crate) struct Sink(Sender<Event>);
+/// The stage thread's route to the pump: a lock-free queue as deep as [`SINK_EVENTS`], which the
+/// stage never has more unsettled than, and the pump's waker. A post neither waits, locks nor
+/// allocates, and one the route can't take comes back; closing it ends posts, and the pump hears
+/// the end once it has taken what was queued.
+struct Route {
+    queue: ConcurrentQueue<Event>,
+    waker: AtomicWaker,
+}
+
+/// The stage thread's end of the route.
+pub(crate) struct Sink(Arc<Route>);
 
 impl EventSink for Sink {
     fn post(&self, event: Event) -> Result<(), Event> {
-        self.0.try_send(event).map_err(TrySendError::into_inner)
+        self.0.queue.push(event).map_err(PushError::into_inner)?;
+        self.0.waker.wake();
+        Ok(())
+    }
+}
+
+/// The stage is gone.
+impl Drop for Sink {
+    fn drop(&mut self) {
+        self.0.queue.close();
+        self.0.waker.wake();
     }
 }
 
@@ -53,14 +74,56 @@ impl EventSink for Sink {
 impl Sink {
     /// The events posted and not yet taken.
     pub(crate) fn len(&self) -> usize {
-        self.0.len()
+        self.0.queue.len()
+    }
+}
+
+/// The pump's end of the route.
+pub(crate) struct Events(Arc<Route>);
+
+impl Events {
+    /// The next event, without waiting.
+    pub(crate) fn try_recv(&self) -> Result<Event, TryRecvError> {
+        self.0.queue.pop().map_err(|error| match error {
+            PopError::Empty => TryRecvError::Empty,
+            PopError::Closed => TryRecvError::Closed,
+        })
+    }
+
+    /// The next event, or the route's end once nothing is queued; `cx` is woken by the next post.
+    pub(crate) fn poll_recv(&self, cx: &mut Context<'_>) -> Poll<Result<Event, RecvError>> {
+        let heard = |tried| match tried {
+            Ok(event) => Poll::Ready(Ok(event)),
+            Err(TryRecvError::Closed) => Poll::Ready(Err(RecvError)),
+            Err(TryRecvError::Empty) => Poll::Pending,
+        };
+        if let Poll::Ready(event) = heard(self.try_recv()) {
+            return Poll::Ready(event);
+        }
+        self.0.waker.register(cx.waker());
+        heard(self.try_recv())
+    }
+
+    /// Ends posts; what was queued can still be taken.
+    pub(crate) fn close(&self) {
+        self.0.queue.close();
+    }
+}
+
+/// The pump is gone: later posts come back to the stage.
+impl Drop for Events {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
 /// A painter's sink and the pump's end of its route.
-pub(crate) fn route() -> (Sink, Receiver<Event>) {
-    let (events, heard) = async_channel::bounded(SINK_EVENTS);
-    (Sink(events), heard)
+pub(crate) fn route() -> (Sink, Events) {
+    let route = Arc::new(Route {
+        queue: ConcurrentQueue::bounded(SINK_EVENTS),
+        waker: AtomicWaker::new(),
+    });
+    (Sink(Arc::clone(&route)), Events(route))
 }
 
 /// The drawing owner's state beside the shell's link: the presenter, the painter, and what the
@@ -128,7 +191,7 @@ impl Drawings {
 
     /// Closes the route, so a later post comes back to the stage, then settles the events it
     /// still holds without applying them, so their leases are home.
-    pub(crate) fn drain(&mut self, events: &Receiver<Event>) {
+    pub(crate) fn drain(&mut self, events: &Events) {
         events.close();
         let frames = self.presenter.frames();
         while let Ok(event) = events.try_recv() {

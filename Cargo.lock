@@ -4351,6 +4351,8 @@ name = "kumochi-shell-nsh"
 version = "0.1.2"
 dependencies = [
  "async-channel",
+ "atomic-waker",
+ "concurrent-queue",
  "kumochi-protocol",
  "kumochi-render",
  "kumochi-scene",

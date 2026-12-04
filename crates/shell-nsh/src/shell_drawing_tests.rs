@@ -245,7 +245,9 @@ impl Rig {
 
     /// Fires the timer for `at` once it has passed.
     fn fire(&self, at: Instant) {
-        std::thread::sleep(at.saturating_duration_since(Instant::now()));
+        let wait = at.saturating_duration_since(Instant::now());
+        assert!(wait <= Duration::from_secs(1), "a deadline {wait:?} away");
+        std::thread::sleep(wait);
         self.timers.fired.set(Some(at));
     }
 }
