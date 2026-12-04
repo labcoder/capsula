@@ -127,6 +127,8 @@ pub(super) struct Build {
     offers_draw: bool,
     /// The admitted request carries the hold's image.
     pictured: bool,
+    /// The admitted request replays a stored screen draw.
+    pub(super) screen_replay: bool,
     pub(super) screen_digests: Vec<PictureRecipient>,
     /// The thread's drawings when the build began, which a protected digest must still match
     /// until its send writes.
@@ -157,6 +159,7 @@ impl Build {
             provider_failed: false,
             offers_draw: false,
             pictured: false,
+            screen_replay: false,
             screen_digests: Vec::new(),
             drawings: crate::drawing::Digest::default(),
             private_scenes: Vec::new(),
@@ -509,6 +512,10 @@ impl Coordinator {
         let build = current.build.as_mut().expect("the build was just matched");
         build.offers_draw = offers_draw;
         build.pictured = image;
+        build.screen_replay = request
+            .input
+            .iter()
+            .any(|item| matches!(item, crate::context::InputItem::ScreenDraw(_)));
         build.offered = request
             .tools
             .iter()

@@ -75,6 +75,12 @@ These primitives do not certify the real anchor or native races, make kernel ope
 | `approval_mark` | One row: the highest approval revision ever issued. Deletion and purges never touch it, so no revision is issued twice. Version 7 |
 | `task_attention` | Sparse index of live task IDs, the priority of their saved mark, and last real activity; no titles, run results, or age state. Version 17 |
 
+On a `ChatGPT` output item, `public_draw: true` in the stored round envelope means the writer
+recognized ordinary overlay records and the run had received no protected screen context.
+Without that marker, a draw may be protected regardless of its surface. Old native rows still
+decode, but their draw pairs require image capability because they lack this provenance. The
+marker is not part of the provider item.
+
 The coordinator issues thread and run ids itself, above `high_water()` (the highest ids in
 `sqlite_sequence`, deleted ones included), and the store refuses any id that isn't new. A whole
 user turn (a new thread when there is one, the run, and the user's text) is one transaction.

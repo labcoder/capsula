@@ -176,7 +176,7 @@ fn check_non_image_lower_bound(request: &ModelRequest) -> Result<(), PictureSeed
                 charge(name.len())?;
                 charge(arguments.len())?;
             }
-            InputItem::Native(_) | InputItem::Image(_) => {}
+            InputItem::Native(_) | InputItem::ScreenDraw(_) | InputItem::Image(_) => {}
         }
     }
     Ok(())

@@ -124,13 +124,15 @@ pub(super) struct KeyDigest {
     pub(super) revoked: bool,
 }
 
-/// Which protected digest a granted lease carries.
+/// Which protected context a granted lease carries, apart from an attached picture.
 #[derive(Debug)]
-enum DigestGate {
+enum ContextGate {
     /// A fresh build carrying `recipient`'s digest from `Build.drawings`.
-    Build(crate::context::PictureRecipient),
+    Digest(crate::context::PictureRecipient),
     /// A true Key continuation (`key.round > 1`, non-inline) resending round 1's held prefix.
     Continuation(crate::context::PictureRecipient),
+    /// A stored Responses screen draw, gated by the current model and sign-in.
+    Replay,
 }
 
 /// A granted send that hasn't settled, or one that failed closed and fences its sources until
@@ -144,10 +146,10 @@ pub(super) struct Lease {
     held_send: bool,
     /// The hold's picture this send carries, until it settles.
     screen: Option<Carried>,
-    /// The revocable grant for the picture this send carries on a Claude route.
+    /// The revocable grant for a picture or protected context.
     picture: Option<PictureGrant>,
-    /// The protected digest this send carries, which its grant also gates.
-    digest: Option<DigestGate>,
+    /// The protected context this send carries, which its grant also gates.
+    context: Option<ContextGate>,
 }
 
 /// The held picture a send would carry, without any of its data or recipient.
@@ -209,7 +211,7 @@ impl Coordinator {
     pub(super) fn code_digest_grant(&self, run: RunId) -> bool {
         self.route_kind(run) == Some(ConnectionKind::ClaudeCode)
             && self.leases.iter().any(|lease| {
-                lease.digest.is_some()
+                lease.context.is_some()
                     && matches!(lease.id.key, SendKey::Build(key) if key.run == run)
             })
     }
@@ -237,11 +239,16 @@ impl Coordinator {
                     if run.screen_lost.is_none()
                         && self.run_pictured(run)
                         && lease
-                            .digest
+                            .context
                             .as_ref()
-                            .is_none_or(|gate| self.digest_gate_current(run, key, gate)) =>
+                            .is_none_or(|gate| self.context_gate_current(run, key, gate)) =>
                 {
                     continue;
+                }
+                Some(run)
+                    if matches!(lease.context, Some(ContextGate::Replay)) && !run.exposed() =>
+                {
+                    Some(kumochi_protocol::message::ErrorKey::ScreenUnavailable.into())
                 }
                 Some(run) => Some(run.picture_stopped()),
                 None => None,
@@ -274,11 +281,11 @@ impl Coordinator {
         }
     }
 
-    /// Closes every open digest-carrying grant for `run`, leaving unrelated runs and picture-only
+    /// Closes every open context-carrying grant for `run`, leaving unrelated runs and picture-only
     /// grants untouched.
-    pub(super) fn close_digest_grants(&self, run: RunId) {
+    pub(super) fn close_context_grants(&self, run: RunId) {
         for lease in &self.leases {
-            if lease.digest.is_some()
+            if lease.context.is_some()
                 && let (Some(grant), SendKey::Build(key)) = (&lease.picture, lease.id.key)
                 && key.run == run
             {
@@ -287,11 +294,12 @@ impl Coordinator {
         }
     }
 
-    /// Whether a granted lease's protected digest is still valid.
-    fn digest_gate_current(&self, run: &super::Run, key: BuildKey, gate: &DigestGate) -> bool {
+    /// Whether a granted lease's context is still valid, given that its recipient takes pictures.
+    fn context_gate_current(&self, run: &super::Run, key: BuildKey, gate: &ContextGate) -> bool {
         match gate {
-            DigestGate::Build(recipient) => self.build_digest_current(run, key, recipient),
-            DigestGate::Continuation(recipient) => self.key_digest_current(run, recipient),
+            ContextGate::Digest(recipient) => self.build_digest_current(run, key, recipient),
+            ContextGate::Continuation(recipient) => self.key_digest_current(run, recipient),
+            ContextGate::Replay => true,
         }
     }
 
@@ -554,10 +562,11 @@ impl Coordinator {
                     .expect("the run is current");
                 return;
             }
-        } else if let Some(recipient) = digest.as_ref()
-            && (!self.pictured(recipient.route, Some(&recipient.model))
-                || !self.drawing.visible_to(run.thread, recipient)
-                || !self.build_digest_current(run, key, recipient))
+        } else if ((build.screen_replay || digest.is_some()) && !self.run_pictured(run))
+            || digest.as_ref().is_some_and(|recipient| {
+                !self.drawing.visible_to(run.thread, recipient)
+                    || !self.build_digest_current(run, key, recipient)
+            })
         {
             effects.push(Effect::Rebuild(SendKey::Build(key)));
             self.rebuild(key, &BTreeSet::new(), &pending, effects);
@@ -605,9 +614,12 @@ impl Coordinator {
         let carried = if key_continuation {
             run.key_digest
                 .as_ref()
-                .map(|prior| DigestGate::Continuation(prior.recipient.clone()))
+                .map(|prior| ContextGate::Continuation(prior.recipient.clone()))
         } else {
-            digest.clone().map(DigestGate::Build)
+            digest
+                .clone()
+                .map(ContextGate::Digest)
+                .or(build.screen_replay.then_some(ContextGate::Replay))
         };
         let protected = pictured || carried.is_some();
         // A `ChatGPT` run that may have written its picture keeps every later send, such as an
@@ -662,7 +674,7 @@ impl Coordinator {
         self.grant(SendKey::Build(key), sources, hold, screen, effects);
         if revocable && let Some(lease) = self.leases.last_mut() {
             lease.picture = Some(PictureGrant::new());
-            lease.digest = carried;
+            lease.context = carried;
         }
     }
 
@@ -741,7 +753,7 @@ impl Coordinator {
             held_send: hold.is_some(),
             screen,
             picture: None,
-            digest: None,
+            context: None,
         });
         effects.push(Effect::Grant(id));
         self.arm_send(id, hold, effects);
@@ -805,7 +817,7 @@ impl Coordinator {
                 run.id == key.run && run.build.as_ref().is_some_and(|build| build.key() == key)
             })
         {
-            let carried = matches!(self.leases[at].digest, Some(DigestGate::Continuation(_)));
+            let carried = matches!(self.leases[at].context, Some(ContextGate::Continuation(_)));
             if let Some(reason) = self.written_picture_lost() {
                 self.fail_with(key.run, Failure::Engine, reason, effects)
                     .expect("the run is current");
