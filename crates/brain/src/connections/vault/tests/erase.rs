@@ -11,14 +11,35 @@ fn lock(path: &Path) -> Arc<SessionLock> {
     Arc::new(SessionLock::try_acquire(path).expect("test lock"))
 }
 
-/// A signed-in profile: a host, a GitHub account and an Anthropic key, all stamped.
+/// The vault an ordinary start opens: custody-bound (v6) where the platform supports it, and only
+/// such a profile's rows are proof an erase may delete.
+fn open_native(store: &FakeStore, service: &str, path: &Path) -> Vault<FakeStore> {
+    Vault::with_lock(
+        store.clone(),
+        None,
+        service,
+        lock(path),
+        authority::Missing::Create,
+    )
+    .expect("fresh native authority")
+}
+
+/// A signed-in profile: a GitHub account and an Anthropic key.
 fn signed_in(store: &FakeStore, service: &str, path: &Path) {
-    let mut vault = open(store, service, path);
-    vault.host_id().expect("host");
+    let mut vault = open_native(store, service, path);
     for kind in [Kind::GitHub, Kind::AnthropicKey] {
         let bytes = Secret::new(Zeroizing::new(vec![7; 3000]));
         vault.write(kind, &bytes, None).expect("record");
     }
+}
+
+/// A profile with one single-chunk name.
+#[cfg(windows)]
+fn one_name(store: &FakeStore, service: &str, path: &Path) {
+    let bytes = Secret::new(Zeroizing::new(vec![7; 3]));
+    open_native(store, service, path)
+        .write(Kind::GitHub, &bytes, None)
+        .expect("record");
 }
 
 fn ours(store: &FakeStore, service: &str) -> Vec<String> {
@@ -58,8 +79,8 @@ fn recorded_names_go_and_a_name_without_a_row_keeps_the_erase_owed() {
     let stranger = plant(&store, &service, 9, None);
     assert_eq!(
         ours(&store, &service).len(),
-        6,
-        "a host, two GitHub and two key chunks, and the stranger"
+        5,
+        "two GitHub and two key chunks, and the stranger"
     );
 
     let erased = Vault::erase(store.clone(), &service, lock(&path));
@@ -125,7 +146,7 @@ fn inline_erase_only_accepts_recorded_credential_names() {
 #[test]
 fn a_name_that_comes_back_remains_until_a_later_erase_finds_it_gone() {
     let (_scratch, path, service, store) = setup("erase-sticky");
-    open(&store, &service, &path).host_id().expect("host");
+    one_name(&store, &service, &path);
     // The one name comes back after the first pass's sweep and listing, and the second pass's
     // sweep.
     store.0.lock().expect("fake lock").sticky_deletes = 3;
@@ -157,7 +178,7 @@ fn a_refused_delete_remains_and_keeps_its_row() {
         Vault::erase(store.clone(), &service, lock(&path)),
         Erased::Remains
     );
-    assert_eq!(ours(&store, &service).len(), 5, "every name is still there");
+    assert_eq!(ours(&store, &service).len(), 4, "every name is still there");
     let owed: i64 = raw(&path)
         .query_row(
             "SELECT count(*) FROM generations WHERE state = 'removed'",
@@ -165,7 +186,7 @@ fn a_refused_delete_remains_and_keeps_its_row() {
             |row| row.get(0),
         )
         .expect("authority rows");
-    assert_eq!(owed, 3, "the authority still lists what it owes");
+    assert_eq!(owed, 2, "the authority still lists what it owes");
 }
 
 #[cfg(windows)]
@@ -196,7 +217,7 @@ fn with_no_authority_every_name_stays_and_keeps_the_erase_owed() {
 #[test]
 fn a_name_deleted_again_in_the_verifying_lifetime_is_not_yet_proved_gone() {
     let (_scratch, path, service, store) = setup("erase-verify");
-    open(&store, &service, &path).host_id().expect("host");
+    one_name(&store, &service, &path);
     // The first pass's two deletes report success and leave the name, so the second lifetime
     // finds it, and its own delete is the one that removes it.
     store.0.lock().expect("fake lock").sticky_deletes = 2;
@@ -228,7 +249,7 @@ fn an_authority_with_a_second_name_is_never_opened() {
         assert_eq!(Vault::erase(store.clone(), &service, held), Erased::Remains);
         assert_eq!(
             ours(&store, &service).len(),
-            5,
+            4,
             "nothing was retired or deleted"
         );
     }
@@ -267,6 +288,7 @@ fn with_no_authority_an_earlier_builds_name_still_remains() {
     assert!(present(&store, &staging), "and it's never touched");
 }
 
+#[cfg(windows)]
 #[test]
 fn a_side_file_that_appears_after_the_check_stops_the_erase() {
     let (scratch, path, service, store) = setup("erase-late-journal");
@@ -274,11 +296,14 @@ fn a_side_file_that_appears_after_the_check_stops_the_erase() {
     let held = lock(&path);
     let mut journal = held.authority_path().as_os_str().to_owned();
     journal.push("-journal");
+    let journal = PathBuf::from(journal);
+    let planted = journal.clone();
     let outside = scratch.dir().join("elsewhere");
     std::fs::write(&outside, b"").expect("a file outside");
     store.0.lock().expect("fake lock").before_mutation = Some(Box::new(move || {
-        std::fs::hard_link(&outside, &journal).expect("a side file with a second name");
+        std::fs::hard_link(&outside, &planted).expect("a side file with a second name");
     }));
 
     assert_eq!(Vault::erase(store, &service, held), Erased::Remains);
+    assert!(journal.exists(), "the erase reached its first delete");
 }

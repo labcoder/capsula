@@ -175,12 +175,16 @@ pub struct Worker<S: CredentialStore> {
     /// Whether this worker holds the vault, and so the session lock: set once it opens, and
     /// cleared before it drops. Claude Code's lane reads it before taking its own lock.
     held: Arc<AtomicBool>,
+    /// Whether the vault this worker opened binds its rows to the file's custody (v6): set once it
+    /// opens one, cleared before it drops. Delete everything reads it before it records anything.
+    custody: Arc<AtomicBool>,
 }
 
 impl<S: CredentialStore> Drop for Worker<S> {
     fn drop(&mut self) {
         // Cleared first: the vault, and with it the lock, drops after this.
         self.held.store(false, Ordering::Release);
+        self.custody.store(false, Ordering::Release);
     }
 }
 
@@ -274,12 +278,18 @@ impl<S: CredentialStore> Worker<S> {
             clock,
             jumped: false,
             held: Arc::new(AtomicBool::new(false)),
+            custody: Arc::new(AtomicBool::new(false)),
         }
     }
 
     /// The fact that this worker holds the session lock, for Claude Code's lane to read.
     pub fn held(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.held)
+    }
+
+    /// Whether the vault this worker opened binds its rows to custody, for Delete everything.
+    pub(crate) fn custody(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.custody)
     }
 
     /// Runs one job to its end. Blocking: call it off the core loop.
@@ -426,6 +436,9 @@ impl<S: CredentialStore> Worker<S> {
                     opened => break opened?,
                 }
             };
+            if vault.binds_custody() {
+                self.custody.store(true, Ordering::Release);
+            }
             self.vault = Some(vault);
             self.held.store(true, Ordering::Release);
         }
