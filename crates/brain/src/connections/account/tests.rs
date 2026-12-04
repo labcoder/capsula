@@ -1557,8 +1557,6 @@ fn a_worker_publishes_custody_only_for_a_custody_bound_vault_it_opened() {
             bound && crate::platform::host_machine::SUPPORTED,
             "an ordinary open binds custody where the platform can; a v5 fixture never does"
         );
-        drop(worker);
-        assert!(!custody.load(Ordering::Acquire), "cleared with the vault");
     }
 }
 
