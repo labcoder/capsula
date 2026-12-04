@@ -324,7 +324,10 @@ fn a_closed_peek_leaves_no_frame_and_no_timer_behind() {
 #[test]
 fn a_still_done_turns_ready_at_its_deadline_and_a_peek_closed_before_it_drops_the_timer() {
     let (mut peek, first) = mount("done:still", &[]);
-    assert_eq!(announcements(&first), ["Done · Example task"]);
+    assert!(
+        announcements(&first).is_empty(),
+        "the shell announces an opening from the dock's window, not the framework's hidden host"
+    );
     assert_eq!(
         texts(&first),
         [
@@ -605,7 +608,8 @@ fn live_lines_are_passive_and_retry_is_centered_in_the_proxy_target() {
         items
             .iter()
             .any(|i| matches!(i, MountItem::ViewProps { id, props }
-        if *id == first && props.accessibility.live_region == LiveRegion::Polite))
+        if *id == first && props.accessibility.live_region == LiveRegion::None)),
+        "no live region: its change would be read unasked with the task's title"
     );
     assert!(
         items
@@ -618,21 +622,18 @@ fn live_lines_are_passive_and_retry_is_centered_in_the_proxy_target() {
 
 #[test]
 fn the_offer_lives_only_for_the_committed_retry_row() {
-    let (mut peek, items) = mount("", &[100, 700]);
-    assert_eq!(announcements(&items), ["Test failure"]);
+    let (mut peek, _) = mount("", &[100, 700]);
     for publish in peek.core.take_main_thread_tasks() {
         publish.run();
     }
     let first = OFFER.with_borrow(Clone::clone);
     assert_eq!(first.upgrade().as_deref(), Some(&7));
-    let mut announced = Vec::new();
     let mut reopened = false;
     for frame in 1..=75 {
         let items = peek.step();
         for publish in peek.core.take_main_thread_tasks() {
             publish.run();
         }
-        announced.extend(announcements(&items).into_iter().map(str::to_owned));
         if frame >= 8 {
             assert!(first.upgrade().is_none(), "the closing row cannot rearm");
             reopened |= texts(&items).contains(&"Retry");
@@ -643,7 +644,6 @@ fn the_offer_lives_only_for_the_committed_retry_row() {
         }
     }
     assert!(reopened);
-    assert_eq!(announced, ["Test failure"]);
     for _ in 0..25 {
         peek.step();
     }

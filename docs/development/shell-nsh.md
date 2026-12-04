@@ -430,6 +430,48 @@ card, and his light touches the edge on the way out and back. The text fades in 
 Reduced motion keeps the geometry still and fades the card over 120 ms. Neither mode uploads
 a new hit mask on an animation frame.
 
+### What a screen reader hears
+
+The peek never takes focus, so a screen reader hears it only through an announcement. The
+shared contract is `shell::Announcement` and its rule, `PeekVoice`: each time the confirmed
+geometry the view receives opens the peek (open, no Chat panel grown from it, no drag preview),
+the pump owes one `Next::Announce`. It is made after the event's copy is projected, so an
+opening at a completion hop's end says the status that shows from then. It carries the localized
+status alone (`Done`, `Needs you`, `The reply failed.`), never the task title the peek shows
+beside it, since a title can be the first line of the user's own turn; its `Debug` prints a
+length. A refreshed placement, a display change or a Chat panel isn't an opening, and once the
+quit begins nothing is announced. An announcement is polite where the platform has a polite
+level for a window without focus. The peek's lines carry no live region: the title is inline in
+the status sentence, so a change would be read unasked with it, and a change while the peek stays
+open is not announced yet. Chat takes focus as it opens, so Narrator reads its composer,
+whose accessible name is its placeholder.
+
+```mermaid
+sequenceDiagram
+    participant UI as UI thread
+    participant Pump as Shell (pump)
+    participant Win as platform::windows::announce
+    UI->>Pump: DockPlaced(open peek)
+    Pump->>UI: DockPlaced, then Announce(status)
+    UI->>Win: say(status)
+    Win->>Win: UIA system alert from the dock's window
+```
+
+On Windows the adapter raises a UI Automation system alert from a text element named by the
+status and hosted by the dock's own window, on the UI thread, only while the dock is bound and a
+client listens; Narrator says "Alert, Ready". What was measured on Windows 11 with Narrator, from
+a shown window without focus: a UIA notification (three processing modes), a polite live region
+change and a tooltip opening all reached a UI Automation client and none was spoken; the system
+alert was spoken on each of three peek openings; a notification was spoken once its window was
+made foreground. NativeShell 0.8's `announce_for_accessibility` raises its notification from the
+app's hidden host window, which was silent too, so it isn't used. An event raised on a window's
+host provider reached no UI Automation client, so the alert has its own provider, written by hand
+because windows-rs's `#[implement]` can't answer an unsupported pattern with a null pointer. It
+isn't agile, so COM calls it on the UI thread, and once the dock's binding retires it answers
+`UIA_E_ELEMENTNOTAVAILABLE`. NVDA, JAWS, other Narrator settings and macOS are unverified; a
+macOS adapter would post `NSAccessibilityAnnouncementRequestedNotification` on the application
+at medium priority.
+
 ### The tray
 
 The dock's first placement adds the core's tray icon to its proxy (`IDI_APPLICATION`). Primary

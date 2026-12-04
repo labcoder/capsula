@@ -6,8 +6,8 @@ use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::theme;
 use nsh_core::desktop::{WindowAttributes, WindowFrameStyle};
 use nsh_core::element::{
-    Element, ElementRef, Interactive, IntoElement, ParentElement, Styled, color, computed, input,
-    px, view,
+    Accessible, Element, ElementRef, Interactive, IntoElement, ParentElement, Styled, color,
+    computed, input, px, view,
 };
 
 /// The overlay owns the one glass. The text window contributes no backdrop, shadow or chrome.
@@ -66,10 +66,13 @@ pub(crate) fn field(
     dismiss: impl Fn() + 'static,
 ) -> impl IntoElement {
     let inset = || px(theme().number(Size::PadPanel.token()).unwrap_or(16.0));
+    let hint = Strings::english().get(Text::ChatEmpty);
     view().size_full().child(
         input()
             .element_ref(&field)
-            .placeholder(Strings::english().get(Text::ChatEmpty))
+            // The name a screen reader says as Chat opens and focuses it.
+            .label(hint.clone())
+            .placeholder(hint)
             .default_value(draft)
             .on_change(changed)
             .on_focus(focused)
@@ -191,6 +194,33 @@ mod tests {
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
             field(element_ref(), "Ag".into(), |_| {}, || {}, || {})
         }
+    }
+
+    #[test]
+    fn chat_opens_on_a_composer_a_screen_reader_can_name() {
+        let mut core = Core::new(
+            DWriteTextEngine::default(),
+            Extent::new(Points(520.0), Points(600.0)),
+        );
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Composer>(|| ()));
+        let items = core.commit().expect("the composer mounted").items;
+        let input = items
+            .iter()
+            .find_map(|i| match i {
+                MountItem::Input { id, .. } => Some(*id),
+                _ => None,
+            })
+            .expect("the editor");
+        let label = items.iter().rev().find_map(|i| match i {
+            MountItem::ViewProps { id, props } if *id == input => props.accessibility.label.clone(),
+            _ => None,
+        });
+        assert_eq!(
+            label.as_deref(),
+            Some("Start a conversation."),
+            "Narrator says only \"Edit\" for a field without a name"
+        );
     }
 
     #[test]

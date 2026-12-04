@@ -115,6 +115,9 @@ pub(crate) enum Pick {
 #[path = "shell/copy.rs"]
 mod copy;
 pub(crate) use copy::PeekCopy;
+#[path = "shell/announce.rs"]
+mod announce;
+pub(crate) use announce::Announcement;
 #[path = "shell/peek.rs"]
 mod peek;
 pub(crate) use peek::{DockGeometry, Glass};
@@ -301,6 +304,8 @@ pub(crate) enum Next {
     Wake(Instant),
     /// What Kumo shows changed.
     Kumo(Told),
+    /// Have a screen reader say this, from the dock's window.
+    Announce(Announcement),
 }
 
 /// What an event owes the root beyond its one answer, in order.
@@ -356,6 +361,8 @@ pub(crate) struct Shell {
     prefs: Settings,
     attention: Attention,
     copy: copy::Key<'static>,
+    /// Whether the view's peek is open, so each opening is announced once.
+    voice: announce::PeekVoice,
     /// The link's state as its events last told it.
     linked: LinkState,
     /// Kumo's facts as the root last heard them.
@@ -389,6 +396,7 @@ impl Shell {
             prefs: Settings::default(),
             attention: Attention::default(),
             copy: copy::Key::default(),
+            voice: announce::PeekVoice::default(),
             linked: Told::UNLINKED.facts.link,
             kumo: Told::UNLINKED,
             offer: Offer::None,
@@ -431,6 +439,7 @@ impl Shell {
         let out = self.dock.due();
         let decides = !matches!(event, NativeEvent::Quitting(_));
         let mut answered = None;
+        let mut opened = false;
         let next = match event {
             NativeEvent::DockPlaced(geometry) => {
                 if geometry.is_none_or(|g| g.preview.is_none()) {
@@ -439,6 +448,7 @@ impl Shell {
                 }
                 if geometry.is_none() || (!self.quit && !self.dock.settled()) {
                     self.owed.push(Owed::Next(Next::DockPlaced(geometry)));
+                    opened = self.voice.placed(geometry.as_ref());
                 }
                 if let Some(peek) = &mut self.peek {
                     let event = peek.placed(geometry);
@@ -474,6 +484,7 @@ impl Shell {
             }
             NativeEvent::Quitting(told) => {
                 self.quitting = Some(told);
+                self.voice.quit();
                 self.offer = Offer::None;
                 self.placing.stop();
                 self.capture.revoke();
@@ -622,6 +633,11 @@ impl Shell {
         let post = next.map(|request| self.post(request));
         self.excluding(now);
         self.tell_kumo(now);
+        // Said from the copy just projected at `now`, which an opening at a hop's end changes.
+        if opened {
+            let said = Announcement::new(self.copy.status());
+            self.owed.push(Owed::Next(Next::Announce(said)));
+        }
         post
     }
 
