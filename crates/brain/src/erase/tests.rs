@@ -8,7 +8,7 @@ use std::panic::{self, AssertUnwindSafe};
 use kumochi_protocol::constants::{CLAUDE_CODE_DELETING, SHELL_LOCK};
 
 use super::*;
-use crate::connections::authority::{self, Authority};
+use crate::connections::authority;
 use crate::connections::vault::fake::{FakeStore, Fault};
 use crate::test_support::Scratch;
 
@@ -33,19 +33,17 @@ fn profile_in_use(name: &str) -> Fixture {
     }
     let lock = Arc::new(SessionLock::try_acquire(&local.join(SESSION_LOCK)).expect("profile lock"));
     let store = FakeStore::default();
-    drop(
-        Authority::open_legacy_fixture(&lock, authority::Missing::Create)
-            .expect("legacy authority"),
-    );
     let mut vault = Vault::with_lock(
         store.clone(),
         None,
         SERVICE,
         Arc::clone(&lock),
-        authority::Missing::Refuse,
+        authority::Missing::Create,
     )
-    .expect("vault");
-    vault.host_id().expect("host");
+    .expect("custody-bound vault");
+    vault
+        .save_anthropic_key(b"key-fixture")
+        .expect("one-chunk key");
     drop(vault);
     // A real store at the current schema, task attention included, closed before the erase.
     drop(crate::store::Store::open(&local.join(STORE_FILE)).expect("store"));

@@ -231,9 +231,23 @@ pub(crate) struct Accounts {
     pub(super) connections: Connections,
     /// What the current connection's sign-in may read; it isn't ready until that's known.
     proofs: proof::Proofs,
+    /// The credential thread opened a vault whose rows custody binds.
+    custody: Arc<AtomicBool>,
 }
 
 impl Accounts {
+    /// Whether the open vault's rows are bound to its file's custody, so nothing it deletes can be
+    /// a copied profile's: false before a vault opens and for a v5 one.
+    pub(super) fn custody(&self) -> bool {
+        self.custody.load(Ordering::Acquire)
+    }
+
+    /// Takes a test's v5 fixture vault as custody-bound.
+    #[cfg(all(test, windows))]
+    pub(super) fn assume_custody(&self) {
+        self.custody.store(true, Ordering::Release);
+    }
+
     #[cfg(all(test, windows))]
     pub(crate) fn take_release_receipt(&mut self) -> Option<oneshot::Receiver<()>> {
         self.released.take()
@@ -294,6 +308,7 @@ impl Accounts {
         let (reads_tx, reads) = mpsc::unbounded_channel();
         // Before the credential thread starts, so nothing after it can fail but its load.
         let salt = getrandom::u64().map_err(std::io::Error::other)?;
+        let custody = worker.custody();
         let (jobs, released) = spawn(worker, loaded_tx, events_tx.clone(), reads_tx.clone())?;
         let mut accounts = Self {
             github,
@@ -313,6 +328,7 @@ impl Accounts {
             salt,
             connections: Connections::default(),
             proofs: proof::Proofs::held(),
+            custody,
         };
         accounts.github.gate = accounts.state.gate.clone();
         accounts.apply(started);
