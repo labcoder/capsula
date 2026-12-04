@@ -104,10 +104,18 @@ fn inline_erase_only_accepts_recorded_credential_names() {
 
     assert_eq!(
         Vault::erase(store.clone(), &service, Arc::clone(&held)),
-        Erased::Clean { unattributed: 1 }
+        Erased::Remains,
+        "a generation without a row may be this profile's, whatever its stamp"
     );
     assert!(!present(&store, &mine));
     assert!(present(&store, &foreign) && present(&store, &fixed));
+    store.delete(&foreign).expect("its owner deletes it");
+    assert_eq!(
+        Vault::erase(store.clone(), &service, Arc::clone(&held)),
+        Erased::Clean,
+        "v6 never writes the names earlier builds wrote"
+    );
+    assert!(present(&store, &fixed));
     let reopened = Authority::open(&held, authority::Missing::Refuse).unwrap();
     let same_id = reopened.inline_host().unwrap().unwrap().expose() == host.expose();
     assert!(same_id, "maintenance does not reseed the inline host");
@@ -133,7 +141,7 @@ fn a_name_that_comes_back_remains_until_a_later_erase_finds_it_gone() {
     );
     assert_eq!(
         Vault::erase(store, &service, lock(&path)),
-        Erased::Clean { unattributed: 0 },
+        Erased::Clean,
         "a retry proves the absence in a later lifetime"
     );
 }
@@ -181,10 +189,7 @@ fn with_no_authority_every_name_stays_and_keeps_the_erase_owed() {
         store.delete(&name).expect("its owner deletes it");
     }
     assert!(!own.exists(), "an erase never makes an authority");
-    assert_eq!(
-        Vault::erase(store, &service, lock(&path)),
-        Erased::Clean { unattributed: 0 }
-    );
+    assert_eq!(Vault::erase(store, &service, lock(&path)), Erased::Clean);
 }
 
 #[cfg(windows)]
@@ -201,10 +206,7 @@ fn a_name_deleted_again_in_the_verifying_lifetime_is_not_yet_proved_gone() {
         Erased::Remains
     );
     assert_eq!(ours(&store, &service).len(), 0);
-    assert_eq!(
-        Vault::erase(store, &service, lock(&path)),
-        Erased::Clean { unattributed: 0 }
-    );
+    assert_eq!(Vault::erase(store, &service, lock(&path)), Erased::Clean);
 }
 
 #[test]

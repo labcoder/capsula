@@ -1261,17 +1261,16 @@ path it no longer has. Each listed name is classified on its own:
 
 - A generation name with an admitted row: deleted. A quarantined row isn't admitted until the
   custody proof releases it.
-- With a v6 authority: a generation name without an admitted row is left untouched and counted
-  (`unattributed`, one per chunk name), and any other listed name, including one earlier builds
-  wrote, is ignored. V6 records every name before it writes it, so its erase follows the rows
-  alone.
-- With a v5 authority or none: a generation name without an admitted row, or a name earlier
-  builds wrote, is left untouched whatever its stamp says, and keeps the erase `Remains`, which
-  reports **Connections remaining**.
+- Any other generation name, and with a v5 authority or none any name earlier builds wrote: left
+  untouched whatever its stamp says, and the erase stays `Remains`, which reports
+  **Connections remaining**. It may be this profile's from before its `credentials.db` was lost
+  and recreated, including as v6.
+- With a v6 authority, other listed names, including those earlier builds wrote, are ignored: v6
+  never writes them.
 
-What a v5 profile loses: names only its path stamp tied to it, such as those written before its
-`credentials.db` was lost and recreated, are no longer erased. Its names earlier builds wrote are
-not erased either, since nothing records whose they are. And any other profile's generation
-names, or names earlier builds wrote, under the same service now keep a v5 erase incomplete,
-because nothing tells them from this profile's. Delete everything reports these as remaining
-until they're removed in Credential Manager or by the profile that wrote them.
+What this costs: names only a path stamp tied to the profile are no longer erased, and a v5
+profile's names earlier builds wrote aren't either, since nothing records whose they are. Any
+other profile's generation names under the same service, and for v5 its names earlier builds
+wrote, keep the erase incomplete too, because nothing tells them from this profile's. Delete
+everything reports these as remaining until they're removed in Credential Manager or by the
+profile that wrote them.
