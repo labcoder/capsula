@@ -310,7 +310,7 @@ fn an_active_row_outside_the_private_store_is_refused() {
 
 #[test]
 fn the_skipped_repair_version_and_later_ones_are_refused_as_newer() {
-    for version in [4, 6] {
+    for version in [4, 7] {
         let setup = Setup::new(&format!("auth-newer-{version}"));
         drop(setup.open());
         setup

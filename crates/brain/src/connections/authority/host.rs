@@ -20,6 +20,18 @@ pub(super) enum Policy {
 
 pub(super) type Id = Secret<Zeroizing<String>>;
 
+pub(super) fn refuse_legacy_header(conn: &Connection) -> Result<(), AuthorityError> {
+    let inline: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'profile_host' COLLATE NOCASE)",
+        [],
+        |row| row.get(0),
+    )?;
+    if inline {
+        return Err(AuthorityError::Corrupt);
+    }
+    Ok(())
+}
+
 pub(super) struct Row {
     id: Id,
     binding: [u8; 32],
@@ -66,7 +78,8 @@ pub(super) fn read(conn: &Connection) -> Result<Option<Row>, AuthorityError> {
         .query_row(
             "SELECT CAST(host_id AS BLOB), binding FROM profile_host
          WHERE singleton = 1 AND typeof(host_id) = 'text' AND octet_length(host_id) = 45
-             AND typeof(binding) = 'blob' AND octet_length(binding) = 32",
+             AND typeof(binding) = 'blob' AND octet_length(binding) = 32
+             AND (SELECT count(*) FROM profile_host) = 1",
             [],
             |row| {
                 Ok((

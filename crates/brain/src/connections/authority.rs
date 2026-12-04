@@ -472,14 +472,8 @@ impl Authority {
         }
         let opening = (|| -> Result<_, AuthorityError> {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if (0..=VERSION).contains(&version)
-                && tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'profile_host' COLLATE NOCASE)",
-                    [],
-                    |row| row.get::<_, bool>(0),
-                )?
-            {
-                return Err(AuthorityError::Corrupt);
+            if (0..=VERSION).contains(&version) {
+                host::refuse_legacy_header(&tx)?;
             }
             let mut profile_host = None;
             match version {
@@ -576,6 +570,9 @@ impl Authority {
             .pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version != self.schema_version {
             return Ok(false);
+        }
+        if self.uses_inline_host() {
+            self.marker()?;
         }
         drop(self.inline_host()?);
         Ok(true)
@@ -735,12 +732,16 @@ impl Authority {
         Ok(())
     }
 
-    /// The sign-out marker; a malformed one fails closed, and a missing row is never the default.
+    /// The sign-out marker; v6 refuses a malformed marker instead of starting legacy sign-out.
     ///
     /// # Errors
     /// Fails on a SQLite failure or a missing control row.
     pub(crate) fn marker(&self) -> Result<SignOutMarker, AuthorityError> {
-        read_marker(&self.conn)
+        match checked_marker(&self.conn)? {
+            Some(marker) => Ok(marker),
+            None if !self.uses_inline_host() => Ok(SignOutMarker::fail_closed()),
+            None => Err(AuthorityError::Corrupt),
+        }
     }
 
     /// # Errors
@@ -1007,10 +1008,6 @@ fn marker_json(marker: SignOutMarker) -> Result<String, AuthorityError> {
     Ok(json)
 }
 
-fn read_marker(conn: &Connection) -> Result<SignOutMarker, AuthorityError> {
-    Ok(checked_marker(conn)?.unwrap_or_else(SignOutMarker::fail_closed))
-}
-
 fn checked_marker(conn: &Connection) -> Result<Option<SignOutMarker>, AuthorityError> {
     let json: String = conn
         .query_row("SELECT marker FROM control WHERE id = 1", [], |row| {
@@ -1026,25 +1023,48 @@ fn checked_marker(conn: &Connection) -> Result<Option<SignOutMarker>, AuthorityE
         .filter(|marker| marker.valid()))
 }
 
+fn inline_metadata(conn: &Connection) -> Result<SignOutMarker, AuthorityError> {
+    let valid: bool = conn.query_row(
+        "SELECT count(*) = 5 AND count(DISTINCT CASE
+             WHEN typeof(revision) = 'integer' AND revision >= 0
+              AND kind IN ('host', 'chatgpt', 'revoke', 'anthropic', 'github') THEN kind END) = 5
+             AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE type IN ('trigger', 'view'))
+         FROM heads",
+        [],
+        |row| row.get(0),
+    )?;
+    if !valid {
+        return Err(AuthorityError::Corrupt);
+    }
+    checked_marker(conn)?.ok_or(AuthorityError::Corrupt)
+}
+
 fn admit_host(
     conn: &Connection,
     machine: &Machine,
     policy: host::Policy,
 ) -> Result<host::Row, AuthorityError> {
+    let old = inline_metadata(conn)?;
     if let Some(row) = host::read(conn)?.filter(|row| row.matches_machine(machine)) {
         return Ok(row);
     }
     if !matches!(policy, host::Policy::CreateInline) {
         return Err(AuthorityError::Corrupt);
     }
-    let old = checked_marker(conn)?.ok_or(AuthorityError::Corrupt)?;
     let had_chatgpt: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM generations WHERE kind IN ('chatgpt', 'revoke') AND state <> 'swept')",
         [],
         |row| row.get(0),
     )?;
     conn.execute("DELETE FROM generations", [])?;
-    conn.execute("UPDATE heads SET revision = revision + 1", [])?;
+    let heads = conn.execute("UPDATE heads SET revision = revision + 1", [])?;
+    let detached: bool =
+        conn.query_row("SELECT NOT EXISTS(SELECT 1 FROM generations)", [], |row| {
+            row.get(0)
+        })?;
+    if heads != 5 || !detached {
+        return Err(AuthorityError::Corrupt);
+    }
     let mut marker = SignOutMarker::default();
     marker.notice = old.notice
         || old.sign_out.is_some()
@@ -1053,7 +1073,13 @@ fn admit_host(
         || old.outcome_unknown
         || had_chatgpt;
     write_marker(conn, marker)?;
-    host::replace(conn, machine)
+    let minted = host::replace(conn, machine)?;
+    if inline_metadata(conn)? != marker {
+        return Err(AuthorityError::Corrupt);
+    }
+    host::read(conn)?
+        .filter(|stored| stored.same_as(&minted))
+        .ok_or(AuthorityError::Corrupt)
 }
 
 fn write_marker(conn: &Connection, marker: SignOutMarker) -> Result<(), AuthorityError> {

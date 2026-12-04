@@ -20,12 +20,7 @@ fn open_inline(
     ))
 }
 
-fn load(
-    store: &FakeStore,
-    service: &str,
-    path: &Path,
-    machine: u8,
-) -> Result<Box<crate::connections::account::Snapshot>, VaultError> {
+fn load(store: &FakeStore, service: &str, path: &Path, machine: u8) -> Done {
     let store = store.clone();
     let service = service.to_owned();
     let path = path.to_owned();
@@ -33,10 +28,7 @@ fn load(
         Box::new(move || open_inline(&store, &service, &path, machine)),
         Arc::new(FixedClock(1_800_000_000)),
     );
-    let Done::Loaded(result) = worker.run(Job::Load { patient: false }) else {
-        panic!("the credential worker answers a load");
-    };
-    result
+    worker.run(Job::Load { patient: false })
 }
 
 fn load_host(
@@ -45,7 +37,9 @@ fn load_host(
     path: &Path,
     machine: u8,
 ) -> Secret<Zeroizing<String>> {
-    let snapshot = load(store, service, path, machine).expect("vault loaded");
+    let Done::Loaded(Ok(snapshot)) = load(store, service, path, machine) else {
+        panic!("the credential worker loads the vault");
+    };
     let host = snapshot.host.expect("host loaded");
     let saved = snapshot.account.expect("saved sign-in checked");
     assert!(
@@ -147,8 +141,10 @@ fn a_profile_copied_to_another_machine_gets_a_new_host() {
     drop(vault);
     let (_copy, copied_path) = fork_dir(&path, "host-other-machine");
 
-    store.0.lock().expect("fake lock").forbid_access = true;
-    let snapshot = load(&store, &service, &copied_path, 2).expect("destination loads");
+    let before_access = store.activity();
+    let Done::Loaded(Ok(snapshot)) = load(&store, &service, &copied_path, 2) else {
+        panic!("the credential worker loads the copied vault");
+    };
     let saved = snapshot.account.expect("destination account check");
     assert!(
         matches!(saved.account, Ok(None)),
@@ -168,7 +164,11 @@ fn a_profile_copied_to_another_machine_gets_a_new_host() {
         store.names() == before,
         "both account generations survive recovery"
     );
-    store.0.lock().expect("fake lock").forbid_access = false;
+    assert_eq!(
+        store.activity(),
+        before_access,
+        "copy recovery performs no store operation"
+    );
     assert!(
         load_host(&store, &service, &path, 1).expose() == original.expose(),
         "the source reopens with its own host ID"
@@ -187,9 +187,14 @@ fn a_v6_authority_cannot_pose_as_legacy_and_reach_the_store() {
     raw(&copied_path)
         .execute_batch("PRAGMA user_version = 5")
         .expect("contradictory on-disk header");
-    store.0.lock().expect("fake lock").forbid_access = true;
+    let before = store.activity();
     assert!(matches!(
         load(&store, &service, &copied_path, 2),
-        Err(VaultError::Unreadable)
+        Done::Loaded(Err(VaultError::Unreadable))
     ));
+    assert_eq!(
+        store.activity(),
+        before,
+        "the refused open cannot reach the store"
+    );
 }

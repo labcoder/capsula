@@ -105,7 +105,8 @@ fn inline_erase_only_accepts_recorded_credential_names() {
     assert!(!present(&store, &mine));
     assert!(present(&store, &foreign) && present(&store, &fixed));
     let reopened = Authority::open(&held, authority::Missing::Refuse).unwrap();
-    assert!(reopened.inline_host().unwrap().unwrap().expose() == host.expose());
+    let same_id = reopened.inline_host().unwrap().unwrap().expose() == host.expose();
+    assert!(same_id, "maintenance does not reseed the inline host");
 }
 
 #[cfg(windows)]

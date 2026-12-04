@@ -78,14 +78,14 @@ pub(crate) const fn current() -> Option<Machine> {
     None
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests {
     use super::*;
 
     #[test]
-    fn windows_reports_stable_machine_evidence() {
-        let before = current().expect("Windows supplies machine evidence");
-        let after = current().expect("Windows supplies machine evidence again");
+    fn the_os_reports_stable_machine_evidence() {
+        let before = current().expect("the OS supplies machine evidence");
+        let after = current().expect("the OS supplies machine evidence again");
         let stable = before.binding("host") == after.binding("host");
         let scoped = before.binding("host") != before.binding("other host");
         assert!(stable, "two reads bind the same host identically");

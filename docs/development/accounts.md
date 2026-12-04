@@ -1204,7 +1204,7 @@ Existing v1–v5 authorities keep their credential-store host and current cleanu
 
 The database also holds a per-host digest that the local OS machine identity must reproduce.
 Only the random host ID goes to ChatGPT; the machine identity and digest do not leave the
-device through Kumochi. Reopening on the same machine keeps the ID. Opening a profile-only
+device through Kumochi. Reopening with the same machine identity keeps the ID. Opening a profile-only
 copy on a different machine, or finding a missing or malformed host row, generates and binds
 a new ID. In the same transaction the authority detaches the old credential references without
 reading, revoking or deleting any store entry, and keeps a warning if remote revocation is
@@ -1213,8 +1213,11 @@ isn't a profile-only copy. Concurrent use of two copies of one authority on the 
 is unsupported.
 
 If the machine identity or the database itself can't be read, the vault refuses rather than
-using the old ID or guessing which entries it owns. Retry when the machine identity is
-available; for structural damage, restore a known-good authority on its original machine.
+using the old ID or guessing which entries it owns. First startup can't initialize a profile
+without machine evidence; retry when it is available. Changes to the OS identity are treated as
+a move, including after some OS reinstalls or a change in the Windows package publisher. For
+structural damage, including an invalid sign-out marker, restore a known-good authority on its
+original machine.
 Maintenance never reseeds the host. V6 does not use the fixed legacy cleanup names; its
 maintenance pass accepts recorded generations only, not path stamps. Older builds refuse v6,
 so use a separate profile to downgrade. The existing disposable live-check gate remains

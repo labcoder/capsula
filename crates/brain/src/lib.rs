@@ -557,7 +557,10 @@ mod profile_files {
     use rusqlite::Connection;
 
     use super::{BrainError, open_profile, store};
+    use crate::platform::host_machine;
     use crate::test_support::{Scratch, files};
+
+    const FRESH_AUTHORITY_VERSION: i64 = if host_machine::SUPPORTED { 6 } else { 5 };
 
     fn version(db: &Path) -> i64 {
         Connection::open(db)
@@ -581,7 +584,7 @@ mod profile_files {
         let authority = scratch.db().with_file_name(AUTHORITY_FILE);
         drop(open_profile(&scratch.db()).expect("a first start"));
         assert_eq!(version(&scratch.db()), 17);
-        assert_eq!(version(&authority), 5);
+        assert_eq!(version(&authority), FRESH_AUTHORITY_VERSION);
         drop(open_profile(&scratch.db()).expect("the next start opens both"));
         assert_eq!(version(&scratch.db()), 17);
     }
@@ -600,7 +603,7 @@ mod profile_files {
         let authority = scratch.db().with_file_name(AUTHORITY_FILE);
         drop(open_profile(&scratch.db()).expect("the start goes on"));
         assert_eq!(version(&scratch.db()), 17);
-        assert_eq!(version(&authority), 5);
+        assert_eq!(version(&authority), FRESH_AUTHORITY_VERSION);
         assert_eq!(generations(&authority), 0, "signed out");
         let title: String = Connection::open(scratch.db())
             .expect("raw open")
