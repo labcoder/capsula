@@ -1086,7 +1086,7 @@ newer.
 Every sign-in is proved before `ChatGPT` is ready. Each time the account's connection changes
 (load, sign-in, sign-out; a refresh keeps it), `runtime::Accounts` asks the credential thread
 what that connection may read, under a fresh epoch. It asks only once the store thread runs. The
-vault answers **Ordinary** only at the ordinary schema and **Unproved** for every other state. A
+vault answers **Ordinary** only at an admitted ordinary schema and **Unproved** for every other state. A
 lost check, whose job was dropped or never taken, is Unproved too. An answer for another connection or epoch is dropped before anything
 else in the brain hears it.
 
@@ -1192,6 +1192,22 @@ folder can leave untracked entries in the per-user store, and enough abandoned e
 fill it. Later starts won't recover that space. Untracked entries can be removed manually
 in Credential Manager only if their exact targets are known to belong to the profile being
 erased. A missing database or a matching path stamp alone is not enough.
+
+### Host ID for fresh profiles (dormant)
+
+The ChatGPT host ID is a random UUID, not a credential. Version 6 can keep it in the
+profile's SQLite authority, initialized with the schema before the first sign-in. Such a
+profile never allocates a host entry in Credential Manager. The authority admits only a
+valid stored ID; a missing or malformed value never falls back to Credential Manager or
+causes a replacement. Older schemas keep their current host and cleanup behavior. No
+tokens, keys, or auth capabilities move into SQLite.
+
+The switch is off: ordinary and maintenance opens both refuse version 6. When enabled,
+maintenance could open an existing v6 authority but would never mint a host. This format
+grants no new deletion authority and does not fix the dormant erase's pathname fallback.
+Do not activate it until cross-machine copy and recovery can preserve a moved profile's
+host or give a copy on another host a distinct ID. Older builds and the existing live-check
+admission do not accept version 6.
 
 ### Erasing every credential (OSC-917)
 

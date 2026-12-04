@@ -16,6 +16,7 @@ mod anthropic;
 mod bounds;
 mod erase;
 mod github;
+mod host;
 mod inventory;
 mod marker;
 mod orphans;
