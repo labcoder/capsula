@@ -9,7 +9,7 @@ struct Uniforms {
 }
 
 // The pose's words in `w`, as `Words::packed` orders them.
-const POSE: i32 = 0;   // stretch x, y; lift; alpha
+const POSE: i32 = 0;   // stretch x, y; lift; brightness
 const EYE_L: i32 = 1;  // centre x, y; half width, half height
 const LID_L: i32 = 2;  // lid, smile, droop
 const EYE_R: i32 = 3;
@@ -29,7 +29,6 @@ const INK: i32 = 16;
 const SHADOW: i32 = 17;
 
 const KEY: vec3f = vec3f(-0.4511, 0.7018, 0.5514);
-const GREY: vec3f = vec3f(0.84, 0.84, 0.95);
 
 fn sq(x: f32) -> f32 { return x * x; }
 fn smin(a: f32, b: f32, k: f32) -> f32 { let h = max(k - abs(a - b), 0.0) / k; return min(a, b) - h * h * k * 0.25; }
@@ -55,7 +54,7 @@ fn over(a: vec4f, c: vec3f, cover: f32) -> vec4f {
   let al = clamp(cover, 0.0, 1.0);
   return vec4f(a.rgb * (1.0 - al) + c * al, a.a * (1.0 - al) + al);
 }
-fn greyed(c: vec3f) -> vec3f { return mix(c, vec3f(dot(c, vec3f(0.333))) * GREY, uniforms.w[FX].x); }
+fn greyed(c: vec3f) -> vec3f { return mix(c, vec3f(dot(c, vec3f(GREY_WEIGHT))) * GREY, uniforms.w[FX].x); }
 
 // The lit surface at `p`, `d0` from the body's edge, with the inner light at `strength`.
 fn lit(p: vec2f, d0: f32, strength: f32) -> vec3f {
@@ -155,7 +154,7 @@ fn shade(uv: vec2f) -> vec4f {
       let mh = 0.012 + 0.035 * fx.y;
       let m = sd_box(p - vec2f(face.x * 0.5, 0.2 + (face.y - 0.4) * 0.5), vec2f(0.04, mh), min(0.04, mh));
       ink = max(ink, clamp(0.5 - m / aa, 0.0, 1.0) * min(fx.y * 6.0, 1.0));
-      acc = over(acc, mix(body, uniforms.w[INK].rgb, ink), cover * on);
+      acc = over(acc, mix(body, uniforms.w[INK].rgb, ink) * on, cover);
     }
   }
   // NativeShell takes straight colour and premultiplies it itself.

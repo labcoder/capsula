@@ -179,6 +179,42 @@ fn announcements(items: &[MountItem]) -> Vec<&str> {
 }
 
 #[test]
+fn the_dimmed_plain_kumo_has_darker_fills_and_stays_opaque() {
+    let fills = |preset| {
+        let (_, items) = mount(preset, &[]);
+        let card = card_id(&items);
+        items
+            .iter()
+            .filter_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id != card => {
+                    assert_eq!(style.opacity.to_bits(), 1.0_f32.to_bits(), "{preset}");
+                    let fill = style.background_color.0.to_be_bytes();
+                    (fill[3] != 0).then_some(fill)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let ready = fills("ready:plain");
+    assert_eq!(ready.len(), 6);
+    assert_eq!(fills("listening:plain"), ready, "Listening keeps its ink");
+    let quiet = fills("quiet:plain");
+    let offline = fills("offline:plain");
+    assert_eq!(quiet.len(), 6);
+    assert_eq!(offline.len(), 6);
+    for ((ready, quiet), offline) in ready.iter().zip(&quiet).zip(&offline) {
+        assert_eq!([quiet[3], offline[3]], [255; 2]);
+        for channel in 0..3 {
+            assert!(offline[channel] < quiet[channel] && quiet[channel] < ready[channel]);
+        }
+    }
+    for [r, g, b, _] in &offline[..4] {
+        assert_eq!(r, g, "Offline's body uses the shader's cool grey");
+        assert!(b > r && b - r <= 15, "Offline's body is not saturated");
+    }
+}
+
+#[test]
 fn a_moving_kumo_takes_a_frame_at_a_time_and_sends_the_renderer_one_new_layer_a_step() {
     let (mut peek, first) = mount("working", &[]);
     assert_eq!(
