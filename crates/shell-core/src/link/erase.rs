@@ -10,7 +10,9 @@ pub(super) struct OwedErase(AtomicU64);
 
 /// One erase as a word, or none when its connection number doesn't fit the high half.
 fn word(generation: u64, request: u32) -> Option<u64> {
-    let generation = u32::try_from(generation).ok().filter(|&generation| generation != 0)?;
+    let generation = u32::try_from(generation)
+        .ok()
+        .filter(|&generation| generation != 0)?;
     Some(u64::from(generation) << 32 | u64::from(request))
 }
 
@@ -78,11 +80,17 @@ mod tests {
         let replaced = owed.owe(2, 1).expect("nothing owed on connection 2");
         let held = owed.owe(5, 1).expect("connection 5 owes nothing");
         owed.unsend(5, 1, held);
-        assert!(owed.on(2), "connection 5's unsent erase gives back connection 2's");
+        assert!(
+            owed.on(2),
+            "connection 5's unsent erase gives back connection 2's"
+        );
         owed.unsend(2, 1, replaced);
         assert!(!owed.on(2));
         owed.unsend(2, 1, held);
-        assert!(!owed.on(2) && !owed.on(5), "a settled request has nothing to undo");
+        assert!(
+            !owed.on(2) && !owed.on(5),
+            "a settled request has nothing to undo"
+        );
     }
 
     #[test]
