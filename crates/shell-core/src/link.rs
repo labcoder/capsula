@@ -35,6 +35,7 @@ use crate::platform::{self, Connection, HANDSHAKE_TIMEOUT, PipeClient, RETRY_DEL
 #[cfg(any(test, feature = "test-support"))]
 use crate::speaker;
 
+mod erase;
 mod microphone;
 mod narrated;
 pub mod output;
@@ -739,9 +740,9 @@ struct Shared {
     refusal: OnceLock<Refusal>,
     /// A maintenance start's connection, or zero: it takes only `Quitting` and `EraseProfile`.
     erase_fence: AtomicU64,
-    /// The connection an unanswered erase was sent on, or zero. It takes only `Quitting` and
-    /// `EraseProfile` until Busy or Failed.
-    erase_owed: AtomicU64,
+    /// The erase a connection sent and its brain hasn't settled: that connection takes only
+    /// `Quitting` until the answer to that request is Busy, Failed or `TooOld`.
+    erase_owed: erase::OwedErase,
     /// An erase ended an ordinary link: the shell exits with `SHELL_EXIT_RESTART`.
     restart: AtomicBool,
 }
@@ -1033,7 +1034,7 @@ impl Shared {
 
     fn erase_fenced(&self, generation: u64) -> bool {
         generation != 0
-            && (self.erase_owed.load(Ordering::SeqCst) == generation
+            && (self.erase_owed.on(generation)
                 || self.erase_fence.load(Ordering::SeqCst) == generation)
     }
 
@@ -1575,7 +1576,8 @@ impl LinkHandle {
 
     /// Queues a control message for `session`'s brain. False when the connection ended or the
     /// mailbox refused. Stop, drawing clears and scene refusals don't take the outbox lock. Once an
-    /// erase is sent or reported, the connection takes only `Quitting` and `EraseProfile`.
+    /// erase is sent or reported, the connection takes only `Quitting` and `EraseProfile`, and
+    /// no `EraseProfile` while the one it sent is unsettled.
     /// shortcut: control Debug prints physical points for assertions; use only redacted kinds if adding diagnostics here.
     #[expect(
         clippy::too_many_lines,
@@ -1665,7 +1667,15 @@ impl LinkHandle {
             }
             return queued;
         }
-        let owed = erase.then(|| shared.erase_owed.swap(session.generation, Ordering::SeqCst));
+        let owed = match &message {
+            ControlToBrain::EraseProfile { request, .. } => {
+                let Some(replaced) = shared.erase_owed.owe(session.generation, *request) else {
+                    return false;
+                };
+                Some((*request, replaced))
+            }
+            _ => None,
+        };
         let queued = shared
             .outbox(session, |outbox| {
                 if let ControlToBrain::ClearMainChat { after_turns, .. } = &mut message {
@@ -1679,10 +1689,12 @@ impl LinkHandle {
                 queued
             })
             .unwrap_or(false);
-        if let Some(owed) = owed
+        if let Some((request, replaced)) = owed
             && !queued
         {
-            shared.erase_owed.store(owed, Ordering::SeqCst);
+            shared
+                .erase_owed
+                .unsend(session.generation, request, replaced);
         }
         queued
     }
@@ -2239,7 +2251,7 @@ impl Link {
             // An erase unanswered on an ordinary connection outranks every reason it ended.
             if self.relaunch == Relaunch::Ordinary
                 && attempt.generation.get().is_some_and(|&generation| {
-                    self.shared.erase_owed.load(Ordering::SeqCst) == generation
+                    self.shared.erase_owed.on(generation)
                         && self.shared.erase_fence.load(Ordering::SeqCst) != generation
                 })
             {
@@ -2939,13 +2951,20 @@ fn watch(
                 }
             }
             Ok(Some(ControlToShell::ProfileErase { request, state })) => {
+                // Only the answer to the request this connection owes lets it go; a start never
+                // sends these unasked. Maintenance's Incomplete lets the next Try again go out.
+                if let Some(request) = request
+                    && matches!(
+                        state,
+                        EraseState::Busy
+                            | EraseState::Failed
+                            | EraseState::TooOld
+                            | EraseState::Incomplete { .. }
+                    )
+                {
+                    shared.erase_owed.settle(generation, request);
+                }
                 match state {
-                    // Only an answer lets the erase go; a start never sends these unasked.
-                    EraseState::Busy | EraseState::Failed | EraseState::TooOld
-                        if request.is_some() =>
-                    {
-                        shared.erase_owed.store(0, Ordering::SeqCst);
-                    }
                     EraseState::Busy
                     | EraseState::Failed
                     | EraseState::TooOld

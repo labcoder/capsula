@@ -103,6 +103,42 @@ fn an_unanswered_erase_fences_every_write_and_a_restart_is_no_lost_brain() {
 }
 
 #[test]
+fn only_the_answer_to_the_owed_request_lets_the_erase_go() {
+    let link = attended("erase-request-id");
+    let events = patient(link.events);
+    let session = connected(next(&events));
+    let generation = session.generation();
+    assert!(link.handle.send_control(&session, erase(1)));
+    assert_eq!(read(&link.control), erase(1));
+    assert!(
+        !link.handle.send_control(&session, erase(2)),
+        "a second erase on the connection would be answered Busy whatever became of the first"
+    );
+
+    report(&link.control, Some(2), EraseState::Busy);
+    assert_eq!(
+        erased(next(&events)),
+        (generation, Some(2), EraseState::Busy)
+    );
+    assert!(
+        !link.handle.send_control(&session, ControlToBrain::Pong),
+        "another request's answer leaves the erase owed"
+    );
+
+    report(&link.control, Some(1), EraseState::Failed);
+    assert_eq!(
+        erased(next(&events)),
+        (generation, Some(1), EraseState::Failed)
+    );
+    assert!(link.handle.send_control(&session, ControlToBrain::Pong));
+    assert_eq!(read(&link.control), ControlToBrain::Pong);
+
+    drop(link.control);
+    drop(link.data);
+    link.link.join().expect("joined");
+}
+
+#[test]
 fn a_maintenance_start_stays_connected_without_settings_and_takes_try_again() {
     let link = attended_queued("erase-maintenance");
     let events = patient(link.events);
@@ -129,11 +165,21 @@ fn a_maintenance_start_stays_connected_without_settings_and_takes_try_again() {
     );
     assert!(link.handle.send_control(&session, erase(1)));
     assert_eq!(read(&link.control), erase(1));
+    report(&link.control, Some(1), EraseState::Incomplete { remaining });
+    assert_eq!(
+        erased(next(&events)),
+        (generation, Some(1), EraseState::Incomplete { remaining })
+    );
+    assert!(
+        link.handle.send_control(&session, erase(2)),
+        "its own Incomplete takes the next Try again"
+    );
+    assert_eq!(read(&link.control), erase(2));
     let complete = EraseState::Complete {
         remote_confirmed: true,
     };
-    report(&link.control, Some(1), complete);
-    assert_eq!(erased(next(&events)), (generation, Some(1), complete));
+    report(&link.control, Some(2), complete);
+    assert_eq!(erased(next(&events)), (generation, Some(2), complete));
     drop(link.control);
     drop(link.data);
     assert!(
