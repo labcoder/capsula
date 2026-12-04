@@ -1173,6 +1173,52 @@ fn keyed(shell: &mut Shell, stamp: u64, effect: KeyEffect) {
 }
 
 #[test]
+fn fullscreen_at_placement_keeps_the_bar_hidden_and_a_live_peek_closes() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    let hidden = DockGeometry::new(Position::Center, [0, 0, 800, 600], 1.0, None).expect("fits");
+    let fullscreen = NativeEvent::Fullscreen(Primary::Fullscreen);
+    shell.native(fullscreen, now);
+    shell.native(NativeEvent::DockPlaced(Some(hidden)), now);
+    assert_eq!(owed(&mut shell), ["placed"], "no initial bar reveal");
+
+    keyed(&mut shell, 1, KeyEffect::OpenInput);
+    keyed(&mut shell, 1, KeyEffect::Recognized(GestureId(7)));
+    assert_eq!(shell.keys.current, Some(GestureId(7)));
+    assert!(
+        owed(&mut shell).is_empty(),
+        "hold takes no surface, double tap is refused"
+    );
+    keyed(&mut shell, 1, KeyEffect::Ended(GestureId(7)));
+    owed(&mut shell);
+
+    shell.native(NativeEvent::Fullscreen(Primary::Clear), now);
+    assert_eq!(owed(&mut shell), ["peek Some(Rest)"]);
+    shell.native(
+        NativeEvent::DockPlaced(Some(DockGeometry {
+            visibility: Some(Visibility::Rest),
+            ..hidden
+        })),
+        now,
+    );
+    shell.native(NativeEvent::Pointer(PeekEvent::HoverEntered), now);
+    assert_eq!(owed(&mut shell), ["placed", "peek Some(Open)"]);
+
+    shell.native(NativeEvent::Fullscreen(Primary::Fullscreen), now);
+    assert_eq!(owed(&mut shell), ["peek None"]);
+
+    shell.native(NativeEvent::Fullscreen(Primary::Unknown), now);
+    assert_eq!(owed(&mut shell), ["peek Some(Rest)"], "unknown is clear");
+    keyed(&mut shell, 1, KeyEffect::OpenInput);
+    assert_eq!(owed(&mut shell), ["Open { opening: 1, position: Center }"]);
+    shell.native(NativeEvent::Fullscreen(Primary::Fullscreen), now);
+    assert_eq!(
+        owed(&mut shell),
+        ["Hide { opening: 1, restore: false }", "peek None"]
+    );
+}
+
+#[test]
 fn passive_input_keeps_the_peek_but_only_an_explicit_request_opens_typing() {
     let now = Instant::now();
     let (mut shell, _) = placed(LinkHandle::detached(), now);
