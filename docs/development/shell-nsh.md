@@ -375,7 +375,9 @@ transparency for the entire window. In a native point-ownership check, the clipp
 clear margin belonged to the overlay while the cursor was over its child; with the cursor over
 the corner, even that child belonged to the window underneath. This is why the visual window
 remains click-through. The proxy's per-pixel mask instead uses the disjoint spans of each row
-from the same shapes that are drawn. While the typing panel is shown the mask is empty
+from the same shapes that are drawn. Each bitmap upload includes its size, even when the
+window stays put, so Windows refreshes the hit area as the dock opens or closes.
+While the typing panel is shown the mask is empty
 and neither pill nor card is painted.
 
 The bound window handles DPI, display and work-area changes. It re-places a visible dock at its

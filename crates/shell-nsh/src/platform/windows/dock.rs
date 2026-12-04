@@ -615,6 +615,76 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_stationary_proxy_gives_windows_the_current_mask_at_every_placement() {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::System::StationsAndDesktops::{
+            CloseDesktop, CreateDesktopW, DESKTOP_CONTROL_FLAGS, DESKTOP_CREATEWINDOW,
+            DESKTOP_READOBJECTS, DESKTOP_WRITEOBJECTS, GetThreadDesktop, SetThreadDesktop,
+        };
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        use windows::Win32::UI::WindowsAndMessaging::WindowFromPoint;
+        use windows::core::HSTRING;
+
+        let _turn = turn();
+        // SAFETY: queries the calling thread.
+        let thread = unsafe { GetCurrentThreadId() };
+        // SAFETY: the current thread's borrowed desktop remains live for the test.
+        let original = unsafe { GetThreadDesktop(thread) }.expect("current desktop");
+        let name = HSTRING::from(format!("kumochi-dock-test-{}", std::process::id()));
+        // SAFETY: private test desktop; the access mask deliberately excludes switching the display.
+        let desktop = unsafe {
+            CreateDesktopW(
+                &name,
+                PCWSTR::null(),
+                None,
+                DESKTOP_CONTROL_FLAGS::default(),
+                DESKTOP_CREATEWINDOW.0 | DESKTOP_READOBJECTS.0 | DESKTOP_WRITEOBJECTS.0,
+                None,
+            )
+        }
+        .expect("private desktop");
+        // SAFETY: only attaches this windowless thread; the input desktop never changes.
+        unsafe { SetThreadDesktop(desktop) }.expect("test thread attached");
+        let hits = {
+            let mut ui = DockUi::new(DOCK_SURFACE, [1, 1]).expect("test proxy");
+            [
+                (0, None),
+                (0, Some(Visibility::Rest)),
+                (24, Some(Visibility::Rest)),
+                (24, Some(Visibility::Open)),
+                (24, Some(Visibility::Rest)),
+            ]
+            .map(|(offset, visibility)| {
+                let g =
+                    DockGeometry::new(Position::TopCenter, [offset, 0, 800, 600], 1.0, visibility)
+                        .expect("fits");
+                ui.upload(g).expect("uploaded");
+                if visibility.is_none() {
+                    ui.proxy.show().expect("shown only on the private desktop");
+                }
+                [(400, 8), (400, 40), (400, 100), (240, 65)].map(|(x, y)| {
+                    // SAFETY: a hit test on the private desktop, without moving the pointer.
+                    (unsafe { WindowFromPoint(POINT { x: x + offset, y }) }) == ui.proxy.hwnd()
+                })
+            })
+        };
+        // SAFETY: the test proxy has dropped; the original thread desktop remains live.
+        unsafe { SetThreadDesktop(original) }.expect("thread restored");
+        // SAFETY: the test created this desktop and no thread is attached now.
+        unsafe { CloseDesktop(desktop) }.expect("private desktop released");
+        assert_eq!(
+            hits,
+            [
+                [false, false, false, false],
+                [true, false, false, false],
+                [true, false, false, false],
+                [true, true, true, false],
+                [true, false, false, false],
+            ]
+        );
+    }
+
+    #[test]
     fn the_hidden_proxy_routes_only_confirmed_idle_pointer_input() {
         use kumochi_shell_core::presence::wanted::PeekEvent::{BarTapped, HoverEntered, HoverLeft};
         use windows::Win32::Foundation::{LPARAM, WPARAM};
