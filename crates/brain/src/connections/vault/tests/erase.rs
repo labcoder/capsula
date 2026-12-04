@@ -97,7 +97,7 @@ fn inline_erase_only_accepts_recorded_credential_names() {
     vault.save_anthropic_key(b"offline-key-fixture").unwrap();
     let mine = ours(&store, &service).pop().expect("own key");
     let foreign = plant(&store, &service, 1, Some(held.authority_path()));
-    let fixed = kumochi_protocol::constants::anthropic_staging_target(&service);
+    let fixed = kumochi_protocol::constants::account_target(&service, "host");
     plant_named(&store, &fixed, Some(held.authority_path()));
     let host = vault.host_id().expect("inline host");
     drop(vault);
