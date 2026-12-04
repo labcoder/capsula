@@ -145,7 +145,7 @@ stage side's one Direct3D 12 device. Only the stage side names wgpu.
   before wgpu runs the callback. Every call checks the flag first, and an upload and a draw
   check it again before they answer, so once it is set every later call answers `Lost`.
   Releases of geometry and targets still take back their slots and charges; a surface's
-  release forgets it and poisons (below).
+  release drops it when the device was at rest and otherwise forgets it and poisons (below).
 - **Budget.** `Gpu` keeps a budget of requested resource bytes: the sizes its buffers and
   textures ask wgpu for, not measured video memory. The record buffer, 6,000 records of 64
   bytes, is the first charge: the most one of the stage's lists holds
@@ -249,14 +249,14 @@ in adapter discovery and the format-capability query (`dx12/adapter.rs` lines 12
 1099 to 1108). Dropping the device after a submission waits for the GPU, and panics when a
 wait fails unexpectedly, or when the last of its waits runs out of memory or times out on a GPU
 that hangs without being removed. These must be closed before a shell hosts the renderer.
-A poison (below) leaves drawing unavailable until the app restarts; OSC-1210 is to contain it to
-one device. A device lost once a surface exists poisons too, at that surface's release, so
-drawing stays off until restart after any such loss; recovery in the process is OSC-1210.
+A poison (below) leaves drawing unavailable until the app restarts. A device lost with a surface
+configured and work in flight poisons too, at that surface's release; one lost at rest is
+recovered in the process ("A device lost at rest", below).
 Poison can't reach inside `Queue::submit`: when Direct3D 12 runs the command lists
 and then fails to signal the fence, wgpu-core drops the submission's encoders and temporary
 resources on its way out, before this crate sees the error (`dx12/mod.rs` 1611 to 1617;
 wgpu-core's `device/queue.rs` 1204 to 1224 and 1451 to 1475). That path is `Gpu::draw`'s too,
-and it stays a known limit under OSC-1210. A configure that fails after Direct3D 12 made the
+and it stays a known limit. A configure that fails after Direct3D 12 made the
 swap chain, because a buffer can't be fetched, can leak one handle each time (`dx12/mod.rs`
 1504 to 1533).
 
@@ -265,7 +265,8 @@ and on a hardware one: a removal before a write is refused cleanly, with no view
 callback fired; a poll, waiting or not, doesn't report a removal; dropping a removed device
 returns while no surface was configured on it. With a surface configured when the device was
 removed, releasing that surface and then dropping the device crashed the test process with an
-access violation in 81 of 140 runs on the software adapter.
+access violation in 81 of 140 runs on the software adapter; "A device lost at rest" names the
+fault and the case that is safe.
 
 ## Presenting to a surface
 
@@ -299,19 +300,21 @@ the stage side sits; off Windows the same names exist and `Visual::new` answers 
   apart, about 2 s, until every submission the device counted has retired by its own callback,
   then drops the surface and gives its charge back (`Released::Dropped`). Otherwise it forgets
   the surface, keeps the charge and poisons (`Forgotten`). A lost device, latched or reported
-  removed by Direct3D, answers `Forgotten` too: the release checks before each poll and again
-  just before it would drop the surface, since unconfiguring a swap chain whose device was
-  removed, or tearing that device down, can crash the process. A surface dropped without a
-  release poisons too, since a drop can't prove the GPU is done with it.
+  removed by Direct3D, answers `Forgotten` too unless its rest was proved before the loss: the
+  release checks before each poll and again just before it would drop the surface, since
+  unconfiguring a swap chain whose device was removed with work in flight, or tearing that
+  device down, can crash the process. A surface dropped without a release poisons too, since a
+  drop can't prove the GPU is done with it.
 - **Poison.** One flag for the process, never cleared, set by whatever leaves an image or a
   submission in doubt: no image with something seen, a latch set after the draw or its
   submission, a submission not counted while a surface is configured, an error caught at the
   present with the device live, a panic or early return with the image held, a release
-  whose work didn't retire, and a device lost while a surface is configured, decided at the
-  surface's release. It forgets a clone of the device and the queue so wgpu-core never tears
+  whose work didn't retire, and a device lost while a surface is configured and its rest not
+  proved, decided at the surface's release. It forgets a clone of the device and the queue so wgpu-core never tears
   them down, `Gpu::open` answers `NoDevice` and every other call `Poisoned`, and a poisoned
   device is never polled. A loss seen at the records' write or Direct3D's present answers
-  `Lost` and doesn't poison there; the surface's release poisons.
+  `Lost` and doesn't poison there; the surface's release poisons, since the frame before it is
+  unproved.
 - **Waits.** Taking an image can wait up to 1 s for a free buffer, and Direct3D 12 swallows the
   timeout, so there is no status to act on. A configure first waits, without bound, for every
   earlier submission core tracks. Presenting and configuring wait as long as Direct3D does, and
@@ -332,8 +335,9 @@ flowchart TD
     R -->|nothing seen| K[Ok]
     R -->|loss| L[Lost, consumed]
     R -->|anything else seen| P
-    C -->|loss, at the release| P
+    C -->|loss, at the release, rest unproved| P
     L -->|at the release| P
+    C -->|loss, at the release, rest proved| G[surface dropped, device reopened]
 ```
 
 The tests present on the software adapter. A case that removes the device or poisons runs alone
@@ -344,6 +348,78 @@ error caught at the present with the device live, which the `Gpu` and its `Surfa
 surface, image and queue rule out; or real work that outlasts the release's 2,000 polls. A test
 does run a release's polls out against a counted submission that never retires, and shows the
 surface forgotten, its charge kept and the process poisoned.
+
+## A device lost at rest
+
+A lost device used to end drawing until restart whenever a surface was configured on it. Now a
+loss that finds the device at rest is recovered in the process: the stage ends the host, gives the
+surface back, drops the device and opens a new one for the next host. A loss with work in flight
+still poisons; that is a stated limit (below).
+
+- **Why rest decides.** With a frame in flight at the removal, Microsoft's software renderer
+  keeps running that frame on its worker threads, while wgpu, seeing the device lost, skips its
+  waits and frees the swap chain's buffers under them: a use after free inside `d3d10warp.dll`.
+  No order of teardown avoids it, and forgetting the device doesn't help, since Direct3D 12 keeps
+  one device per adapter per process and opens no new one while a removed one is still held.
+  With nothing in flight there is nothing to free under, and the same teardown is safe.
+- **The proof.** Rest has to be proved before the loss: after a removal every fence reads
+  complete, so nothing read then can tell finished work from abandoned work. `Gpu` keeps one
+  state, `Rest` (`src/stage/gpu/rest.rs`): `Handed` once a submission, the present that follows
+  it or a configure hands the queue work; `Marked` once a marker is queued behind that work;
+  `Proved` once the marker was read as reached. The marker is a fence of the platform's `Watch`
+  (`platform/windows/watch.rs`), signalled on the device's one queue, the check wgpu makes
+  itself before it unconfigures a live device. One read of the fence answers the marker's value
+  when the queue reached it and `u64::MAX` once the device is removed, so "reached" is only ever
+  read from a device that was still there, and a removal, which can't be undone, then finds
+  nothing in flight. A device just opened is `Proved`: it was handed nothing.
+- **The wake.** The watch owns one event, armed once for the removal
+  (`SetEventOnCompletion(u64::MAX)`, Direct3D 12's documented removal callback) and again for
+  each marker. The stage thread's wait takes it beside the signal and the timer and answers
+  `Woke::Device`: there is something to read, which a late wake can make nothing. A resting
+  device raises nothing, so the idle stage still takes no turn; each burst of frames costs one
+  more wake, when its marker is reached.
+- **The read.** `Gpu::observe` reads the watch without polling wgpu: it latches a removal as
+  `Lost`, queues a marker behind handed work, or proves rest. The stage calls it once a turn,
+  where the turn is about to wait, after any frame's answer.
+- **The release.** `Gpu::release_surface` on a lost device whose rest is proved polls as it does
+  on a live one; wgpu's own count retires at the first poll, the surface is dropped and its
+  charge comes back (`Released::Dropped`). Lost without the proof, it forgets and poisons as
+  before.
+- **A new device.** The stage drops a device that is lost at rest with no surface left on it
+  (`Gpu::spent`), after the read that found the loss or after the retire's release, and the next
+  `Open` makes a new one. Direct3D 12 opens it only once nothing in the process holds the
+  removed device; until then an open answers `Device`, and each later open tries again.
+- **The stated limit.** A loss with work in flight, from a submission until its marker is read
+  as reached, forgets the surface and poisons: drawing stays off until restart. That includes a
+  marker reached but not yet read, a window of one wake. Only a renderer in a process of its
+  own would recover it (OSC-1344).
+- **Another system's watch.** The contract is the platform module's: a wake when the device
+  finished what it was handed or is gone, and one read that tells the two apart. Metal has a
+  completed handler on the present's command buffer and a removal notification for the device.
+  Vulkan has a fence for a marker but no removal notification, so a loss at rest would go unseen
+  until the next call; that limit has to be stated before such a back end is enabled. Off Windows
+  `Watch` has no value and no device opens.
+
+Crashes out of runs in a standalone program that follows this crate's calls, on the software
+adapter (`d3d10warp.dll` 10.0.26100.9818), the device removed through
+`ID3D12Device5::RemoveDevice` after the first present:
+
+| After the first present | 8 by 8 surface | 2048 by 2048 surface |
+|---|---|---|
+| Remove, then drop in the old order | 13 of 40 | 28 of 30 |
+| Wait for the removal event, then drop | 13 of 40 | not run |
+| Sleep 5 ms before dropping the surface | 0 of 40 | 27 of 30 |
+| Commit the compositor and wait, then drop | 0 of 40 | 30 of 30 |
+| Release a spare queue first | 2 of 40 | 27 of 30 |
+| Forget everything, open a new device | 40 of 40 fail to open | not run |
+| Marker queued, removed before it is read | not run | 20 of 20 |
+| Marker read as reached, then removed (this design) | 0 of 40 | 0 of 60 |
+| The same with no frame presented, or a write queued | not run | 0 of 60 |
+| Removed after a blocking poll or a rest, no marker | 0 of 120 | 0 of 140 |
+
+Every order that passed on the small surface was a delay that failed on the large one; only
+proved rest passed on both, and every run that asked for a new device then got one and presented
+to it.
 
 ## The pictures a host shows
 
@@ -648,7 +724,8 @@ and destroys its compositor target and host window itself, on its own queue.
 - **The wake and the wait.** `Signal` is an auto-reset event any thread may raise; one wait
   takes every raise made before it. `Timer` is one waitable timer, high-resolution where
   Windows has it (10, version 1803) and otherwise ticking at the system's rate, about 15 ms.
-  `wait` sleeps until the signal, the timer or a message in the thread's queue, seen or not. A
+  `wait` sleeps until the signal, the timer, the event of the device's watch while the stage
+  holds a device ("A device lost at rest") or a message in the thread's queue, seen or not. A
   timer wake forgets the timer's due, so a turn that reads its clock early and asks for the
   same due again sets the timer again. A cancel leaves a timer that already fired signaled, so
   one `Timer` wake can come with nothing due. A due the system refuses to set is kept as missed,
@@ -722,7 +799,8 @@ in.
 
 - **One turn.** It dispatches the thread's messages, takes every control in the order sent,
   removes the holds that ran out and presents what is left, then takes at most one frame while
-  the device has room for it, then posts a tick that is due with no frame to ride. A turn that
+  the device has room for it, then posts a tick that is due with no frame to ride, then reads
+  the device once (`Gpu::observe`). A turn that
   took a frame looks again before waiting; one that found nothing arms the timer for the earlier
   of the wanted tick and the next hold, or disarms it, and waits. The thread ends when the wait
   answers none, or when the control queue is closed, which std reports only after every control
@@ -785,7 +863,12 @@ in.
   is not taken.
   A failed present, or an upload that answers anything else, leaves nothing `Presented` and ends
   the host with `Ended { Device }` after the frame's answer. A loss while the surface is
-  configured then fails closed at the retire: the release forgets the surface and poisons.
+  configured and a frame unproved then fails closed at the retire: the release forgets the
+  surface and poisons.
+- **A lost device.** The turn's read finds a removal with nothing sent and ends the host with
+  `Ended { Device }`, once. When the device was at rest, the retire's release drops the surface,
+  the stage drops the device, and the next open makes a new one; a device lost between hosts is
+  dropped at the read. When it wasn't, the release forgets the surface and poisons.
 - **Geometries go back.** After a barrier, an expiry, a redraw and a frame, every `Built` that
   neither list names is released, so a cut picture holds none of the five slots. A host's end
   and a retire give every one back, empty both lists and drop the unfinished mesh and label
@@ -1026,3 +1109,5 @@ A presents directly with `Gpu::present`, B sends the same frame through a thread
   wanted, the lateness of 200 holds spread across one refresh period, and the most submissions
   seen in flight with the turns that met `limits::MAX_IN_FLIGHT`.
 - It fails when B allocates or frees other than A does, or when the idle stage takes a turn.
+- The device's watch adds one wake of the stage thread for each burst of frames, when the
+  burst's marker is reached; at this pace that is one more short turn a frame in C.
