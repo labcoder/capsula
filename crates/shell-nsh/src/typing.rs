@@ -26,6 +26,7 @@ pub(crate) fn composer_layer(
     frame: impl Fn() -> Option<ComposerFrame> + 'static,
     content: impl IntoElement,
 ) -> impl IntoElement {
+    // shortcut: the clip is local to the field's frame until glass and editor share a presentation.
     let frame = computed(frame);
     view()
         .absolute()
