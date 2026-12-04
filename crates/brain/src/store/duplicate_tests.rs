@@ -622,7 +622,7 @@ fn a_repository_id_tells_a_rename_from_a_new_repository_under_the_old_name() {
                     version: StateVersion(3),
                     approval: Some(ApprovalRev(6)),
                     consumed: Some(ApprovalRev(5)),
-                    ..b.clone()
+                    ..b
                 },
             )
         } else {
@@ -631,7 +631,7 @@ fn a_repository_id_tells_a_rename_from_a_new_repository_under_the_old_name() {
                 stage: Stage::Preflight { unresolved: None },
                 approval: None,
                 consumed: Some(ApprovalRev(5)),
-                ..b.clone()
+                ..b
             })
         };
         let answer = answer.unwrap();

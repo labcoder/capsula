@@ -127,7 +127,7 @@ fn a_clear_before_scenes_suppresses_a_scene_never_shown() {
         })
     );
     assert_eq!(drawing.apply_snapshot(1, last(9, 1, &["x"])), Ok(BYTES));
-    assert!(shown(&drawing).is_empty());
+    assert_eq!(shown(&drawing).len(), 0);
     assert!(!drawing.active());
 }
 
@@ -146,7 +146,7 @@ fn an_old_session_s_last_chunk_never_touches_the_new_recovery() {
         Ok(0),
         "dropped, and never credited through the new session"
     );
-    assert!(shown(&drawing).is_empty());
+    assert_eq!(shown(&drawing).len(), 0);
     assert_eq!(
         drawing.apply_snapshot(2, last(7, 3, &["a", "b", "c"])),
         Ok(BYTES)
@@ -208,7 +208,7 @@ fn a_disjoint_reconnect_with_a_clear_leaves_nothing_stale_and_clears_at_most_fou
             "never the old ids too"
         );
         assert_eq!(drawing.apply_snapshot(2, last(6, 1, &["new"])), Ok(BYTES));
-        assert!(shown(&drawing).is_empty());
+        assert_eq!(shown(&drawing).len(), 0);
         assert!(!drawing.active());
     }
 }
@@ -309,7 +309,7 @@ fn a_cleared_id_scenes_names_again_is_resent_and_never_shown() {
         Some(clear_of(&[4]))
     );
     assert_eq!(drawing.apply_snapshot(2, last(4, 1, &["x"])), Ok(BYTES));
-    assert!(shown(&drawing).is_empty());
+    assert_eq!(shown(&drawing).len(), 0);
     live(&mut drawing, 4, 1, "late");
     assert!(
         shown(&drawing).is_empty(),
@@ -435,7 +435,7 @@ fn a_mismatched_or_short_snapshot_never_installs() {
     drawing
         .apply_snapshot(1, last(2, 2, &["a"]))
         .expect("valid");
-    assert!(shown(&drawing).is_empty());
+    assert_eq!(shown(&drawing).len(), 0);
     assert!(!drawing.active(), "recovery is over");
 }
 

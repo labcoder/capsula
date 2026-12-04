@@ -20,7 +20,6 @@ pub enum Refused {
 
 impl Refused {
     /// Success when another shell already runs, failure otherwise.
-    #[must_use]
     pub fn exit_code(self) -> ExitCode {
         match self {
             Self::AnotherShell => ExitCode::SUCCESS,

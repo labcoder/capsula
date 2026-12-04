@@ -884,7 +884,7 @@ impl Shared {
     fn revoke_input(&self) -> Option<GestureId> {
         let gesture = self
             .input
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |input| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |input| {
                 (input != 0 && input < QUIT_INPUT).then_some(0)
             })
             .ok()?;
@@ -1317,12 +1317,12 @@ impl LinkHandle {
         self.shared
             .input_generation
             .store(generation, Ordering::Relaxed);
-        let _tracked =
-            self.shared
-                .input
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |input| {
-                    (input < QUIT_INPUT).then_some(u64::from(gesture.0))
-                });
+        let _tracked = self
+            .shared
+            .input
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |input| {
+                (input < QUIT_INPUT).then_some(u64::from(gesture.0))
+            });
     }
     pub fn input_is(&self, gesture: GestureId) -> bool {
         self.shared.input_is(gesture)
@@ -1639,7 +1639,7 @@ impl LinkHandle {
             if mutation {
                 let cancelled = shared.revoke_input();
                 let choice = &shared.choice;
-                let revision = choice.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+                let revision = choice.try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
                     old.checked_add(1)
                 });
                 if revision.is_err()
@@ -2409,7 +2409,7 @@ impl Link {
         let Ok(previous) =
             self.shared
                 .generations
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
                     value.checked_add(1)
                 })
         else {

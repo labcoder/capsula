@@ -37,7 +37,7 @@ impl SpawnWord {
     /// Takes the one spawn permit, only while neither Quit nor another claim is set.
     pub(crate) fn claim(&self) -> bool {
         self.0
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |word| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |word| {
                 (word & (SPAWN | QUIT) == 0).then_some(word | SPAWN)
             })
             .is_ok()

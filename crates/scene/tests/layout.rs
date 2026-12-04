@@ -709,7 +709,7 @@ fn glided_detachment_prunes_both_groups_and_parentless_updates_emit_no_glide() {
         json!({"id":"label","set":[{"target":"overflow","label":"Q"}]}),
     );
     let next = picture(&scene, next, &tip, &mut measure).expect("parentless node");
-    assert!(next.glides.is_empty());
+    assert_eq!(next.glides.len(), 0);
     let (_, replayed) = recover(
         header(),
         scene.recovery_log(),
@@ -767,7 +767,7 @@ fn host_surface_defaults_choose_the_expected_diagram_flow_and_width() {
                 near(a.union(b).center().x, 300.0);
             }
         }
-        assert!(result.glides.is_empty());
+        assert_eq!(result.glides.len(), 0);
     }
 }
 
@@ -1749,7 +1749,7 @@ fn empty_recovery_does_not_charge_a_scene_before_its_first_commit() {
     .expect("empty recovery");
     assert_eq!(scene.usage(), kumochi_scene::budget::Usage::default());
     assert_eq!(layout.revision(), 0);
-    assert!(layout.items().is_empty());
+    assert_eq!(layout.items().len(), 0);
 }
 
 #[test]

@@ -220,13 +220,14 @@ fn pictured_answer_replay_marks_only_when_called_and_keeps_text_and_say() {
             );
             assert_prefix(&store, &["first"]);
         } else {
-            assert!(commits.is_empty());
-            assert!(
+            assert_eq!(commits.len(), 0);
+            assert_eq!(
                 store
                     .drawing_scenes()
                     .expect("reopened scenes")
                     .scenes
-                    .is_empty()
+                    .len(),
+                0
             );
             assert_eq!(reply, QUESTION_ANSWER);
         }
@@ -303,7 +304,7 @@ fn a_closed_provider_step_is_durable_before_ready_but_an_open_object_has_no_effe
         ready(&mut core, "early", &format!("{PREFIX}{END}")),
         Vec::new()
     );
-    assert!(core.current.as_ref().expect("run").answered.is_empty());
+    assert_eq!(core.current.as_ref().expect("run").answered.len(), 0);
 }
 
 #[test]
@@ -920,7 +921,7 @@ fn string_records_whose_ready_arguments_differ_from_the_stream_draw_nothing() {
             QUOTED.len()
         ))
     );
-    assert!(store.drawing_scenes().expect("no scene").scenes.is_empty());
+    assert_eq!(store.drawing_scenes().expect("no scene").scenes.len(), 0);
 }
 
 #[test]
@@ -960,7 +961,7 @@ fn string_records_in_any_other_shape_stay_malformed_and_draw_nothing() {
                 "drawn: []; stopped: malformed drawing at byte 11{RETRY}"
             ))
         );
-        assert!(store.drawing_scenes().expect("no scene").scenes.is_empty());
+        assert_eq!(store.drawing_scenes().expect("no scene").scenes.len(), 0);
     }
 }
 
@@ -1459,7 +1460,7 @@ fn replacing_a_reserved_draw_before_its_first_record_settles_an_empty_interrupte
             Vec::new()
         );
         assert!(core.current.as_ref().expect("B2").tools.waiting("empty"));
-        assert!(core.current.as_ref().expect("B2").answered.is_empty());
+        assert_eq!(core.current.as_ref().expect("B2").answered.len(), 0);
         let acked = commit_result(&mut core, &mut store, &scratch, &result);
         let rounds: Vec<_> = acked
             .iter()
@@ -1691,7 +1692,7 @@ fn invalid_replacement_streams_join_only_noncanonical_fixed_results_before_or_af
         if !ack_first {
             settled.extend(commit_result(&mut core, &mut store, &scratch, &result));
         }
-        assert!(core.current.as_ref().expect("B2").answered.is_empty());
+        assert_eq!(core.current.as_ref().expect("B2").answered.len(), 0);
         assert!(!settled.iter().any(|effect| matches!(
             effect,
             Effect::Store(StoreOp::CommitCall(_) | StoreOp::Drawing { .. })
@@ -1856,7 +1857,7 @@ fn a_streamed_inline_begin_is_refused_before_lookup_or_scene_work_and_overlay_re
     let failed = delta(&mut core, "inline", &inline);
     assert!(pending(&failed).is_none());
     assert_eq!(ends(&failed), Vec::<bool>::new());
-    assert!(store.drawing_scenes().expect("no scene").scenes.is_empty());
+    assert_eq!(store.drawing_scenes().expect("no scene").scenes.len(), 0);
     assert!(core.drawing.snapshot().scenes.is_empty());
     let refused = result(&failed);
     let expected = ToolOutput::Text(format!(
@@ -2145,7 +2146,7 @@ fn key_draw(
         r#"{{"type":"tool_use","id":"{call}","name":"draw","input":{marks}}}"#
     ))
     .expect("a valid Key tool_use");
-    assert!(send(core, TurnEvent::KeyCall { index: 0, call }).is_empty());
+    assert_eq!(send(core, TurnEvent::KeyCall { index: 0, call }).len(), 0);
     let lookup = [
         TurnEvent::ToolCallStarted {
             call: id("lookup"),
@@ -2164,7 +2165,7 @@ fn key_draw(
         },
     ];
     for event in lookup.into_iter().filter(|_| beside) {
-        assert!(send(core, event).is_empty());
+        assert_eq!(send(core, event).len(), 0);
     }
     effects.extend(send(core, TurnEvent::Finished(Finish::Completed)));
     assert!(
@@ -2311,7 +2312,10 @@ fn pictured_key_classifies_repairs_from_live_errors_instead_of_scrubbed_results(
             snapshot.choice.as_ref().unwrap(),
         ))
         .unwrap();
-        assert!(send(&mut core, TurnEvent::TextDelta("Retrying the tool.".into())).is_empty());
+        assert_eq!(
+            send(&mut core, TurnEvent::TextDelta("Retrying the tool.".into())).len(),
+            0
+        );
         send(
             &mut core,
             TurnEvent::ToolCallStarted {
@@ -3283,7 +3287,7 @@ fn show_screen_off_revokes_private_overlays_without_retiring_them() {
                 else {
                     unreachable!()
                 };
-                again.snapshot = Some(snapshot.clone());
+                again.snapshot = Some(snapshot);
                 core.handle(Input::ContextBuilt(again)).unwrap();
                 let plain = core
                     .handle(Input::SendReady {

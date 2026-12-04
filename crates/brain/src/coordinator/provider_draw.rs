@@ -546,7 +546,7 @@ impl Coordinator {
             .current
             .as_ref()
             .filter(|current| current.id == run)
-            .map(|current| {
+            .map_or_default(|current| {
                 current
                     .tools
                     .open
@@ -554,8 +554,7 @@ impl Coordinator {
                     .filter(|open| open.provider.as_ref().is_some_and(|p| p.owner.is_some()))
                     .map(|open| open.call.clone())
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         for call in calls {
             if let Some(current) = &mut self.current
                 && let Some(p) = current

@@ -1,8 +1,4 @@
 //! 3D motion: owners and their holds, settled rests, spin, predicates and allocation-free poses.
-#![expect(
-    clippy::float_cmp,
-    reason = "poses and angles are exact literals of exactly representable values"
-)]
 #[path = "support/allocation.rs"]
 #[expect(
     dead_code,

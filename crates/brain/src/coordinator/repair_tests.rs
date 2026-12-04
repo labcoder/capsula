@@ -83,7 +83,7 @@ fn repair_turn_speaks_and_shows_the_reply_and_stores_the_repair_as_a_note() {
         output(&first),
         ("I will check it.".into(), vec!["I will check it."])
     );
-    assert!(output(&synthesised(&mut core, 0)).1.is_empty());
+    assert_eq!(output(&synthesised(&mut core, 0)).1.len(), 0);
     play(&mut core, probe(1, r#"{"word":"a"}"#));
     let ack = commits(&mut core);
     core.handle(ack).expect("stored");
@@ -97,7 +97,7 @@ fn repair_turn_speaks_and_shows_the_reply_and_stores_the_repair_as_a_note() {
             vec!["\n\nThe first check worked."]
         )
     );
-    assert!(output(&synthesised(&mut core, 1)).1.is_empty());
+    assert_eq!(output(&synthesised(&mut core, 1)).1.len(), 0);
     play(&mut core, called(2));
     play(&mut core, probe(3, r#"{"word":"b"}"#));
     let ack = commits(&mut core);
@@ -190,8 +190,8 @@ fn a_leading_close_in_a_held_reply_finishes_the_earlier_speech_tail() {
         ("Earlier reply".into(), Vec::new())
     );
     let mut core = after_error(core);
-    assert!(event(&mut core, TurnEvent::TextClosed).is_empty());
-    assert!(phrase(&mut core, "The closing answer.").is_empty());
+    assert_eq!(event(&mut core, TurnEvent::TextClosed).len(), 0);
+    assert_eq!(phrase(&mut core, "The closing answer.").len(), 0);
 
     let mut effects = core.handle(completed(&core)).expect("final response");
     effects.extend(synthesised(&mut core, 0));
@@ -243,7 +243,7 @@ fn a_voided_final_response_drops_held_text_and_its_replacement_still_holds() {
     play(&mut core, called(1));
     core.handle(completed(&core)).expect("store the error");
     next_offering(&mut core, 1, &[T, B]);
-    assert!(phrase(&mut core, "Withdrawn answer.").is_empty());
+    assert_eq!(phrase(&mut core, "Withdrawn answer.").len(), 0);
     core.handle(Input::Delete {
         thread: B,
         after_turns: 1,
@@ -268,7 +268,7 @@ fn a_voided_final_response_drops_held_text_and_its_replacement_still_holds() {
     assert_eq!(build.key.round, 2);
     core.handle(offering(build.key, &[T]))
         .expect("replacement admitted");
-    assert!(phrase(&mut core, "Replacement answer.").is_empty());
+    assert_eq!(phrase(&mut core, "Replacement answer.").len(), 0);
     let clear = core
         .handle(completed(&core))
         .expect("replacement completed");
@@ -317,7 +317,10 @@ fn inline_compaction_does_not_consume_or_leak_the_repair_hold() {
         ))),
     }))
     .expect("compaction admitted");
-    assert!(event(&mut core, TurnEvent::TextDelta("A private summary.".into())).is_empty());
+    assert_eq!(
+        event(&mut core, TurnEvent::TextDelta("A private summary.".into())).len(),
+        0
+    );
     let effects = core.handle(completed(&core)).expect("compaction completed");
     assert!(matches!(
         effects.as_slice(),
@@ -334,7 +337,7 @@ fn inline_compaction_does_not_consume_or_leak_the_repair_hold() {
     };
     core.handle(offering(build.key, &[T]))
         .expect("answer admitted");
-    assert!(phrase(&mut core, "The closing answer.").is_empty());
+    assert_eq!(phrase(&mut core, "The closing answer.").len(), 0);
     let effects = core.handle(completed(&core)).expect("answer completed");
     assert_eq!(output(&effects).0, "The closing answer.");
 }
@@ -450,5 +453,5 @@ fn held_text_consumes_the_existing_run_budget_without_escaping_to_speech() {
         effect, Effect::Store(StoreOp::EndRun { end: RunEnd::Failed(Failure::Budget), text: Some(text), .. })
             if text.len() == limit && text.as_bytes()[limit - 1] == b'x'
     )));
-    assert!(output(&exceeded).1.is_empty());
+    assert_eq!(output(&exceeded).1.len(), 0);
 }

@@ -1,8 +1,4 @@
 //! Stop on a 3D view: the at-rest fast path and the yaw a Stop latches from its last sample.
-#![expect(
-    clippy::float_cmp,
-    reason = "angles and offsets are exact literals of exactly representable values"
-)]
 
 use std::time::Instant;
 

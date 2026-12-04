@@ -183,7 +183,7 @@ mod tests {
             &whole[..],
             "a whole pair at the end stays"
         );
-        assert!(Label::new(&[]).units().is_empty());
+        assert_eq!(Label::new(&[]).units().len(), 0);
     }
 
     #[test]

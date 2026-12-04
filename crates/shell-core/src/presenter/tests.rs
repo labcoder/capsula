@@ -506,7 +506,7 @@ fn a_stopped_run_s_steps_reach_the_mirror_unprepared_until_the_cut_is_acknowledg
     assert!(late.is_empty());
     let effects = acknowledge(&mut presenter, LIVE, 2, zero_cut(), now).expect("the cut");
     assert_eq!(credit(&effects), FRAME);
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert!(!presenter.holds_scenes());
     let effects = commit(&mut presenter, LIVE, 2, rect("c"), now).expect("a cleared scene");
     assert_eq!(credit(&effects), FRAME);
@@ -529,7 +529,7 @@ fn a_cut_for_a_scene_the_shell_no_longer_holds_is_dropped() {
     let (mut presenter, now) = live();
     let effects = acknowledge(&mut presenter, LIVE, 3, zero_cut(), now).expect("a stale cut");
     assert_eq!(credit(&effects), FRAME);
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
 }
 
 #[test]
@@ -710,7 +710,7 @@ fn an_admission_that_finds_every_worker_slot_held_clears_its_scene_at_its_deadli
     assert_eq!(presenter.deadline(), None);
     let late = commit(&mut presenter, LIVE, 0, rect("b"), now).expect("a cleared scene");
     assert_eq!(credit(&late), FRAME);
-    assert!(controls(&late).is_empty());
+    assert_eq!(controls(&late).len(), 0);
 }
 
 #[test]
@@ -847,7 +847,7 @@ fn recovering_exhausted() -> (Presenter, Instant, Vec<PrepareJob>, SceneId) {
             now,
         )
         .expect("a chunk");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert!(
         effects
             .iter()
@@ -865,13 +865,13 @@ fn a_recovery_waiting_for_a_worker_slot_starts_when_one_frees_before_its_deadlin
     let effects = presenter
         .completed(zombie.run(&mut Shaper), ms(now, 1_000))
         .expect("a stale answer");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     let job = recovery(effects);
     assert_eq!(presenter.deadline(), Some(ms(now, 2_000)));
     let effects = presenter
         .completed(job.run(&mut Shaper), ms(now, 1_100))
         .expect("the batch");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     let effects = presenter.stop(RUN, ms(now, 1_200)).expect("a stop");
     assert_eq!(controls(&effects), [&stop_scenes(vec![kept(recovered)])]);
 }

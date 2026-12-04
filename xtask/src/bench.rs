@@ -698,7 +698,7 @@ mod tests {
         let current = args(&["idle"]);
         let baseline = args(&["idle", "--baseline", "old"]);
         assert_eq!(current, baseline);
-        assert!(current.is_empty());
+        assert_eq!(current.len(), 0);
         assert_eq!(
             args(&["idle", "--paint-check"]),
             [
@@ -892,10 +892,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::float_cmp,
-        reason = "the requested calibration example is exactly representable as 25.0"
-    )]
     fn calibrated_cycles_are_percent_of_one_measured_core() {
         assert_eq!(
             cycle_percent(2_000_000_000, 4_000_000_000.0, Duration::from_secs(2)),

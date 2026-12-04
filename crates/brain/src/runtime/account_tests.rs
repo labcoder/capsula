@@ -277,7 +277,7 @@ async fn audio_repair_replays_busy_without_reloading_the_saved_account() {
         still_busy,
         Event::Machine(Input::Vault(Done::Loaded(Err(VaultError::Busy))))
     ));
-    assert!(accounts.handle(still_busy).is_empty());
+    assert_eq!(accounts.handle(still_busy).len(), 0);
     let before = opens.load(Ordering::SeqCst);
     assert_eq!(
         models.load(Ordering::SeqCst),
@@ -3311,7 +3311,7 @@ async fn an_unproved_sign_in_stays_unready_without_a_bearer() {
         epoch: 1,
         proof: Proof::Unproved,
     };
-    assert!(accounts.handle(unproved).is_empty());
+    assert_eq!(accounts.handle(unproved).len(), 0);
     let refused = |accounts: &Accounts| {
         matches!(accounts.availability(), Availability::Unavailable(error)
             if error.key() == kumochi_protocol::message::ErrorKey::SignInNeeded)

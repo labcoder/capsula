@@ -43,8 +43,7 @@ pub(crate) fn prepare(
     let models = super::data_dir().map(|data| data.join(kumochi_protocol::voice::MODELS_DIR));
     let stuck = models
         .as_deref()
-        .map(|models| brain.finish_removals(models))
-        .unwrap_or_default();
+        .map_or_default(|models| brain.finish_removals(models));
     let jobs = Arc::new(Job::new().map_err(BrainError::Helpers)?);
     Ok((
         jobs,

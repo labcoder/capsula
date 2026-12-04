@@ -1,4 +1,11 @@
-# Release notices
+# Release builds and notices
+
+Build release binaries with the exact stable Rust version in `rust-toolchain.toml`.
+The workspace `rust-version` is the minimum supported compiler, not the release
+build pin. Validate a pin change with the normal CI checks and a locked Windows
+release build of the shell and brain.
+
+## Source-package notices
 
 `cargo xtask notices` generates `assets/licenses/third-party.txt`. `--check` compares it
 with a fresh generation and fails if it is missing or stale. Neither command launches

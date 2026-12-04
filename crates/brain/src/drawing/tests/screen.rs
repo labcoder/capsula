@@ -180,7 +180,7 @@ fn each_gate_refuses_a_screen_scene_with_its_fixed_reason() {
             out.calls[0].tool_text(),
             format!("drawn: []; stopped: {reason}")
         );
-        assert!(store.scenes.is_empty());
+        assert_eq!(store.scenes.len(), 0);
         let card = store.run(&mut drawing, call(1, "d", args("card", &[text("a", "x")])));
         assert_eq!(
             card.calls[0].tool_text(),
@@ -201,7 +201,7 @@ fn with_the_screen_marks_off_a_screen_scene_is_refused_as_before() {
         out.calls[0].tool_text(),
         format!("drawn: []; stopped: surface: scene.Unsupported{RETRY}")
     );
-    assert!(store.scenes.is_empty());
+    assert_eq!(store.scenes.len(), 0);
 }
 
 #[test]
@@ -238,7 +238,7 @@ fn a_written_size_must_be_the_picture_s_and_a_written_display_is_refused() {
         written.calls[0].tool_text(),
         format!("drawn: []; stopped: display: scene.Unsupported{RETRY}")
     );
-    assert!(store.scenes.is_empty());
+    assert_eq!(store.scenes.len(), 0);
     let mut drawing = told(Ok(Geometry::FIXTURE));
     let same = store.run(
         &mut drawing,
@@ -448,7 +448,7 @@ fn a_label_with_no_room_after_a_mark_names_its_own_put_index() {
                 "drawn: []; stopped: step s1: put[{index}].callout: scene.NoRoom: no free side outside the marks has room for this label{RETRY}{NOT_KEPT}"
             )
         );
-        assert!(store.scenes.is_empty());
+        assert_eq!(store.scenes.len(), 0);
     }
 }
 

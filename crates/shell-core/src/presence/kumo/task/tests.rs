@@ -409,7 +409,7 @@ fn completion_names_its_task_until_the_standing_blocker_returns_at_the_deadline(
         publish(
             &mut attention,
             1,
-            Some(blocker.clone()),
+            Some(blocker),
             Some(done),
             now + Duration::from_millis(500),
             AT,

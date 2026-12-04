@@ -60,7 +60,7 @@ fn a_first_step_past_the_caps_writes_nothing_and_keeps_earlier_drawings() {
     );
     assert_eq!(trace(&out), ["lookup"]);
     assert_eq!(out.calls[0].error, TOO_MUCH);
-    assert!(out.calls[0].drawn.is_empty());
+    assert_eq!(out.calls[0].drawn.len(), 0);
     assert_eq!(store.scenes.len(), 1, "no begin was written");
     assert_eq!(fills(&drawing), [Some(30 * 48)]);
     let out = store.run(
@@ -343,7 +343,7 @@ fn recovered_scenes_are_charged_what_their_layouts_paint() {
         call(1, "c2", args("s2", &[circles("one", 0, 12)])),
     );
     let (mut recovered, skipped) = Drawing::recover(store.visible());
-    assert!(skipped.is_empty());
+    assert_eq!(skipped.len(), 0);
     assert_eq!(fills(&recovered), [Some(30 * 48), Some(12 * 48)]);
     let out = store.run(
         &mut recovered,

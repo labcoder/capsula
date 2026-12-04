@@ -257,7 +257,7 @@ fn long_callback(nonzero: &[usize], prefilled: usize, occupied: &'static AtomicB
         input[frame] = 16_384;
     }
     let (packets, tail) = input.as_chunks::<480>();
-    assert!(tail.is_empty());
+    assert_eq!(tail.len(), 0);
     let mut packets = packets.iter().enumerate().peekable();
     let mut refill = || {
         while let Some(&(index, samples)) = packets.peek() {

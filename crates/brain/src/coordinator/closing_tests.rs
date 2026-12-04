@@ -288,7 +288,7 @@ fn a_lookup_then_stopped_draw_at_the_cap_fails_budget_without_a_third_request() 
         .expect("JSON fixture");
     let streamed = stream(&mut core, &mut store, (R, "d1"), &bytes);
     let stored = finish(&mut core, &mut store, R, streamed);
-    assert!(written(&stored).is_empty());
+    assert_eq!(written(&stored).len(), 0);
     assert_eq!(after(&stored), (0, vec![RunEnd::Failed(Failure::Budget)]));
 }
 
@@ -327,7 +327,7 @@ fn a_draw_beside_a_lookup_at_the_cap_fails_budget_before_the_lookup_runs() {
     ] {
         effects.extend(on(&mut core, R, event));
     }
-    assert!(written(&effects).is_empty());
+    assert_eq!(written(&effects).len(), 0);
     assert_eq!(after(&effects), (0, vec![RunEnd::Failed(Failure::Budget)]));
     let late = crate::dispatch::LedgerKey {
         run: R,
@@ -738,7 +738,7 @@ fn a_clean_draw_after_a_voided_typed_failure_keeps_the_closing_round() {
     let bytes = String::from_utf8(args(Some(json!({"id":"s3","remove":["missing"]}))))
         .expect("JSON fixture");
     let failed = stream(&mut core, &mut store, (R, "same"), &bytes);
-    assert!(written(&commit(&mut core, &mut store, &failed)).is_empty());
+    assert_eq!(written(&commit(&mut core, &mut store, &failed)).len(), 0);
     core.handle(Input::Delete {
         thread: source,
         after_turns: 1,

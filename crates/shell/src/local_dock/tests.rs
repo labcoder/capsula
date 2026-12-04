@@ -50,7 +50,7 @@ fn failed_open_releases_admission_before_returning_to_the_quit_caller(cx: &mut T
         held.upgrade().is_none(),
         "the failure hands back no live lock"
     );
-    assert!(cx.windows().is_empty());
+    assert_eq!(cx.windows().len(), 0);
 }
 
 fn mount(cx: &mut TestAppContext) -> (AnyWindowHandle, WeakEntity<LocalDock>) {
@@ -118,7 +118,7 @@ fn local_pointer_quits_only_when_the_rendered_button_is_clicked(cx: &mut TestApp
 
     visual.simulate_click(quit.center(), Modifiers::none());
     cx.run_until_parked();
-    assert!(cx.windows().is_empty());
+    assert_eq!(cx.windows().len(), 0);
     assert!(owner.upgrade().is_none());
     assert!(held.upgrade().is_none(), "Quit releases the admission");
     assert_eq!(
@@ -167,7 +167,7 @@ fn the_installed_app_menu_quits_once_without_window_focus(cx: &mut TestAppContex
     assert_eq!(cx.windows(), [window]);
 
     cx.run_until_parked();
-    assert!(cx.windows().is_empty());
+    assert_eq!(cx.windows().len(), 0);
     assert!(owner.upgrade().is_none());
 }
 
@@ -194,7 +194,7 @@ fn native_window_close_defers_to_the_quit_owner(cx: &mut TestAppContext) {
     assert_eq!(cx.windows(), [window]);
 
     cx.run_until_parked();
-    assert!(cx.windows().is_empty());
+    assert_eq!(cx.windows().len(), 0);
     assert!(owner.upgrade().is_none());
 }
 

@@ -153,7 +153,7 @@ fn measure_native_full_preparation_at_paint_caps() {
                     let prepared = prepare_start.elapsed().as_nanos();
                     let effects = presenter.completed(done, now).expect("install");
                     let full = start.elapsed().as_nanos();
-                    assert!(controls(&effects).is_empty());
+                    assert_eq!(controls(&effects).len(), 0);
                     let work = super::paint_work(&presenter);
                     assert_eq!(
                         (work.dash_pieces, work.fill_vertices, work.outline_points),
@@ -247,7 +247,7 @@ fn window_residency(measure: &mut dyn TextMeasure) -> usize {
         let effects = presenter
             .completed(job.run(measure), now)
             .expect("prepared");
-        assert!(controls(&effects).is_empty());
+        assert_eq!(controls(&effects).len(), 0);
         running.extend(super::jobs(effects));
     }
     assert_eq!(
@@ -288,7 +288,7 @@ fn window_residency(measure: &mut dyn TextMeasure) -> usize {
                 let effects = presenter
                     .completed(job.run(measure), now)
                     .expect("successor");
-                assert!(controls(&effects).is_empty());
+                assert_eq!(controls(&effects).len(), 0);
                 running.extend(super::jobs(effects));
                 peak = peak.max(super::residency(&presenter));
             }
@@ -360,7 +360,7 @@ fn disposal_fixture() -> (super::Presenter, Instant) {
     let effects = presenter
         .completed(job.run(&mut Shaper), now)
         .expect("recovered cap");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(super::usage(&presenter).objects, 1500);
     assert_eq!(super::scene_ids(&presenter).len(), 4);
     let (sample, effects) = super::sample(&mut presenter, 0);
@@ -431,11 +431,12 @@ fn measure_clear_cut_and_eviction_at_the_global_object_cap() {
             let owned = cut.clone();
             let cloned = Instant::now();
             let id = owned.scene;
-            assert!(
+            assert_eq!(
                 controls(
                     &super::acknowledge(&mut presenter, id, 1, owned.cut, now).expect("kept cut")
                 )
-                .is_empty()
+                .len(),
+                0
             );
             let acked = Instant::now();
             *scene = (
@@ -455,7 +456,7 @@ fn measure_clear_cut_and_eviction_at_the_global_object_cap() {
         let start = Instant::now();
         let effects = super::data(&mut presenter, frame, now).expect("evicted scenes");
         let eviction_ns = start.elapsed().as_nanos();
-        assert!(controls(&effects).is_empty());
+        assert_eq!(controls(&effects).len(), 0);
         assert_eq!(super::usage(&presenter).objects, 0);
         assert_eq!(super::residency(&presenter), 0);
         if iteration >= 8 {

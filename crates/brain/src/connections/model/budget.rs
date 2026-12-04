@@ -51,7 +51,7 @@ impl Budget {
             return true;
         };
         self.used
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
                 (used < limit).then_some(used + 1)
             })
             .is_ok()

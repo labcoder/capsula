@@ -307,7 +307,7 @@ fn not_hidden_fences_nothing_and_the_thread_takes_turns_again() {
         core.handle(answer(T, Deleted::NotHidden, None)),
         Ok(vec![told(T, Deleted::NotHidden, None)])
     );
-    assert!(core.fenced.is_empty());
+    assert_eq!(core.fenced.len(), 0);
     assert!(
         core.handle(turn(Some(T)))
             .expect("not stale")
@@ -324,7 +324,7 @@ fn a_fence_needs_unread_submits_and_retires_with_the_last_one() {
     core.handle(delete(T, 2)).expect("accepted");
     core.handle(answer(T, Deleted::Removed, None))
         .expect("answered");
-    assert!(core.fenced.is_empty());
+    assert_eq!(core.fenced.len(), 0);
 }
 
 #[test]
@@ -337,7 +337,7 @@ fn a_watermark_belongs_to_the_connection_that_sent_it() {
         core.handle(answer(T, Deleted::Removed, None)),
         Ok(vec![told(T, Deleted::Removed, None)])
     );
-    assert!(core.fenced.is_empty());
+    assert_eq!(core.fenced.len(), 0);
     assert_eq!(core.handle(resend(T)), Ok(Vec::new()));
     assert_eq!(
         core.handle(resend(T)),
@@ -369,7 +369,7 @@ fn a_confirmed_delete_after_a_crossed_answer_runs_again() {
         .expect("answered");
     assert_eq!(core.crossed, [T]);
     assert_eq!(core.handle(delete(T, 0)), Ok(vec![store_delete(T)]));
-    assert!(core.crossed.is_empty());
+    assert_eq!(core.crossed.len(), 0);
     core.begin_session();
     assert!(core.crossed.is_empty(), "cleared at serve");
 }
@@ -482,7 +482,7 @@ fn only_an_answer_that_crossed_connections_is_kept_and_none_outlives_the_next() 
         .expect("answered");
     assert_eq!(core.crossed, [U]);
     core.begin_session();
-    assert!(core.crossed.is_empty());
+    assert_eq!(core.crossed.len(), 0);
     assert!(!core.deletes_pending());
 }
 

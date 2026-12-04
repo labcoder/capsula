@@ -295,7 +295,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::float_cmp, reason = "coverage is clamped to exactly 1")]
     fn the_bake_covers_the_middle_and_leaves_the_corners_empty() {
         let bake = GBuffer::bake(&Silhouette::emoji(), 32, Framing::CARD);
         assert_eq!(bake.texels.len(), 32 * 32);
@@ -347,7 +346,7 @@ mod tests {
     #[test]
     fn empty_and_single_pixel_bakes() {
         let shape = Silhouette::emoji();
-        assert!(GBuffer::bake(&shape, 0, Framing::CARD).texels.is_empty());
+        assert_eq!(GBuffer::bake(&shape, 0, Framing::CARD).texels.len(), 0);
         let one = GBuffer::bake(&shape, 1, Framing::CARD);
         assert_eq!(one.texels.len(), 1);
         assert!(

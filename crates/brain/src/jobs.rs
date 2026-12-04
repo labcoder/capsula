@@ -133,7 +133,7 @@ mod tests {
             request.choice.as_ref().map(|choice| choice.effort),
             Some(Effort::Low)
         );
-        assert!(request.tools.is_empty());
+        assert_eq!(request.tools.len(), 0);
         assert_eq!(
             request.input,
             vec![InputItem::Message {

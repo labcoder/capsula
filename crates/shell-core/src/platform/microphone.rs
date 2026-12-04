@@ -355,7 +355,7 @@ impl CollectionGate {
 
 fn transition(gate: &AtomicU64, gesture: GestureId, target: u64) {
     let key = u64::from(gesture.0) << 3;
-    let _unchanged = gate.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+    let _unchanged = gate.try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
         (old & 7 != 0 && old >> 3 == key >> 3 && old & 7 < target).then_some(key | target)
     });
 }

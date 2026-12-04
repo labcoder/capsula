@@ -133,7 +133,7 @@ fn mount_placed(
     core.mount_root(&Root::new::<Peek>(move || PeekProps {
         preset: preset.clone(),
     }));
-    let items = core.commit().map(|batch| batch.items).unwrap_or_default();
+    let items = core.commit().map_or_default(|batch| batch.items);
     let at = clock.now();
     let mounted = Mounted {
         core,
@@ -154,10 +154,7 @@ impl Mounted {
             self.core.run_frame(self.at);
         }
         self.core.run_component_tasks();
-        self.core
-            .commit()
-            .map(|batch| batch.items)
-            .unwrap_or_default()
+        self.core.commit().map_or_default(|batch| batch.items)
     }
 }
 
@@ -450,7 +447,7 @@ fn the_panel_survives_mask_surrender_and_reversal_and_retires_only_the_last_tick
         "{widths:?}"
     );
     assert_eq!(widths.last(), Some(&520.0));
-    SETTLED.with_borrow(|tickets| assert!(tickets.is_empty()));
+    SETTLED.with_borrow(|tickets| assert_eq!(tickets.len(), 0));
     for _ in 0..9 {
         mounted.step();
     }

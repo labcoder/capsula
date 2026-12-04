@@ -198,7 +198,7 @@ async fn the_product_registration_controls_device_flow_without_using_real_creden
             github_view(&mut shell).await,
             GitHubView::SignedOut { cleanup: None }
         );
-        assert!(shell.scenes().await.is_empty());
+        assert_eq!(shell.scenes().await.len(), 0);
         shell.send(&ControlToBrain::GitHub(GitHubOp::Connect)).await;
         #[cfg(debug_assertions)]
         {
@@ -277,7 +277,7 @@ async fn configured_account_flows_through_real_controls_fifo_settings_and_reconn
             github_view(&mut shell).await,
             GitHubView::SignedOut { cleanup: None }
         );
-        assert!(shell.scenes().await.is_empty());
+        assert_eq!(shell.scenes().await.len(), 0);
         shell.send(&ControlToBrain::GitHub(GitHubOp::Connect)).await;
         assert_eq!(github_view(&mut shell).await, GitHubView::Requesting);
         let GitHubView::AwaitingUser {
@@ -338,7 +338,7 @@ async fn configured_account_flows_through_real_controls_fifo_settings_and_reconn
             panic!("reconnect hydrates the committed account");
         };
         assert_eq!(default.unwrap().as_str(), "offline-owner/first");
-        assert!(shell.scenes().await.is_empty());
+        assert_eq!(shell.scenes().await.len(), 0);
         shell.send(&ControlToBrain::GitHub(GitHubOp::SignOut)).await;
         assert_eq!(
             github_view(&mut shell).await,
@@ -522,7 +522,7 @@ async fn an_expired_saved_account_rotates_once_and_commits_the_pair_before_becom
     let mut tap = Tap::from_env();
     let client = async {
         assert_eq!(github_view(&mut shell).await, GitHubView::Requesting);
-        assert!(shell.scenes().await.is_empty());
+        assert_eq!(shell.scenes().await.len(), 0);
         loop {
             let view = github_view(&mut shell).await;
             if view != GitHubView::Requesting {

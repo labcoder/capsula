@@ -221,7 +221,7 @@ fn clear_survives_restart_and_purge_without_touching_task_rows() {
     assert_eq!(read.generation(TASK).unwrap(), Some(Generation(0)));
     assert_eq!(read.model_choice(MAIN).unwrap(), pin);
     assert_eq!(read.summary(MAIN).unwrap(), None);
-    assert!(read.conversation(MAIN, None, 1024).unwrap().is_empty());
+    assert_eq!(read.conversation(MAIN, None, 1024).unwrap().len(), 0);
     let authors = store
         .conn
         .prepare("SELECT id, protected, heard_sample FROM runs ORDER BY id")

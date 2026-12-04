@@ -166,7 +166,7 @@ fn a_failed_clear_is_retried_at_the_barrier_and_quit_clears_it_with_the_visible_
         Ok(vec![clear_scenes(&[3, 1, 2]), Effect::CancelRetry]),
         "one write for the visible set and what's still clearing"
     );
-    assert!(core.visible().is_empty());
+    assert_eq!(core.visible().len(), 0);
 }
 
 #[test]
@@ -332,7 +332,7 @@ fn a_failed_first_write_drops_the_waiting_steps_sends_no_scene_and_settles() {
     effects.extend(failed);
     core.handle(Input::RunStored { run: R }).expect("ending");
     assert_eq!(core.ending_runs(), 0);
-    assert!(core.visible().is_empty());
+    assert_eq!(core.visible().len(), 0);
     next_run_starts_clean(&mut core, &mut effects);
 }
 

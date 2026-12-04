@@ -212,7 +212,7 @@ fn admitted_pages_keep_their_end_while_queued_and_at_the_writer_barrier() {
             assert_eq!(
                 failed,
                 Input::PageRead {
-                    key: key.clone(),
+                    key,
                     reply: DataToShell::PageFailed { request: 2 }
                 }
             );

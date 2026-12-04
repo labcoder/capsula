@@ -149,10 +149,7 @@ impl Port for Driver<'_> {
     }
 
     fn max_frame_rate(&mut self) -> MaxFrameRate {
-        self.prefs
-            .view()
-            .map(|view| view.max_frame_rate)
-            .unwrap_or_default()
+        self.prefs.view().map_or_default(|view| view.max_frame_rate)
     }
 
     fn generation(&self) -> Option<u64> {

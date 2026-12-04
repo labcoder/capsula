@@ -281,7 +281,7 @@ fn a_line_past_the_largest_coordinate_fails_without_a_panic() {
     let mut page = raster();
     let (sheet, drawn) = rastered(&mut page, &[sized("x", 20_000.0, None, Align::Left)]);
     assert_eq!(drawn, Err(Failure::Label));
-    assert!(sheet.placed().is_empty());
+    assert_eq!(sheet.placed().len(), 0);
 }
 
 /// A line taller than the page is kept whole and clipped: at 300 px it is (2,210 + 514) / 2,048

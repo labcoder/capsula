@@ -170,7 +170,7 @@ fn a_message_over_its_kinds_cap_writes_nothing() {
             max: 1_024,
         })
     ));
-    assert!(written.is_empty());
+    assert_eq!(written.len(), 0);
 }
 
 #[test]

@@ -65,7 +65,7 @@ fn absolute_local_geometry_sizes_a_cluster_before_its_sibling() {
         );
         assert_rect(bounds(&picture.after, "left"), [60.0, 32.0, 240.0, 240.0]);
         assert_rect(bounds(&picture.after, "right"), [140.0, 334.0, 80.0, 40.0]);
-        assert!(picture.glides.is_empty());
+        assert_eq!(picture.glides.len(), 0);
     }
 }
 

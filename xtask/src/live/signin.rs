@@ -814,7 +814,7 @@ mod tests {
             &mut out,
             drive,
         );
-        assert!(out.is_empty());
+        assert_eq!(out.len(), 0);
         assert!(!quit_sent);
         assert_eq!(
             format!("{:#}", result.expect_err("fails")),
