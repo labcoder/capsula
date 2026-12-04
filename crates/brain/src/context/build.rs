@@ -254,7 +254,8 @@ pub(super) fn runs(
 /// A run whose stored rounds all came from this run's route, its kind and tag, and pair up (see
 /// [`replayable`]) replays them natively, each round's items then its results, and of its text
 /// only what came after its last round, which a `ChatGPT` round's items carry (D13-M1).
-/// Local narration follows its matching native draw call; unmatched lines stay in the text.
+/// Local narration follows its matching native draw call's position, even if the call is
+/// withheld; unmatched lines stay in the text.
 /// Any other run replays as text only, so no call or result travels without its pair.
 pub(super) fn render(
     snapshot: &Snapshot<'_>,
@@ -278,7 +279,7 @@ pub(super) fn render(
     }
     let mut key = KeyReplay::new(picture, items, key_results)?;
     let (after_rounds, narration) = if native && replay == Replay::Carried {
-        carried_reply(items, picture)
+        carried_reply(items)
     } else {
         (None, BTreeMap::new())
     };
@@ -330,23 +331,24 @@ pub(super) fn render(
             Body::Native {
                 screen_draw, item, ..
             } if native => {
-                if *screen_draw && picture.is_none() {
-                    withheld.extend(called(item));
-                    continue;
-                }
-                input.push(if *screen_draw {
-                    InputItem::ScreenDraw(item.clone())
-                } else {
-                    InputItem::Native(item.clone())
-                });
-                if !narration.is_empty()
-                    && let Some(call) = called(item)
-                    && let Some(text) = narration.get(call.as_str())
-                {
-                    input.push(InputItem::Message {
-                        role: Role::Assistant,
-                        text: text.clone(),
+                let omit = *screen_draw && picture.is_none();
+                if !omit {
+                    input.push(if *screen_draw {
+                        InputItem::ScreenDraw(item.clone())
+                    } else {
+                        InputItem::Native(item.clone())
                     });
+                }
+                if (omit || !narration.is_empty())
+                    && let Some(call) = called(item)
+                {
+                    if let Some(text) = narration.get(call.as_str()) {
+                        input.push(InputItem::Message {
+                            role: Role::Assistant,
+                            text: text.clone(),
+                        });
+                    }
+                    withheld.extend(omit.then_some(call));
                 }
             }
             Body::Result { call, output } if native && !withheld.contains(call.as_str()) => {
@@ -499,10 +501,7 @@ impl<'a> KeyReplay<'a> {
     }
 }
 
-fn carried_reply<'a>(
-    items: &'a [Item],
-    picture: Option<&PictureRecipient>,
-) -> (Option<usize>, BTreeMap<&'a str, String>) {
+fn carried_reply(items: &[Item]) -> (Option<usize>, BTreeMap<&str, String>) {
     let last = items.iter().rposition(|item| {
         matches!(
             item.body,
@@ -521,9 +520,7 @@ fn carried_reply<'a>(
         let calls: BTreeSet<_> = items
             .iter()
             .filter_map(|item| match &item.body {
-                Body::Native {
-                    screen_draw, item, ..
-                } if !screen_draw || picture.is_some() => called(item),
+                Body::Native { item, .. } => called(item),
                 _ => None,
             })
             .collect();
