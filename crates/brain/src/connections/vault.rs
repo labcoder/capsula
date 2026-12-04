@@ -120,6 +120,9 @@ impl<S: CredentialStore> Vault<S> {
             );
         }
         result.map_err(VaultError::from)?;
+        self.authority
+            .release_quarantine(&[Kind::AnthropicKey])
+            .map_err(VaultError::from)?;
         self.sweep();
         Ok(())
     }
@@ -344,11 +347,12 @@ impl<S: CredentialStore> Vault<S> {
         // Only a bound registration lets its host stand as the evidence; any other account that
         // reads whole now gets Check's answer.
         let lost = match self.read::<Account>(Kind::Account) {
-            Ok(Some(account)) if bound(account.expose()) => Kind::Host,
+            Ok(Some(account)) if bound(account.expose()) => self.lost(Kind::Host),
+            Ok(None) => self.local_sign_in_quarantine(),
             Ok(_) => return Some(self.saved_sign_in(Some(expected))),
-            Err(_) => Kind::Account,
+            Err(_) => self.lost(Kind::Account),
         };
-        match self.lost(lost) {
+        match lost {
             Ok(true) => {}
             // The record read whole this time, so it gets Check's answer and is never promoted.
             Ok(false) => return Some(self.saved_sign_in(Some(expected))),
@@ -417,6 +421,7 @@ impl<S: CredentialStore> Vault<S> {
         // A registration bound to an identity keeps its lost host from being replaced, so it can
         // never sign in again: it reads as missing, which Forget can give up.
         let account = match account {
+            Ok(None) if self.local_sign_in_quarantine()? => Err(Missing),
             Ok(Some(registration))
                 if inline_host.is_none()
                     && bound(registration.expose())
@@ -432,6 +437,19 @@ impl<S: CredentialStore> Vault<S> {
             account,
             host: inline_host.or_else(|| self.read_legacy_host()),
         })
+    }
+
+    fn local_sign_in_quarantine(&self) -> Result<bool, SavedSignInFailure> {
+        for kind in [Kind::Account, Kind::Revocations] {
+            if self
+                .authority
+                .local_quarantine(kind)
+                .map_err(|_| SavedSignInFailure::Unavailable)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The legacy host if it reads as one; never created or replaced.
@@ -638,6 +656,8 @@ impl<S: CredentialStore> Vault<S> {
                 .sign_out
                 .filter(|sign_out| sign_out.phase == Phase::Deleting)
                 .ok_or(VaultError::Fenced)?;
+            self.authority
+                .release_quarantine(&[Kind::Account, Kind::Revocations])?;
             if sign_out.disposition == Disposition::Keep && self.keep_registration()? {
                 self.remove(&[Kind::Revocations], None)
             } else {

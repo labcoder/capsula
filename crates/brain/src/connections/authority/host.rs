@@ -43,7 +43,7 @@ impl Row {
     }
 
     pub(super) fn matches_machine(&self, machine: &Machine) -> bool {
-        self.binding == machine.binding(self.id.expose())
+        Some(self.binding) == machine.binding(self.id.expose())
     }
 
     pub(super) fn same_as(&self, other: &Self) -> bool {
@@ -64,7 +64,9 @@ pub(super) fn initialize(conn: &Connection, machine: &Machine) -> Result<Row, Au
 
 pub(super) fn replace(conn: &Connection, machine: &Machine) -> Result<Row, AuthorityError> {
     let id = fresh()?;
-    let binding = machine.binding(id.expose());
+    let binding = machine
+        .binding(id.expose())
+        .ok_or(AuthorityError::HostMachine)?;
     conn.execute(
         "INSERT INTO profile_host (singleton, host_id, binding) VALUES (1, ?1, ?2)
          ON CONFLICT(singleton) DO UPDATE SET host_id = excluded.host_id, binding = excluded.binding",

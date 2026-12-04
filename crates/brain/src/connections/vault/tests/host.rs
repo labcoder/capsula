@@ -1,16 +1,21 @@
 use super::*;
 use crate::connections::account::{Done, Job, Worker};
 use crate::connections::clock::FixedClock;
+use crate::connections::marker::{Disposition, MarkerUpdate};
 
 fn open_inline(
     store: &FakeStore,
     service: &str,
     path: &Path,
-    machine: u8,
+    machine: (u8, u8),
 ) -> Result<Vault<FakeStore>, VaultError> {
     let session = Arc::new(SessionLock::try_acquire(path)?);
-    let authority =
-        Authority::open_with_inline_host(&session, authority::Missing::Create, machine)?;
+    let authority = Authority::open_with_inline_custody(
+        &session,
+        authority::Missing::Create,
+        machine.0,
+        machine.1,
+    )?;
     Ok(Vault::with_authority(
         store.clone(),
         None,
@@ -20,7 +25,7 @@ fn open_inline(
     ))
 }
 
-fn load(store: &FakeStore, service: &str, path: &Path, machine: u8) -> Done {
+fn load(store: &FakeStore, service: &str, path: &Path, machine: (u8, u8)) -> Done {
     let store = store.clone();
     let service = service.to_owned();
     let path = path.to_owned();
@@ -35,7 +40,7 @@ fn load_host(
     store: &FakeStore,
     service: &str,
     path: &Path,
-    machine: u8,
+    machine: (u8, u8),
 ) -> Secret<Zeroizing<String>> {
     let Done::Loaded(Ok(snapshot)) = load(store, service, path, machine) else {
         panic!("the credential worker loads the vault");
@@ -60,7 +65,7 @@ fn abandoned_fresh_profiles_do_not_grow_the_credential_store() {
     let moved = foreign.dir().with_file_name("moved");
     std::fs::rename(foreign.dir(), moved).expect("move the closed legacy profile");
 
-    let first = load_host(&store, &service, &path, 1);
+    let first = load_host(&store, &service, &path, (1, 1));
     let host_rows: i64 = raw(&path)
         .query_row(
             "SELECT count(*) FROM generations WHERE kind = 'host'",
@@ -70,12 +75,12 @@ fn abandoned_fresh_profiles_do_not_grow_the_credential_store() {
         .expect("host generation count");
     assert_eq!(host_rows, 0);
     assert!(
-        load_host(&store, &service, &path, 1).expose() == first.expose(),
+        load_host(&store, &service, &path, (1, 1)).expose() == first.expose(),
         "reopening retains the original host"
     );
     std::fs::remove_dir_all(foreign.dir()).expect("the test abandons its closed inline profile");
     assert!(
-        load_host(&store, &service, &path, 1).expose() != first.expose(),
+        load_host(&store, &service, &path, (1, 1)).expose() != first.expose(),
         "a fresh authority at the same pathname gets a distinct host"
     );
     assert!(
@@ -86,7 +91,7 @@ fn abandoned_fresh_profiles_do_not_grow_the_credential_store() {
     for _ in 0..16 {
         let profile = Scratch::new("host-abandoned");
         let lock = profile.dir().join(SESSION_LOCK);
-        let host = load_host(&store, &service, &lock, 1);
+        let host = load_host(&store, &service, &lock, (1, 1));
         assert!(
             valid_host(host.expose()),
             "ordinary load returns a valid host"
@@ -108,7 +113,7 @@ fn the_enabled_opener_keeps_an_existing_legacy_host() {
         "the legacy profile uses the credential store"
     );
 
-    let reopened = load_host(&store, &service, &path, 2);
+    let reopened = load_host(&store, &service, &path, (2, 1));
     assert!(
         reopened.expose() == legacy.expose(),
         "the host was not replaced"
@@ -119,7 +124,7 @@ fn the_enabled_opener_keeps_an_existing_legacy_host() {
 #[test]
 fn a_profile_copied_to_another_machine_gets_a_new_host() {
     let (_original, path, service, store) = setup("host-original-machine");
-    let mut vault = open_inline(&store, &service, &path, 1).expect("source vault");
+    let mut vault = open_inline(&store, &service, &path, (1, 1)).expect("source vault");
     let original = vault.host_id().expect("source host");
     assert!(matches!(
         vault.save_account(&registration(&account("original"))),
@@ -142,7 +147,7 @@ fn a_profile_copied_to_another_machine_gets_a_new_host() {
     let (_copy, copied_path) = fork_dir(&path, "host-other-machine");
 
     let before_access = store.activity();
-    let Done::Loaded(Ok(snapshot)) = load(&store, &service, &copied_path, 2) else {
+    let Done::Loaded(Ok(snapshot)) = load(&store, &service, &copied_path, (2, 2)) else {
         panic!("the credential worker loads the copied vault");
     };
     let saved = snapshot.account.expect("destination account check");
@@ -157,7 +162,7 @@ fn a_profile_copied_to_another_machine_gets_a_new_host() {
         "the destination must never use the original host ID"
     );
     assert!(
-        load_host(&store, &service, &copied_path, 2).expose() == copied.expose(),
+        load_host(&store, &service, &copied_path, (2, 2)).expose() == copied.expose(),
         "the destination reopens with its own host ID"
     );
     assert!(
@@ -169,27 +174,132 @@ fn a_profile_copied_to_another_machine_gets_a_new_host() {
         before_access,
         "copy recovery performs no store operation"
     );
+    let retained: i64 = raw(&copied_path)
+        .query_row(
+            "SELECT count(*) FROM generations WHERE state = 'quarantined'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("retained records");
+    assert_eq!(
+        retained, 2,
+        "reseeding never loses references to source entries"
+    );
+    let on_other_machine = registration(&account("other-machine"));
+    let mut destination = open_inline(&store, &service, &copied_path, (2, 2)).unwrap();
+    assert!(matches!(
+        destination.save_account(&on_other_machine),
+        SaveResult::Committed
+    ));
+    drop(destination);
+    let (_returned, returned) = fork_dir(&copied_path, "host-returned-copy");
+    let before_return = store.activity();
+    let mut copy = open_inline(&store, &service, &returned, (1, 3)).unwrap();
+    assert!(matches!(copy.load_account(), Ok(None)));
+    assert!(matches!(
+        copy.saved_sign_in(None).unwrap().account,
+        Ok(None)
+    ));
     assert!(
-        load_host(&store, &service, &path, 1).expose() == original.expose(),
+        !copy.authority.all_swept().unwrap(),
+        "erase must preserve its unresolved inventory"
+    );
+    copy.update_marker(MarkerUpdate::Promote(Disposition::Erase))
+        .unwrap();
+    copy.update_marker(MarkerUpdate::Checkpoint {
+        list_empty_on_disk: true,
+    })
+    .unwrap();
+    assert!(matches!(copy.delete_for_sign_out(), DeleteResult::Gone));
+    assert_eq!(
+        store.activity(),
+        before_return,
+        "matching A's anchor cannot clean A's other profile"
+    );
+    assert!(matches!(
+        open_inline(&store, &service, &copied_path, (2, 2)).unwrap().load_account(),
+        Ok(Some(saved)) if saved.expose() == on_other_machine.expose()
+    ));
+    assert!(
+        load_host(&store, &service, &path, (1, 1)).expose() == original.expose(),
         "the source reopens with its own host ID"
     );
     assert!(matches!(
-        open_inline(&store, &service, &path, 1).expect("source vault").load_account(),
+        open_inline(&store, &service, &path, (1, 1)).expect("source vault").load_account(),
         Ok(Some(saved)) if saved.expose() == replacement.expose()
     ));
+    assert!(matches!(
+        open_inline(&store, &service, &copied_path, (2, 2)).expect("destination vault").load_account(),
+        Ok(Some(saved)) if saved.expose() == on_other_machine.expose()
+    ));
+}
+
+#[test]
+fn disconnect_sweeps_local_quarantine_after_losing_the_anchor() {
+    let (_profile, path, service, store) = setup("host-anchor-loss");
+    let mut old = open_inline(&store, &service, &path, (1, 1)).unwrap();
+    let host = old.host_id().unwrap();
+    let saved = registration(&account("saved"));
+    assert!(matches!(old.save_account(&saved), SaveResult::Committed));
+    let own = store.names();
+    let foreign = super::orphans::plant(&store, &service, 3, None);
+    drop(old);
+
+    let before = store.activity();
+    let mut recovered = open_inline(&store, &service, &path, (2, 1)).unwrap();
+    let replacement = recovered.host_id().unwrap();
+    assert!(
+        replacement.expose() != host.expose(),
+        "the old host is never reused"
+    );
+    let saved = recovered.saved_sign_in(None).unwrap();
+    assert!(matches!(saved.account, Err(SavedSignInFailure::Missing)));
+    assert_eq!(
+        store.activity(),
+        before,
+        "startup does not read or sweep the quarantine"
+    );
+    assert!(recovered.forget_saved_sign_in(saved.revision).is_none());
+    recovered
+        .update_marker(MarkerUpdate::Checkpoint {
+            list_empty_on_disk: true,
+        })
+        .unwrap();
+    assert!(matches!(
+        recovered.delete_for_sign_out(),
+        DeleteResult::Gone
+    ));
+    assert_eq!(store.names(), [foreign]);
+    let state = store.0.lock().unwrap();
+    assert!(
+        state
+            .mutations
+            .iter()
+            .any(|action| matches!(action, Mutation::Delete(name) if *name == own[0]))
+    );
+    assert!(
+        !state
+            .mutations
+            .iter()
+            .any(|action| matches!(action, Mutation::Delete(name) if *name != own[0]))
+    );
+    assert!(
+        recovered.marker().unwrap().notice,
+        "Disconnect never claims remote revocation"
+    );
 }
 
 #[test]
 fn a_v6_authority_cannot_pose_as_legacy_and_reach_the_store() {
     let (_original, path, service, store) = setup("host-header-original");
-    drop(open_inline(&store, &service, &path, 1).expect("source vault"));
+    drop(open_inline(&store, &service, &path, (1, 1)).expect("source vault"));
     let (_copy, copied_path) = fork_dir(&path, "host-header-copy");
     raw(&copied_path)
         .execute_batch("PRAGMA user_version = 5")
         .expect("contradictory on-disk header");
     let before = store.activity();
     assert!(matches!(
-        load(&store, &service, &copied_path, 2),
+        load(&store, &service, &copied_path, (2, 2)),
         Done::Loaded(Err(VaultError::Unreadable))
     ));
     assert_eq!(

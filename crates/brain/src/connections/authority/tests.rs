@@ -705,7 +705,7 @@ fn inline_creation_and_bound_maintenance_share_the_same_host() {
             &setup.lock,
             Missing::Refuse,
             host::Policy::ReadInline,
-            || Some(Machine::test(2))
+            || Some(Machine::test(2, 1))
         ),
         Err(AuthorityError::Corrupt)
     ));
@@ -713,7 +713,7 @@ fn inline_creation_and_bound_maintenance_share_the_same_host() {
         &setup.lock,
         Missing::Refuse,
         host::Policy::ReadInline,
-        || Some(Machine::test(1)),
+        || Some(Machine::test(1, 1)),
     )
     .expect("enabled maintenance can open v6");
     assert_eq!(
@@ -775,7 +775,7 @@ fn an_invalid_inline_host_requires_recovery_at_a_new_ordinary_open() {
                 &setup.lock,
                 Missing::Refuse,
                 host::Policy::ReadInline,
-                || Some(Machine::test(1))
+                || Some(Machine::test(1, 2))
             ),
             Err(AuthorityError::Corrupt)
         ));
@@ -793,13 +793,13 @@ fn an_invalid_inline_host_requires_recovery_at_a_new_ordinary_open() {
             .expect("only an ordinary open recovers");
         let different_id = recovered.inline_host().unwrap().unwrap().expose() != first.expose();
         assert!(different_id, "recovery binds a different host");
-        let rows: i64 = setup
+        let state: String = setup
             .raw()
-            .query_row("SELECT count(*) FROM generations", [], |row| row.get(0))
+            .query_row("SELECT state FROM generations", [], |row| row.get(0))
             .unwrap();
         assert_eq!(
-            rows, 0,
-            "recovery never retires now-foreign references for deletion"
+            state, "quarantined",
+            "recovery retains the reference without offering it to the ordinary sweep"
         );
     }
 }
@@ -881,7 +881,7 @@ fn a_bad_v6_marker_never_admits_ordinary_or_maintenance_work() {
     for policy in [host::Policy::CreateInline, host::Policy::ReadInline] {
         assert!(matches!(
             Authority::open_with_host(&setup.lock, Missing::Refuse, policy, || Some(
-                Machine::test(1)
+                Machine::test(1, 1)
             )),
             Err(AuthorityError::Corrupt)
         ));
@@ -1068,6 +1068,7 @@ fn the_marker_never_defaults_and_commits_with_its_transition() {
         conn: setup.raw(),
         schema_version: VERSION,
         profile_host: None,
+        machine: None,
         lifetime: 1,
     };
     assert!(matches!(authority.marker(), Err(AuthorityError::Corrupt)));

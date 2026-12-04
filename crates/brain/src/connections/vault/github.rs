@@ -28,7 +28,11 @@ impl<S: CredentialStore> Vault<S> {
             }
             Job::Remove { generation } => Reply::Removed {
                 generation,
-                result: self.remove_github(),
+                result: if self.authority.release_quarantine(&[Kind::GitHub]).is_ok() {
+                    self.remove_github()
+                } else {
+                    Removed::Refused
+                },
             },
         }
     }

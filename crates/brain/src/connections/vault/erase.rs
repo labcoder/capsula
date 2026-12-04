@@ -113,6 +113,7 @@ impl<S: CredentialStore> Vault<S> {
     /// Retires every kind, deletes every retired generation's names, then lists what's left under
     /// the service. A verifying pass is clean only when nothing it deletes was there when it began.
     fn erase_pass(&mut self, own: &Path, lifetime: Lifetime) -> Result<Erased, VaultError> {
+        self.authority.release_quarantine(&KINDS)?;
         self.authority.remove(&KINDS, None, None)?;
         let mut clean = true;
         for kind in KINDS {
@@ -182,4 +183,109 @@ fn erase_listed(
         }
     }
     Ok((clean, unattributed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connections::authority::Missing;
+    use crate::connections::vault::fake::FakeStore;
+    use crate::test_support::Scratch;
+
+    #[test]
+    fn erase_reaches_local_quarantine_and_keeps_foreign_names() {
+        for already_owed in [false, true] {
+            erase_after_anchor_loss(already_owed);
+        }
+    }
+
+    fn erase_after_anchor_loss(already_owed: bool) {
+        let profile = Scratch::new("erase-quarantine");
+        let lock = Arc::new(
+            SessionLock::try_acquire(
+                &profile
+                    .dir()
+                    .join(kumochi_protocol::constants::SESSION_LOCK),
+            )
+            .unwrap(),
+        );
+        let store = FakeStore::default();
+        let service = "erase-quarantine";
+        let wrap = |authority| Vault {
+            authority,
+            store: store.clone(),
+            staging: None,
+            service: service.to_owned(),
+            paste: None,
+            owner: Owner::new(lock.authority_path()),
+            _session: Arc::clone(&lock),
+        };
+        let mut original =
+            wrap(Authority::open_with_inline_custody(&lock, Missing::Create, 1, 1).unwrap());
+        original.save_anthropic_key(b"offline-key-fixture").unwrap();
+        let revision = original
+            .authority
+            .current(Kind::AnthropicKey)
+            .unwrap()
+            .revision;
+        let staged = original.authority.begin_paste(revision, 16).unwrap();
+        let staged_name = kumochi_protocol::constants::generation_target(
+            service,
+            "anthropic",
+            &staged.generation().hex(),
+            0,
+        );
+        store
+            .set(
+                &staged_name,
+                &kumochi_protocol::Secret::new(zeroize::Zeroizing::new(vec![7; 16])),
+            )
+            .unwrap();
+        drop(original);
+
+        let foreign =
+            kumochi_protocol::constants::generation_target(service, "host", &"ab".repeat(16), 0);
+        store
+            .set(
+                &foreign,
+                &kumochi_protocol::Secret::new(zeroize::Zeroizing::new(vec![7])),
+            )
+            .unwrap();
+        let open_erase = || wrap(Authority::open_for_erase_with_custody(&lock, 2, 1).unwrap());
+        let mut recovered = if already_owed {
+            let vault = open_erase();
+            assert!(matches!(
+                vault.authority.inline_host(),
+                Err(crate::connections::authority::AuthorityError::Corrupt)
+            ));
+            vault
+        } else {
+            let mut vault =
+                wrap(Authority::open_with_inline_custody(&lock, Missing::Refuse, 2, 1).unwrap());
+            vault.sweep();
+            vault
+        };
+        assert_eq!(
+            store.names().len(),
+            3,
+            "quarantine does not sweep at ordinary open"
+        );
+        assert_eq!(
+            recovered
+                .erase_pass(lock.authority_path(), Lifetime::First)
+                .unwrap(),
+            Erased::Remains
+        );
+        assert_eq!(store.names(), [foreign.clone()]);
+        drop(recovered);
+
+        let mut verifying = open_erase();
+        assert_eq!(
+            verifying
+                .erase_pass(lock.authority_path(), Lifetime::Verifying)
+                .unwrap(),
+            Erased::Clean { unattributed: 1 }
+        );
+        assert_eq!(store.names(), [foreign]);
+    }
 }

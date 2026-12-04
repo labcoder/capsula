@@ -45,21 +45,34 @@ CREATE TABLE control (
 ) STRICT;
 ";
 
-const GENERATIONS: &str = "
-CREATE TABLE generations (
-    generation BLOB NOT NULL UNIQUE CHECK (length(generation) = 16),
-    kind TEXT NOT NULL REFERENCES heads (kind),
-    state TEXT NOT NULL CHECK (state IN ('pending', 'active', 'removed', 'swept')),
-    chunks INTEGER CHECK (chunks BETWEEN 1 AND 64),
-    bytes INTEGER CHECK (bytes BETWEEN 0 AND 49152),
-    deleted_in INTEGER,
-    CHECK ((state = 'swept') = (chunks IS NULL)),
-    CHECK ((chunks IS NULL) = (bytes IS NULL))
-) STRICT;
-CREATE UNIQUE INDEX one_active ON generations (kind) WHERE state = 'active';
-CREATE UNIQUE INDEX one_pending ON generations (kind) WHERE state = 'pending';
-CREATE INDEX removed ON generations (state) WHERE state = 'removed';
-";
+fn create_generations(conn: &Connection, inline: bool) -> Result<(), AuthorityError> {
+    let (state, scope, layout) = if inline {
+        (
+            ", 'quarantined'",
+            "custody BLOB NOT NULL CHECK (length(custody) = 32),",
+            "state = 'quarantined' OR (state = 'swept') = (chunks IS NULL)",
+        )
+    } else {
+        ("", "", "(state = 'swept') = (chunks IS NULL)")
+    };
+    conn.execute_batch(&format!(
+        "CREATE TABLE generations (
+            generation BLOB NOT NULL UNIQUE CHECK (length(generation) = 16),
+            kind TEXT NOT NULL REFERENCES heads (kind),
+            state TEXT NOT NULL CHECK (state IN ('pending', 'active', 'removed', 'swept'{state})),
+            chunks INTEGER CHECK (chunks BETWEEN 1 AND 64),
+            bytes INTEGER CHECK (bytes BETWEEN 0 AND 49152),
+            deleted_in INTEGER,
+            {scope}
+            CHECK ({layout}),
+            CHECK ((chunks IS NULL) = (bytes IS NULL))
+        ) STRICT;
+        CREATE UNIQUE INDEX one_active ON generations (kind) WHERE state = 'active';
+        CREATE UNIQUE INDEX one_pending ON generations (kind) WHERE state = 'pending';
+        CREATE INDEX removed ON generations (state) WHERE state = 'removed';"
+    ))?;
+    Ok(())
+}
 /// Version 3 to 5: which store holds each generation's chunks. Every earlier row is the brain's
 /// own; only an Anthropic paste candidate, never an active one, may be in the shell's staging store.
 const STORE: &str = "
@@ -382,6 +395,7 @@ pub(crate) struct Authority {
     conn: Connection,
     schema_version: i64,
     profile_host: Option<host::Row>,
+    machine: Option<Machine>,
     /// This open's count; a sweep in a later one is what turns Removed into Swept.
     lifetime: i64,
 }
@@ -407,7 +421,9 @@ impl Authority {
         } else {
             host::Policy::Legacy
         };
-        Self::open_with_host(session, missing, host, host_machine::current)
+        Self::open_with_host(session, missing, host, || {
+            host_machine::current(session.authority_path(), true)
+        })
     }
 
     pub(super) fn open_for_erase(session: &SessionLock) -> Result<Self, AuthorityError> {
@@ -416,7 +432,9 @@ impl Authority {
         } else {
             host::Policy::Legacy
         };
-        Self::open_with_host(session, Missing::Refuse, host, host_machine::current)
+        Self::open_with_host(session, Missing::Refuse, host, || {
+            host_machine::current(session.authority_path(), false)
+        })
     }
 
     #[cfg(test)]
@@ -425,8 +443,29 @@ impl Authority {
         missing: Missing,
         machine: u8,
     ) -> Result<Self, AuthorityError> {
+        Self::open_with_inline_custody(session, missing, machine, 1)
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_with_inline_custody(
+        session: &SessionLock,
+        missing: Missing,
+        machine: u8,
+        custody: u8,
+    ) -> Result<Self, AuthorityError> {
         Self::open_with_host(session, missing, host::Policy::CreateInline, || {
-            Some(Machine::test(machine))
+            Some(Machine::test(machine, custody))
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn open_for_erase_with_custody(
+        session: &SessionLock,
+        machine: u8,
+        custody: u8,
+    ) -> Result<Self, AuthorityError> {
+        Self::open_with_host(session, Missing::Refuse, host::Policy::ReadInline, || {
+            Some(Machine::test(machine, custody))
         })
     }
 
@@ -444,28 +483,11 @@ impl Authority {
         policy: host::Policy,
         machine: impl FnOnce() -> Option<Machine>,
     ) -> Result<Self, AuthorityError> {
-        let create = match missing {
-            Missing::Create => OpenFlags::SQLITE_OPEN_CREATE,
-            Missing::Refuse => OpenFlags::empty(),
-        };
-        let mut conn = Connection::open_with_flags(
-            session.authority_path(),
-            OpenFlags::SQLITE_OPEN_READ_WRITE | create | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
-        if mode != "wal" {
-            return Err(AuthorityError::Corrupt);
-        }
-        conn.execute_batch(
-            "PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;",
-        )?;
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        let schema_version = match (version, policy) {
-            (0, host::Policy::CreateInline)
-            | (host::VERSION, host::Policy::CreateInline | host::Policy::ReadInline) => {
-                host::VERSION
-            }
-            _ => VERSION,
+        let (mut conn, version, machine) = open_connection(session, missing, policy, machine)?;
+        let schema_version = if machine.is_some() {
+            host::VERSION
+        } else {
+            VERSION
         };
         if matches!(version, 1 | 2) {
             conn.pragma_update(None, "foreign_keys", false)?;
@@ -479,15 +501,14 @@ impl Authority {
             match version {
                 0 => {
                     tx.execute_batch(SCHEMA)?;
-                    tx.execute_batch(GENERATIONS)?;
+                    create_generations(&tx, machine.is_some())?;
                     tx.execute_batch(STORE)?;
                     tx.execute(
                         "INSERT INTO control (id, lifetime, marker) VALUES (1, 0, ?1)",
                         [marker_json(SignOutMarker::default())?],
                     )?;
-                    if schema_version == host::VERSION {
-                        let machine = machine().ok_or(AuthorityError::HostMachine)?;
-                        profile_host = Some(host::initialize(&tx, &machine)?);
+                    if let Some(machine) = &machine {
+                        profile_host = Some(host::initialize(&tx, machine)?);
                     }
                 }
                 1 => {
@@ -501,9 +522,8 @@ impl Authority {
                 }
                 3 => tx.execute_batch(STORE)?,
                 current if current == schema_version => {
-                    if current == host::VERSION {
-                        let machine = machine().ok_or(AuthorityError::HostMachine)?;
-                        profile_host = Some(admit_host(&tx, &machine, policy)?);
+                    if let Some(machine) = &machine {
+                        profile_host = admit_host(&tx, machine, policy)?;
                     }
                 }
                 REPAIR_VERSION => return Err(AuthorityError::NewerSchema),
@@ -541,16 +561,20 @@ impl Authority {
             conn,
             schema_version,
             profile_host,
+            machine,
             lifetime,
         })
     }
 
     pub(super) fn uses_inline_host(&self) -> bool {
-        self.profile_host.is_some()
+        self.machine.is_some()
     }
 
     pub(super) fn inline_host(&self) -> Result<Option<host::Id>, AuthorityError> {
         let Some(admitted) = &self.profile_host else {
+            if self.uses_inline_host() {
+                return Err(AuthorityError::Corrupt);
+            }
             return Ok(None);
         };
         match host::read(&self.conn)? {
@@ -585,7 +609,7 @@ impl Authority {
     /// Fails on a SQLite failure.
     pub(crate) fn knows(&self, generation: Generation) -> Result<bool, AuthorityError> {
         Ok(self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM generations WHERE generation = ?1)",
+            "SELECT EXISTS (SELECT 1 FROM generations WHERE generation = ?1 AND state <> 'quarantined')",
             [generation.0.as_slice()],
             |row| row.get(0),
         )?)
@@ -654,17 +678,32 @@ impl Authority {
             "UPDATE generations SET state = 'removed' WHERE kind = ?1 AND state = 'pending'",
             [kind.label()],
         )?;
-        tx.execute(
-            "INSERT INTO generations (generation, kind, state, chunks, bytes, store)
-             VALUES (?1, ?2, 'pending', ?3, ?4, ?5)",
-            params![
-                generation.0.as_slice(),
-                kind.label(),
-                chunks,
-                bytes,
-                store.label()
-            ],
-        )?;
+        if let Some(machine) = &self.machine {
+            tx.execute(
+                "INSERT INTO generations (generation, kind, state, chunks, bytes, store, custody)
+                 VALUES (?1, ?2, 'pending', ?3, ?4, ?5, ?6)",
+                params![
+                    generation.0.as_slice(),
+                    kind.label(),
+                    chunks,
+                    bytes,
+                    store.label(),
+                    machine.custody().as_slice()
+                ],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO generations (generation, kind, state, chunks, bytes, store)
+                 VALUES (?1, ?2, 'pending', ?3, ?4, ?5)",
+                params![
+                    generation.0.as_slice(),
+                    kind.label(),
+                    chunks,
+                    bytes,
+                    store.label()
+                ],
+            )?;
+        }
         tx.commit()?;
         Ok(WritePlan {
             kind,
@@ -730,6 +769,40 @@ impl Authority {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    pub(super) fn release_quarantine(&mut self, kinds: &[Kind]) -> Result<(), AuthorityError> {
+        let Some(machine) = &self.machine else {
+            return Ok(());
+        };
+        let custody = machine
+            .cleanup_custody()
+            .ok_or(AuthorityError::HostMachine)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for kind in kinds {
+            tx.execute(
+                "UPDATE generations
+                 SET state = CASE WHEN chunks IS NULL THEN 'swept' ELSE 'removed' END, deleted_in = NULL
+                 WHERE kind = ?1 AND state = 'quarantined' AND custody = ?2",
+                params![kind.label(), custody.as_slice()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn local_quarantine(&self, kind: Kind) -> Result<bool, AuthorityError> {
+        let Some(machine) = &self.machine else {
+            return Ok(false);
+        };
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM generations
+                WHERE kind = ?1 AND state = 'quarantined' AND chunks IS NOT NULL AND custody = ?2)",
+            params![kind.label(), machine.custody().as_slice()],
+            |row| row.get(0),
+        )?)
     }
 
     /// The sign-out marker; v6 refuses a malformed marker instead of starting legacy sign-out.
@@ -826,7 +899,8 @@ impl Authority {
     /// Fails on a SQLite failure.
     pub(crate) fn all_swept(&self) -> Result<bool, AuthorityError> {
         Ok(self.conn.query_row(
-            "SELECT NOT EXISTS (SELECT 1 FROM generations WHERE state <> 'swept')",
+            "SELECT NOT EXISTS (SELECT 1 FROM generations
+                WHERE state <> 'swept' AND (state <> 'quarantined' OR chunks IS NOT NULL))",
             [],
             |row| row.get(0),
         )?)
@@ -895,6 +969,41 @@ impl Authority {
         tx.commit()?;
         Ok(())
     }
+}
+
+fn open_connection(
+    session: &SessionLock,
+    missing: Missing,
+    policy: host::Policy,
+    machine: impl FnOnce() -> Option<Machine>,
+) -> Result<(Connection, i64, Option<Machine>), AuthorityError> {
+    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    flags.set(OpenFlags::SQLITE_OPEN_CREATE, missing == Missing::Create);
+    let mut conn = Connection::open_with_flags(session.authority_path(), flags)?;
+    let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let machine = match (version, policy) {
+        (0, host::Policy::CreateInline)
+        | (host::VERSION, host::Policy::CreateInline | host::Policy::ReadInline) => {
+            let local = machine().ok_or(AuthorityError::HostMachine)?;
+            drop(conn);
+            flags.remove(OpenFlags::SQLITE_OPEN_CREATE);
+            conn = Connection::open_with_flags(session.authority_path(), flags)?;
+            let reopened: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            if reopened != version || local.cleanup_custody() != Some(local.custody()) {
+                return Err(AuthorityError::HostMachine);
+            }
+            Some(local)
+        }
+        _ => None,
+    };
+    let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+    if mode != "wal" {
+        return Err(AuthorityError::Corrupt);
+    }
+    conn.execute_batch(
+        "PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;",
+    )?;
+    Ok((conn, version, machine))
 }
 
 fn activate_plan(conn: &Connection, plan: &WritePlan) -> Result<ActiveRef, AuthorityError> {
@@ -1031,13 +1140,13 @@ fn inline_metadata(conn: &Connection) -> Result<SignOutMarker, AuthorityError> {
              AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE type IN ('trigger', 'view'))
              AND EXISTS(SELECT 1 FROM pragma_table_list
                  WHERE schema = 'main' AND name = 'generations' AND type = 'table'
-                   AND ncol = 7 AND strict = 1)
+                   AND ncol = 8 AND strict = 1)
              AND (SELECT count(*) FROM pragma_table_xinfo('generations', 'main')
                  WHERE hidden = 0 AND (
-                     (type = 'BLOB' AND name = 'generation')
+                     (type = 'BLOB' AND name IN ('generation', 'custody'))
                      OR (type = 'TEXT' AND name IN ('kind', 'state', 'store'))
                      OR (type = 'INTEGER' AND name IN ('chunks', 'bytes', 'deleted_in'))
-                 )) = 7
+                 )) = 8
          FROM heads",
         [],
         |row| row.get(0),
@@ -1052,10 +1161,40 @@ fn admit_host(
     conn: &Connection,
     machine: &Machine,
     policy: host::Policy,
-) -> Result<host::Row, AuthorityError> {
+) -> Result<Option<host::Row>, AuthorityError> {
     let old = inline_metadata(conn)?;
-    if let Some(row) = host::read(conn)?.filter(|row| row.matches_machine(machine)) {
-        return Ok(row);
+    let has_host = match host::read(conn)? {
+        Some(row) if row.matches_machine(machine) => {
+            let out_of_scope: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM generations WHERE state <> 'quarantined' AND custody IS NOT ?1)",
+                [machine.custody().as_slice()],
+                |row| row.get(0),
+            )?;
+            if out_of_scope {
+                return Err(AuthorityError::Corrupt);
+            }
+            return Ok(Some(row));
+        }
+        row => row.is_some(),
+    };
+    if matches!(policy, host::Policy::ReadInline) {
+        let local = machine
+            .cleanup_custody()
+            .ok_or(AuthorityError::HostMachine)?;
+        let owned: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM generations WHERE custody = ?1)",
+            [local.as_slice()],
+            |row| row.get(0),
+        )?;
+        if !has_host || !owned {
+            return Err(AuthorityError::Corrupt);
+        }
+        conn.execute(
+            "UPDATE generations SET state = 'quarantined', deleted_in = NULL
+             WHERE state <> 'quarantined' AND custody IS NOT ?1",
+            [local.as_slice()],
+        )?;
+        return Ok(None);
     }
     if !matches!(policy, host::Policy::CreateInline) {
         return Err(AuthorityError::Corrupt);
@@ -1065,12 +1204,17 @@ fn admit_host(
         [],
         |row| row.get(0),
     )?;
-    conn.execute("DELETE FROM generations", [])?;
+    conn.execute(
+        "UPDATE generations SET state = 'quarantined', deleted_in = NULL
+         WHERE state <> 'quarantined'",
+        [],
+    )?;
     let heads = conn.execute("UPDATE heads SET revision = revision + 1", [])?;
-    let detached: bool =
-        conn.query_row("SELECT NOT EXISTS(SELECT 1 FROM generations)", [], |row| {
-            row.get(0)
-        })?;
+    let detached: bool = conn.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM generations WHERE state <> 'quarantined')",
+        [],
+        |row| row.get(0),
+    )?;
     if heads != 5 || !detached {
         return Err(AuthorityError::Corrupt);
     }
@@ -1088,6 +1232,7 @@ fn admit_host(
     }
     host::read(conn)?
         .filter(|stored| stored.same_as(&minted))
+        .map(Some)
         .ok_or(AuthorityError::Corrupt)
 }
 

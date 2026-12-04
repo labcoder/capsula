@@ -16,16 +16,19 @@ use windows_sys::Win32::Storage::FileSystem::{
 /// # Errors
 /// Fails when either file is held or the move fails.
 pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    move_file(from, to, MOVEFILE_REPLACE_EXISTING)
+}
+
+/// Moves a flushed sibling into an empty destination without replacement or a copy fallback.
+pub(in crate::platform) fn publish_file(from: &Path, to: &Path) -> io::Result<()> {
+    move_file(from, to, 0)
+}
+
+fn move_file(from: &Path, to: &Path, flags: u32) -> io::Result<()> {
     let from = wide(from);
     let to = wide(to);
     // SAFETY: both paths are NUL-terminated and outlive the call.
-    let moved = unsafe {
-        MoveFileExW(
-            from.as_ptr(),
-            to.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    };
+    let moved = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags | MOVEFILE_WRITE_THROUGH) };
     if moved == 0 {
         return Err(io::Error::last_os_error());
     }

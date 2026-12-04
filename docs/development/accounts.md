@@ -1202,26 +1202,32 @@ rule. It stays redacted. Tokens, keys and other credentials still live in the OS
 store. Deleting the profile removes its inline host ID without leaving a host entry behind.
 Existing v1–v5 authorities keep their credential-store host and current cleanup behavior.
 
-The database also holds a per-host digest that the local OS machine identity must reproduce.
-Only the random host ID goes to ChatGPT; the machine identity and digest do not leave the
-device through Kumochi. Reopening with the same machine identity keeps the ID. Opening a profile-only
-copy on a different machine, or finding a missing or malformed host row, generates and binds
-a new ID. In the same transaction the authority detaches the old credential references without
-reading, revoking or deleting any store entry, and keeps a warning if remote revocation is
-unconfirmed. Reconnect on the recovered copy. A backup that includes the OS machine identity
-isn't a profile-only copy. Concurrent use of two copies of one authority on the same machine
-is unsupported.
+One random non-secret anchor per user and product edition is stored in a local folder
+outside the profile and its erase roots. It doesn't depend on packaging, hardware identifiers or
+the credential store's visibility. The authority binds the UUID to that anchor and to the
+actual database file. Only the random host ID goes to ChatGPT; the anchor, file information
+and digests stay on the device.
 
-If the machine identity or the database itself can't be read, the vault refuses rather than
-using the old ID or guessing which entries it owns. First startup can't initialize a profile
-without machine evidence; retry when it is available. Changes to the OS identity are treated as
-a move, including after some OS reinstalls or a change in the Windows package publisher. For
-structural damage, including an invalid sign-out marker, restore a known-good authority on its
-original machine.
-Maintenance never reseeds the host. V6 does not use the fixed legacy cleanup names; its
-maintenance pass accepts recorded generations only, not path stamps. Older builds refuse v6,
-so use a separate profile to downgrade. The existing disposable live-check gate remains
-v5-only. Activation does not enable the separate Delete everything flow.
+A profile copied from machine A to B gets a fresh UUID and starts disconnected. Copy it from
+B back to A as another file and it gets another UUID, even though A's anchor is familiar. The
+original files on A and B can still use their own credentials. Each copy retains the old
+generation references in quarantine: ordinary opens don't read, revoke or delete those
+credentials, and an unconfirmed ChatGPT revocation stays visible. You can connect again on
+the copy without adopting its source's credentials.
+
+Losing only the anchor file also reseeds the host but retains the exact credential references.
+The original database file and local anchor directory can still prove ownership. Disconnect
+can then clean up its quarantined connection by exact target; for an already disconnected
+ChatGPT record, use **Forget saved sign-in**. Delete everything uses that same proof for all
+connections. A different anchor directory or database object can't use a copied reference as
+deletion authority. If ownership is unproved, the credential and its reference stay; erase
+can't claim they were cleared. Neither cleanup claims it revoked a quarantined remote token.
+
+An unavailable anchor or structurally damaged database can't authorize sign-in. Maintenance
+never creates an anchor or reseeds the host. An already owed erase can still use positively
+proved local references if only the anchor file was lost. V6 never uses fixed legacy names or
+pathname stamps for cleanup. Older builds and the existing disposable live-check gate refuse
+v6. Use a separate profile to downgrade. This does not enable Delete everything.
 
 ### Erasing every credential (OSC-917)
 

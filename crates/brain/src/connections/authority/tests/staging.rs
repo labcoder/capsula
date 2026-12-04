@@ -229,8 +229,7 @@ fn a_version_three_file_keeps_every_row_in_the_private_store() {
     let setup = Setup::new("auth-migrate-store");
     let raw = setup.raw();
     raw.execute_batch(SCHEMA).expect("version 3 heads");
-    raw.execute_batch(GENERATIONS)
-        .expect("version 3 generations");
+    create_generations(&raw, false).expect("version 3 generations");
     raw.execute(
         "INSERT INTO control (id, lifetime, marker) VALUES (1, 0, ?1)",
         [marker_json(SignOutMarker::default()).expect("marker")],

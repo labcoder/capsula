@@ -1,94 +1,145 @@
-//! Local evidence for host ID continuity. The native identifier is never persisted or sent.
+//! Local continuity evidence: a nonsecret anchor and separately held authority custody.
+
+use std::fmt;
+use std::path::Path;
+
+#[cfg(any(windows, target_os = "macos", all(test, target_os = "linux")))]
+use std::{
+    fs::File,
+    io::{self, Read as _},
+};
 
 use sha2::{Digest as _, Sha256};
-use zeroize::Zeroizing;
-
-pub(crate) const SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
-
-pub(crate) struct Machine(Zeroizing<[u8; 32]>);
-
-impl Machine {
-    #[cfg(any(windows, target_os = "macos", test))]
-    fn from_os(source: &[u8], id: &[u8]) -> Self {
-        let mut hash = Sha256::new_with_prefix(b"kumochi/host-machine/v1\0");
-        hash.update(source);
-        hash.update([0]);
-        hash.update(id);
-        Self(Zeroizing::new(hash.finalize().into()))
-    }
-
-    pub(crate) fn binding(&self, host: &str) -> [u8; 32] {
-        let mut hash = Sha256::new_with_prefix(b"kumochi/profile-host/v1\0");
-        hash.update(self.0.as_ref());
-        hash.update(host.as_bytes());
-        hash.finalize().into()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test(id: u8) -> Self {
-        Self::from_os(b"test", &[id])
-    }
-}
-
-#[cfg(windows)]
-pub(crate) fn current() -> Option<Machine> {
-    use windows::Storage::Streams::DataReader;
-    use windows::System::Profile::{SystemIdentification, SystemIdentificationSource};
-
-    let info = SystemIdentification::GetSystemIdForPublisher().ok()?;
-    let source: &[u8] = match info.Source().ok()? {
-        SystemIdentificationSource::Tpm => b"windows-tpm",
-        SystemIdentificationSource::Uefi => b"windows-uefi",
-        SystemIdentificationSource::Registry => b"windows-registry",
-        _ => return None,
-    };
-    let buffer = info.Id().ok()?;
-    let size = usize::try_from(buffer.Length().ok()?).ok()?;
-    let mut bytes = Zeroizing::new([0; 128]);
-    if size == 0 || size > bytes.len() {
-        return None;
-    }
-    let bytes = &mut bytes[..size];
-    DataReader::FromBuffer(&buffer)
-        .ok()?
-        .ReadBytes(bytes)
-        .ok()?;
-    bytes
-        .iter()
-        .any(|&byte| byte != 0)
-        .then(|| Machine::from_os(source, bytes))
-}
 
 #[cfg(target_os = "macos")]
-#[expect(unsafe_code, reason = "the bounded Darwin host UUID call")]
-pub(crate) fn current() -> Option<Machine> {
-    let mut id = Zeroizing::new([0; 16]);
-    let timeout = libc::timespec {
-        tv_sec: 1,
-        tv_nsec: 0,
-    };
-    // SAFETY: Darwin writes a 16-byte UUID into id and reads the initialized timeout.
-    let result = unsafe { libc::gethostuuid(id.as_mut_ptr(), &raw const timeout) };
-    (result == 0 && id.iter().any(|&byte| byte != 0))
-        .then(|| Machine::from_os(b"macos", id.as_ref()))
+#[path = "host_machine/macos.rs"]
+mod native;
+#[cfg(windows)]
+#[path = "host_machine/windows.rs"]
+mod native;
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+mod unix;
+
+/// Whether a native local anchor and custody adapter ships on this platform.
+pub(crate) const SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
+
+#[cfg(any(windows, target_os = "macos", all(test, target_os = "linux")))]
+const ANCHOR: &str = "host.anchor";
+
+/// The host anchor and the held objects it can bind this authority to.
+pub(crate) struct Machine {
+    anchor: Option<[u8; 32]>,
+    custody: [u8; 32],
+    #[cfg(any(windows, target_os = "macos"))]
+    held: Option<native::Held>,
 }
 
+impl fmt::Debug for Machine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Machine").finish_non_exhaustive()
+    }
+}
+
+impl Machine {
+    /// Binds a host ID to this authority and its anchor, or refuses a custody-only open.
+    pub(crate) fn binding(&self, host: &str) -> Option<[u8; 32]> {
+        let mut hash = Sha256::new_with_prefix(b"kumochi/profile-host/v2\0");
+        hash.update(self.anchor?);
+        hash.update(self.custody);
+        hash.update(host.as_bytes());
+        Some(hash.finalize().into())
+    }
+
+    /// The tag to record before writing a credential, independent of the anchor file's bytes.
+    pub(crate) const fn custody(&self) -> [u8; 32] {
+        self.custody
+    }
+
+    /// Rechecks both held objects and their names before granting explicit cleanup authority.
+    pub(crate) fn cleanup_custody(&self) -> Option<[u8; 32]> {
+        #[cfg(any(windows, target_os = "macos"))]
+        if let Some(held) = &self.held {
+            return (held.custody()? == self.custody).then_some(self.custody);
+        }
+        cfg!(test).then_some(self.custody)
+    }
+
+    /// Supplies deterministic, independent anchor and custody evidence to authority tests.
+    #[cfg(test)]
+    pub(crate) const fn test(id: u8, custody: u8) -> Self {
+        Self {
+            anchor: Some([id; 32]),
+            custody: [custody; 32],
+            #[cfg(any(windows, target_os = "macos"))]
+            held: None,
+        }
+    }
+}
+
+/// Takes custody of an existing authority. Ordinary startup requires a valid anchor and may
+/// create it at a missing canonical name. Maintenance never creates it and can hold custody alone.
+#[cfg(all(any(windows, target_os = "macos"), not(test)))]
+pub(crate) fn current(authority_path: &Path, create_anchor: bool) -> Option<Machine> {
+    native::in_root(authority_path, &native::local_root()?, create_anchor)
+}
+
+/// Unit-test startup never touches an installed anchor; native filesystem tests use scratch.
+#[cfg(all(any(windows, target_os = "macos"), test))]
+pub(crate) fn current(authority_path: &Path, _: bool) -> Option<Machine> {
+    authority_path.is_absolute().then_some(Machine::test(1, 1))
+}
+
+/// Unsupported platforms don't configure an inline host.
 #[cfg(not(any(windows, target_os = "macos")))]
-pub(crate) const fn current() -> Option<Machine> {
+pub(crate) const fn current(_: &Path, _: bool) -> Option<Machine> {
     None
 }
 
-#[cfg(all(test, any(windows, target_os = "macos")))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_os_reports_stable_machine_evidence() {
-        let before = current().expect("the OS supplies machine evidence");
-        let after = current().expect("the OS supplies machine evidence again");
-        let stable = before.binding("host") == after.binding("host");
-        let scoped = before.binding("host") != before.binding("other host");
-        assert!(stable, "two reads bind the same host identically");
-        assert!(scoped, "different hosts do not share a binding");
+#[cfg(any(windows, target_os = "macos", all(test, target_os = "linux")))]
+fn load_anchor(
+    create: bool,
+    open: impl Fn() -> io::Result<File>,
+    publish: impl FnOnce(&[u8; 32]) -> io::Result<()>,
+) -> io::Result<[u8; 32]> {
+    let (mut file, expected) = match open() {
+        Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
+            let bytes = random_bytes()?;
+            if bytes == [0; 32] {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let published = publish(&bytes);
+            match open() {
+                Ok(winner) => (winner, published.is_ok().then_some(bytes)),
+                Err(error) => return Err(published.err().unwrap_or(error)),
+            }
+        }
+        result => (result?, None),
+    };
+    let mut bytes = [0; 32];
+    file.read_exact(&mut bytes)?;
+    if file.read(&mut [0])? != 0
+        || bytes == [0; 32]
+        || expected.is_some_and(|expected| expected != bytes)
+    {
+        return Err(io::ErrorKind::InvalidData.into());
     }
+    Ok(bytes)
 }
+
+#[cfg(any(windows, target_os = "macos", all(test, target_os = "linux")))]
+fn random_bytes<const N: usize>() -> io::Result<[u8; N]> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).map_err(|_| io::ErrorKind::Other)?;
+    Ok(bytes)
+}
+
+#[cfg(any(windows, target_os = "macos", all(test, target_os = "linux")))]
+fn stage_name() -> io::Result<String> {
+    Ok(format!(
+        "{:032x}.part",
+        u128::from_le_bytes(random_bytes()?)
+    ))
+}
+
+#[cfg(test)]
+mod tests;
