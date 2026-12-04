@@ -98,6 +98,7 @@ mod tests {
         let owed = OwedErase::default();
         let past = u64::from(u32::MAX) + 1;
         assert_eq!(owed.owe(past, 1), None);
+        assert_eq!(owed.owe(past + 1, 1), None, "never aliased to connection 1");
         assert_eq!(owed.owe(0, 1), None);
         assert!(!owed.on(past) && !owed.on(0) && !owed.on(1));
         assert_eq!(owed.owe(u64::from(u32::MAX), u32::MAX), Some(0));
