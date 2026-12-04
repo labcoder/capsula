@@ -15,7 +15,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension as _, TransactionBehavio
 use super::marker::SignOutMarker;
 use crate::platform::SessionLock;
 use crate::platform::credential::CredentialStoreError;
-use crate::platform::host_machine::{self, Machine};
+use crate::platform::host_machine::{self, Access, Machine};
 use io::Verified;
 
 /// The authority's file in the data folder; not the history store, so no purge touches it. Only
@@ -426,7 +426,7 @@ impl Authority {
             host::Policy::Legacy
         };
         Self::open_with_host(session, missing, host, || {
-            host_machine::current(session.authority_path(), true)
+            host_machine::current(session.authority_path(), Access::Ordinary)
         })
     }
 
@@ -437,7 +437,7 @@ impl Authority {
             host::Policy::Legacy
         };
         Self::open_with_host(session, Missing::Refuse, host, || {
-            host_machine::current(session.authority_path(), false)
+            host_machine::current(session.authority_path(), Access::Maintenance)
         })
     }
 
@@ -473,7 +473,7 @@ impl Authority {
         })
     }
 
-    #[cfg(all(test, any(windows, target_os = "macos")))]
+    #[cfg(all(test, windows))]
     pub(crate) fn open_with_native_fixture(
         session: &SessionLock,
         machine: impl FnOnce() -> Option<Machine>,

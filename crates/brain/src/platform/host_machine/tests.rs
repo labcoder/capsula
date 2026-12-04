@@ -16,7 +16,7 @@ fn binding_changes_for_each_input_but_custody_is_independent_of_anchor() {
     assert_eq!(first.cleanup_custody(), Some([2; 32]), "fixture custody");
 }
 
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux"))]
 mod publication {
     use super::*;
     use std::fs;
@@ -138,7 +138,7 @@ mod publication {
         crate::scratch::Scratch::under(&local, "host-anchor")
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn scratch() -> crate::scratch::Scratch {
         crate::scratch::dir("host-anchor")
     }
@@ -148,10 +148,15 @@ mod publication {
         move |bytes| native::publish(root, bytes)
     }
 
-    #[cfg(unix)]
-    fn publisher(root: &Path) -> impl Fn(&[u8; 32]) -> io::Result<()> + Sync + use<> {
-        let directory = File::open(root).expect("hold scratch directory");
-        move |bytes| unix::publish(&directory, bytes)
+    #[cfg(target_os = "linux")]
+    fn publisher(root: &Path) -> impl Fn(&[u8; 32]) -> io::Result<()> + Sync + '_ {
+        move |bytes| {
+            let staging = root.join(stage_name()?);
+            fs::write(&staging, bytes)?;
+            let result = fs::hard_link(&staging, root.join(ANCHOR));
+            fs::remove_file(staging)?;
+            result
+        }
     }
 
     #[test]
@@ -169,20 +174,17 @@ mod publication {
         );
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(windows)]
     fn profile_lock(root: &Path, name: &str) -> crate::platform::SessionLock {
         let profile = root.join(name);
-        #[cfg(windows)]
         kumochi_storage::owner_only_dir(&profile).expect("private scratch profile");
-        #[cfg(target_os = "macos")]
-        kumochi_storage::create_private_dir(root, &profile).expect("private scratch profile");
         crate::platform::SessionLock::try_acquire(
             &profile.join(kumochi_protocol::constants::SESSION_LOCK),
         )
         .expect("hold the scratch profile")
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(windows)]
     fn open_inline_profile(session: &crate::platform::SessionLock, root: &Path) -> String {
         use crate::connections::authority::Authority;
         let path = session.authority_path();
@@ -202,14 +204,11 @@ mod publication {
             .expect("persisted inline host id")
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(windows)]
     #[test]
     fn only_losing_the_anchor_file_preserves_original_custody() {
         let scratch = scratch();
-        #[cfg(windows)]
         let root = scratch.path();
-        #[cfg(target_os = "macos")]
-        let root = &scratch.path().canonicalize().expect("plain scratch path");
         let session = profile_lock(root, "profile");
         let copy_session = profile_lock(root, "copied");
         let authority = session.authority_path();
@@ -287,23 +286,11 @@ mod publication {
             "a new authority object has no old cleanup proof"
         );
 
-        #[cfg(windows)]
         assert_eq!(
             fs::rename(authority, authority.with_file_name("moved"))
                 .expect_err("a held authority cannot move")
                 .raw_os_error(),
             Some(i32::try_from(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION).unwrap()),
         );
-        #[cfg(target_os = "macos")]
-        {
-            fs::rename(authority, authority.with_file_name("moved"))
-                .expect("move the original object");
-            fs::rename(copy, authority).expect("give the old name to a different object");
-            assert_eq!(
-                first.cleanup_custody(),
-                None,
-                "substitution invalidates cleanup"
-            );
-        }
     }
 }

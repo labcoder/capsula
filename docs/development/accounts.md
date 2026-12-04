@@ -1195,12 +1195,13 @@ erased. A missing database or a matching path stamp alone is not enough.
 
 ### Host ID for fresh profiles
 
-Fresh authorities on Windows and macOS use schema v6. They generate a random ChatGPT host
+Fresh Windows authorities use schema v6. They generate a random ChatGPT host
 UUID before the first sign-in and keep it in the profile's SQLite database. The ID doesn't
 authenticate requests, so storing it here doesn't make an exception to the credential-store
 rule. It stays redacted. Tokens, keys and other credentials still live in the OS credential
 store. Deleting the profile removes its inline host ID without leaving a host entry behind.
 Existing v1–v5 authorities keep their credential-store host and current cleanup behavior.
+macOS keeps the legacy authority path and credential-store host.
 
 One random non-secret anchor per user and product edition is stored in a local folder
 outside the profile and its erase roots. It doesn't depend on packaging, hardware identifiers or
