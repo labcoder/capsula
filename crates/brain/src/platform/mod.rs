@@ -1,6 +1,7 @@
 //! Small, safe operating-system adapters. The native runtime is still Windows only.
 
 pub mod credential;
+pub(crate) mod host_machine;
 
 /// A greeting read by its own authenticated pair. Only macOS has such a pair.
 #[cfg(not(target_os = "macos"))]

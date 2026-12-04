@@ -186,7 +186,7 @@ pub(crate) fn unmark(marker: File) -> Result<(), Untrusted> {
 }
 
 /// A marker must be a plain file with no other name, trusted like a held file.
-fn check_marker(marker: &File, path: &Path) -> Result<(), Untrusted> {
+pub(in crate::platform) fn check_marker(marker: &File, path: &Path) -> Result<(), Untrusted> {
     check(marker, path, Kind::File, &Trusted::new()?)?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: `info` is writable and the handle is open for the call.
@@ -323,7 +323,7 @@ fn listing(entry: &File, path: &Path, share: u32) -> Result<File, Untrusted> {
 }
 
 /// The volume and file ID of what `opened` is open on.
-fn file_id(opened: &File) -> Result<(u64, [u8; 16]), Untrusted> {
+pub(in crate::platform) fn file_id(opened: &File) -> Result<(u64, [u8; 16]), Untrusted> {
     let mut info = FILE_ID_INFO::default();
     let size = u32::try_from(size_of::<FILE_ID_INFO>()).map_err(|_| Untrusted::Io)?;
     // SAFETY: `info` is writable for `size` bytes and the handle is open for the call.

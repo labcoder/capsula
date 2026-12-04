@@ -814,8 +814,8 @@ impl GitHub {
                     jobs,
                     events,
                 ),
-                Effect::Remove { generation } => {
-                    self.submit(Job::Remove { generation }, jobs, events);
+                Effect::Remove { generation, intent } => {
+                    self.submit(Job::Remove { generation, intent }, jobs, events);
                 }
                 Effect::CancelAll => {
                     self.suspended.clear();
@@ -1014,7 +1014,7 @@ impl GitHub {
                 stamp: *stamp,
                 saved: false,
             },
-            Job::Remove { generation } => Reply::Removed {
+            Job::Remove { generation, .. } => Reply::Removed {
                 generation: *generation,
                 result: crate::connections::github::device::Removed::NotDurable,
             },

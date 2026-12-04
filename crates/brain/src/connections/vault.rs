@@ -120,6 +120,9 @@ impl<S: CredentialStore> Vault<S> {
             );
         }
         result.map_err(VaultError::from)?;
+        self.authority
+            .release_quarantine(&[Kind::AnthropicKey])
+            .map_err(VaultError::from)?;
         self.sweep();
         Ok(())
     }
@@ -130,14 +133,23 @@ impl<S: CredentialStore> Vault<S> {
             Ok(current) => current,
             Err(error) => return (None, Err(KeyError::from(VaultError::from(error)))),
         };
-        let result = current
-            .active
-            .map(|active| {
-                let bytes = generation::read(&self.store, &self.service, &active)
-                    .map_err(VaultError::from)?;
-                AnthropicKey::parse(bytes).map_err(KeyError::Rejected)
-            })
-            .transpose();
+        let Some(active) = current.active else {
+            return match self.authority.local_quarantine(Kind::AnthropicKey) {
+                Ok(true) => (
+                    Some(current.revision),
+                    Err(KeyError::from(VaultError::Fenced)),
+                ),
+                Ok(false) => (Some(current.revision), Ok(None)),
+                Err(error) => (None, Err(KeyError::from(VaultError::from(error)))),
+            };
+        };
+        let result = generation::read(&self.store, &self.service, &active)
+            .map_err(|error| KeyError::from(VaultError::from(error)))
+            .and_then(|bytes| {
+                AnthropicKey::parse(bytes)
+                    .map(Some)
+                    .map_err(KeyError::Rejected)
+            });
         (Some(current.revision), result)
     }
 
@@ -212,14 +224,22 @@ impl<S: CredentialStore> Vault<S> {
         service: &str,
         path: &Path,
     ) -> Result<Self, VaultError> {
-        let session = SessionLock::try_acquire(path)?;
-        Self::with_lock(
-            store,
-            staging,
-            service,
-            Arc::new(session),
-            authority::Missing::Create,
-        )
+        let session = Arc::new(SessionLock::try_acquire(path)?);
+        Self::with_fixture_lock(store, staging, service, session)
+    }
+
+    /// Opens a fixture authority under its held scratch lock without machine custody.
+    #[cfg(any(test, all(windows, debug_assertions, feature = "test-support")))]
+    pub(crate) fn with_fixture_lock(
+        store: S,
+        staging: Option<S>,
+        service: &str,
+        session: Arc<SessionLock>,
+    ) -> Result<Self, VaultError> {
+        let authority = Authority::open_legacy_fixture(&session, authority::Missing::Create)?;
+        Ok(Self::with_authority(
+            store, staging, service, session, authority,
+        ))
     }
 
     /// Opens the authority beside `session`'s lock and sweeps legacy names and recorded
@@ -256,7 +276,9 @@ impl<S: CredentialStore> Vault<S> {
             owner,
             _session: session,
         };
-        vault.sweep_legacy();
+        if !vault.authority.uses_inline_host() {
+            vault.sweep_legacy();
+        }
         vault.sweep();
         vault
     }
@@ -345,11 +367,12 @@ impl<S: CredentialStore> Vault<S> {
         // Only a bound registration lets its host stand as the evidence; any other account that
         // reads whole now gets Check's answer.
         let lost = match self.read::<Account>(Kind::Account) {
-            Ok(Some(account)) if bound(account.expose()) => Kind::Host,
+            Ok(Some(account)) if bound(account.expose()) => self.lost(Kind::Host),
+            Ok(None) => self.local_sign_in_quarantine(),
             Ok(_) => return Some(self.saved_sign_in(Some(expected))),
-            Err(_) => Kind::Account,
+            Err(_) => self.lost(Kind::Account),
         };
-        match self.lost(lost) {
+        match lost {
             Ok(true) => {}
             // The record read whole this time, so it gets Check's answer and is never promoted.
             Ok(false) => return Some(self.saved_sign_in(Some(expected))),
@@ -418,6 +441,7 @@ impl<S: CredentialStore> Vault<S> {
         // A registration bound to an identity keeps its lost host from being replaced, so it can
         // never sign in again: it reads as missing, which Forget can give up.
         let account = match account {
+            Ok(None) if self.local_sign_in_quarantine()? => Err(Missing),
             Ok(Some(registration))
                 if inline_host.is_none()
                     && bound(registration.expose())
@@ -433,6 +457,19 @@ impl<S: CredentialStore> Vault<S> {
             account,
             host: inline_host.or_else(|| self.read_legacy_host()),
         })
+    }
+
+    fn local_sign_in_quarantine(&self) -> Result<bool, SavedSignInFailure> {
+        for kind in [Kind::Account, Kind::Revocations] {
+            if self
+                .authority
+                .local_quarantine(kind)
+                .map_err(|_| SavedSignInFailure::Unavailable)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The legacy host if it reads as one; never created or replaced.
@@ -639,6 +676,8 @@ impl<S: CredentialStore> Vault<S> {
                 .sign_out
                 .filter(|sign_out| sign_out.phase == Phase::Deleting)
                 .ok_or(VaultError::Fenced)?;
+            self.authority
+                .release_quarantine(&[Kind::Account, Kind::Revocations])?;
             if sign_out.disposition == Disposition::Keep && self.keep_registration()? {
                 self.remove(&[Kind::Revocations], None)
             } else {

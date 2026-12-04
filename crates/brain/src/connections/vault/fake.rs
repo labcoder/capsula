@@ -30,6 +30,8 @@ pub(crate) enum Mutation {
 /// Its Debug output prints counts only: names and comments carry service and profile paths.
 #[derive(Default)]
 pub(crate) struct FakeState {
+    #[cfg(test)]
+    observations: usize,
     pub(crate) values: BTreeMap<String, SecretBytes>,
     pub(crate) mutations: Vec<Mutation>,
     pub(crate) fault: Option<(usize, Fault)>,
@@ -70,6 +72,12 @@ pub(crate) struct FakeStore(pub(crate) Arc<Mutex<FakeState>>);
 
 #[cfg(test)]
 impl FakeStore {
+    /// How many reads/listings and write/delete attempts the store has seen.
+    pub(crate) fn activity(&self) -> (usize, usize) {
+        let state = self.0.lock().expect("fake lock");
+        (state.observations, state.mutations.len())
+    }
+
     /// A copy of the values and the write-once history, with no faults armed.
     pub(crate) fn fork(&self) -> Self {
         let state = self.0.lock().expect("fake lock");
@@ -186,6 +194,10 @@ impl FakeStore {
 impl CredentialStore for FakeStore {
     fn get(&self, target: &str) -> Result<Option<SecretBytes>, CredentialStoreError> {
         let mut state = self.0.lock().expect("fake lock");
+        #[cfg(test)]
+        {
+            state.observations += 1;
+        }
         if state.denied_read.as_deref() == Some(target) {
             return Err(CredentialStoreError::Read(5));
         }
@@ -220,6 +232,12 @@ impl CredentialStore for FakeStore {
 
     fn owned(&self, prefix: &str) -> Result<Vec<Stamped>, CredentialStoreError> {
         let state = self.0.lock().expect("fake lock");
+        #[cfg(test)]
+        let state = {
+            let mut state = state;
+            state.observations += 1;
+            state
+        };
         Ok(state
             .values
             .keys()

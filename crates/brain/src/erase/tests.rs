@@ -33,7 +33,10 @@ fn profile_in_use(name: &str) -> Fixture {
     }
     let lock = Arc::new(SessionLock::try_acquire(&local.join(SESSION_LOCK)).expect("profile lock"));
     let store = FakeStore::default();
-    drop(Authority::open(&lock, authority::Missing::Create).expect("authority"));
+    drop(
+        Authority::open_legacy_fixture(&lock, authority::Missing::Create)
+            .expect("legacy authority"),
+    );
     let mut vault = Vault::with_lock(
         store.clone(),
         None,

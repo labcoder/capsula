@@ -681,10 +681,9 @@ impl Credentials for CredentialManager {
     }
 }
 
-/// For each launch folder under `root`: deletes the gate names of every generation its own
-/// authority records, then, unless `keep` says otherwise, the folder; then `root`. A launch that
-/// fails keeps its folder, and the others still run. A folder whose authority can't be read keeps
-/// its entries too, since nothing else can say which entries are its own.
+/// Deletes each launch's legacy generation targets and removes its folder unless kept. Inline
+/// authorities with cleanup still owed keep their folders and entries: this tool can't prove
+/// custody of those records. One refused launch does not stop cleanup of the others.
 fn remove_entries(root: &Path, store: &mut impl Credentials, keep: Keep) -> Result<()> {
     let mut kept = Vec::new();
     // The shell stages a pasted key under a fixed gate name that no authority records.
@@ -720,12 +719,15 @@ fn remove_entries(root: &Path, store: &mut impl Credentials, keep: Keep) -> Resu
     fs::remove_dir(root).with_context(|| format!("deleting {}", root.display()))
 }
 
-/// Deletes the entries one launch's own authority names, then, unless kept, its folders, which
-/// must hold only the gate identity's data: anything else is the only sign of what ran there.
+/// Deletes a launch's legacy generation targets, then, unless kept, its folders. A launch must
+/// hold only the gate identity's data: anything else is the only sign of what ran there.
 fn remove_launch(launch: &Path, store: &mut impl Credentials, keep: Keep) -> Result<()> {
     let local = launch.join("local");
-    let targets = own_entries(&local.join(GATE.data_dir).join(AUTHORITY_FILE))
-        .map_err(|_| anyhow!("its credential authority couldn't be read"))?;
+    let Some(targets) = own_entries(&local.join(GATE.data_dir).join(AUTHORITY_FILE))
+        .map_err(|_| anyhow!("its credential authority couldn't be read"))?
+    else {
+        bail!("its inline credential custody couldn't be proved");
+    };
     for target in &targets {
         store.delete(target)?;
     }
@@ -743,30 +745,76 @@ fn remove_launch(launch: &Path, store: &mut impl Credentials, keep: Keep) -> Res
     fs::remove_dir_all(launch).with_context(|| format!("deleting {}", launch.display()))
 }
 
-/// The gate names of every chunk of every generation `authority` records; none when it doesn't
-/// exist, since then no brain stored anything.
-fn own_entries(authority: &Path) -> Result<Vec<String>> {
+/// Legacy names from the launch authority, or no names when absent or already settled. A v6
+/// generation with work still owed is not a deletion grant, regardless of its recorded state.
+fn own_entries(authority: &Path) -> Result<Option<Vec<String>>> {
     if !authority.try_exists()? {
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
     }
-    let db = Connection::open_with_flags(authority, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    let mut query = db.prepare("SELECT generation, kind FROM generations")?;
-    let rows = query.query_map([], |row| {
-        Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?))
-    })?;
+    let mut db = Connection::open_with_flags(authority, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let snapshot = db.transaction()?;
+    let (version, inline_host, custody) =
+        snapshot.query_row(
+            "SELECT user_version,
+                    EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'profile_host' COLLATE NOCASE),
+                    EXISTS (SELECT 1 FROM pragma_table_info('generations') WHERE name = 'custody' COLLATE NOCASE)
+             FROM pragma_user_version",
+            [],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?, row.get::<_, bool>(2)?)),
+        )?;
+    match (version, inline_host, custody) {
+        (0..=5, false, false) => {}
+        (6, true, true) => {
+            let valid_shape: bool = snapshot.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE type IN ('trigger', 'view'))
+                 AND EXISTS(SELECT 1 FROM pragma_table_list
+                     WHERE schema = 'main' AND name = 'generations' AND type = 'table'
+                       AND ncol = 8 AND strict = 1)
+                 AND NOT EXISTS(SELECT 1 FROM pragma_table_xinfo('generations', 'main')
+                     WHERE hidden <> 0 OR type IS NOT CASE
+                         WHEN name IN ('generation', 'custody') THEN 'BLOB'
+                         WHEN name IN ('kind', 'state', 'store') THEN 'TEXT'
+                         WHEN name IN ('chunks', 'bytes', 'deleted_in') THEN 'INTEGER'
+                     END)",
+                [],
+                |row| row.get(0),
+            )?;
+            ensure!(valid_shape, "invalid inline generation table");
+            let (malformed, owed) = snapshot.query_row(
+                "SELECT EXISTS (SELECT 1 FROM generations
+                     WHERE typeof(generation) <> 'blob' OR length(generation) <> 16
+                        OR typeof(custody) <> 'blob' OR length(custody) <> 32
+                        OR typeof(kind) <> 'text'
+                        OR kind NOT IN ('host', 'chatgpt', 'revoke', 'anthropic', 'github')
+                        OR typeof(store) <> 'text'
+                        OR (store <> 'private' AND (store <> 'staging' OR kind <> 'anthropic' OR state = 'active'))
+                        OR typeof(state) <> 'text'
+                        OR state NOT IN ('pending', 'active', 'removed', 'swept', 'quarantined')
+                        OR (chunks IS NULL) <> (bytes IS NULL)
+                        OR (state = 'swept' AND chunks IS NOT NULL)
+                        OR state IN ('pending', 'active', 'removed') AND chunks IS NULL),
+                        EXISTS (SELECT 1 FROM generations
+                     WHERE state NOT IN ('swept', 'quarantined') OR chunks IS NOT NULL)",
+                [],
+                |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
+            )?;
+            ensure!(!malformed, "invalid inline generation metadata");
+            return Ok((!owed).then(Vec::new));
+        }
+        _ => bail!("unsupported credential authority layout"),
+    }
+    let mut query = snapshot.prepare("SELECT generation, kind FROM generations")?;
+    let rows = query.query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?;
     let mut targets = Vec::new();
     for row in rows {
         let (generation, kind) = row?;
-        let generation: [u8; 16] = generation
-            .try_into()
-            .map_err(|_| anyhow!("a generation id isn't 16 bytes"))?;
         let hex = generation_hex(&generation);
         targets.extend(
             (0..ACCOUNT_MAX_CHUNKS)
                 .map(|index| generation_target(GATE.credential_service, &kind, &hex, index)),
         );
     }
-    Ok(targets)
+    Ok(Some(targets))
 }
 
 #[cfg(test)]
@@ -1104,6 +1152,108 @@ mod tests {
                 [generation.as_slice()],
             )
             .expect("row");
+        }
+    }
+
+    const SETTLED: &str = "INSERT INTO generations VALUES
+        (zeroblob(16), 'chatgpt', 'quarantined', NULL, NULL, NULL, zeroblob(32), 'private');";
+
+    fn inline_authority(file: &Path, seed: &str) {
+        fs::create_dir_all(file.parent().expect("data folder path")).expect("data folder");
+        Connection::open(file)
+            .expect("inline authority")
+            .execute_batch(&format!(
+                "PRAGMA user_version = 6;
+                 CREATE TABLE profile_host (singleton INTEGER PRIMARY KEY) STRICT;
+                 CREATE TABLE generations (generation BLOB NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL,
+                     chunks INTEGER, bytes INTEGER, deleted_in INTEGER, custody BLOB NOT NULL, store TEXT NOT NULL) STRICT;
+                 {seed}"
+            ))
+            .expect("inline authority contents");
+    }
+
+    #[test]
+    fn cleanup_preserves_a_copied_inline_authoritys_owed_entries() {
+        let dir = scratch::dir("gate-inline-cleanup");
+        let leaf = Path::new("local").join(GATE.data_dir).join(AUTHORITY_FILE);
+        let source = dir.join("source").join(&leaf);
+        inline_authority(
+            &source,
+            "INSERT INTO generations VALUES
+             (x'07070707070707070707070707070707', 'chatgpt', 'quarantined', 1, 21, NULL, zeroblob(32), 'private');",
+        );
+        let root = dir.join("run");
+        let copied = root.join("copied");
+        let file = copied.join(&leaf);
+        fs::create_dir_all(file.parent().expect("copied data folder")).expect("copied profile");
+        fs::copy(&source, &file).expect("copy the authority into this run");
+        let before = fs::read(&source).expect("original authority bytes");
+        inline_authority(&root.join("fresh").join(&leaf), "");
+        inline_authority(&root.join("settled").join(&leaf), SETTLED);
+        let inventory = BTreeSet::from([
+            "Kumochi Gate/gen/chatgpt/07070707070707070707070707070707/0".to_owned(),
+            "Kumochi Gate/gen/chatgpt/00000000000000000000000000000000/0".to_owned(),
+        ]);
+        let mut store = Fake(inventory.clone());
+
+        let error = remove_entries(&root, &mut store, Keep::Nothing).expect_err("copied debt");
+
+        assert_eq!(
+            format!("{error:#}"),
+            format!(
+                "kept for a manual cleanup: {}: its inline credential custody couldn't be proved",
+                copied.display()
+            )
+        );
+        assert_eq!(store.0, inventory, "neither generation grants a delete");
+        assert_eq!(fs::read(file).expect("copied authority preserved"), before);
+        assert!(!root.join("fresh").exists(), "empty v6 removed");
+        assert!(!root.join("settled").exists(), "tombstone-only v6 removed");
+    }
+
+    #[test]
+    fn cleanup_refuses_malformed_inline_inventories() {
+        let root = scratch::dir("gate-malformed-inline");
+        let inventory = BTreeSet::from([
+            "Kumochi Gate/gen/chatgpt/00000000000000000000000000000000/0".to_owned(),
+            "Kumochi Gate/gen/foreign/00000000000000000000000000000000/0".to_owned(),
+        ]);
+        for (name, mutation) in [
+            (
+                "wrong-id-width",
+                "UPDATE generations SET generation = zeroblob(15)",
+            ),
+            ("unknown-kind", "UPDATE generations SET kind = 'foreign'"),
+            ("tombstone-with-bytes", "UPDATE generations SET bytes = 21"),
+            ("downgraded-header", "PRAGMA user_version = 5"),
+            ("missing-store", "ALTER TABLE generations DROP COLUMN store"),
+            (
+                "hidden-debt",
+                "UPDATE generations SET chunks = 1, bytes = 21;
+                 ALTER TABLE generations RENAME TO hidden;
+                 CREATE VIEW generations AS SELECT * FROM hidden WHERE chunks IS NULL",
+            ),
+        ] {
+            let launch = root.join(name);
+            let file = launch
+                .join("local")
+                .join(GATE.data_dir)
+                .join(AUTHORITY_FILE);
+            inline_authority(&file, &format!("{SETTLED}{mutation}"));
+            let before = fs::read(&file).expect("malformed authority bytes");
+            let mut store = Fake(inventory.clone());
+            let error = remove_launch(&launch, &mut store, Keep::Nothing).expect_err(name);
+            assert_eq!(
+                error.to_string(),
+                "its credential authority couldn't be read",
+                "{name}"
+            );
+            assert_eq!(store.0, inventory, "{name} grants no delete");
+            assert_eq!(
+                fs::read(file).expect("authority preserved"),
+                before,
+                "{name}"
+            );
         }
     }
 

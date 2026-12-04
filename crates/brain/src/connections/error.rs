@@ -53,6 +53,7 @@ impl From<AuthorityError> for VaultError {
             AuthorityError::Corrupt => Self::Unreadable,
             AuthorityError::Random(error) => Self::Random(error),
             AuthorityError::Unavailable(_)
+            | AuthorityError::HostMachine
             | AuthorityError::NewerSchema
             | AuthorityError::Conflict => Self::Authority,
         }

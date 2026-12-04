@@ -113,6 +113,15 @@ pub enum Removed {
     NotDurable,
 }
 
+/// Whether removal can release locally owned quarantine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Removal {
+    /// Retire a credential from an interrupted or failed save.
+    Rollback,
+    /// The user asked to sign out or retry cleanup.
+    ExplicitCleanup,
+}
+
 /// A shell, clock, network or serialized credential-worker event.
 pub enum Input {
     /// A user operation.
@@ -166,7 +175,7 @@ pub enum Input {
         /// Whether the account has a durable owner.
         saved: bool,
     },
-    /// Explicit cleanup finished.
+    /// Serialized removal finished.
     Removed {
         /// Sign-out fence.
         generation: u64,
@@ -245,10 +254,12 @@ pub enum Effect {
         /// Checked account to persist.
         account: Account,
     },
-    /// Queue durable removal and explicit cleanup behind any outstanding save.
+    /// Queue durable removal behind any outstanding save.
     Remove {
         /// Completion fence.
         generation: u64,
+        /// Why removal was requested.
+        intent: Removal,
     },
     /// Cancel old requests and wakeups, but never discard queued credential cleanup.
     CancelAll,
@@ -337,6 +348,7 @@ pub struct Machine {
     stamp: Stamp,
     fence: Arc<AtomicU64>,
     deadline: Option<Instant>,
+    cleanup_on_cancel: Option<Cleanup>,
     repos: Bounded<RepoName, MAX_GITHUB_REPOS>,
     repo_ids: Vec<NonZeroU64>,
     truncated: bool,
@@ -367,6 +379,7 @@ impl Machine {
             stamp: Stamp { generation: 0 },
             fence: Arc::new(AtomicU64::new(0)),
             deadline: None,
+            cleanup_on_cancel: None,
             repos: Bounded::default(),
             repo_ids: Vec::new(),
             truncated: false,
@@ -563,6 +576,7 @@ impl Machine {
             .expect("generation counter exhausted");
         self.fence.store(self.stamp.generation, Ordering::Release);
         self.deadline = None;
+        self.cleanup_on_cancel = None;
         self.repos = Bounded::new(Vec::new()).expect("empty repository list is bounded");
         self.repo_ids.clear();
         self.truncated = false;
@@ -615,12 +629,18 @@ impl Machine {
             return;
         }
         let saving = matches!(self.state, State::Saving { .. });
+        let cleanup = if saving {
+            Some(Cleanup::Running)
+        } else {
+            self.cleanup_on_cancel
+        };
         self.advance();
-        self.state = State::SignedOut(saving.then_some(Cleanup::Running));
+        self.state = State::SignedOut(cleanup);
         effects.push(Effect::CancelAll);
         if saving {
             effects.push(Effect::Remove {
                 generation: self.stamp.generation,
+                intent: Removal::Rollback,
             });
         }
     }
@@ -723,6 +743,7 @@ impl Machine {
                     Effect::CancelAll,
                     Effect::Remove {
                         generation: self.stamp.generation,
+                        intent: Removal::ExplicitCleanup,
                     },
                 ]);
             }
@@ -739,7 +760,12 @@ impl Machine {
                     State::SignedOut(None | Some(Cleanup::Refused)) | State::NeedsSignIn(_)
                 ) =>
             {
+                let cleanup = match self.state {
+                    State::SignedOut(cleanup) => cleanup,
+                    _ => None,
+                };
                 self.advance();
+                self.cleanup_on_cancel = cleanup;
                 self.state = State::Requesting;
                 effects.push(Effect::RequestCode { stamp: self.stamp });
             }
@@ -752,6 +778,7 @@ impl Machine {
                 self.state = State::SignedOut(Some(Cleanup::Running));
                 effects.push(Effect::Remove {
                     generation: self.stamp.generation,
+                    intent: Removal::ExplicitCleanup,
                 });
             }
             Input::Removed { generation, result }
