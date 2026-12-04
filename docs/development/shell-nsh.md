@@ -533,7 +533,7 @@ Closing an active Chat therefore goes directly from panel to bar, not through a 
 while waiting for the bar's mask. Fullscreen still requests a hidden picture. The glass grows
 from the peek (from the pill on a direct open), while Kumo moves to the header. Reopening
 during withdrawal retargets that spring; a fresh display or scale ends the old motion.
-If placement changes while the native field is still arriving, the opening is refused.
+The field rechecks its dock placement before installing its shape and again before taking foreground.
 Animation does not resize the panel window and typing does not wait for the spring.
 Each field frame clips to its sampled rounded outline in panel-local coordinates. The overlay
 and the field window present independently; a shared sample does not synchronize their scanout.
