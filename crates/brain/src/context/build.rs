@@ -348,9 +348,7 @@ pub(super) fn render(
                             text: text.clone(),
                         });
                     }
-                    if omit {
-                        withheld.insert(call);
-                    }
+                    withheld.extend(omit.then_some(call));
                 }
             }
             Body::Result { call, output } if native && !withheld.contains(call.as_str()) => {
