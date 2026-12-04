@@ -103,6 +103,42 @@ fn an_unanswered_erase_fences_every_write_and_a_restart_is_no_lost_brain() {
 }
 
 #[test]
+fn only_the_answer_to_the_owed_request_lets_the_erase_go() {
+    let link = attended("erase-request-id");
+    let events = patient(link.events);
+    let session = connected(next(&events));
+    let generation = session.generation();
+    assert!(link.handle.send_control(&session, erase(1)));
+    assert_eq!(read(&link.control), erase(1));
+    assert!(
+        !link.handle.send_control(&session, erase(2)),
+        "a second erase on the connection would be answered Busy whatever became of the first"
+    );
+
+    report(&link.control, Some(2), EraseState::Busy);
+    assert_eq!(
+        erased(next(&events)),
+        (generation, Some(2), EraseState::Busy)
+    );
+    assert!(
+        !link.handle.send_control(&session, ControlToBrain::Pong),
+        "another request's answer leaves the erase owed"
+    );
+
+    report(&link.control, Some(1), EraseState::Failed);
+    assert_eq!(
+        erased(next(&events)),
+        (generation, Some(1), EraseState::Failed)
+    );
+    assert!(link.handle.send_control(&session, ControlToBrain::Pong));
+    assert_eq!(read(&link.control), ControlToBrain::Pong);
+
+    drop(link.control);
+    drop(link.data);
+    link.link.join().expect("joined");
+}
+
+#[test]
 fn a_maintenance_start_stays_connected_without_settings_and_takes_try_again() {
     let link = attended_queued("erase-maintenance");
     let events = patient(link.events);
@@ -129,11 +165,21 @@ fn a_maintenance_start_stays_connected_without_settings_and_takes_try_again() {
     );
     assert!(link.handle.send_control(&session, erase(1)));
     assert_eq!(read(&link.control), erase(1));
+    report(&link.control, Some(1), EraseState::Incomplete { remaining });
+    assert_eq!(
+        erased(next(&events)),
+        (generation, Some(1), EraseState::Incomplete { remaining })
+    );
+    assert!(
+        link.handle.send_control(&session, erase(2)),
+        "its own Incomplete takes the next Try again"
+    );
+    assert_eq!(read(&link.control), erase(2));
     let complete = EraseState::Complete {
         remote_confirmed: true,
     };
-    report(&link.control, Some(1), complete);
-    assert_eq!(erased(next(&events)), (generation, Some(1), complete));
+    report(&link.control, Some(2), complete);
+    assert_eq!(erased(next(&events)), (generation, Some(2), complete));
     drop(link.control);
     drop(link.data);
     assert!(
@@ -258,6 +304,50 @@ fn an_erase_s_connection_ending_unanswered_restarts_the_shell_but_not_after_busy
     assert!(ended(&states));
 }
 
+/// Only a status its brain sends unasked as the first frame makes a maintenance connection, so a
+/// later one, or a request-bearing Erasing or Incomplete, the owed request's included, lets an
+/// ordinary erase go nowhere.
+#[test]
+fn an_answer_with_a_retry_state_doesnt_make_an_ordinary_connection_maintenance() {
+    let (link, states, brains) = scripted(
+        "erase-not-maintenance",
+        AudioSession::Legacy,
+        Relaunch::Ordinary,
+    );
+    let (control, data) = brains.recv_timeout(PATIENCE).expect("an attempt");
+    let session = connected(next(&states));
+    frame::write(&mut &control, &ControlToShell::Ping, Pipe::Control).expect("an ordinary frame");
+    assert_eq!(read(&control), ControlToBrain::Pong);
+    assert!(link.send_control(&session, erase(1)));
+    assert_eq!(read(&control), erase(1));
+    let mut remaining = Remaining::default();
+    remaining.add(Category::Logs);
+    for (request, state) in [
+        (None, EraseState::Erasing),
+        (None, EraseState::Incomplete { remaining }),
+        (Some(2), EraseState::Incomplete { remaining }),
+        (Some(1), EraseState::Erasing),
+        (Some(1), EraseState::Incomplete { remaining }),
+    ] {
+        report(&control, request, state);
+        assert_eq!(
+            erased(next(&states)),
+            (session.generation(), request, state)
+        );
+        assert!(
+            !link.send_control(&session, ControlToBrain::Pong),
+            "{state:?} for {request:?} leaves the erase owed"
+        );
+    }
+    drop((control, data));
+    assert!(
+        matches!(next(&states), LinkEvent::State(LinkState::Restarting)),
+        "the old shell never reconnects with its state"
+    );
+    assert!(link.restarting());
+    assert!(ended(&states));
+}
+
 #[test]
 fn a_link_that_never_relaunches_ends_lost_instead_of_restarting() {
     let (link, states, brains) = scripted("erase-never", AudioSession::Legacy, Relaunch::Never);
@@ -319,5 +409,44 @@ fn a_talk_back_answer_after_an_erase_restarts_instead_of_reconnecting() {
     assert!(
         ended(&states),
         "the old shell never reconnects with its state"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn an_owed_erase_holds_a_queued_talk_back_change() {
+    use kumochi_protocol::message::{Narration, SettingsOp};
+
+    use super::fixture::{acknowledge_queued, queued_registration_as, text_ready};
+    use super::output::Denied;
+
+    let (link, states, brains) = scripted(
+        "erase-holds-talk-back",
+        AudioSession::QueuedRequired,
+        Relaunch::Ordinary,
+    );
+    let (control, _data) = brains.recv_timeout(PATIENCE).expect("an attempt");
+    let session = connected(next(&states));
+    let output = queued_registration_as(&control, Narration::Plain);
+    acknowledge_queued(&control, output);
+    assert!(
+        matches!(next(&states), LinkEvent::Settings { .. }),
+        "the registering settings reach the UI"
+    );
+    text_ready(&states);
+    assert!(link.send_control(&session, erase(1)));
+    assert_eq!(read(&control), erase(1));
+    assert_eq!(link.send_talk_back(&session, false), Err(Denied::Stale));
+
+    report(&control, Some(1), EraseState::Busy);
+    assert_eq!(
+        erased(next(&states)),
+        (session.generation(), Some(1), EraseState::Busy)
+    );
+    assert_eq!(link.send_talk_back(&session, false), Ok(()));
+    assert_eq!(
+        read(&control),
+        ControlToBrain::Settings(SettingsOp::SetTalkBack(false)),
+        "nothing was queued while the erase was owed"
     );
 }
