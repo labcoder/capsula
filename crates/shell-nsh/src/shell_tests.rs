@@ -742,7 +742,7 @@ fn every_opening_of_the_peek_announces_the_status_it_shows_once() {
         ["Ready"],
         "the peek shows again"
     );
-    assert!(show(&mut shell, Some(rest)).is_empty());
+    assert_eq!(show(&mut shell, Some(rest)).len(), 0);
     assert_eq!(show(&mut shell, Some(open)), ["Ready"], "a later opening");
     assert!(show(&mut shell, None).is_empty(), "the dock went");
     shell.apply(LinkEvent::RunState {
