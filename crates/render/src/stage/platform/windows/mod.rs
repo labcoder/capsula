@@ -35,6 +35,8 @@ pub(crate) use self::raster::{join, leave};
 #[cfg(test)]
 pub(crate) use self::source::read_source;
 pub(crate) use self::text::Shaper;
+#[cfg(test)]
+pub(crate) use self::watch::Gate;
 pub(crate) use self::watch::Watch;
 
 /// A live compositor visual of this thread, with the compositor device that made it and, once

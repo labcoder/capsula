@@ -106,6 +106,9 @@ pub(crate) struct Stage {
     live: Option<Live>,
     slots: [Option<Built>; UPLOADED],
     gpu: Option<Gpu>,
+    /// How the stage opens its device: the system's choice, or the software adapter for a stage
+    /// a test lent that adapter's device.
+    open: fn(u64) -> Result<Gpu, GpuFailure>,
     show: Show,
     mesh: Mesh,
     sheet: Sheet,
@@ -160,6 +163,7 @@ impl Stage {
             live: None,
             slots: [const { None }; UPLOADED],
             gpu: None,
+            open: Gpu::open,
             show: Show::new(),
             mesh: Mesh::new(),
             sheet: Sheet::new(),
@@ -386,10 +390,14 @@ impl Stage {
         OpenFailure { kind, gone }
     }
 
+    /// A surface on the kept device, or on a new one. A kept device lost at rest is dropped
+    /// first, while its proof still stands: a configure would hand it work, fail and leave it
+    /// kept for good.
     fn surface(&mut self, window: &Window, size: [u32; 2]) -> Result<Surface, GpuFailure> {
+        self.shed();
         let gpu = match &mut self.gpu {
             Some(gpu) => gpu,
-            gpu => gpu.insert(Gpu::open(GPU_BUDGET)?),
+            gpu => gpu.insert((self.open)(GPU_BUDGET)?),
         };
         gpu.surface(window.visual(), size)
     }
@@ -902,8 +910,12 @@ fn dropped(buf: &FrameBuf) -> [Option<Outcome>; PICTURES] {
 
 #[cfg(all(test, windows))]
 impl Stage {
-    /// Puts in the device the stage opens hosts on, before its first open.
+    /// Puts in the device the stage opens hosts on, before its first open. A stage lent the
+    /// software adapter's device opens that adapter again once this device is dropped.
     pub(crate) fn lend(&mut self, gpu: Gpu) {
+        if gpu.on_cpu() {
+            self.open = Gpu::software;
+        }
         self.gpu = Some(gpu);
     }
 

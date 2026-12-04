@@ -70,3 +70,34 @@ impl Watch {
         &self.wake
     }
 }
+
+/// A hold on a device's queue that only [`Gate::open`] lifts, so a test decides when the queue
+/// reaches a marker.
+#[cfg(test)]
+pub(crate) struct Gate(ID3D12Fence);
+
+#[cfg(test)]
+impl Watch {
+    /// Makes the queue wait, ahead of everything it is handed from now on, for the gate.
+    pub(crate) fn hold(&self, device: &wgpu::Device) -> Gate {
+        // SAFETY: the hal device is only read for its raw device; wgpu keeps owning it.
+        let hal = unsafe { device.as_hal::<wgpu::hal::api::Dx12>() }.expect("a Direct3D 12 device");
+        // SAFETY: a live device makes a fence that starts at zero, owned by the value made.
+        let made = unsafe { hal.raw_device().CreateFence(0, D3D12_FENCE_FLAG_NONE) };
+        let gate: ID3D12Fence = made.expect("a fence");
+        drop(hal);
+        // SAFETY: a live queue and fence; the queue runs nothing handed to it after this call
+        // until the fence reads one.
+        unsafe { self.queue.Wait(&gate, 1) }.expect("the queue takes the wait");
+        Gate(gate)
+    }
+}
+
+#[cfg(test)]
+impl Gate {
+    /// Lets the queue go on. The device must still be there.
+    pub(crate) fn open(&self) {
+        // SAFETY: sets this fence's own value, which only the queue's wait reads.
+        unsafe { self.0.Signal(1) }.expect("the gate opens");
+    }
+}

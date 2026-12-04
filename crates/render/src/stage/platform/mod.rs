@@ -16,12 +16,12 @@ mod windows;
 
 #[cfg(not(windows))]
 pub(crate) use self::host::{Signal, Timer, Window, dispatch, refresh, wait};
+#[cfg(all(test, windows))]
+pub(crate) use self::windows::{Gate, join, leave, probe, read_source, remove, swap_chain};
 #[cfg(windows)]
 pub(crate) use self::windows::{Raster, Shaper, Visual, Watch, removed, surface};
 #[cfg(windows)]
 pub(crate) use self::windows::{Signal, Timer, Window, dispatch, refresh, wait};
-#[cfg(all(test, windows))]
-pub(crate) use self::windows::{join, leave, probe, read_source, remove, swap_chain};
 
 /// What woke the stage thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

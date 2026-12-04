@@ -278,11 +278,13 @@ impl Gpu {
         Ok(drawn)
     }
 
-    /// Drops `surface` once every submission this device counted has retired, polling without
-    /// blocking up to 2,000 times a millisecond apart, about 2 s. A device lost at rest, latched
-    /// or as Direct3D reports it, is polled the same way, and its count retires at the first
-    /// poll. Otherwise, once poisoned, or with the device lost and its rest not proved, it
-    /// forgets the surface, keeps its charge and poisons.
+    /// Drops `surface` once the device's rest is proved and every submission it counted has
+    /// retired, reading the watch and polling without blocking up to 2,000 times a millisecond
+    /// apart, about 2 s. A device still there owes the proof too: a removal just after a check
+    /// that found it there would meet whatever its queue hadn't finished. A device lost at rest,
+    /// latched or as Direct3D reports it, is polled the same way, and its count retires at the
+    /// first poll. Otherwise, once poisoned, with the device lost and its rest not proved, or
+    /// with the polls run out, it forgets the surface, keeps its charge and poisons.
     ///
     /// # Errors
     /// Hands `surface` back untouched when another device made it.
@@ -309,14 +311,14 @@ impl Gpu {
         }
         self.surfaces = self.surfaces.saturating_sub(1);
         for _ in 0..polls {
-            if poisoned() || (self.gone() && !self.rested()) {
+            // The read that proves rest, or finds the device gone before it could.
+            let lost = self.observe().is_err() || self.gone();
+            if poisoned() || (lost && !self.rested()) {
                 break;
             }
             // A non-blocking poll can't reach wgpu's fatal handler here, on a lost device either.
             drop(self.device.poll(wgpu::PollType::Poll));
-            if self.retired.load(Ordering::Acquire) >= self.submitted
-                && (self.rested() || !self.gone())
-            {
+            if self.rested() && self.retired.load(Ordering::Acquire) >= self.submitted {
                 surface.raw = None;
                 self.budget.refund(surface.bytes);
                 return Ok(Released::Dropped);

@@ -963,6 +963,11 @@ impl Gpu {
         Self::removing(&self.device);
     }
 
+    /// Holds the queue, ahead of what it is handed from now on, until the gate is opened.
+    pub(crate) fn hold(&self) -> crate::stage::platform::Gate {
+        self.watch.hold(&self.device)
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "the loss tests need a device that wgpu itself reports lost"

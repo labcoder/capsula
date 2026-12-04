@@ -91,7 +91,8 @@ fn release(gpu: &mut Gpu, surface: Surface) -> Released {
 
 /// Reads `gpu` a millisecond apart until its rest is recorded, for five seconds at most.
 fn rest(gpu: &mut Gpu) {
-    for _ in 0..5_000 {
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end {
         assert_eq!(gpu.observe(), Ok(()));
         if gpu.rested() {
             return;
@@ -117,34 +118,48 @@ fn woken(gpu: &Gpu, within: Duration) -> Option<Woke> {
 
 #[test]
 fn a_marker_reached_wakes_the_wait_and_a_device_at_rest_wakes_nothing() {
-    let _one_at_a_time = shared();
-    let mut gpu = software(BUDGET);
-    assert!(gpu.rested(), "a new device has been handed nothing");
-    let visual = visual();
-    let surface = surface(&mut gpu, &visual);
-    assert!(!gpu.rested(), "a configure hands the queue work");
-    let (built, buf) = square(&mut gpu, &mut Mesh::new());
-    assert_eq!(
-        gpu.present(&surface, &buf, &[&built], ORIGIN),
-        Ok(ONE_DRAWN)
+    in_child(
+        "a_marker_reached_wakes_the_wait_and_a_device_at_rest_wakes_nothing",
+        || {
+            let mut gpu = software(BUDGET);
+            assert!(gpu.rested(), "a new device has been handed nothing");
+            let visual = visual();
+            let surface = surface(&mut gpu, &visual);
+            assert!(!gpu.rested(), "a configure hands the queue work");
+            let (built, buf) = square(&mut gpu, &mut Mesh::new());
+            assert_eq!(
+                gpu.present(&surface, &buf, &[&built], ORIGIN),
+                Ok(ONE_DRAWN)
+            );
+            let gate = gpu.hold();
+            assert_eq!(gpu.observe(), Ok(()), "the read that queues the marker");
+            assert_eq!(
+                woken(&gpu, Duration::from_millis(100)),
+                Some(Woke::Timer),
+                "a marker behind held work wakes nothing"
+            );
+            assert_eq!(gpu.observe(), Ok(()));
+            assert!(
+                !gpu.rested(),
+                "a marker queued and read again is not reached"
+            );
+            gate.open();
+            assert_eq!(
+                woken(&gpu, Duration::from_secs(5)),
+                Some(Woke::Device),
+                "the marker wakes the wait"
+            );
+            assert_eq!(gpu.observe(), Ok(()));
+            assert!(gpu.rested(), "reached, with the device still there");
+            assert_eq!(
+                woken(&gpu, Duration::from_millis(100)),
+                Some(Woke::Timer),
+                "a device at rest raises nothing"
+            );
+            assert_eq!(release(&mut gpu, surface), Released::Dropped);
+            gpu.release_built(built).expect("its own geometry");
+        },
     );
-    assert!(!gpu.rested(), "a frame has to be proved done");
-    assert_eq!(gpu.observe(), Ok(()), "the read that queues the marker");
-    assert!(!gpu.rested(), "a marker queued is not a marker reached");
-    assert_eq!(
-        woken(&gpu, Duration::from_secs(5)),
-        Some(Woke::Device),
-        "the marker wakes the wait"
-    );
-    assert_eq!(gpu.observe(), Ok(()));
-    assert!(gpu.rested(), "reached, with the device still there");
-    assert_eq!(
-        woken(&gpu, Duration::from_millis(100)),
-        Some(Woke::Timer),
-        "a device at rest raises nothing"
-    );
-    assert_eq!(release(&mut gpu, surface), Released::Dropped);
-    gpu.release_built(built).expect("its own geometry");
 }
 
 #[test]
@@ -217,14 +232,90 @@ fn work_handed_after_a_rest_is_unproved_and_a_removal_then_forgets_the_surface()
                 Ok(ONE_DRAWN)
             );
             assert!(!gpu.rested(), "the second frame is unproved");
+            let _held = gpu.hold();
+            assert_eq!(
+                gpu.observe(),
+                Ok(()),
+                "its marker is queued behind held work"
+            );
             gpu.remove();
+            assert_eq!(
+                woken(&gpu, Duration::from_secs(5)),
+                Some(Woke::Device),
+                "the removal wakes a wait whose marker is still out"
+            );
             assert_eq!(gpu.observe(), Err(GpuFailure::Lost));
             assert!(!gpu.rested(), "a removal proves nothing");
             assert_eq!(release(&mut gpu, surface), Released::Forgotten);
-            assert!(
-                Gpu::poisoned(),
-                "work in flight at a loss poisons, as before"
+            assert_eq!(
+                (Gpu::poisoned(), gpu.spent()),
+                (true, false),
+                "work in flight at a loss poisons, as before, and the device is kept"
             );
+            gpu.release_built(built).expect("its own geometry");
+        },
+    );
+}
+
+#[test]
+fn a_marker_reached_but_not_read_before_a_removal_proves_nothing() {
+    in_child(
+        "a_marker_reached_but_not_read_before_a_removal_proves_nothing",
+        || {
+            let mut gpu = software(BUDGET);
+            let visual = visual();
+            let surface = surface(&mut gpu, &visual);
+            let (built, buf) = square(&mut gpu, &mut Mesh::new());
+            assert_eq!(
+                gpu.present(&surface, &buf, &[&built], ORIGIN),
+                Ok(ONE_DRAWN)
+            );
+            assert_eq!(gpu.observe(), Ok(()), "the read that queues the marker");
+            assert_eq!(
+                woken(&gpu, Duration::from_secs(5)),
+                Some(Woke::Device),
+                "the queue reaches the marker"
+            );
+            gpu.remove();
+            assert_eq!(
+                gpu.observe(),
+                Err(GpuFailure::Lost),
+                "the first read after it finds only the removal"
+            );
+            assert!(!gpu.rested(), "nothing read the marker as reached in time");
+            assert_eq!(release(&mut gpu, surface), Released::Forgotten);
+            assert!(Gpu::poisoned(), "and the release poisons");
+            gpu.release_built(built).expect("its own geometry");
+        },
+    );
+}
+
+#[test]
+fn a_release_before_the_queue_is_done_forgets_the_surface_of_a_device_still_there() {
+    in_child(
+        "a_release_before_the_queue_is_done_forgets_the_surface_of_a_device_still_there",
+        || {
+            let mut gpu = software(BUDGET);
+            let visual = visual();
+            let surface = surface(&mut gpu, &visual);
+            let (built, buf) = square(&mut gpu, &mut Mesh::new());
+            assert_eq!(
+                gpu.present(&surface, &buf, &[&built], ORIGIN),
+                Ok(ONE_DRAWN)
+            );
+            let gate = gpu.hold();
+            let charged = gpu.charged();
+            assert_eq!(
+                gpu.release_polling(surface, 20).ok(),
+                Some(Released::Forgotten),
+                "twenty polls and the queue never reaches the marker"
+            );
+            assert_eq!(
+                (gpu.charged(), Gpu::poisoned()),
+                (charged, true),
+                "no rest proved, so no surface dropped, whatever the device looks like"
+            );
+            gate.open();
             gpu.release_built(built).expect("its own geometry");
         },
     );

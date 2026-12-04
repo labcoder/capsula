@@ -26,7 +26,9 @@ impl Gpu {
     }
 
     /// Reads where the device stands, without polling wgpu. A removal is latched as a loss. Work
-    /// handed since the last marker gets a marker queued behind it and the wake armed for it. A
+    /// handed since the last marker gets a marker queued behind it and the wake armed for it; a
+    /// marker the queue or the wake refuses leaves the work handed, so the next read tries again
+    /// and a loss before then counts as one with work in flight. A
     /// marker read as reached proves rest: the read tells reached from removed at once, so rest
     /// is only ever proved for a device that was still there, and a removal can't be undone, so
     /// one that comes later finds nothing in flight.
