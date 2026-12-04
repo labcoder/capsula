@@ -1,10 +1,9 @@
 //! Erasing every credential this profile wrote, for Delete everything (OSC-917).
 //!
-//! The authority and the stamps alone say which names are this profile's, and a name counts as
-//! gone only when a later lifetime than its delete finds it absent before deleting anything, so an
-//! erase runs two passes in two authority lifetimes and the second one verifies. None of an
-//! ordinary open's sweeps run: another profile's orphans, and the unstamped names earlier builds
-//! wrote, which any profile of this edition may own, aren't this erase's to delete.
+//! Only the authority's generation rows say which names are this profile's: a pathname stamp
+//! names where a profile was, not which one it was. A name counts as gone only when a later
+//! lifetime than its delete finds it absent before deleting anything, so an erase runs two passes
+//! in two authority lifetimes and the second one verifies. None of an ordinary open's sweeps run.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -47,8 +46,8 @@ pub(crate) enum Erased {
 }
 
 impl<S: CredentialStore> Vault<S> {
-    /// Erases every name this profile's authority knows or its stamp claims, in two authority
-    /// lifetimes. `Clean` is the proof the caller needs before it deletes the authority.
+    /// Erases every name this profile's authority knows, in two authority lifetimes. `Clean` is
+    /// the proof the caller needs before it deletes the authority.
     pub(crate) fn erase(store: S, service: &str, session: Arc<SessionLock>) -> Erased {
         let own = session.authority_path().to_path_buf();
         // The authority and SQLite's side files must be plain files with one name. Holding them
@@ -138,13 +137,12 @@ impl<S: CredentialStore> Vault<S> {
     }
 }
 
-/// Deletes each generation name and each name earlier builds wrote that is provably this
-/// profile's: a generation `authority` knows, or in the legacy layout a name stamped with its
-/// authority's path. An unstamped legacy
-/// name earlier builds wrote, or any unstamped name with no authority to ask, may be another
-/// profile's or app's: it stays untouched and the erase isn't clean. Returns whether nothing of
-/// this profile's, or that may be, was there, and how many unstamped generations the authority
-/// disowns.
+/// Deletes each listed generation name `authority` knows; nothing else proves a name is this
+/// profile's. In the legacy layout a name that may still be this profile's stays untouched and
+/// the erase isn't clean: one stamped with this authority's path, which a profile that lived here
+/// and moved away carries too, an unstamped name earlier builds wrote, or any unstamped name with
+/// no authority to ask. Returns whether nothing of this profile's, or that may be, was
+/// there, and how many unstamped generations the authority disowns.
 fn erase_listed(
     store: &dyn CredentialStore,
     service: &str,
@@ -171,7 +169,7 @@ fn erase_listed(
             (Some(found), Some(authority)) => authority.knows(found)?,
             _ => false,
         };
-        if known || (!recorded_only && stamped.owner.as_deref() == Some(own)) {
+        if known {
             clean = false;
             store.delete(&stamped.target).ok();
         } else if recorded_only || stamped.owner.is_none() {
@@ -180,6 +178,8 @@ fn erase_listed(
             } else {
                 clean = false;
             }
+        } else if stamped.owner.as_deref() == Some(own) {
+            clean = false;
         }
     }
     Ok((clean, unattributed))
@@ -188,9 +188,54 @@ fn erase_listed(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kumochi_protocol::constants::SESSION_LOCK;
+
     use crate::connections::authority::Missing;
     use crate::connections::vault::fake::FakeStore;
     use crate::test_support::Scratch;
+
+    #[test]
+    fn legacy_erase_at_a_reused_path_keeps_the_moved_profiles_credential() {
+        let scratch = Scratch::new("erase-reused-path");
+        let root = scratch.dir().join("profile");
+        let path = root.join(SESSION_LOCK);
+        let moved = scratch.dir().join("moved");
+        let store = FakeStore::default();
+        let service = "erase-reused-path";
+        let mut original = Vault::with_service(store.clone(), service, &path).unwrap();
+        original.save_anthropic_key(b"original-fixture").unwrap();
+        let original_name = store.names().pop().unwrap();
+        drop(original);
+        std::fs::rename(root, &moved).unwrap();
+
+        let mut fresh = Vault::with_service(store.clone(), service, &path).unwrap();
+        fresh.save_anthropic_key(b"replacement-fixture").unwrap();
+        drop(fresh);
+        assert_eq!(store.names().len(), 2);
+
+        let lock = Arc::new(SessionLock::try_acquire(&path).unwrap());
+        for lifetime in [Lifetime::First, Lifetime::Verifying] {
+            let mut vault = Vault::for_erase(store.clone(), service, Arc::clone(&lock)).unwrap();
+            let status = vault.erase_pass(lock.authority_path(), lifetime).unwrap();
+            assert_eq!(
+                store.names().as_slice(),
+                std::slice::from_ref(&original_name)
+            );
+            assert_eq!(status, Erased::Remains, "the kept name is reported");
+        }
+
+        let relocated = Vault::with_service(store, service, &moved.join(SESSION_LOCK)).unwrap();
+        assert!(
+            relocated
+                .read_bytes(Kind::AnthropicKey)
+                .unwrap()
+                .unwrap()
+                .expose()
+                .as_slice()
+                == b"original-fixture",
+            "the moved profile still loads its own key"
+        );
+    }
 
     #[derive(Clone, Copy)]
     enum AnchorLoss {

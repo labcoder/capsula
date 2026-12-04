@@ -158,7 +158,7 @@ fn a_refused_delete_remains_and_keeps_its_row() {
 
 #[cfg(windows)]
 #[test]
-fn with_no_authority_only_its_own_stamps_go() {
+fn with_no_authority_no_stamp_deletes_a_name() {
     let (_scratch, path, service, store) = setup("erase-no-authority");
     let held = lock(&path);
     let own = held.authority_path().to_path_buf();
@@ -174,11 +174,11 @@ fn with_no_authority_only_its_own_stamps_go() {
     assert_eq!(
         Vault::erase(store.clone(), &service, held),
         Erased::Remains,
-        "a name was still there to delete"
+        "a name stamped with this path may be a moved profile's, and may be this one's"
     );
-    assert!(!present(&store, &mine));
-    assert!(present(&store, &theirs) && present(&store, &stranger));
+    assert!(present(&store, &mine) && present(&store, &theirs) && present(&store, &stranger));
     assert!(!own.exists(), "an erase never makes an authority");
+    store.delete(&mine).expect("its owner deletes it");
     assert_eq!(
         Vault::erase(store.clone(), &service, lock(&path)),
         Erased::Remains,
@@ -239,7 +239,7 @@ fn an_authority_with_a_second_name_is_never_opened() {
 
 #[cfg(windows)]
 #[test]
-fn an_earlier_builds_name_goes_only_when_its_stamp_says_its_ours() {
+fn an_earlier_builds_name_never_goes_on_its_stamp() {
     let (_scratch, path, service, store) = setup("erase-legacy");
     open(&store, &service, &path).host_id().expect("host");
     let mut legacy = account_targets(&service);
@@ -254,7 +254,10 @@ fn an_earlier_builds_name_goes_only_when_its_stamp_says_its_ours() {
         present(&store, &anyones),
         "another profile of this edition may own it"
     );
-    assert!(!present(&store, &mine));
+    assert!(
+        present(&store, &mine),
+        "a path stamp isn't a profile's identity"
+    );
 }
 
 #[test]
