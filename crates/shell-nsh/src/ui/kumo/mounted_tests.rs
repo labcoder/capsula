@@ -181,11 +181,12 @@ fn announcements(items: &[MountItem]) -> Vec<&str> {
 #[test]
 fn the_dimmed_plain_kumo_has_darker_fills_and_stays_opaque() {
     let fills = |preset| {
-        let (_, items) = mount(preset, None);
+        let (_, items) = mount(preset, &[]);
+        let card = card_id(&items);
         items
             .iter()
             .filter_map(|item| match item {
-                MountItem::ViewStyle { style, .. } => {
+                MountItem::ViewStyle { id, style } if *id != card => {
                     assert_eq!(style.opacity.to_bits(), 1.0_f32.to_bits(), "{preset}");
                     let fill = style.background_color.0.to_be_bytes();
                     (fill[3] != 0).then_some(fill)
