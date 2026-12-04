@@ -179,11 +179,12 @@ pub(crate) fn place(
         geometry.local_shape(geometry.shapes.pill());
     let [_, _, window_width, window_height, _] = local(geometry.envelope);
     let [px, py, pw, ph, _] = geometry.local_shape(geometry.shapes.panel());
-    let settled_unit = between(width, 40.0, header) / BODY;
+    let peek_unit = width / BODY;
+    let settled_unit = between(peek_unit, 40.0 / BODY, header);
     let header_x = px + 40.0_f32.min(pw * 0.5);
     let header_y = py + 41.0_f32.min(ph);
     let peek_x = square_left + square_width / 2.0;
-    let peek_y = (top + SINK * (width / BODY)).max(HEAD * (width / BODY));
+    let peek_y = (top + SINK * peek_unit).max(HEAD * peek_unit);
     let (perch_x, perch_y) = (
         between(peek_x, header_x, header),
         between(peek_y, header_y, header),
@@ -198,13 +199,13 @@ pub(crate) fn place(
         });
     }
     let bar = [bar_left + bar_width / 2.0, bar_top + bar_height / 2.0];
-    let unit = between(width * 0.35 / BODY, settled_unit, travel);
+    let unit = between(peek_unit * 0.35, settled_unit, travel);
     let x = between(bar[0], perch_x, travel);
     let y = between(bar[1], perch_y, travel);
     let reach = (BOX[1] * unit).min(y);
     let surface = between(bar[1], between(top, header_y, header), travel);
     let near = if bar[1] < top {
-        [peek_x, peek_y - 1.014 * (width / BODY)]
+        [peek_x, peek_y - 1.014 * peek_unit]
     } else if bar[1] > top + card_height {
         [peek_x, top + card_height]
     } else if bar[0] < left {
@@ -212,18 +213,9 @@ pub(crate) fn place(
     } else {
         [left + card_width, top + card_height / 2.0]
     };
-    let near = [
-        between(
-            bar[0],
-            between(near[0], bar[0].clamp(px, px + pw), header),
-            travel,
-        ),
-        between(
-            bar[1],
-            between(near[1], bar[1].clamp(py, py + ph), header),
-            travel,
-        ),
-    ];
+    let panel_near = [bar[0].clamp(px, px + pw), bar[1].clamp(py, py + ph)];
+    let near =
+        std::array::from_fn(|i| between(bar[i], between(near[i], panel_near[i], header), travel));
     let mut puffs = trail(near, bar, travel);
     let mut edges = [
         x - BOX[0] * unit,
@@ -253,7 +245,11 @@ pub(crate) fn place(
         puff[0] -= x0;
         puff[1] -= y0;
     }
-    let landing = if header > 0.0 { header * travel } else { travel };
+    let landing = if header > 0.0 {
+        header * travel
+    } else {
+        travel
+    };
     Some(Place {
         frame: [x0, y0, x1 - x0, y1 - y0],
         k: [x - x0, y - y0, unit, (y - surface) / unit],

@@ -35,7 +35,9 @@ impl Glass {
         geometry.envelope = if self == Self::Dock {
             geometry.proxy
         } else {
-            geometry.shapes.panel_envelope(geometry.area, geometry.scale)
+            geometry
+                .shapes
+                .panel_envelope(geometry.area, geometry.scale)
         };
         geometry.panel = match self {
             Self::Panel(ticket) => Some(ticket),
@@ -163,8 +165,10 @@ impl Shell {
             }
             _ => {}
         }
-        if matches!(event, Event::PeekClicked | Event::DoubleTap | Event::TrayClicked | Event::TrayOpen)
-            && (self.quit || self.dock.settled() || !matches!(position, Shown::At(_)))
+        if matches!(
+            event,
+            Event::PeekClicked | Event::DoubleTap | Event::TrayClicked | Event::TrayOpen
+        ) && (self.quit || self.dock.settled() || !matches!(position, Shown::At(_)))
         {
             return;
         }
@@ -186,7 +190,10 @@ impl Shell {
                 Effect::HidePanel { opening, restore } => {
                     self.capture.revoke();
                     peek.hiding = Some(opening.id());
-                    TypingAsk::Hide { opening: opening.id(), restore }
+                    TypingAsk::Hide {
+                        opening: opening.id(),
+                        restore,
+                    }
                 }
                 Effect::ShowWindow { .. } | Effect::HideWindow(_) | Effect::Wake(_) => {
                     unreachable!("this host requests only the Chat field")
@@ -212,7 +219,9 @@ impl Shell {
     pub(super) fn typed(&mut self, event: TypingEvent, now: Instant) {
         let (id, report) = match event {
             TypingEvent::Hidden(id) => {
-                if let Some(peek) = &mut self.peek && peek.hiding == Some(id) {
+                if let Some(peek) = &mut self.peek
+                    && peek.hiding == Some(id)
+                {
                     peek.hiding = None;
                 }
                 return;

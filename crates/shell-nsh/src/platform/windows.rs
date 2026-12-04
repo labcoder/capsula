@@ -70,7 +70,8 @@ use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, Components, Root
 use super::backstop::{Backstop, Order};
 use super::capture::{Answer, Ask, Held, Op, Reply};
 use super::shell::{
-    self, ANSWER, Act, Begun, DockGeometry, NativeEvent, Next, Post, Quit, TypingAsk, Verdict, before,
+    self, ANSWER, Act, Begun, DockGeometry, NativeEvent, Next, Post, Quit, TypingAsk, Verdict,
+    before,
 };
 use crate::launch::{Launch, LaunchError};
 use crate::ui::kumo::Preset;

@@ -1,0 +1,278 @@
+use std::cell::Cell;
+use std::future::{pending, ready};
+use std::task::{Context, Poll, Waker};
+
+use kumochi_shell_core::presence::exclusion::machine::Slot;
+use kumochi_shell_core::presence::surface::{Outcome, SurfaceId};
+
+use super::super::binding::tests::{Window, panel_under};
+use super::super::dock::tests::inside;
+use super::*;
+
+/// A top-level window of the test's thread, 0x0 and shown without activation, as the pin
+/// shows the panel.
+fn shown() -> Window {
+    let window = Window::top_level();
+    presence::place(window.0, [0, 0, 0, 0]).expect("shown");
+    window
+}
+
+/// An activation that counts its calls and takes nothing.
+fn counted(tries: &Cell<u32>) -> impl Fn(HWND) -> Result<Option<Foreground>, WindowError> {
+    move |_| {
+        tries.set(tries.get() + 1);
+        Ok(None)
+    }
+}
+
+/// Serves `opening`; the tests have no dock to measure.
+fn serve(opening: u64) {
+    let frame = frame(opening, Position::Center);
+    assert!(matches!(frame, Some(Err(WindowError::NotWin32))), "no dock");
+}
+
+fn hidden<const RESTORE: bool>(opening: u64) -> Option<bool> {
+    hide(TypingAsk::Hide {
+        opening,
+        restore: RESTORE,
+    })
+}
+
+#[test]
+fn a_window_ref_without_a_show_refuses_once_and_does_not_revive() {
+    let (send, reports) = async_channel::unbounded();
+    let panel = Panel::new(send, Owner::detached());
+    let now = Instant::now();
+    let (arrival, stopped) = panel.begin(1, now);
+    panel.window_life.set(Some(1));
+    // The framework's app-root ref has no platform window and ignores close requests.
+    panel
+        .window
+        .replace(Some(nsh_core::element::desktop::main_window()));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert_eq!(
+        pin!(panel.await_arrival(1, stopped, ready(()))).poll(&mut cx),
+        Poll::Ready(())
+    );
+    assert!(matches!(
+        reports.try_recv(),
+        Ok(NativeEvent::Typing(TypingEvent::Refused(1)))
+    ));
+    assert!(panel.window.borrow().is_none() && panel.window_life.get().is_none());
+    assert!(
+        !arrival.live(now),
+        "even a native call already queued is fenced"
+    );
+    let (next, cancelled) = panel.begin(2, now);
+    panel.open(1, None);
+    panel.finish(1, TypingEvent::Activated(1), now);
+    assert!(reports.is_empty() && next.live(now));
+    panel.finish(2, TypingEvent::Activated(2), now);
+    assert!(matches!(
+        reports.try_recv(),
+        Ok(NativeEvent::Typing(TypingEvent::Activated(2)))
+    ));
+    assert_eq!(
+        pin!(panel.await_arrival(2, cancelled, pending())).poll(&mut cx),
+        Poll::Ready(())
+    );
+    assert!(reports.is_empty(), "activation cancelled the timeout");
+    let (late, _stopped) = panel.begin(3, now);
+    panel.finish(3, TypingEvent::Activated(3), late.due);
+    assert!(matches!(
+        reports.try_recv(),
+        Ok(NativeEvent::Typing(TypingEvent::Refused(3)))
+    ));
+}
+
+#[test]
+fn hiding_or_refusing_a_reopen_keeps_the_mounted_field_and_fences_late_focus() {
+    for refused_first in [false, true] {
+        let (send, reports) = async_channel::unbounded();
+        let panel = Panel::new(send, Owner::detached());
+        let now = Instant::now();
+        panel.window_life.set(Some(1));
+        panel
+            .window
+            .replace(Some(nsh_core::element::desktop::main_window()));
+
+        let (opening, _stopped) = panel.begin(2, now);
+        assert!(opening.live(now));
+        if refused_first {
+            panel.finish(2, TypingEvent::Refused(2), now);
+            assert!(matches!(
+                reports.try_recv(),
+                Ok(NativeEvent::Typing(TypingEvent::Refused(2)))
+            ));
+        }
+        assert!(panel.end_opening(2));
+        assert!(
+            !opening.live(now),
+            "the pending native activation is fenced"
+        );
+
+        let (reopened, _reopened_stopped) = panel.begin(3, now);
+        panel.finish(2, TypingEvent::Activated(2), now);
+        assert!(
+            reports.is_empty(),
+            "the old activation never focuses the field"
+        );
+        assert!(reopened.live(now));
+        assert_eq!(
+            panel.window_life.get(),
+            Some(1),
+            "draft survives; refused_first={refused_first}"
+        );
+        assert!(panel.window.borrow().is_some());
+    }
+}
+
+#[test]
+fn tray_departure_rechecks_the_confirmed_panel_not_just_the_process() {
+    let (window, proxy, unrelated) = (shown(), shown(), shown());
+    let _marker = panel_under(window.0);
+    let at = |front, closed| location(window.0, front, Some(proxy.0), closed);
+    assert_eq!(at(window.0, true), Location::Panel, "focus restored");
+    assert_eq!(at(proxy.0, false), Location::Transient, "tray menu");
+    assert_eq!(
+        at(proxy.0, true),
+        Location::Elsewhere(proxy.0.0.addr()),
+        "menu gone"
+    );
+    assert_eq!(
+        at(unrelated.0, true),
+        Location::Elsewhere(unrelated.0.0.addr()),
+        "same PID alone isn't ownership"
+    );
+    assert_eq!(
+        at(HWND::default(), true),
+        Location::Unknown,
+        "null is not a departure"
+    );
+    presence::hide(window.0).expect("hidden");
+    assert_eq!(
+        at(window.0, true),
+        Location::Elsewhere(0),
+        "an invisible field isn't active"
+    );
+    serve(1);
+    assert_eq!(departure(2), None, "another opening");
+    assert_eq!(hidden::<false>(1), Some(true));
+    assert_eq!(departure(1), None, "retired");
+}
+
+#[test]
+fn a_discarded_fields_late_edit_cannot_overwrite_the_root_draft() {
+    let (send, _) = async_channel::unbounded();
+    let panel = Panel::new(send, Owner::detached());
+    panel.opening.set(Some(1));
+    panel.window_life.set(Some(1));
+    panel.edited(1, "draft");
+    panel.discard();
+    panel.edited(1, "retired");
+    panel.window_life.set(Some(2));
+    panel.edited(1, "stale");
+    assert_eq!(*panel.draft.borrow(), "draft");
+    panel.edited(2, "");
+    assert!(
+        panel.draft.borrow().is_empty(),
+        "clearing the draft is also an edit"
+    );
+}
+
+#[test]
+fn an_opening_activates_once() {
+    let window = shown();
+    let _marker = panel_under(window.0);
+    let tries = Cell::new(0);
+    serve(1);
+    let activated = Some(TypingEvent::Activated(1));
+    assert_eq!(show(1, counted(&tries), || window.0), activated);
+    let again = show(1, counted(&tries), || window.0);
+    assert_eq!(again, Some(TypingEvent::Shown(1)), "once");
+    assert_eq!(tries.get(), 1);
+}
+
+#[test]
+fn an_activation_that_asks_again_inside_it_is_not_repeated() {
+    let window = shown();
+    let _marker = panel_under(window.0);
+    let tries = Cell::new(0);
+    let inner = Cell::new(None);
+    serve(1);
+    let reentered = |hwnd| {
+        inner.set(show(1, counted(&tries), || window.0));
+        counted(&tries)(hwnd)
+    };
+    let activated = Some(TypingEvent::Activated(1));
+    assert_eq!(show(1, reentered, || window.0), activated);
+    assert_eq!(inner.get(), Some(TypingEvent::Shown(1)), "latched before");
+    assert_eq!(tries.get(), 1);
+}
+
+#[test]
+fn the_field_is_offered_only_once_the_panel_is_read_back_in_front() {
+    let window = shown();
+    let _marker = panel_under(window.0);
+    serve(1);
+    let refused = show(1, |_| Ok(None), HWND::default);
+    assert_eq!(refused, Some(TypingEvent::Refused(1)), "not in front");
+    serve(2);
+    let refused = show(2, |_| Err(WindowError::Activate), || window.0);
+    assert_eq!(refused, Some(TypingEvent::Refused(2)), "kept out");
+    serve(3);
+    let activated = show(3, |_| Ok(None), || window.0);
+    assert_eq!(activated, Some(TypingEvent::Activated(3)));
+}
+
+#[test]
+fn an_unidentified_or_hidden_panel_is_refused() {
+    let window = Window::top_level();
+    let tries = Cell::new(0);
+    serve(1);
+    let refused = show(1, counted(&tries), || window.0);
+    assert_eq!(refused, Some(TypingEvent::Refused(1)), "no marker");
+    let _marker = panel_under(window.0);
+    serve(2);
+    let refused = show(2, counted(&tries), || window.0);
+    assert_eq!(refused, Some(TypingEvent::Refused(2)), "not shown");
+    assert_eq!(tries.get(), 0, "never activated");
+}
+
+#[test]
+fn an_older_openings_asks_do_nothing() {
+    let window = shown();
+    let _marker = panel_under(window.0);
+    let tries = Cell::new(0);
+    serve(1);
+    serve(2);
+    let stale = show(1, counted(&tries), || window.0);
+    assert_eq!(stale, Some(TypingEvent::Shown(1)));
+    assert_eq!(hidden::<true>(1), Some(false));
+    assert_eq!(tries.get(), 0, "never activated for the older one");
+    let activated = Some(TypingEvent::Activated(2));
+    assert_eq!(show(2, counted(&tries), || window.0), activated);
+    assert_eq!(hidden::<false>(2), Some(true));
+    assert_eq!(hidden::<false>(2), Some(false), "served once");
+}
+
+#[test]
+fn a_typing_ask_inside_a_dock_turn_waits_for_it() {
+    let window = shown();
+    let _marker = panel_under(window.0);
+    let dock = Window::top_level();
+    let surface = SurfaceId {
+        slot: Slot::Dock,
+        life: 1,
+    };
+    let turn = inside(surface, dock.0, Outcome::Done, || {
+        assert!(frame(1, Position::Center).is_none());
+        assert_eq!(show(1, |_| Ok(None), || window.0), None);
+        assert_eq!(hidden::<false>(1), None);
+    });
+    assert_eq!(turn, Outcome::Done);
+    serve(1);
+    let activated = show(1, |_| Ok(None), || window.0);
+    assert_eq!(activated, Some(TypingEvent::Activated(1)));
+    assert_eq!(hidden::<false>(1), Some(true));
+}

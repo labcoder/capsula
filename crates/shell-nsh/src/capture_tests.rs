@@ -417,12 +417,17 @@ fn a_closing_panels_last_pixels_stay_fenced_until_its_own_hidden_receipt() {
     let (mut shell, _) = connected(now);
     shell.native(NativeEvent::OpenTyping, now);
     for event in [
-        TypingEvent::Shown(1), TypingEvent::Activated(1), TypingEvent::Dismissed(1),
+        TypingEvent::Shown(1),
+        TypingEvent::Activated(1),
+        TypingEvent::Dismissed(1),
         TypingEvent::Hidden(0),
     ] {
         shell.native(NativeEvent::Typing(event), now);
     }
-    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Err(Refusal::TypingChanging));
+    assert_eq!(
+        shell.request_capture(HOLD, ADMITTED, now),
+        Err(Refusal::TypingChanging)
+    );
     shell.native(NativeEvent::Typing(TypingEvent::Hidden(1)), now);
     assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
 }

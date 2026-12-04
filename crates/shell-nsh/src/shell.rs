@@ -537,11 +537,14 @@ impl Shell {
                 None
             }
             NativeEvent::TrayClicked | NativeEvent::TrayOpen => {
-                self.surface(if matches!(event, NativeEvent::TrayOpen) {
-                    SurfaceEvent::TrayOpen
-                } else {
-                    SurfaceEvent::TrayClicked
-                }, now);
+                self.surface(
+                    if matches!(event, NativeEvent::TrayOpen) {
+                        SurfaceEvent::TrayOpen
+                    } else {
+                        SurfaceEvent::TrayClicked
+                    },
+                    now,
+                );
                 None
             }
             NativeEvent::Typing(event) => {

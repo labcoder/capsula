@@ -153,9 +153,7 @@ impl DockUi {
         let bounds = g.proxy;
         match self.proxy.reshape(bounds, spans) {
             Ok(_) if binding::bounds(self.proxy.hwnd()) == Some(bounds) => Ok(()),
-            Ok(_) | Err(WindowError::MaskSize) => {
-                self.proxy.replace_mask(bounds, spans).map(drop)
-            }
+            Ok(_) | Err(WindowError::MaskSize) => self.proxy.replace_mask(bounds, spans).map(drop),
             Err(error) => Err(error),
         }
     }
@@ -293,7 +291,7 @@ pub(super) fn settled(ticket: u64) {
     }
 }
 
-    pub(super) fn preview(settle: Option<u64>) {
+pub(super) fn preview(settle: Option<u64>) {
     if busy() {
         let stamp = match PENDING_PREVIEW.get() {
             Some(Change::Preview(old)) => old.max(settle),
@@ -500,7 +498,9 @@ pub(super) fn busy() -> bool {
 
 pub(super) fn proxy_window() -> Option<HWND> {
     PROXY.with_borrow(|bound| {
-        bound.as_ref().and_then(|(window, gone)| (!gone.get()).then_some(*window))
+        bound
+            .as_ref()
+            .and_then(|(window, gone)| (!gone.get()).then_some(*window))
     })
 }
 

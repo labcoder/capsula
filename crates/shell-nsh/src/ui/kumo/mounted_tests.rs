@@ -1,7 +1,7 @@
 //! Kumo's view mounted on `NativeShell`'s core with no window and no GPU: what it asks of the frame
 //! clock, what it sends the renderer, and what a step of the core allocates.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Weak;
 use std::time::{Duration, SystemTime};
 
@@ -26,13 +26,13 @@ use crate::ui::{card, theme};
 thread_local! {
     static OFFER: RefCell<Weak<u64>> = const { RefCell::new(Weak::new()) };
     static SETTLED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    static PLACEMENTS: Cell<Vec<(u64, Option<DockGeometry>)>> = const { Cell::new(Vec::new()) };
 }
 
-/// A preset's name and the visibility changes after mounting, in milliseconds.
+/// A preset's name for the mounted view.
 #[derive(Clone, PartialEq, Props)]
 struct PeekProps {
     preset: String,
-    changes: Vec<(u64, Option<DockGeometry>)>,
 }
 
 /// The open peek on a placed dock, as the dock's view mounts it.
@@ -45,7 +45,7 @@ impl Component for Peek {
     fn view(props: PeekProps, _: Scope<NoEvent>) -> impl IntoElement {
         let open = open();
         let geometry = signal(Some(open));
-        for (after, placed) in props.changes {
+        for (after, placed) in PLACEMENTS.take() {
             spawn(async move {
                 timer(Duration::from_millis(after)).await;
                 geometry.set(placed);
@@ -122,6 +122,7 @@ fn mount_placed(
     changes: Vec<(u64, Option<DockGeometry>)>,
 ) -> (Mounted, Vec<MountItem>) {
     SETTLED.with_borrow_mut(Vec::clear);
+    PLACEMENTS.set(changes);
     let clock = Clock::manual(SystemTime::UNIX_EPOCH);
     // An hour ahead of the system's clock, so a step that read that one comes before the mount.
     clock.advance_to(clock.now() + Duration::from_secs(3600));
@@ -131,7 +132,6 @@ fn mount_placed(
     let preset = preset.to_owned();
     core.mount_root(&Root::new::<Peek>(move || PeekProps {
         preset: preset.clone(),
-        changes: changes.clone(),
     }));
     let items = core.commit().map(|batch| batch.items).unwrap_or_default();
     let at = clock.now();
@@ -500,6 +500,38 @@ fn a_display_change_lands_on_the_new_panel_and_a_reduced_close_keeps_it_still() 
         }
         SETTLED.with_borrow(|tickets| assert_eq!(tickets, &[7]));
     }
+}
+
+#[test]
+fn an_open_withdrawn_before_its_first_frame_releases_its_envelope() {
+    let rest = DockGeometry {
+        visibility: Some(Visibility::Rest),
+        ..open()
+    };
+    let panel = DockGeometry {
+        envelope: rest.shapes.panel_envelope(rest.area, rest.scale),
+        panel: Some(19),
+        ..rest
+    };
+    let (mut mounted, _) = mount_placed(
+        "quiet",
+        vec![
+            (100, Some(rest)),
+            (802, Some(panel)),
+            (
+                803,
+                Some(DockGeometry {
+                    panel: None,
+                    ..panel
+                }),
+            ),
+        ],
+    );
+    for _ in 0..51 {
+        mounted.step();
+    }
+    SETTLED.with_borrow(|tickets| assert_eq!(tickets, &[19]));
+    assert!(!mounted.core.wants_frame());
 }
 
 #[test]

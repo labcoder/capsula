@@ -1035,7 +1035,10 @@ fn a_tray_open_requires_a_placed_dock_and_escape_never_restores_the_taskbar() {
     assert_eq!(owed(&mut shell), ["Open { opening: 1, position: Center }"]);
     active(&mut shell, 1);
     shell.native(NativeEvent::TrayOpen, now);
-    assert!(owed(&mut shell).is_empty(), "menu Open is not the icon toggle");
+    assert!(
+        owed(&mut shell).is_empty(),
+        "menu Open is not the icon toggle"
+    );
     assert_eq!(
         typed(&mut shell, [TypingEvent::Dismissed(1)]),
         ["Hide { opening: 1, restore: false }"]
