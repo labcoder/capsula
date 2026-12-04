@@ -177,10 +177,9 @@ run: there's no list of versions.
   then the Windows folder, never the brain's own `PATH`, and there's no `PATHEXT`. The Windows
   test sets a known parent `PATH` in an isolated test process rather than relying on Cargo's
   test-executable layout. `auth login` gets the same environment, and Kumochi sets no `BROWSER`.
-  Claude Code's opener runs as a child
-  of the launch, so it inherits this environment and the brain's jobs, and on Windows no browser
-  came up, either with its own `rundll32 url,OpenURL` or with `BROWSER` set to explorer.exe. The
-  cause is unconfirmed (OSC-244).
+  Claude Code's opener runs as a child of the launch, so it inherits this environment and the
+  brain's jobs. On Windows no browser came up, either with its own `rundll32 url,OpenURL` or with
+  `BROWSER` set to explorer.exe. The cause is unconfirmed (OSC-244).
 - **Ownership.** C3 returns owned `LaunchData`; C2 and C5a keep it alive and borrow it into
   `platform::Launch` with the exe, the `work` folder, the stdio and the jobs. C3 starts nothing.
 
