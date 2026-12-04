@@ -324,7 +324,7 @@ fn messages(state: Rc<ProxyState>) -> Messages {
                             send(&state.hover.events, PresenceEvent::Position(index));
                         }
                         Ok(Some(TrayPick::Retry)) => {
-                            send(&state.hover.events, PresenceEvent::Retry)
+                            send(&state.hover.events, PresenceEvent::Retry);
                         }
                         Ok(Some(TrayPick::Quit)) => send(&state.hover.events, PresenceEvent::Quit),
                         Ok(None | Some(TrayPick::Open)) => {}
