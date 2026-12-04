@@ -314,6 +314,57 @@ fn a_key_send_whose_model_a_refresh_dropped_is_refused_at_the_grant() {
 }
 
 #[test]
+fn a_screen_replay_without_a_picture_cannot_write_after_image_capability_is_lost() {
+    use crate::context::InputItem;
+    use crate::engines::Opaque;
+
+    for granted_first in [false, true] {
+        let mut core = typed(vec![Input::Engines(CHATGPT, pictured(7, &["m"]))]);
+        let Input::ContextBuilt(mut replay) = built_for(key(), &choice(CHATGPT, "m")) else {
+            unreachable!();
+        };
+        replay.result.as_mut().expect("built").request.input.insert(
+            0,
+            InputItem::ScreenDraw(Opaque::new(b"{}".to_vec()).unwrap()),
+        );
+        assert!(started(&core.handle(Input::ContextBuilt(replay)).unwrap()));
+        let ask = || Input::SendReady {
+            key: SendKey::Build(key()),
+            hold: None,
+        };
+        let lease = granted_first.then(|| lease_of(&core.handle(ask()).unwrap()));
+        let grant = lease.map(|lease| core.picture_grant(lease).expect("protected replay"));
+        core.handle(Input::Engines(CHATGPT, pictured(7, &[])))
+            .expect("same account, same model, no image capability");
+        let effects = if let Some(lease) = lease {
+            let grant = grant.unwrap();
+            assert!(!grant.is_open());
+            core.handle(Input::Engines(CHATGPT, pictured(7, &["m"])))
+                .expect("readmitted catalog");
+            assert!(
+                !grant.is_open(),
+                "restoring the fact cannot reopen the old grant"
+            );
+            core.handle(Input::SendUnsent { lease }).unwrap()
+        } else {
+            let refused = core.handle(ask()).unwrap();
+            assert!(refused.contains(&Effect::Rebuild(SendKey::Build(key()))));
+            assert!(
+                !refused
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::Grant(_)))
+            );
+            refused
+        };
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Store(StoreOp::BuildContext(build))
+                if build.key.run == R && build.key.round == 1 && build.key.attempt == 2
+        )));
+    }
+}
+
+#[test]
 fn only_a_chatgpt_route_gets_a_bearer() {
     for (kind, bearer) in [(CHATGPT, Some(ConnectionTag(7))), (CLAUDE, None)] {
         let mut core = typed(vec![ready(CHATGPT, 7, &["m"]), ready(CLAUDE, 7, &["m"])]);

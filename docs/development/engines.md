@@ -41,7 +41,15 @@ assistant message. Unspoken drawing narration follows its matching native draw c
 assistant message; the provider items, including refusals and final-only text, stay intact.
 Native replay groups all lines for one draw call at its boundary, so it doesn't preserve ordinary
 text interleaved between those lines as live Chat and saved history do.
-Narration without a matching native call stays with the saved reply text. An Anthropic key round
+Narration without a matching native call stays with the saved reply text. The page reader
+resolves image capability for the selected model on the run's sign-in. Without a positive
+catalog entry, the builder uses the screen-free drawings line and omits stored ChatGPT screen-draw
+calls together with their results; it keeps ordinary calls and narration. The writer marks a
+draw public only if its records identify an overlay and its run received no protected context.
+An overlay drawn using a picture, an ambiguous or scrubbed draw, and a legacy draw without
+provenance are all protected. Image capability doesn't relax the
+existing sign-in check for replay or the exact-recipient check for a live drawing digest.
+An Anthropic key round
 stores only its calls, each a `tool_use` item of its id,
 name and input, so its text replays as written, beside them. Its writer requires exactly one
 result per call, with no repeated or stray IDs. Replay checks that each call group is fully
@@ -219,6 +227,8 @@ sequenceDiagram
   coordinator closes it as soon as the run may no longer send that picture: its route's fact no
   longer lists the model as taking images (`ChatGPT`'s is its catalog's `input_modalities`, and a
   loss holds for the rest of the run), the picture is withdrawn, or the run's sign-in changes.
+  A ChatGPT send replaying a stored screen draw also rechecks that catalog entry at send
+  admission and uses a revocable grant even if it carries no current picture or drawing digest.
   A send that carries a protected drawing digest without a picture carries one too: it also closes when showing the screen is turned off (which removes
   screen scenes and drops private overlays out of outbound digests while leaving them visible
   locally), when a carried drawing changes or queues a failed cut, when the run ends, or, on a
