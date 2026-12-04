@@ -1848,7 +1848,7 @@ impl Coordinator {
             run.gate = gate::ReplyGate::default();
         }
         run.control.0.cancel();
-        self.close_digest_grants(run.id);
+        self.close_context_grants(run.id);
         if let Some(lease) = run.progress.screen_grant.take() {
             effects.push(Effect::Rebuild(lease.id.key));
         }

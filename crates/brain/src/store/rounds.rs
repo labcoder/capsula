@@ -14,7 +14,7 @@ use crate::connections::facts;
 use crate::context::{Body, ConnectionTag, Route};
 use crate::dispatch::ToolOutput;
 use crate::engines::anthropic::encode::{KeyHistory, ToolUse};
-use crate::engines::{CallId, Opaque};
+use crate::engines::{CallId, DRAW, Opaque};
 
 /// The longest stored result read back: a full tool output, plus its call id, escaped, and the
 /// framing around them.
@@ -37,7 +37,14 @@ impl Store {
         items: &[Opaque],
         results: &[(CallId, ToolOutput)],
     ) -> Result<(), StoreError> {
-        self.append_round_events(ids, connection, plain_text(text).as_slice(), items, results)
+        self.append_round_events(
+            ids,
+            connection,
+            plain_text(text).as_slice(),
+            items,
+            results,
+            None,
+        )
     }
 
     pub(crate) fn append_round_events(
@@ -47,6 +54,7 @@ impl Store {
         text: &[NewEvent<'_>],
         items: &[Opaque],
         results: &[(CallId, ToolOutput)],
+        picture_model: Option<&ModelSlug>,
     ) -> Result<(), StoreError> {
         if connection.kind == ConnectionKind::AnthropicKey {
             return Err(StoreError::RoundRecord);
@@ -54,7 +62,7 @@ impl Store {
         let natives = items
             .iter()
             .map(|item| {
-                let body = native_body(connection, item)?;
+                let body = native_body(connection, item, picture_model)?;
                 native(&body)?;
                 Ok(body)
             })
@@ -170,13 +178,25 @@ fn plain_text(text: Option<&str>) -> Option<NewEvent<'_>> {
 
 /// A native item's body: the route that made it, its tag and kind, and the item as the same
 /// JSON value.
-fn native_body(route: Route, item: &Opaque) -> Result<String, StoreError> {
+fn native_body(
+    route: Route,
+    item: &Opaque,
+    picture_model: Option<&ModelSlug>,
+) -> Result<String, StoreError> {
     let item: Value = serde_json::from_slice(item.bytes()).map_err(|_| StoreError::RoundRecord)?;
     if !item.is_object() {
         return Err(StoreError::RoundRecord);
     }
     let kind = facts::of(route.kind).stored;
-    Ok(json!({ "connection": route.tag.0, "kind": kind, "item": item }).to_string())
+    let public_draw = route.kind == ConnectionKind::ChatGpt
+        && picture_model.is_none()
+        && draw_call(&item)
+        && overlay_draw(&item);
+    let mut body = json!({ "connection": route.tag.0, "kind": kind, "item": item });
+    if public_draw {
+        body["public_draw"] = true.into();
+    }
+    Ok(body.to_string())
 }
 
 /// A result's body: the call it answers and its tagged output.
@@ -209,6 +229,9 @@ pub(super) fn native(body: &str) -> Result<Body, StoreError> {
         }
         model
     });
+    let screen_draw = kind == Some(ConnectionKind::ChatGpt)
+        && draw_call(&item)
+        && value["public_draw"].as_bool() != Some(true);
     let bytes = if kind == Some(ConnectionKind::AnthropicKey) {
         let written = members(body)
             .and_then(|members| members.into_iter().find(|(name, _)| name == "item"))
@@ -225,8 +248,33 @@ pub(super) fn native(body: &str) -> Result<Body, StoreError> {
         kind,
         connection: ConnectionTag(connection),
         screen_model,
+        screen_draw,
         item: Opaque::new(bytes).map_err(|_| StoreError::RoundRecord)?,
     })
+}
+
+fn draw_call(item: &Value) -> bool {
+    item["type"] == "function_call" && item["name"] == DRAW
+}
+
+fn overlay_draw(item: &Value) -> bool {
+    use kumochi_scene::{Record, parse_draw_record};
+
+    let args = item["arguments"]
+        .as_str()
+        .and_then(|args| literal(args.as_bytes()).ok());
+    let Some((first, rest)) = args
+        .as_ref()
+        .and_then(|args| args["records"].as_array())
+        .and_then(|records| records.split_first())
+    else {
+        return false;
+    };
+    let parse = |record: &Value| parse_draw_record(&serde_json::to_vec(record).ok()?).ok();
+    matches!(parse(first), Some(Record::Begin(_)))
+        && rest
+            .iter()
+            .all(|record| matches!(parse(record), Some(Record::Step(_) | Record::End(_))))
 }
 
 pub(super) fn result(body: &str) -> Result<Body, StoreError> {

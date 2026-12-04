@@ -43,7 +43,8 @@ pub struct RoundItems {
     pub(crate) items: Vec<Opaque>,
     /// The Anthropic key's calls, in output order: the only items its rounds store.
     pub(crate) key_calls: Vec<ToolUse>,
-    pub(crate) pictured_key_model: Option<ModelSlug>,
+    /// The model whose request carried a picture or other protected screen context.
+    pub(crate) picture_model: Option<ModelSlug>,
     pub(crate) calls: Vec<(CallId, ToolOutput)>,
 }
 
@@ -393,8 +394,9 @@ impl Coordinator {
             .into_iter()
             .filter_map(|open| Some((open.call, open.output?)))
             .collect();
-        let pictured_key_model = current.pictured_key_model().cloned();
-        if pictured_key_model.is_some() {
+        let recipient = current.picture_recipient.as_ref();
+        let picture_model = recipient.map(|to| to.model.clone());
+        if connection.kind == ConnectionKind::AnthropicKey && picture_model.is_some() {
             current.tools.key_results.clone_from(&calls);
             for (_, output) in &mut calls {
                 *output = ToolOutput::Text(crate::dispatch::PICTURE_RESULT.to_owned());
@@ -428,7 +430,7 @@ impl Coordinator {
                 })
                 .collect(),
             key_calls: key_calls.into_iter().map(|(_, call)| call).collect(),
-            pictured_key_model,
+            picture_model,
             calls,
         })));
         Ok(())
