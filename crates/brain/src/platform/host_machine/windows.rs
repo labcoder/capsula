@@ -97,11 +97,14 @@ fn fixed_volume(path: &Path) -> Option<()> {
 
 fn private_folder(path: &Path) -> Result<File, Untrusted> {
     let dir = open(path, Kind::Folder, FILE_LIST_DIRECTORY)?;
-    let readers = Trusted::readers()?;
-    check(&dir, path, Kind::Folder, &readers)?;
+    check(&dir, path, Kind::Folder, &Trusted::new()?)?;
     private_dir(&dir)?;
     if !dir.metadata().map_err(|_| Untrusted::Io)?.is_dir()
-        || Security::read(&dir)?.others_may(FILE_LIST_DIRECTORY, &readers, Aces::Effective)?
+        || Security::read(&dir)?.others_may(
+            FILE_LIST_DIRECTORY,
+            &Trusted::readers()?,
+            Aces::Effective,
+        )?
     {
         return Err(Untrusted::Unsafe);
     }

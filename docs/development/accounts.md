@@ -1205,9 +1205,10 @@ macOS keeps the legacy authority path and credential-store host.
 
 One random non-secret anchor per user and product edition is stored in a local folder
 outside the profile and its erase roots. It doesn't depend on packaging, hardware identifiers or
-the credential store's visibility. The authority binds the UUID to that anchor and to the
-actual database file. Only the random host ID goes to ChatGPT; the anchor, file information
-and digests stay on the device.
+the credential store's visibility. Windows uses the same trusted-owner check as other protected
+folders, while only the current user and SYSTEM may read the anchor. The authority binds the UUID
+to that anchor and to the actual database file. Only the random host ID goes to ChatGPT; the
+anchor, file information and digests stay on the device.
 
 A profile copied from machine A to B gets a fresh UUID and starts disconnected. Copy it from
 B back to A as another file and it gets another UUID, even though A's anchor is familiar. The
