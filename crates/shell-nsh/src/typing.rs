@@ -141,7 +141,7 @@ mod tests {
             })
             .expect("the editor stays mounted");
         let mut id = input;
-        let mut origin = [0.0; 2];
+        let mut origin = nsh_core::Point::new(Points::ZERO, Points::ZERO);
         let mut clipped = None;
         loop {
             let frame = items.iter().rev().find_map(|i| match i {
@@ -149,8 +149,8 @@ mod tests {
                 _ => None,
             });
             if let Some(f) = frame {
-                origin[0] += f.origin.x.0;
-                origin[1] += f.origin.y.0;
+                origin.x += f.origin.x;
+                origin.y += f.origin.y;
                 if let Some(style) = items.iter().rev().find_map(|i| match i {
                     MountItem::ViewStyle { id: node, style } if *node == id => Some(style),
                     _ => None,
@@ -170,7 +170,7 @@ mod tests {
         }
         assert_eq!(
             origin,
-            [20.0, 536.0],
+            nsh_core::Point::new(Points(20.0), Points(536.0)),
             "the editor does not travel with the mask"
         );
         assert_eq!(
