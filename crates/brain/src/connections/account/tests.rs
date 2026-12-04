@@ -1522,6 +1522,46 @@ fn a_patient_load_tries_a_busy_lock_five_times_in_all() {
     }
 }
 
+/// OSC-1345: Delete everything trusts only the vault the worker actually opened.
+#[test]
+fn a_worker_publishes_custody_only_for_a_custody_bound_vault_it_opened() {
+    for bound in [true, false] {
+        let scratch = Scratch::new("account-custody");
+        let lock = scratch.db().with_file_name(SESSION_LOCK);
+        let store = FakeStore::default();
+        let mut worker = Worker::new(
+            Box::new(move || {
+                if bound {
+                    let session = Arc::new(SessionLock::try_acquire(&lock)?);
+                    Vault::with_lock(
+                        store.clone(),
+                        None,
+                        "test-account-custody",
+                        session,
+                        authority::Missing::Create,
+                    )
+                } else {
+                    Vault::with_service(store.clone(), "test-account-custody", &lock)
+                }
+            }),
+            Arc::new(FixedClock(NOW)),
+        );
+        let custody = worker.custody();
+        assert!(!custody.load(Ordering::Acquire), "no vault is open yet");
+        assert!(matches!(
+            worker.run(Job::Load { patient: false }),
+            Done::Loaded(Ok(_))
+        ));
+        assert_eq!(
+            custody.load(Ordering::Acquire),
+            bound && crate::platform::host_machine::SUPPORTED,
+            "an ordinary open binds custody where the platform can; a v5 fixture never does"
+        );
+        drop(worker);
+        assert!(!custody.load(Ordering::Acquire), "cleared with the vault");
+    }
+}
+
 #[test]
 fn a_lasting_busy_lock_is_retried_on_each_op() {
     let scratch = Scratch::new("account-busy-lasting");

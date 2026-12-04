@@ -1,9 +1,12 @@
 //! Erasing every credential this profile wrote, for Delete everything (OSC-917).
 //!
-//! Only the authority's generation rows say which names are this profile's: a pathname stamp
-//! names where a profile was, not which one it was. A name counts as gone only when a later
-//! lifetime than its delete finds it absent before deleting anything, so an erase runs two passes
-//! in two authority lifetimes and the second one verifies. None of an ordinary open's sweeps run.
+//! Only a v6 authority's generation rows say which names are this profile's alone: a pathname
+//! stamp names where a profile was, not which one it was, and every copy of a v5 profile's folder
+//! holds the same rows, with nothing to tell the original (OSC-1345). A v5 authority is never
+//! opened for an erase, so it changes nothing and stays `Remains`. A name counts as gone only when
+//! a later lifetime than its delete finds it absent before deleting anything, so an erase runs two
+//! passes in two authority lifetimes and the second one verifies. None of an ordinary open's
+//! sweeps run.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -182,6 +185,35 @@ mod tests {
     use crate::connections::vault::fake::FakeStore;
     use crate::test_support::Scratch;
 
+    /// One pass as [`Vault::erase`] runs it: an authority it can't open for an erase remains.
+    fn pass(
+        store: &FakeStore,
+        service: &str,
+        lock: &Arc<SessionLock>,
+        lifetime: Lifetime,
+    ) -> Erased {
+        Vault::for_erase(store.clone(), service, Arc::clone(lock))
+            .map_or(Erased::Remains, |mut vault| {
+                vault.erase_pass(lifetime).unwrap_or(Erased::Remains)
+            })
+    }
+
+    /// The authority's lifetime and every generation's state, as another process reads them.
+    fn rows(lock: &SessionLock) -> (i64, Vec<String>) {
+        let conn = rusqlite::Connection::open(lock.authority_path()).unwrap();
+        let lifetime = conn
+            .query_row("SELECT lifetime FROM control", [], |row| row.get(0))
+            .unwrap();
+        let states = conn
+            .prepare("SELECT state FROM generations ORDER BY rowid")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        (lifetime, states)
+    }
+
     #[test]
     fn legacy_erase_at_a_reused_path_keeps_the_moved_profiles_credential() {
         let scratch = Scratch::new("erase-reused-path");
@@ -192,24 +224,19 @@ mod tests {
         let service = "erase-reused-path";
         let mut original = Vault::with_service(store.clone(), service, &path).unwrap();
         original.save_anthropic_key(b"original-fixture").unwrap();
-        let original_name = store.names().pop().unwrap();
         drop(original);
         std::fs::rename(root, &moved).unwrap();
 
         let mut fresh = Vault::with_service(store.clone(), service, &path).unwrap();
         fresh.save_anthropic_key(b"replacement-fixture").unwrap();
         drop(fresh);
-        assert_eq!(store.names().len(), 2);
+        let both = store.names();
+        assert_eq!(both.len(), 2);
 
         let lock = Arc::new(SessionLock::try_acquire(&path).unwrap());
         for lifetime in [Lifetime::First, Lifetime::Verifying] {
-            let mut vault = Vault::for_erase(store.clone(), service, Arc::clone(&lock)).unwrap();
-            let status = vault.erase_pass(lifetime).unwrap();
-            assert_eq!(
-                store.names().as_slice(),
-                std::slice::from_ref(&original_name)
-            );
-            assert_eq!(status, Erased::Remains, "the kept name is reported");
+            assert_eq!(pass(&store, service, &lock, lifetime), Erased::Remains);
+            assert_eq!(store.names(), both, "a v5 erase deletes neither");
         }
 
         let relocated = Vault::with_service(store, service, &moved.join(SESSION_LOCK)).unwrap();
@@ -222,6 +249,52 @@ mod tests {
                 .as_slice()
                 == b"original-fixture",
             "the moved profile still loads its own key"
+        );
+    }
+
+    #[test]
+    fn erasing_a_copied_v5_profile_keeps_the_originals_credential() {
+        let scratch = Scratch::new("erase-copied-v5");
+        let original = scratch.dir().join("original");
+        let copy = scratch.dir().join("copy");
+        let store = FakeStore::default();
+        let service = "erase-copied-v5";
+        let mut vault =
+            Vault::with_service(store.clone(), service, &original.join(SESSION_LOCK)).unwrap();
+        vault.save_anthropic_key(b"original-fixture").unwrap();
+        let revision = vault.authority.current(Kind::GitHub).unwrap().revision;
+        drop(vault.authority.begin(Kind::GitHub, revision, 1).unwrap());
+        drop(vault);
+        std::fs::create_dir(&copy).unwrap();
+        for entry in std::fs::read_dir(&original).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), copy.join(entry.file_name())).unwrap();
+        }
+        let shared = store.names();
+        assert_eq!(shared.len(), 1);
+
+        let lock = Arc::new(SessionLock::try_acquire(&copy.join(SESSION_LOCK)).unwrap());
+        let copied = rows(&lock);
+        assert_eq!(copied.1, ["active", "pending"]);
+        for lifetime in [Lifetime::First, Lifetime::Verifying] {
+            assert_eq!(
+                pass(&store, service, &lock, lifetime),
+                Erased::Remains,
+                "the kept name is reported"
+            );
+            assert_eq!(store.names(), shared);
+            assert_eq!(rows(&lock), copied, "nothing is armed for a later sweep");
+        }
+        drop(lock);
+
+        let kept = Vault::with_service(store, service, &original.join(SESSION_LOCK))
+            .unwrap()
+            .read_bytes(Kind::AnthropicKey)
+            .unwrap()
+            .unwrap();
+        assert!(
+            kept.expose().as_slice() == b"original-fixture",
+            "the original still loads its key"
         );
     }
 
