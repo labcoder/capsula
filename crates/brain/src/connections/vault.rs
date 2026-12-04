@@ -153,6 +153,12 @@ impl<S: CredentialStore> Vault<S> {
         (Some(current.revision), result)
     }
 
+    /// Whether custody binds this authority's rows to its file (v6). Every copy of a v5 profile's
+    /// folder holds the same rows, so what a v5 vault deletes may be a copy's too (OSC-1345).
+    pub(crate) fn binds_custody(&self) -> bool {
+        self.authority.uses_inline_host()
+    }
+
     /// What the current sign-in may read: everything only at the ordinary schema, which no
     /// repair ever reached, and nothing otherwise.
     pub(crate) fn proof(&self) -> Proof {
