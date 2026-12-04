@@ -14,6 +14,7 @@ use kumochi_shell_core::presence::kumo::{
 };
 
 use crate::platform::shell::{DockGeometry, Told};
+use crate::ui::motion::between;
 use crate::ui::theme::{Look, Size};
 
 #[cfg(all(test, windows))]
@@ -135,6 +136,8 @@ pub(crate) struct Place {
     pub(crate) k: [f32; 4],
     /// How far the box rises above the floor, in units.
     pub(crate) reach: f32,
+    /// A short, foot-rooted landing as the moving card passes eighty percent.
+    pub(crate) squash: f32,
     /// The trail's three puffs, each a floor centre in the box, the points in its unit and alpha.
     pub(crate) puffs: [[f32; 4]; 3],
     /// The card: left, top and width.
@@ -158,43 +161,55 @@ impl Place {
 /// preset's `width` points, with three still puffs from its crown, or from the card's side
 /// nearest the bar, to where the bar was. Where the window leaves less room above the card than
 /// the tallest pose needs, Kumo sits deeper in the card, so nothing is cut. `None` unless the
-/// peek is open.
-pub(crate) fn place(geometry: DockGeometry, width: Option<f32>) -> Option<Place> {
+/// peek is open or visibly returning.
+pub(crate) fn place(geometry: DockGeometry, width: Option<f32>, travel: f32) -> Option<Place> {
     let local = |rect| geometry.local_shape(RoundedRect { rect, radius: 0.0 });
     let [square_left, _, square_width, ..] = local(geometry.shapes.kumo());
     let width = width.unwrap_or(square_width);
-    if geometry.visibility != Some(Visibility::Open) || !width.is_finite() || width <= 0.0 {
+    if geometry.visibility.is_none()
+        || (geometry.visibility == Some(Visibility::Rest) && travel <= 0.0)
+        || !width.is_finite()
+        || width <= 0.0
+    {
         return None;
     }
     let [left, top, card_width, card_height, _] = geometry.local_shape(geometry.shapes.card());
     let [bar_left, bar_top, bar_width, bar_height, _] =
         geometry.local_shape(geometry.shapes.pill());
     let [_, _, window_width, window_height, _] = local(geometry.envelope);
-    let unit = width / BODY;
-    let (x, y) = (
+    let settled_unit = width / BODY;
+    let (perch_x, perch_y) = (
         square_left + square_width / 2.0,
-        (top + SINK * unit).max(HEAD * unit),
+        (top + SINK * settled_unit).max(HEAD * settled_unit),
     );
     // A work area too small for the card can leave a window too small for Kumo: its word alone
     // then, not a cut cloud.
-    let [across, sag] = SPREAD.map(|part| part * unit);
-    if x < across || x + across > window_width || y + sag > window_height {
+    let [across, sag] = SPREAD.map(|part| part * settled_unit);
+    if perch_x < across || perch_x + across > window_width || perch_y + sag > window_height {
         return Some(Place {
             card: [left, top, card_width],
             ..Place::default()
         });
     }
-    let reach = (BOX[1] * unit).min(y);
     let bar = [bar_left + bar_width / 2.0, bar_top + bar_height / 2.0];
+    let unit = settled_unit * between(0.35, 1.0, travel);
+    let x = between(bar[0], perch_x, travel);
+    let y = between(bar[1], perch_y, travel);
+    let reach = (BOX[1] * unit).min(y);
+    let surface = between(bar[1], top, travel);
     let near = if bar[1] < top {
-        [x, y - 1.014 * unit]
+        [perch_x, perch_y - 1.014 * settled_unit]
     } else if bar[1] > top + card_height {
-        [x, top + card_height]
+        [perch_x, top + card_height]
     } else if bar[0] < left {
         [left, top + card_height / 2.0]
     } else {
         [left + card_width, top + card_height / 2.0]
     };
+    let near = [
+        between(bar[0], near[0], travel),
+        between(bar[1], near[1], travel),
+    ];
     let (across, down) = (bar[0] - near[0], bar[1] - near[1]);
     let length = across.hypot(down).max(1.0);
     let mut puffs = [(0.2_f32, 0.0_f32), (0.5, 2.1), (0.8, 4.2)].map(|(along, turn)| {
@@ -205,7 +220,7 @@ pub(crate) fn place(geometry: DockGeometry, width: Option<f32>) -> Option<Place>
             near[0] + across * along - down * wobble,
             near[1] + down * along + across * wobble + 0.54 * unit,
             unit,
-            if length > 10.0 { 1.0 } else { 0.0 },
+            if length > 10.0 { travel } else { 0.0 },
         ]
     });
     let mut edges = [
@@ -238,8 +253,14 @@ pub(crate) fn place(geometry: DockGeometry, width: Option<f32>) -> Option<Place>
     }
     Some(Place {
         frame: [x0, y0, x1 - x0, y1 - y0],
-        k: [x - x0, y - y0, unit, (y - top) / unit],
+        k: [x - x0, y - y0, unit, (y - surface) / unit],
         reach: reach / unit,
+        squash: if travel > 0.8 && travel < 1.0 {
+            let phase = (travel - 0.8) / 0.2;
+            0.08 * (1.0 - phase) * crate::ui::motion::kumo().progress(phase * 300.0)
+        } else {
+            0.0
+        },
         puffs,
         card: [left, top, card_width],
     })

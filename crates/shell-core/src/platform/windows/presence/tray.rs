@@ -313,6 +313,9 @@ fn pick(
         // SAFETY: the submenu owns command IDs 1 through 9, and flag 0 selects by command ID.
         unsafe { CheckMenuRadioItem(positions.0, 1, 9, selected, 0) }?;
     }
+    if labels.retry_enabled {
+        menu.append(MF_STRING, RETRY_COMMAND, labels.retry)?;
+    }
     menu.append(
         MF_POPUP,
         positions.0.0.expose_provenance(),
@@ -321,7 +324,9 @@ fn pick(
     // The parent menu destroys the submenu from here on.
     std::mem::forget(positions);
     menu.append(MF_SEPARATOR, 0, "")?;
-    menu.append(retry_flags(labels), RETRY_COMMAND, labels.retry)?;
+    if !labels.retry_enabled {
+        menu.append(retry_flags(labels), RETRY_COMMAND, labels.retry)?;
+    }
     menu.append(MF_STRING, QUIT_COMMAND, labels.quit)?;
 
     // SAFETY: reads the foreground handle without transferring ownership.

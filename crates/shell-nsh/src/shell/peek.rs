@@ -1,10 +1,13 @@
 use std::time::Instant;
 
+use kumochi_shell_core::presence::dock::Shown;
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{RoundedRect, Shapes, Visibility};
-use kumochi_shell_core::presence::wanted::{Ending, PeekEvent, PeekHolders};
+use kumochi_shell_core::presence::wanted::{
+    DockState, Effect, Event, PanelReport, PanelStatus, PeekEvent, Surfaces, Tab,
+};
 
-use super::{KeysRole, Next, Owed, Panel};
+use super::{Next, Owed, Shell, TypingAsk, TypingEvent};
 
 /// Physical geometry and input ownership accepted together by the UI thread.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,69 +61,127 @@ impl DockGeometry {
     }
 }
 
-/// Keeps intent separate from what the native placement has confirmed.
-#[derive(Debug, Default)]
+/// Native geometry confirms input ownership; only `Surfaces` decides intent.
+#[derive(Debug)]
 pub(super) struct Peek {
-    holders: PeekHolders,
-    live: bool,
+    surfaces: Surfaces,
+    mask: Option<Mask>,
+}
+
+#[derive(Debug)]
+struct Mask {
+    confirmed: Option<Visibility>,
     requested: Option<Visibility>,
-    wake: Option<Instant>,
+}
+
+impl Default for Peek {
+    fn default() -> Self {
+        Self {
+            surfaces: Surfaces::unplaced(),
+            mask: None,
+        }
+    }
 }
 
 impl Peek {
-    pub(super) fn placed(&mut self, geometry: Option<DockGeometry>) {
-        if let Some(g) = geometry {
-            if g.preview.is_some() {
-                self.holders = PeekHolders::default();
-            }
-            if !self.live {
-                self.requested = g.visibility;
-            }
-            self.live = true;
+    pub(super) fn placed(&mut self, geometry: Option<DockGeometry>) -> Event {
+        let Some(g) = geometry else {
+            self.mask = None;
+            return Event::Dock(DockState::Gone);
+        };
+        self.mask
+            .get_or_insert(Mask {
+                confirmed: g.visibility,
+                requested: g.visibility,
+            })
+            .confirmed = g.visibility;
+        Event::Dock(if g.preview.is_some() {
+            DockState::Dragging
         } else {
-            *self = Self::default();
-        }
+            DockState::Placed
+        })
+    }
+}
+
+impl Shell {
+    pub(super) fn panel(&self) -> Option<PanelStatus> {
+        self.peek.as_ref()?.surfaces.panel()
     }
 
-    pub(super) fn input(&mut self, event: PeekEvent, now: Instant) {
-        if self.live {
-            self.holders.update(event, now);
+    pub(super) fn surface(&mut self, event: Event, now: Instant) {
+        let Some(peek) = &mut self.peek else { return };
+        let position = self.placing.shown();
+        let pixels = peek.mask.as_ref().and_then(|mask| mask.confirmed);
+        match event {
+            Event::PeekClicked if pixels != Some(Visibility::Open) => return,
+            Event::Peek(PeekEvent::HoverEntered | PeekEvent::BarTapped) if pixels.is_none() => {
+                return;
+            }
+            _ => {}
         }
-    }
-
-    pub(super) fn apply(
-        &mut self,
-        now: Instant,
-        keys: KeysRole,
-        panel: Panel,
-        owed: &mut Vec<Owed>,
-    ) {
-        if !self.live {
+        if matches!(event, Event::PeekClicked | Event::DoubleTap)
+            && (self.quit || self.dock.settled() || !matches!(position, Shown::At(_)))
+        {
             return;
         }
-        let panel_shown = matches!(panel, Panel::Shown(_));
-        if panel_shown {
-            self.holders = PeekHolders::default();
+        let [native, waited, wake] = peek.surfaces.step(now, event);
+        for effect in [native, waited].into_iter().flatten() {
+            let ask = match effect {
+                Effect::AskPanel { opening, ask } => {
+                    let Shown::At(position) = position else {
+                        unreachable!("open requires a placed dock")
+                    };
+                    debug_assert_eq!(ask.tab, Tab::Chat, "the existing field serves Chat only");
+                    self.capture.revoke();
+                    TypingAsk::Open {
+                        opening: opening.id(),
+                        position,
+                    }
+                }
+                Effect::HidePanel { opening, restore } => TypingAsk::Hide {
+                    opening: opening.id(),
+                    restore,
+                },
+                Effect::ShowWindow { .. } | Effect::HideWindow(_) | Effect::Wake(_) => {
+                    unreachable!("this host requests only the Chat field")
+                }
+            };
+            self.owed.push(Owed::Next(Next::Typing(ask)));
         }
-        self.holders.update(
-            if !keys.failed && keys.current.is_some() {
-                PeekEvent::TurnBegan
-            } else {
-                PeekEvent::TurnEnded(Ending::Dropped)
-            },
-            now,
-        );
-        let want = (!panel_shown).then(|| self.holders.visibility(now));
-        if self.requested != want {
-            self.requested = want;
-            owed.push(Owed::Next(Next::Peek(want)));
-        }
-        let due = self.holders.deadline(now);
-        if self.wake != due {
-            self.wake = due;
-            if let Some(at) = due {
-                owed.push(Owed::Next(Next::Wake(at)));
+        if !self.quit
+            && !self.dock.settled()
+            && let Some(mask) = &mut peek.mask
+        {
+            let want = peek.surfaces.wanted().peek;
+            if mask.requested != want {
+                mask.requested = want;
+                self.owed.push(Owed::Next(Next::Peek(want)));
+            }
+            if let Some(Effect::Wake(at)) = wake {
+                self.owed.push(Owed::Next(Next::Wake(at)));
             }
         }
+    }
+
+    pub(super) fn typed(&mut self, event: TypingEvent, now: Instant) {
+        let (id, report) = match event {
+            TypingEvent::Shown(id) => (id, PanelReport::Shown),
+            TypingEvent::Activated(id) => (id, PanelReport::Activated),
+            TypingEvent::Refused(id) => (id, PanelReport::Refused),
+            TypingEvent::Deactivated(id, front) => (id, PanelReport::Left(front)),
+            TypingEvent::Dismissed(id) => (id, PanelReport::Dismissed),
+        };
+        if let Some(panel) = self.panel().filter(|p| p.opening.id() == id) {
+            self.surface(Event::Panel(panel.opening, report), now);
+        }
+    }
+
+    /// Ends the host once; late receipts and requests cannot revive it.
+    pub(super) fn close_panel(&mut self) -> Option<Next> {
+        let panel = self.peek.take()?.surfaces.panel()?;
+        Some(Next::Typing(TypingAsk::Hide {
+            opening: panel.opening.id(),
+            restore: false,
+        }))
     }
 }

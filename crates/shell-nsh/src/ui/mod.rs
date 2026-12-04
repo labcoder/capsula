@@ -9,7 +9,7 @@ pub(crate) mod card;
 pub(crate) mod kumo;
 #[expect(
     dead_code,
-    reason = "the bare peek paints settled shapes; the animated dock will read the springs"
+    reason = "the panel and window motion tokens are reserved for their surfaces"
 )]
 pub(crate) mod motion;
 pub(crate) mod theme;

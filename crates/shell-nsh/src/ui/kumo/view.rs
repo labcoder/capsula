@@ -3,24 +3,27 @@
 
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
+use std::sync::Weak;
 use std::time::Duration;
 
+use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::kumo::Wake;
-use kumochi_shell_core::strings::Strings;
 use nsh_base::theme;
 use nsh_core::color::Rgba;
 use nsh_core::element::desktop::{displays, window_state};
 use nsh_core::element::{
-    AdaptiveColor, AnyElement, FontWeight, IntoElement, Memo, ParentElement, Signal, Styled, View,
+    Accessible, AdaptiveColor, AnyElement, IntoElement, Memo, ParentElement, Signal, Styled, View,
     blocking, color, computed, effect, next_frame, px, reduce_motion, shader, shaders_available,
-    signal, spawn, text, timer, timer_until, untracked, view, when,
+    signal, spawn, timer, timer_until, untracked, view, when,
 };
 use nsh_core::shader::{Shader, UniformValue};
 use nsh_core::time::now;
 
 use super::{Input, Place, Preset, Shown, Stage, Words};
-use crate::platform::shell::{DockGeometry, Told};
-use crate::ui::theme::{Size, Tone};
+use crate::platform::shell::{DockGeometry, PeekCopy, Told};
+use crate::ui::card;
+use crate::ui::motion::Reveal;
+use crate::ui::theme::Tone;
 
 const SOURCE: &str = include_str!("../kumo.wgsl");
 const GREY_WEIGHT: f32 = 0.333;
@@ -37,9 +40,6 @@ fn shader_source() -> String {
 /// program draws one transparent point for this long, so the first peek seldom waits for the GPU.
 const WARM_AFTER: Duration = Duration::from_millis(500);
 const WARM_FOR: Duration = Duration::from_secs(1);
-
-/// The word's top below the card's.
-const WORD_TOP: f32 = 27.0;
 
 /// The shader's palette from the theme, in the order `kumo.wgsl` indexes it after the placement:
 /// top, mid, low, ink and shadow.
@@ -66,13 +66,20 @@ pub(crate) fn on_peek(
     facts: Signal<Told>,
     geometry: Signal<Option<DockGeometry>>,
     preset: Option<Preset>,
+    reveal: Reveal,
+    copy: Signal<PeekCopy>,
+    publish: fn(Weak<u64>),
 ) -> [AnyElement; 2] {
     let place = computed(move || {
+        let geometry = geometry.get()?;
+        if geometry.visibility != Some(Visibility::Open) && reveal.fraction.get() <= 0.0 {
+            return None;
+        }
         let width = match preset {
             Some(preset) => Some(theme().number(preset.width.token())?),
             None => None,
         };
-        super::place(geometry.get()?, width)
+        super::place(geometry, width, reveal.travel())
     });
     // Compiled once, by the warm-up or the first peek, whichever comes first.
     let compiled = Rc::new(OnceCell::new());
@@ -126,7 +133,7 @@ pub(crate) fn on_peek(
         .into_element(),
         when(
             move || place.with(Option::is_some),
-            move || mounted(facts, place, preset, program()),
+            move || mounted(facts, place, preset, program(), reveal, copy, publish),
         )
         .into_element(),
     ]
@@ -138,6 +145,9 @@ fn mounted(
     place: Memo<Option<Place>>,
     preset: Option<Preset>,
     program: Option<Shader>,
+    reveal: Reveal,
+    copy: Signal<PeekCopy>,
+    publish: fn(Weak<u64>),
 ) -> [AnyElement; 2] {
     let start = now();
     let compiles = program.is_some();
@@ -205,8 +215,11 @@ fn mounted(
             let cloud = shader().source(program).size_full();
             cloud
                 .uniform("w", move || {
-                    let placed = place.get().unwrap_or_default().packed();
-                    let numbers = words.get().packed().into_iter().chain(placed);
+                    let placed = place.get().unwrap_or_default();
+                    let mut pose = words.get();
+                    pose.pose[0] *= 1.0 + placed.squash;
+                    pose.pose[1] *= 1.0 - placed.squash;
+                    let numbers = pose.packed().into_iter().chain(placed.packed());
                     let palette = PALETTE.map(|tone| color(tint(tone)).into());
                     UniformValue::List(numbers.map(UniformValue::from).chain(palette).collect())
                 })
@@ -214,22 +227,15 @@ fn mounted(
         },
     )
     .otherwise(move || plain(place, words));
-    let strings = Strings::english();
-    let word = text(move || strings.get(mood.get().word()))
-        .absolute()
-        .text_center()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_size(move || px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
-        .text_color(move || theme().foreground)
-        .style_with(move |style| {
-            let Some(place) = place.get() else {
-                return style.hidden();
-            };
-            let [left, top, width] = place.card;
-            style.left(px(left)).top(px(top + WORD_TOP)).w(px(width))
-        });
+    let lines = computed(move || match preset {
+        Some(_) => PeekCopy::preset(mood.get()),
+        None => copy.get(),
+    });
+    let card = computed(move || place.get().map(|p| p.card));
     let cloud = view()
         .absolute()
+        .accessibility_elements_hidden(true)
+        .opacity(move || reveal.fraction.get())
         .style_with(move |style| {
             let Some(place) = place.get() else {
                 return style.hidden();
@@ -238,7 +244,10 @@ fn mounted(
             style.left(px(left)).top(px(top)).w(px(width)).h(px(height))
         })
         .child(cloud);
-    [cloud.into_element(), word.into_element()]
+    [
+        cloud.into_element(),
+        card::lines(card, lines, reveal, publish).into_element(),
+    ]
 }
 
 /// Kumo from plain views, for a machine whose shaders don't draw: the silhouette in one tone and

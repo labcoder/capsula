@@ -5,6 +5,11 @@ use kumochi_protocol::message::{DockEdge, DockPosition};
 use super::{Position, along_center, rounded};
 use crate::presence::line::machine::RowSpans;
 
+/// The centered second-line link's target, in logical pixels on the card.
+pub const RETRY_WIDTH: f32 = 80.0;
+pub const RETRY_HEIGHT: f32 = 24.0;
+pub const RETRY_TOP: f32 = 50.0;
+
 /// A paint shape in physical pixels. The rectangle is `[x, y, width, height]`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RoundedRect {
@@ -19,6 +24,8 @@ pub enum Hit {
     Bar,
     /// A click in the open card or its corridor opens the panel.
     Peek,
+    /// The same recovery offer must still be visible at both ends of the press.
+    Retry(u64),
 }
 
 /// The hit and input source at one end of a click.
@@ -37,6 +44,7 @@ pub enum Click {
     BarTapped,
     /// A click on the card or corridor requests typing.
     OpenTyping,
+    Retry(u64),
 }
 
 impl Press {
@@ -48,6 +56,7 @@ impl Press {
         match self.hit {
             Hit::Bar => self.touch_or_pen.then_some(Click::BarTapped),
             Hit::Peek => Some(Click::OpenTyping),
+            Hit::Retry(id) => Some(Click::Retry(id)),
         }
     }
 }
@@ -257,6 +266,36 @@ impl Shapes {
         }
     }
 
+    /// A link refines an already-owned card hit. It never adds a pixel to the mask.
+    pub fn hit_with_retry(
+        &self,
+        point: [i32; 2],
+        visibility: Visibility,
+        scale: f32,
+        retry: Option<u64>,
+    ) -> Option<Hit> {
+        let mut hit = self.hit(point, visibility)?;
+        if hit == Hit::Peek
+            && let Some(id) = retry
+        {
+            let [x, y, width, _] = self.card.rect;
+            let px = |dp| rounded(f64::from(dp) * f64::from(scale));
+            let w = px(RETRY_WIDTH).min(width);
+            let left = x + (width - w) / 2;
+            let dy = i64::from(point[1]) - i64::from(y) - i64::from(px(RETRY_TOP));
+            if (left..left + w).contains(&point[0])
+                && (0..i64::from(px(RETRY_HEIGHT))).contains(&dy)
+                && self
+                    .card
+                    .span(point[1])
+                    .is_some_and(|[l, r]| (l..r).contains(&point[0]))
+            {
+                hit = Hit::Retry(id);
+            }
+        }
+        Some(hit)
+    }
+
     /// Of the confirmed hits, only the band and corridor can start a drag, never the card.
     pub fn bar_or_corridor(&self, [x, y]: [i32; 2]) -> bool {
         span(self.corridor, y).is_some_and(|[left, right]| (left..right).contains(&x))
@@ -311,6 +350,30 @@ mod tests {
     };
 
     const NONE: RowSpans = [None; 4];
+
+    #[test]
+    fn retry_requires_the_same_visible_offer_at_both_ends_of_a_card_press() {
+        let shapes = Position::TopCenter
+            .peek_shapes([0, 0, 1440, 900], 1.0)
+            .expect("fits");
+        let hit = |point, retry| {
+            shapes
+                .hit_with_retry(point, Visibility::Open, 1.0, retry)
+                .map(|hit| Press {
+                    hit,
+                    touch_or_pen: false,
+                })
+        };
+        let down = hit([680, 114], Some(7)).expect("top-left of the link");
+        assert_eq!(
+            down.released_on(hit([759, 137], Some(7))),
+            Some(Click::Retry(7))
+        );
+        assert_eq!(down.released_on(hit([759, 137], Some(8))), None);
+        assert_eq!(down.released_on(hit([759, 137], None)), None);
+        assert_eq!(down.released_on(hit([760, 137], Some(7))), None);
+        assert_eq!(down.released_on(hit([759, 138], Some(7))), None);
+    }
 
     fn one(span: [i32; 2]) -> RowSpans {
         [Some(span), None, None, None]
