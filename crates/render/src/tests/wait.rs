@@ -25,7 +25,7 @@ fn a_cancelled_timer_does_not_wake_the_wait() {
     let now = Instant::now();
     timer.arm(Some(now + Duration::from_millis(10)), now);
     timer.arm(None, now);
-    let woke = wait(&signal, &mut timer);
+    let woke = wait(&signal, &mut timer, None);
     raised.join().expect("the backstop ends");
     assert_eq!(woke, Some(Woke::Signal));
 }
@@ -40,7 +40,7 @@ fn a_due_already_past_fires_at_once() {
         .checked_sub(Duration::from_millis(5))
         .expect("after the start");
     timer.arm(Some(past), now);
-    let woke = wait(&signal, &mut timer);
+    let woke = wait(&signal, &mut timer, None);
     raised.join().expect("the backstop ends");
     assert_eq!(woke, Some(Woke::Timer));
 }
@@ -55,7 +55,7 @@ fn a_message_seen_and_left_in_the_queue_still_wakes_the_wait_once() {
     timer.arm(Some(now + Duration::from_millis(50)), now);
     let mut woke = Vec::new();
     while woke.len() < 8 && woke.last() != Some(&Some(Woke::Timer)) {
-        woke.push(wait(&signal, &mut timer));
+        woke.push(wait(&signal, &mut timer, None));
         dispatch();
     }
     assert_eq!(
@@ -75,7 +75,7 @@ fn a_raise_before_the_wait_is_kept_and_two_raises_wake_it_once() {
             signal.raise();
         }
         timer.arm(Some(due), Instant::now());
-        woke.push(wait(&signal, &mut timer));
+        woke.push(wait(&signal, &mut timer, None));
     }
     assert_eq!(
         woke,
@@ -95,12 +95,12 @@ fn a_timer_wake_read_a_millisecond_early_arms_again_and_fires() {
     let now = Instant::now();
     let due = now + Duration::from_millis(5);
     timer.arm(Some(due), now);
-    let first = wait(&signal, &mut timer);
+    let first = wait(&signal, &mut timer, None);
     let early = due
         .checked_sub(Duration::from_millis(1))
         .expect("after the start");
     timer.arm(Some(due), early);
-    let second = wait(&signal, &mut timer);
+    let second = wait(&signal, &mut timer, None);
     backstop.join().expect("the backstop ends");
     assert_eq!((first, second), (Some(Woke::Timer), Some(Woke::Timer)));
 }
@@ -115,7 +115,7 @@ fn a_message_with_no_host_wakes_the_wait_once() {
     timer.arm(Some(now + Duration::from_millis(50)), now);
     let mut woke = Vec::new();
     while woke.len() < 8 && woke.last() != Some(&Some(Woke::Timer)) {
-        woke.push(wait(&signal, &mut timer));
+        woke.push(wait(&signal, &mut timer, None));
         dispatch();
     }
     assert_eq!(woke, [Some(Woke::Messages), Some(Woke::Timer)]);
@@ -127,7 +127,7 @@ fn a_due_the_system_refused_to_set_is_kept_by_the_waits_own_timeout() {
     let mut timer = Timer::new().expect("a timer");
     let raised = backstop(&signal, Duration::from_millis(500));
     timer.miss(Instant::now() + Duration::from_millis(20));
-    let woke = wait(&signal, &mut timer);
+    let woke = wait(&signal, &mut timer, None);
     raised.join().expect("the backstop ends");
     assert_eq!(woke, Some(Woke::Timer));
 }
@@ -140,7 +140,7 @@ fn a_missed_due_cancelled_before_the_wait_leaves_only_the_signal_to_end_it() {
     let now = Instant::now();
     timer.miss(now + Duration::from_millis(20));
     timer.arm(None, now);
-    let woke = wait(&signal, &mut timer);
+    let woke = wait(&signal, &mut timer, None);
     raised.join().expect("the backstop ends");
     assert_eq!(woke, Some(Woke::Signal));
 }

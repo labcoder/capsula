@@ -28,7 +28,7 @@ use crate::{
     limits::{GPU_BUDGET, PICTURES},
     record,
     stage::{
-        Control, Inbox, Signal, Stage, Submission, Timer, Turn, count, fresh, probe, queues,
+        Control, Inbox, Signal, Stage, Submission, Timer, Turn, Woke, count, fresh, probe, queues,
         refresh,
     },
 };
@@ -287,13 +287,16 @@ fn the_hand_over_against_a_direct_present() {
         let (_, home, batch_home) = submit(&mut stage, buf, Some(batch));
         buf = home.expect("its buffer");
         batch = batch_home.expect("its batch");
-        let Turn::Idle(Some(due)) = stage.turn(&Instant::now) else {
-            panic!("the hold is due");
-        };
-        assert!(
-            stage.sleep(Some(due), Instant::now()).is_some(),
-            "the timer wakes"
-        );
+        // The frame's marker wakes the stage first; the hold is the timer's.
+        loop {
+            let Turn::Idle(Some(due)) = stage.turn(&Instant::now) else {
+                panic!("the hold is due");
+            };
+            let woke = stage.sleep(Some(due), Instant::now());
+            if woke.expect("the wait holds") == Woke::Timer {
+                break;
+            }
+        }
         stage.turn(&Instant::now);
         late.push(Instant::now().saturating_duration_since(hold));
     }

@@ -175,16 +175,21 @@ impl Stage {
         }
     }
 
-    /// Arms the timer for `due` and waits; what woke it, or none when the wait failed.
+    /// Arms the timer for `due` and waits, on the device's watch too while one is held; what
+    /// woke it, or none when the wait failed.
     pub(crate) fn sleep(&mut self, due: Option<Instant>, now: Instant) -> Option<Woke> {
         self.timer.arm(due, now);
         self.slept = true;
-        wait(&self.signal, &mut self.timer)
+        wait(
+            &self.signal,
+            &mut self.timer,
+            self.gpu.as_ref().map(Gpu::watch),
+        )
     }
 
     /// One turn: the thread's messages, every control in the order sent, the holds that ran out,
     /// then at most one frame while the device has room for it, then a tick that is due with no
-    /// frame to ride.
+    /// frame to ride, then one read of the device before the wait.
     pub(crate) fn turn(&mut self, clock: &impl Fn() -> Instant) -> Turn {
         self.messages();
         while !self.cut_short {
@@ -237,6 +242,7 @@ impl Stage {
         }
         if !self.cut_short {
             self.tick(clock());
+            self.observe();
         }
         if self.cut_short {
             return Turn::End;
@@ -267,6 +273,23 @@ impl Stage {
             return false;
         }
         full
+    }
+
+    /// Reads the device as the turn goes idle, after any frame's answer: the read that proves
+    /// its rest, or finds it lost with nothing sent. A loss ends the host.
+    fn observe(&mut self) {
+        if self.gpu.as_mut().is_some_and(|gpu| gpu.observe().is_err()) {
+            self.end(HostEnd::Device);
+            self.shed();
+        }
+    }
+
+    /// Drops a device lost at rest with no surface left on it, so the next open makes a new one.
+    /// Every geometry is back by then: a host's end and a retire give them up first.
+    fn shed(&mut self) {
+        if self.gpu.as_ref().is_some_and(Gpu::spent) {
+            self.gpu = None;
+        }
     }
 
     /// Dispatches this thread's messages, with a host or without. A host whose window went, or
@@ -371,13 +394,15 @@ impl Stage {
         gpu.surface(window.visual(), size)
     }
 
-    /// Gives a surface back through the device, the one way that doesn't poison. A forgotten
-    /// surface needs no report: every open from then on answers `Device`. There is one device
-    /// per stage, so no other device's surface reaches here.
+    /// Gives a surface back through the device, the one way that doesn't poison, then drops a
+    /// device that was lost at rest. A forgotten surface needs no report: every open from then
+    /// on answers `Device`. There is one device per stage, so no other device's surface
+    /// reaches here.
     fn release(&mut self, surface: Surface) {
         if let Some(gpu) = &mut self.gpu {
             drop(gpu.release_surface(surface));
         }
+        self.shed();
     }
 
     /// Places the held host again; any other host, or an ended one, reads `Wrong` untouched.

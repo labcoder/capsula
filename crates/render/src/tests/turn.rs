@@ -907,6 +907,8 @@ fn a_closed_control_queue_ends_the_turn_after_every_control_sent_before_it() {
 #[test]
 fn a_display_change_sent_while_the_stage_waits_wakes_it_and_is_seen() {
     let (mut rig, host, hwnd) = opened();
+    // The open's configure is read as done first, so the only wake left is the message's.
+    settle(&mut rig);
     elsewhere(&mut rig);
     let raw = hwnd.0.addr();
     let sender = thread::spawn(move || {
@@ -1383,16 +1385,20 @@ fn unasked(rig: &mut Rig) -> Option<Woke> {
 }
 
 /// Lends a new software device, which Direct3D 12 opens only once nothing holds the removed one,
-/// opens a host on it and presents one picture. The answers and the new swap chain's presents.
+/// opens a host on it and presents one picture: one answer, and the new swap chain's one present.
 #[cfg(windows)]
-fn redrawn(rig: &mut Rig) -> (Vec<([Option<Outcome>; PICTURES], Option<u32>)>, u32) {
+fn redraws(rig: &mut Rig) {
     let again = Gpu::software(GPU_BUDGET).expect("a new device once the lost one is dropped");
     rig.stage.lend(again);
     let (next, _) = open(rig);
     let one = shape(1);
     rig.list(next, &[(1, &one, None)], Some(rig.batch(&[&one])));
     rig.turn();
-    (answers(&rig.reports()), rig.presents())
+    assert_eq!(
+        (answers(&rig.reports()), rig.presents()),
+        (vec![(earned(&[Outcome::Presented]), Some(1))], 1),
+        "a new device presents to a new host"
+    );
 }
 
 #[cfg(windows)]
@@ -1442,11 +1448,7 @@ fn a_device_removed_at_rest_ends_the_host_unasked_and_the_next_host_draws() {
                 ),
                 "the surface is dropped, not forgotten"
             );
-            assert_eq!(
-                redrawn(&mut rig),
-                (vec![(earned(&[Outcome::Presented]), Some(1))], 1),
-                "a new device presents to a new host"
-            );
+            redraws(&mut rig);
         },
     );
 }
@@ -1479,11 +1481,7 @@ fn a_device_removed_between_hosts_is_dropped_and_the_next_host_draws() {
                 (Vec::new(), false, true),
                 "no host to end, and the lost device is dropped"
             );
-            assert_eq!(
-                redrawn(&mut rig),
-                (vec![(earned(&[Outcome::Presented]), Some(1))], 1),
-                "a new device presents to a new host"
-            );
+            redraws(&mut rig);
         },
     );
 }

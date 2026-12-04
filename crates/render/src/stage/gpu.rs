@@ -13,6 +13,7 @@
 
 mod draw;
 mod label;
+mod rest;
 mod surface;
 
 use std::{
@@ -34,6 +35,7 @@ pub use surface::{Released, Surface};
 use super::{
     GeometryId, Mesh, Piece, Record, Vertex,
     mesh::{range, span},
+    platform::Watch,
 };
 use crate::limits::{INPUT_OBJECTS, INPUT_PRIMS, MAX_LABELS, STAGE_RECORDS, UPLOADED};
 
@@ -70,7 +72,8 @@ pub enum GpuFailure {
     #[error("a resource or picture that doesn't belong to the draw")]
     Mismatch,
     /// The device is lost: every later upload, target and draw answers this. Releases of geometry
-    /// and targets still take back their slots; a surface's release forgets it and poisons.
+    /// and targets still take back their slots; a surface's release drops it when the device was
+    /// at rest, and otherwise forgets it and poisons.
     #[error("the GPU device was lost")]
     Lost,
     /// The surface gave no image, with no loss and no error seen: nothing is held.
@@ -85,6 +88,10 @@ pub enum GpuFailure {
 /// One Direct3D 12 device and what every draw on it shares.
 pub struct Gpu {
     id: u64,
+    /// The device's marker fence and its wake. It drops before the device it holds.
+    watch: Watch,
+    /// Whether the queue is proved done with the work it was handed.
+    rest: rest::Rest,
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
     device: wgpu::Device,
@@ -121,8 +128,8 @@ impl Gpu {
     /// # Errors
     /// [`GpuFailure::NoAdapter`] without Direct3D 12 or an adapter; [`GpuFailure::NoDevice`]
     /// when the adapter lacks 4x multisampling and resolve of the image format, sample-rate
-    /// shading or vertex-stage storage buffers, or when the device is lost or refuses its
-    /// pipeline while opening, or once the process is poisoned; [`GpuFailure::Budget`] when the
+    /// shading or vertex-stage storage buffers, or when the device is lost, can't be watched or
+    /// refuses its pipeline while opening, or once the process is poisoned; [`GpuFailure::Budget`] when the
     /// record buffer doesn't fit.
     pub fn open(budget: u64) -> Result<Self, GpuFailure> {
         Self::open_with(&wgpu::RequestAdapterOptions::default(), budget)
@@ -182,6 +189,7 @@ impl Gpu {
         });
         let latch = Arc::clone(&lost);
         device.on_uncaptured_error(Arc::new(move |_| latch.store(true, Ordering::Release)));
+        let watch = Watch::new(&device).ok_or(GpuFailure::NoDevice)?;
         let (records, layout, pipeline, labels) =
             scoped(&device, || draw::pipeline(&device, records_bytes))
                 .map_err(|_| GpuFailure::NoDevice)?;
@@ -197,6 +205,8 @@ impl Gpu {
             on_cpu: adapter.get_info().device_type == wgpu::DeviceType::Cpu,
             #[cfg(all(test, windows))]
             refuse_second: false,
+            watch,
+            rest: rest::Rest::Proved,
             instance,
             adapter,
             device,
@@ -495,6 +505,7 @@ impl Gpu {
         finish: impl FnOnce() -> Option<wgpu::CommandBuffer>,
     ) -> Result<(), GpuFailure> {
         self.usable()?;
+        self.hand();
         let mut uncounted =
             Uncounted((self.surfaces > 0).then(|| (self.device.clone(), self.queue.clone())));
         let submitted = scoped(&self.device, || {

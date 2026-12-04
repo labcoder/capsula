@@ -1,6 +1,6 @@
 //! `DirectComposition`'s visual, the surface wgpu makes on it, the removal check a surface's
-//! release makes, the stage thread's host in `host`, and for tests the Direct3D reads and the
-//! removal wgpu doesn't wrap.
+//! release makes, the watch on a device in `watch`, the stage thread's host in `host`, and for
+//! tests the Direct3D reads and the removal wgpu doesn't wrap.
 
 mod host;
 mod raster;
@@ -11,6 +11,7 @@ mod raster;
 )]
 mod source;
 mod text;
+mod watch;
 
 use std::fmt;
 
@@ -34,6 +35,7 @@ pub(crate) use self::raster::{join, leave};
 #[cfg(test)]
 pub(crate) use self::source::read_source;
 pub(crate) use self::text::Shaper;
+pub(crate) use self::watch::Watch;
 
 /// A live compositor visual of this thread, with the compositor device that made it and, once
 /// bound, the window target whose tree it can be put in.

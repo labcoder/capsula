@@ -11,7 +11,10 @@ use std::{
 
 use super::{BUDGET, ORIGIN, RECORDS_BYTES, SQUARE_BYTES, frame, posed, red_square, shared};
 use super::{software, upload};
-use crate::{Built, Drawn, FrameBuf, Gpu, GpuFailure, Mesh, Released, Surface, stage::Visual};
+use crate::{
+    Built, Drawn, FrameBuf, Gpu, GpuFailure, Mesh, Released, Surface,
+    stage::{Signal, Timer, Visual, Woke, dispatch, wait},
+};
 
 /// Set in the copy of this binary a case runs in.
 pub(in crate::tests) const CHILD: &str = "RENDER_SURFACE_CHILD";
@@ -84,6 +87,147 @@ fn square(gpu: &mut Gpu, mesh: &mut Mesh) -> (Built, FrameBuf) {
 fn release(gpu: &mut Gpu, surface: Surface) -> Released {
     gpu.release_surface(surface)
         .expect("this device's own surface")
+}
+
+/// Reads `gpu` a millisecond apart until its rest is recorded, for five seconds at most.
+fn rest(gpu: &mut Gpu) {
+    for _ in 0..5_000 {
+        assert_eq!(gpu.observe(), Ok(()));
+        if gpu.rested() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    panic!("the device never came to rest");
+}
+
+/// Waits on `gpu`'s watch for `within` at most, past any message of this thread's.
+fn woken(gpu: &Gpu, within: Duration) -> Option<Woke> {
+    let signal = Signal::new().expect("an event");
+    let mut timer = Timer::new().expect("a timer");
+    let now = Instant::now();
+    timer.arm(Some(now + within), now);
+    loop {
+        match wait(&signal, &mut timer, Some(gpu.watch())) {
+            Some(Woke::Messages) => drop(dispatch()),
+            woke => return woke,
+        }
+    }
+}
+
+#[test]
+fn a_marker_reached_wakes_the_wait_and_a_device_at_rest_wakes_nothing() {
+    let _one_at_a_time = shared();
+    let mut gpu = software(BUDGET);
+    assert!(gpu.rested(), "a new device has been handed nothing");
+    let visual = visual();
+    let surface = surface(&mut gpu, &visual);
+    assert!(!gpu.rested(), "a configure hands the queue work");
+    let (built, buf) = square(&mut gpu, &mut Mesh::new());
+    assert_eq!(
+        gpu.present(&surface, &buf, &[&built], ORIGIN),
+        Ok(ONE_DRAWN)
+    );
+    assert!(!gpu.rested(), "a frame has to be proved done");
+    assert_eq!(gpu.observe(), Ok(()), "the read that queues the marker");
+    assert!(!gpu.rested(), "a marker queued is not a marker reached");
+    assert_eq!(
+        woken(&gpu, Duration::from_secs(5)),
+        Some(Woke::Device),
+        "the marker wakes the wait"
+    );
+    assert_eq!(gpu.observe(), Ok(()));
+    assert!(gpu.rested(), "reached, with the device still there");
+    assert_eq!(
+        woken(&gpu, Duration::from_millis(100)),
+        Some(Woke::Timer),
+        "a device at rest raises nothing"
+    );
+    assert_eq!(release(&mut gpu, surface), Released::Dropped);
+    gpu.release_built(built).expect("its own geometry");
+}
+
+#[test]
+fn a_device_removed_at_rest_gives_its_surface_back_and_a_new_device_presents() {
+    in_child(
+        "a_device_removed_at_rest_gives_its_surface_back_and_a_new_device_presents",
+        || {
+            let mut gpu = software(BUDGET);
+            let visual = visual();
+            let surface = surface(&mut gpu, &visual);
+            let (built, buf) = square(&mut gpu, &mut Mesh::new());
+            assert_eq!(
+                gpu.present(&surface, &buf, &[&built], ORIGIN),
+                Ok(ONE_DRAWN)
+            );
+            rest(&mut gpu);
+            gpu.remove();
+            assert_eq!(
+                woken(&gpu, Duration::from_secs(5)),
+                Some(Woke::Device),
+                "the removal wakes the wait"
+            );
+            assert_eq!(gpu.observe(), Err(GpuFailure::Lost), "one read finds it");
+            assert!(!gpu.spent(), "its surface is still configured");
+            assert_eq!(release(&mut gpu, surface), Released::Dropped);
+            assert_eq!(
+                (gpu.charged(), Gpu::poisoned(), gpu.spent()),
+                (RECORDS_BYTES + SQUARE_BYTES, false, true),
+                "the charge is back and the device is ready to drop"
+            );
+            gpu.release_built(built).expect("its own geometry");
+            drop(gpu);
+            // Direct3D 12 opens a device on the adapter only once the removed one is let go.
+            let mut gpu = software(BUDGET);
+            let visual = self::visual();
+            let surface = self::surface(&mut gpu, &visual);
+            let (built, buf) = square(&mut gpu, &mut Mesh::new());
+            let before = surface.swap_chain()[0];
+            assert_eq!(
+                gpu.present(&surface, &buf, &[&built], ORIGIN),
+                Ok(ONE_DRAWN)
+            );
+            assert_eq!(
+                surface.swap_chain()[0],
+                before + 1,
+                "the new device presents"
+            );
+            assert_eq!(release(&mut gpu, surface), Released::Dropped);
+            gpu.release_built(built).expect("its own geometry");
+        },
+    );
+}
+
+#[test]
+fn work_handed_after_a_rest_is_unproved_and_a_removal_then_forgets_the_surface() {
+    in_child(
+        "work_handed_after_a_rest_is_unproved_and_a_removal_then_forgets_the_surface",
+        || {
+            let mut gpu = software(BUDGET);
+            let visual = visual();
+            let surface = surface(&mut gpu, &visual);
+            let (built, buf) = square(&mut gpu, &mut Mesh::new());
+            assert_eq!(
+                gpu.present(&surface, &buf, &[&built], ORIGIN),
+                Ok(ONE_DRAWN)
+            );
+            rest(&mut gpu);
+            assert_eq!(
+                gpu.present(&surface, &buf, &[&built], ORIGIN),
+                Ok(ONE_DRAWN)
+            );
+            assert!(!gpu.rested(), "the second frame is unproved");
+            gpu.remove();
+            assert_eq!(gpu.observe(), Err(GpuFailure::Lost));
+            assert!(!gpu.rested(), "a removal proves nothing");
+            assert_eq!(release(&mut gpu, surface), Released::Forgotten);
+            assert!(
+                Gpu::poisoned(),
+                "work in flight at a loss poisons, as before"
+            );
+            gpu.release_built(built).expect("its own geometry");
+        },
+    );
 }
 
 #[test]
