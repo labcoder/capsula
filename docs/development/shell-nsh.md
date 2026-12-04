@@ -456,6 +456,26 @@ the link tries again on the blocking pool, the attempt limit is armed again and 
 out; the next failure asks a new offer. A refused re-add while waiting quits, so a duplicate
 `TaskbarCreated` can quit a shell whose icon is still there.
 
+### Fullscreen on the primary display
+
+The Windows adapter takes one sample at startup, then resamples on foreground, candidate-window
+and display changes. Its WinEvent callbacks run on the existing UI message loop and are removed
+at quit; there is no fullscreen poll. It compares the foreground application's client area with
+the full primary monitor rectangle in device pixels, not the work area. A maximized window,
+desktop, tool surface or fullscreen window on another display does not count. The adapter
+rechecks the previous app while the shell's tray or typing panel temporarily has the foreground.
+Exclusive modes that don't expose a matching window and background fullscreen are not detected.
+An app that keeps its maximized window style in fullscreen also reads as clear, so a maximized
+window never suppresses the dock, including with an auto-hidden taskbar.
+
+The pump passes the observation to `Surfaces`, which treats an unavailable reading as clear.
+Fullscreen hides the bar and peek, dismisses docked typing without restoring focus, and ignores
+double tap. The dock starts each placement lifetime with an empty hit mask and draws nothing
+until the pump asks it to show; keys and tray stay installed while the dock is covered. The
+existing display-change turn places the dock again when the primary display, resolution or DPI
+changes, without changing the saved dock position. Gate builds log aggregate sample and
+unavailable-state counts at exit without reporting any window identifiers.
+
 ## The typing panel
 
 The typing panel is the one window of this shell that takes the foreground. Only an explicit
@@ -508,7 +528,8 @@ every activation, never searched for.
 Each time the pin reports the window visible, the root asks the UI thread to activate it for the
 opening it serves, once per opening. It refuses when the panel isn't identified or read back
 shown, when `SetForegroundWindow` fails (core's `focus::activate`), or when the foreground read
-back after it isn't the panel; a refusal closes the window, and `Typing` closes with no restore.
+back after it isn't the panel. A refusal discards a partial first window, or hides a reused panel
+without dropping its draft or restoring focus.
 Only once the panel is confirmed in front does the root focus the field and the pump record the
 activation. The UI thread marks the opening's one try before it calls `SetForegroundWindow`, and
 the root drops the answer when it no longer serves that opening, so a hide or the quit while
@@ -518,7 +539,9 @@ panel still holds it and the saved window is still the same process's. Losing th
 activation hides it without a restore; a loss before it changes nothing, as core's `Typing` rules.
 
 A hide forgets the opening on the root at once and on the UI thread when the hide's task runs
-there, so an open, show or activation still on its way for it does nothing, and the window hides only if no later open took it. The UI
+there, so an open, show or activation still on its way for it does nothing. It may close an
+unfinished first window; it hides an already mounted window without discarding its field, even
+when it interrupts a reopen before activation. The window hides only if no later open took it. The UI
 thread's typing calls answer `None` inside a dock turn and are asked again behind it. The draft
 lives only in the native field: Enter keeps it, nothing in this crate reads, logs or carries it,
 and no model send exists yet.

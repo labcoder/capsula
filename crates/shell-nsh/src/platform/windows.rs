@@ -26,6 +26,11 @@ mod capture;
 mod dock;
 #[path = "../dock.rs"]
 mod dock_view;
+#[expect(
+    unsafe_code,
+    reason = "observes the foreground window and its display through Win32"
+)]
+mod fullscreen;
 mod keys;
 #[cfg_attr(
     not(test),
@@ -142,6 +147,7 @@ impl Component for EmptyApp {
         let keyed = link.clone().map(|link| (link, natives.clone()));
         drop(run_on_main_thread(move || {
             binding::watch(watcher);
+            fullscreen::start();
             if let Some((link, route)) = keyed {
                 keys::watch(link, route);
             }
@@ -373,7 +379,17 @@ async fn retire(natives: &Sender<NativeEvent>) {
     let asked = natives.try_send(NativeEvent::Quitting(told)).is_ok();
     shell::retired(
         asked.then_some(async move { settled.recv().await }),
-        || run_on_main_thread(watch::shutdown),
+        || async {
+            let stopped = run_on_main_thread(|| {
+                let fullscreen = fullscreen::stop();
+                watch::shutdown();
+                fullscreen
+            })
+            .await;
+            if let Ok(Some(summary)) = stopped {
+                let _logged = blocking(move || summary.log()).await;
+            }
+        },
         timer_until(Instant::now() + ANSWER),
     )
     .await;
