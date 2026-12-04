@@ -9,6 +9,7 @@ use std::time::Duration;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::kumo::Wake;
 use nsh_base::theme;
+use nsh_core::color::Rgba;
 use nsh_core::element::desktop::{displays, window_state};
 use nsh_core::element::{
     Accessible, AdaptiveColor, AnyElement, IntoElement, Memo, ParentElement, Signal, Styled, View,
@@ -25,6 +26,15 @@ use crate::ui::motion::Reveal;
 use crate::ui::theme::Tone;
 
 const SOURCE: &str = include_str!("../kumo.wgsl");
+const GREY_WEIGHT: f32 = 0.333;
+const COOL_GREY: [f32; 3] = [0.84, 0.84, 0.95];
+
+fn shader_source() -> String {
+    let [r, g, b] = COOL_GREY;
+    format!(
+        "const GREY_WEIGHT: f32 = {GREY_WEIGHT};\nconst GREY: vec3f = vec3f({r}, {g}, {b});\n{SOURCE}"
+    )
+}
 
 /// The warm-up (docs/development/kumo.md): this long after the placed dock's first frame, the
 /// program draws one transparent point for this long, so the first peek seldom waits for the GPU.
@@ -76,7 +86,7 @@ pub(crate) fn on_peek(
     let program = move || {
         compiled
             .get_or_init(|| {
-                let program = Shader::compile(SOURCE).ok();
+                let program = Shader::compile(&shader_source()).ok();
                 if program.is_none() {
                     drop(blocking(|| {
                         tracing::warn!("Kumo's shader didn't compile; drawing the plain Kumo");
@@ -245,7 +255,6 @@ fn mounted(
 fn plain(place: Memo<Option<Place>>, words: Signal<Words>) -> View {
     view()
         .size_full()
-        .opacity(move || words.get().pose[3])
         .children(SILHOUETTE.map(|shape| blob(place, words, Tone::KumoMid, move |_| shape)))
         .children([0, 1].map(|eye| blob(place, words, Tone::KumoEye, move |words| words.eyes[eye])))
 }
@@ -259,7 +268,10 @@ fn blob(
 ) -> View {
     view()
         .absolute()
-        .bg(move || tint(tone))
+        .bg(move || {
+            let tint = tint(tone);
+            words.with(|words| plain_fill(tint, tone, words))
+        })
         .style_with(move |style| {
             let Some(place) = place.get() else {
                 return style.hidden();
@@ -278,6 +290,28 @@ fn blob(
 fn tint(tone: Tone) -> AdaptiveColor {
     let theme = theme();
     theme.color(tone.token()).unwrap_or(theme.primary)
+}
+
+fn plain_fill(tint: AdaptiveColor, tone: Tone, words: &Words) -> AdaptiveColor {
+    let brightness = words.pose[3];
+    // The shader puts the eyes over the greyed body, then dims both together.
+    let grey = if tone == Tone::KumoEye {
+        0.0
+    } else {
+        words.fx[0]
+    };
+    if grey <= 0.0 && brightness >= 1.0 {
+        return tint;
+    }
+    tint.map(|shade| {
+        let shade = shade.to_rgb();
+        let rgb = [shade.r, shade.g, shade.b];
+        let mean = (rgb[0] + rgb[1] + rgb[2]) * GREY_WEIGHT;
+        let [r, g, b] = std::array::from_fn(|i| {
+            (rgb[i] * (1.0 - grey) + mean * COOL_GREY[i] * grey) * brightness
+        });
+        Rgba { r, g, b, ..shade }.to_hsla()
+    })
 }
 
 /// The refresh interval of the display the dock is on, or the primary one's, if either tells.
@@ -300,7 +334,7 @@ mod tests {
 
     #[test]
     fn the_shader_compiles_clockless_with_exactly_the_words_the_view_sets_and_their_types() {
-        let program = Shader::compile(SOURCE).expect("Kumo's shader compiles");
+        let program = Shader::compile(&shader_source()).expect("Kumo's shader compiles");
         assert!(
             !program.animated(),
             "it reads no clock, so a still pose draws once"
@@ -317,8 +351,9 @@ mod tests {
     fn the_compiler_that_passes_kumo_s_shader_refuses_it_with_one_wrong_type() {
         // The pass above is the validator's the GPU pipeline is built with: the same source
         // with one function returning the wrong type doesn't compile.
-        let broken = SOURCE.replacen("fn sq(x: f32) -> f32", "fn sq(x: f32) -> vec2f", 1);
-        assert_ne!(broken, SOURCE);
+        let source = shader_source();
+        let broken = source.replacen("fn sq(x: f32) -> f32", "fn sq(x: f32) -> vec2f", 1);
+        assert_ne!(broken, source);
         assert!(Shader::compile(&broken).is_err());
     }
 }
