@@ -618,8 +618,8 @@ pub(super) mod tests {
     fn a_stationary_proxy_gives_windows_the_current_mask_at_every_placement() {
         use windows::Win32::Foundation::POINT;
         use windows::Win32::System::StationsAndDesktops::{
-            CloseDesktop, CreateDesktopW, DESKTOP_CREATEWINDOW, DESKTOP_READOBJECTS,
-            DESKTOP_WRITEOBJECTS, GetThreadDesktop, SetThreadDesktop,
+            CloseDesktop, CreateDesktopW, DESKTOP_CONTROL_FLAGS, DESKTOP_CREATEWINDOW,
+            DESKTOP_READOBJECTS, DESKTOP_WRITEOBJECTS, GetThreadDesktop, SetThreadDesktop,
         };
         use windows::Win32::System::Threading::GetCurrentThreadId;
         use windows::Win32::UI::WindowsAndMessaging::WindowFromPoint;
@@ -637,7 +637,7 @@ pub(super) mod tests {
                 &name,
                 PCWSTR::null(),
                 None,
-                Default::default(),
+                DESKTOP_CONTROL_FLAGS::default(),
                 DESKTOP_CREATEWINDOW.0 | DESKTOP_READOBJECTS.0 | DESKTOP_WRITEOBJECTS.0,
                 None,
             )
