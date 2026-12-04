@@ -14,6 +14,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use zeroize::Zeroizing;
 
+use super::authority::host::{fresh as fresh_host, valid as valid_host};
 use super::authority::{self, Authority, Kind, io as generation};
 use super::error::VaultError;
 use super::marker::{Disposition, MarkerUpdate, Phase, SignOutMarker};
@@ -233,6 +234,18 @@ impl<S: CredentialStore> Vault<S> {
         missing: authority::Missing,
     ) -> Result<Self, VaultError> {
         let authority = Authority::open(&session, missing)?;
+        Ok(Self::with_authority(
+            store, staging, service, session, authority,
+        ))
+    }
+
+    fn with_authority(
+        store: S,
+        staging: Option<S>,
+        service: &str,
+        session: Arc<SessionLock>,
+        authority: Authority,
+    ) -> Self {
         let owner = Owner::new(session.authority_path());
         let mut vault = Self {
             authority,
@@ -245,7 +258,7 @@ impl<S: CredentialStore> Vault<S> {
         };
         vault.sweep_legacy();
         vault.sweep();
-        Ok(vault)
+        vault
     }
 
     /// Reads or creates the machine-local random `UUIDv4` host identifier. It's an identifier,
@@ -256,6 +269,9 @@ impl<S: CredentialStore> Vault<S> {
     /// Reports a refused read, an unusable host it may not replace, unavailable randomness or any
     /// refused credential operation.
     pub fn host_id(&mut self) -> Result<Secret<Zeroizing<String>>, VaultError> {
+        if let Some(host) = self.authority.inline_host()? {
+            return Ok(host);
+        }
         let head = self.authority.current(Kind::Host)?;
         if let Some(active) = &head.active {
             let unusable = match generation::read_active(&self.store, &self.service, active) {
@@ -276,21 +292,14 @@ impl<S: CredentialStore> Vault<S> {
                 return Err(unusable);
             }
         }
-        let mut bytes = Zeroizing::new([0u8; 16]);
-        getrandom::fill(&mut *bytes)?;
-        bytes[6] = (bytes[6] & 0x0f) | 0x40;
-        bytes[8] = (bytes[8] & 0x3f) | 0x80;
-        let mut host = Zeroizing::new(String::with_capacity(45));
-        host.push_str("urn:uuid:");
-        for (index, byte) in bytes.iter().enumerate() {
-            use std::fmt::Write as _;
-            if [4, 6, 8, 10].contains(&index) {
-                host.push('-');
-            }
-            write!(&mut *host, "{byte:02x}").expect("writing into a String cannot fail");
-        }
-        self.write_expected(Kind::Host, head.revision, &encode(&host, 128)?, None)?;
-        Ok(Secret::new(host))
+        let host = fresh_host()?;
+        self.write_expected(
+            Kind::Host,
+            head.revision,
+            &encode(host.expose(), 128)?,
+            None,
+        )?;
+        Ok(host)
     }
 
     /// Whether an unusable host may be replaced: no sign-out pending, and no `chatgpt` record or
@@ -382,6 +391,10 @@ impl<S: CredentialStore> Vault<S> {
         if expected.is_some_and(|expected| expected != revision) {
             return Err(Changed);
         }
+        let inline_host = self.authority.inline_host().map_err(|error| match error {
+            authority::AuthorityError::Corrupt => Malformed,
+            _ => Unavailable,
+        })?;
         let account =
             active.map_err(|_| Malformed).and_then(|active| {
                 active
@@ -406,7 +419,9 @@ impl<S: CredentialStore> Vault<S> {
         // never sign in again: it reads as missing, which Forget can give up.
         let account = match account {
             Ok(Some(registration))
-                if bound(registration.expose()) && self.lost(Kind::Host) == Ok(true) =>
+                if inline_host.is_none()
+                    && bound(registration.expose())
+                    && self.lost(Kind::Host) == Ok(true) =>
             {
                 Err(Missing)
             }
@@ -416,12 +431,12 @@ impl<S: CredentialStore> Vault<S> {
             revision,
             notice: marker.notice,
             account,
-            host: self.read_host(),
+            host: inline_host.or_else(|| self.read_legacy_host()),
         })
     }
 
-    /// The current host if it reads as one; never created or replaced.
-    fn read_host(&self) -> Option<Secret<Zeroizing<String>>> {
+    /// The legacy host if it reads as one; never created or replaced.
+    fn read_legacy_host(&self) -> Option<Secret<Zeroizing<String>>> {
         let active = self.authority.current(Kind::Host).ok()?.active?;
         let bytes = generation::read_active(&self.store, &self.service, &active).ok()?;
         decode::<Zeroizing<String>>(&bytes, 128)
@@ -883,20 +898,6 @@ pub(super) fn decode<T: DeserializeOwned>(
 /// A tokenless registration bound to an identity, which keeps its host from being replaced.
 fn bound(account: &Account) -> bool {
     account.tokens.is_none() && account.subject.is_some()
-}
-
-pub(super) fn valid_host(host: &str) -> bool {
-    host.len() == 45
-        && host.starts_with("urn:uuid:")
-        && host.bytes().enumerate().skip(9).all(|(index, byte)| {
-            if [17, 22, 27, 32].contains(&index) {
-                byte == b'-'
-            } else {
-                byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
-            }
-        })
-        && host.as_bytes()[23] == b'4'
-        && b"89ab".contains(&host.as_bytes()[28])
 }
 
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]

@@ -682,6 +682,94 @@ fn an_open_that_may_not_create_leaves_a_missing_authority_missing() {
     drop(Authority::open(&setup.lock, Missing::Refuse).expect("an existing file"));
 }
 
+#[test]
+fn only_the_enabled_opener_admits_a_fresh_inline_host() {
+    let setup = Setup::new("authority-inline-host");
+    drop(setup.raw());
+    let opened =
+        Authority::open_with_host(&setup.lock, Missing::Refuse, host::Policy::CreateInline)
+            .expect("ordinary open recovers an uninitialized file");
+    assert_eq!(opened.schema_version, host::VERSION);
+    assert!(opened.ordinary_account().expect("ordinary proof"));
+    let id = opened
+        .inline_host()
+        .expect("host query")
+        .expect("inline host");
+    drop(opened);
+
+    assert!(matches!(
+        Authority::open(&setup.lock, Missing::Refuse),
+        Err(AuthorityError::NewerSchema)
+    ));
+    assert!(matches!(
+        Authority::open_for_erase(&setup.lock),
+        Err(AuthorityError::NewerSchema)
+    ));
+    let reopened =
+        Authority::open_with_host(&setup.lock, Missing::Refuse, host::Policy::ReadInline)
+            .expect("enabled maintenance can open v6");
+    assert_eq!(
+        reopened.lifetime, 2,
+        "a refused open did not advance the lifetime"
+    );
+    let same = reopened
+        .inline_host()
+        .expect("host query")
+        .expect("same host");
+    assert!(
+        same.expose() == id.expose(),
+        "erase opens without minting another host"
+    );
+}
+
+#[test]
+fn an_erase_open_cannot_choose_inline_host_storage() {
+    let setup = Setup::new("authority-inline-erase");
+    drop(setup.raw());
+    let opened = Authority::open_with_host(&setup.lock, Missing::Refuse, host::Policy::ReadInline)
+        .expect("maintenance opens the uninitialized legacy format");
+    assert_eq!(opened.schema_version, VERSION);
+    assert!(matches!(opened.inline_host(), Ok(None)));
+}
+
+#[test]
+fn an_invalid_inline_host_refuses_before_retiring_any_generation() {
+    for damage in [
+        "DELETE FROM profile_host",
+        "UPDATE profile_host SET host_id = substr(host_id, 1, 44) || 'z'",
+        "PRAGMA ignore_check_constraints = ON;
+         UPDATE profile_host SET host_id = host_id || char(0) || 'extra'",
+    ] {
+        let setup = Setup::new("authority-inline-corrupt");
+        let mut opened =
+            Authority::open_with_host(&setup.lock, Missing::Create, host::Policy::CreateInline)
+                .expect("an inline authority");
+        let _pending = opened
+            .begin(Kind::GitHub, 0, 1)
+            .expect("pending generation");
+        setup.raw().execute_batch(damage).expect("damage the host");
+        assert!(matches!(
+            opened.ordinary_account(),
+            Err(AuthorityError::Corrupt)
+        ));
+        drop(opened);
+
+        assert!(matches!(
+            Authority::open_with_host(&setup.lock, Missing::Refuse, host::Policy::CreateInline),
+            Err(AuthorityError::Corrupt)
+        ));
+        let (lifetime, state): (i64, String) = setup
+            .raw()
+            .query_row(
+                "SELECT lifetime, state FROM control, generations",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("stored lifecycle");
+        assert_eq!((lifetime, state.as_str()), (1, "pending"));
+    }
+}
+
 /// A version 1 file gains the legacy cleanup's columns, still owed, and keeps its rows exactly.
 #[test]
 fn a_version_one_file_is_migrated_with_the_legacy_cleanup_owed() {
@@ -801,6 +889,7 @@ fn the_marker_never_defaults_and_commits_with_its_transition() {
         .expect("drop control");
     let authority = Authority {
         conn: setup.raw(),
+        schema_version: VERSION,
         lifetime: 1,
     };
     assert!(matches!(authority.marker(), Err(AuthorityError::Corrupt)));
