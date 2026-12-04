@@ -1870,6 +1870,19 @@ fn screen_scene_context_requires_the_selected_chatgpt_model_to_take_images() {
         ),
     ];
     let reply = said("assistant", "Marked.");
+    let narration = "Here is the mark.";
+    let text = [
+        NewEvent {
+            kind: EventKind::AssistantText,
+            text: Some("Marked."),
+            body: None,
+        },
+        NewEvent {
+            kind: EventKind::AssistantText,
+            text: Some(narration),
+            body: Some(r#"{"draw_call":"c1"}"#),
+        },
+    ];
     let items: Vec<_> = std::iter::once(&reply)
         .chain(pairs.iter().map(|(call, ..)| call))
         .map(|item| Opaque::new(serde_json::to_vec(item).expect("json")).expect("small"))
@@ -1879,7 +1892,7 @@ fn screen_scene_context_requires_the_selected_chatgpt_model_to_take_images() {
         .map(|(_, id, text, _)| (call(id), crate::dispatch::ToolOutput::Text((*text).into())));
     world
         .store
-        .append_round(at, Route::chatgpt(7), Some("Marked."), &items, &results)
+        .append_round_events(at, Route::chatgpt(7), &text, &items, &results, None)
         .expect("round");
     world
         .store
@@ -1916,6 +1929,26 @@ fn screen_scene_context_requires_the_selected_chatgpt_model_to_take_images() {
             &format!("{built:?}"),
             crate::test_support::SENTINEL,
         );
+        let screen_draws: Vec<Value> = built
+            .request
+            .input
+            .iter()
+            .filter_map(|item| match item {
+                InputItem::ScreenDraw(item) => {
+                    Some(serde_json::from_slice(item.bytes()).expect("stored draw"))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            screen_draws,
+            pairs
+                .iter()
+                .filter(|(_, _, _, screen)| *screen && picture.is_some())
+                .map(|(call, ..)| call.clone())
+                .collect::<Vec<_>>(),
+            "{model}: screen calls must carry the admission marker"
+        );
         let body = crate::engines::responses::body(&built.request).expect("body");
         let input = body["input"].as_array().expect("a list");
         let (turn, history) = input.split_last().expect("a turn");
@@ -1925,7 +1958,14 @@ fn screen_scene_context_requires_the_selected_chatgpt_model_to_take_images() {
                 .iter()
                 .filter(|(_, _, _, screen)| !screen || picture.is_some())
         };
-        expected.extend(kept().map(|(call, ..)| call.clone()));
+        for (call, id, _, screen) in &pairs {
+            if !screen || picture.is_some() {
+                expected.push(call.clone());
+            }
+            if *id == "c1" {
+                expected.push(said("assistant", narration));
+            }
+        }
         expected.extend(kept().map(|(_, id, text, _)| {
             json!({"type": "function_call_output", "call_id": id, "output": text})
         }));
