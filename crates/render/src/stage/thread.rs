@@ -898,6 +898,11 @@ impl Stage {
         }
     }
 
+    /// The device, while the stage keeps one.
+    pub(crate) fn device(&mut self) -> Option<&mut Gpu> {
+        self.gpu.as_mut()
+    }
+
     /// The held host's window.
     pub(crate) fn window(&mut self) -> Option<&mut Window> {
         self.live.as_mut().map(|live| &mut live.window)

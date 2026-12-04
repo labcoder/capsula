@@ -14,7 +14,7 @@ use super::{software, upload};
 use crate::{Built, Drawn, FrameBuf, Gpu, GpuFailure, Mesh, Released, Surface, stage::Visual};
 
 /// Set in the copy of this binary a case runs in.
-const CHILD: &str = "RENDER_SURFACE_CHILD";
+pub(in crate::tests) const CHILD: &str = "RENDER_SURFACE_CHILD";
 /// How long a copy may run before it is killed and its case fails.
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 /// An 8 by 8 surface: four samples and two buffers of four bytes a pixel.

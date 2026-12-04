@@ -43,8 +43,10 @@ use crate::{
     stage::{Raster, Step, TRACE, Woke, dispatch, probe},
 };
 
+/// None in a copy of the test binary that runs one case alone: the lock is a device of its own
+/// on the same adapter, and it would keep a removed Direct3D 12 device from ever being let go.
 #[cfg(windows)]
-type Lock = std::sync::MutexGuard<'static, crate::Gpu>;
+type Lock = Option<std::sync::MutexGuard<'static, crate::Gpu>>;
 #[cfg(not(windows))]
 type Lock = ();
 
@@ -105,7 +107,9 @@ fn rig_with(sink: Box<dyn EventSink>, events: Receiver<Event>) -> Rig {
 /// A rig whose stage shapes labels in `family`.
 fn rig_on(sink: Box<dyn EventSink>, events: Receiver<Event>, family: &str) -> Rig {
     #[cfg(windows)]
-    let lock = super::gpu::shared();
+    let lock = std::env::var_os(super::gpu::surface::CHILD)
+        .is_none()
+        .then(super::gpu::shared);
     #[cfg(not(windows))]
     let lock = ();
     let renderer = fresh();
@@ -1350,6 +1354,201 @@ fn a_removed_device_answers_nothing_presented_ends_the_host_once_and_keeps_every
                 ]
             );
             assert!(!probe::exists(hwnd));
+        },
+    );
+}
+
+/// Turns and sleeps until a sleep is ended only by its one-second backstop: the stage has nothing
+/// left to wake for, so the device finished what it was handed and the stage has read that.
+#[cfg(windows)]
+fn settle(rig: &mut Rig) {
+    loop {
+        if rig.turn() == Turn::Again {
+            continue;
+        }
+        let now = Instant::now();
+        if rig.stage.sleep(Some(now + Duration::from_secs(1)), now) == Some(Woke::Timer) {
+            break;
+        }
+    }
+}
+
+/// Sleeps with nothing sent, a two-second backstop apart, then takes one turn. What woke it.
+#[cfg(windows)]
+fn unasked(rig: &mut Rig) -> Option<Woke> {
+    let now = Instant::now();
+    let woke = rig.stage.sleep(Some(now + Duration::from_secs(2)), now);
+    rig.turn();
+    woke
+}
+
+/// Lends a new software device, which Direct3D 12 opens only once nothing holds the removed one,
+/// opens a host on it and presents one picture. The answers and the new swap chain's presents.
+#[cfg(windows)]
+fn redrawn(rig: &mut Rig) -> (Vec<([Option<Outcome>; PICTURES], Option<u32>)>, u32) {
+    let again = Gpu::software(GPU_BUDGET).expect("a new device once the lost one is dropped");
+    rig.stage.lend(again);
+    let (next, _) = open(rig);
+    let one = shape(1);
+    rig.list(next, &[(1, &one, None)], Some(rig.batch(&[&one])));
+    rig.turn();
+    (answers(&rig.reports()), rig.presents())
+}
+
+#[cfg(windows)]
+#[test]
+fn a_device_removed_at_rest_ends_the_host_unasked_and_the_next_host_draws() {
+    super::gpu::surface::in_child_at(
+        concat!(
+            "tests::turn::",
+            "a_device_removed_at_rest_ends_the_host_unasked_and_the_next_host_draws"
+        ),
+        || {
+            let (mut rig, host, hwnd) = opened();
+            let one = shape(1);
+            rig.list(host, &[(1, &one, None)], Some(rig.batch(&[&one])));
+            settle(&mut rig);
+            let shown = answers(&rig.reports());
+            rig.stage.direct().0.remove();
+            let woke = unasked(&mut rig);
+            let ended = rig.reports();
+            let retire = RequestId::next();
+            rig.send(Control::Retire {
+                request: retire,
+                host,
+            });
+            rig.turn();
+            let retired = rig.reports();
+            assert_eq!(shown, [(earned(&[Outcome::Presented]), Some(1))]);
+            assert_ne!(woke, Some(Woke::Timer), "the removal wakes the stage");
+            assert_eq!(
+                ended,
+                [Report::Ended {
+                    host,
+                    why: HostEnd::Device
+                }],
+                "once, with nothing sent"
+            );
+            assert_eq!(
+                (retired, Gpu::poisoned(), probe::exists(hwnd)),
+                (
+                    vec![Report::Retired {
+                        request: retire,
+                        host,
+                        gone: true
+                    }],
+                    false,
+                    false
+                ),
+                "the surface is dropped, not forgotten"
+            );
+            assert_eq!(
+                redrawn(&mut rig),
+                (vec![(earned(&[Outcome::Presented]), Some(1))], 1),
+                "a new device presents to a new host"
+            );
+        },
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_device_removed_between_hosts_is_dropped_and_the_next_host_draws() {
+    super::gpu::surface::in_child_at(
+        concat!(
+            "tests::turn::",
+            "a_device_removed_between_hosts_is_dropped_and_the_next_host_draws"
+        ),
+        || {
+            let (mut rig, host, _) = opened();
+            let one = shape(1);
+            rig.list(host, &[(1, &one, None)], Some(rig.batch(&[&one])));
+            settle(&mut rig);
+            rig.send(Control::Retire {
+                request: RequestId::next(),
+                host,
+            });
+            settle(&mut rig);
+            let before = rig.reports().len();
+            rig.stage.device().expect("the device is kept").remove();
+            let woke = unasked(&mut rig);
+            assert_eq!(before, 2, "the frame's answer and the retire's");
+            assert_ne!(woke, Some(Woke::Timer), "the removal wakes the stage");
+            assert_eq!(
+                (rig.reports(), Gpu::poisoned(), rig.stage.device().is_none()),
+                (Vec::new(), false, true),
+                "no host to end, and the lost device is dropped"
+            );
+            assert_eq!(
+                redrawn(&mut rig),
+                (vec![(earned(&[Outcome::Presented]), Some(1))], 1),
+                "a new device presents to a new host"
+            );
+        },
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_device_removed_with_its_frame_in_flight_ends_the_host_unasked_and_stays_poisoned() {
+    super::gpu::surface::in_child_at(
+        concat!(
+            "tests::turn::",
+            "a_device_removed_with_its_frame_in_flight_ends_the_host_unasked_and_stays_poisoned"
+        ),
+        || {
+            let (mut rig, host, hwnd) = opened();
+            let one = shape(1);
+            rig.list(host, &[(1, &one, None)], Some(rig.batch(&[&one])));
+            rig.turn();
+            let shown = answers(&rig.reports());
+            // Nothing has read the device since the present, so no read can show its work done.
+            rig.stage.direct().0.remove();
+            rig.turn();
+            let ended = rig.reports();
+            let (retire, open, next) = (RequestId::next(), RequestId::next(), HostId::next());
+            rig.send(Control::Retire {
+                request: retire,
+                host,
+            });
+            rig.send(Control::Open {
+                open: Open::default(),
+                request: open,
+                host: next,
+            });
+            rig.turn();
+            assert_eq!(shown, [(earned(&[Outcome::Presented]), Some(1))]);
+            assert_eq!(
+                ended,
+                [Report::Ended {
+                    host,
+                    why: HostEnd::Device
+                }],
+                "once, with nothing sent"
+            );
+            assert_eq!(
+                (rig.reports(), Gpu::poisoned(), probe::exists(hwnd)),
+                (
+                    vec![
+                        Report::Retired {
+                            request: retire,
+                            host,
+                            gone: true
+                        },
+                        Report::Opened {
+                            request: open,
+                            host: next,
+                            result: Err(OpenFailure {
+                                kind: HostFailure::Device,
+                                gone: true
+                            })
+                        }
+                    ],
+                    true,
+                    false
+                ),
+                "the surface is forgotten and every open stays off"
+            );
         },
     );
 }
