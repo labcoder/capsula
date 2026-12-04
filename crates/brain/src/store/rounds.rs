@@ -14,7 +14,7 @@ use crate::connections::facts;
 use crate::context::{Body, ConnectionTag, Route};
 use crate::dispatch::ToolOutput;
 use crate::engines::anthropic::encode::{KeyHistory, ToolUse};
-use crate::engines::{CallId, Opaque};
+use crate::engines::{CallId, DRAW, Opaque};
 
 /// The longest stored result read back: a full tool output, plus its call id, escaped, and the
 /// framing around them.
@@ -209,6 +209,10 @@ pub(super) fn native(body: &str) -> Result<Body, StoreError> {
         }
         model
     });
+    let screen_draw = kind == Some(ConnectionKind::ChatGpt)
+        && item["type"] == "function_call"
+        && item["name"] == DRAW
+        && !overlay_draw(&item);
     let bytes = if kind == Some(ConnectionKind::AnthropicKey) {
         let written = members(body)
             .and_then(|members| members.into_iter().find(|(name, _)| name == "item"))
@@ -225,7 +229,32 @@ pub(super) fn native(body: &str) -> Result<Body, StoreError> {
         kind,
         connection: ConnectionTag(connection),
         screen_model,
+        screen_draw,
         item: Opaque::new(bytes).map_err(|_| StoreError::RoundRecord)?,
+    })
+}
+
+// Older rows have no surface stamp. A scrubbed or ambiguous call can still have a screen result.
+fn overlay_draw(item: &Value) -> bool {
+    let args = item["arguments"]
+        .as_str()
+        .and_then(|args| literal(args.as_bytes()).ok());
+    let Some((first, rest)) = args
+        .as_ref()
+        .and_then(|args| args["records"].as_array())
+        .and_then(|records| records.split_first())
+    else {
+        return false;
+    };
+    serde_json::to_vec(first).is_ok_and(|bytes| {
+        matches!(
+            kumochi_scene::parse_draw_record(&bytes),
+            Ok(kumochi_scene::Record::Begin(_))
+        )
+    }) && rest.iter().all(|record| {
+        record.as_object().is_some_and(|record| {
+            record.len() == 1 && (record.contains_key("step") || record.contains_key("end"))
+        })
     })
 }
 

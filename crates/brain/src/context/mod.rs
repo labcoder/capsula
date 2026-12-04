@@ -159,6 +159,8 @@ pub(crate) enum Body {
         kind: Option<ConnectionKind>,
         connection: ConnectionTag,
         screen_model: Option<ModelSlug>,
+        /// A Responses draw whose stored records don't establish that it was overlay-only.
+        screen_draw: bool,
         item: Opaque,
     },
     /// The result Kumochi answered a native call with, after its round's items.
@@ -189,12 +191,14 @@ impl fmt::Debug for Body {
                 kind,
                 connection,
                 screen_model,
+                screen_draw,
                 item,
             } => f
                 .debug_struct("Native")
                 .field("kind", kind)
                 .field("connection", connection)
                 .field("screen_model", screen_model)
+                .field("screen_draw", screen_draw)
                 .field("item", item)
                 .finish(),
             Self::Result { call, output } => f
@@ -365,6 +369,8 @@ pub(crate) enum InputItem {
     },
     /// A provider's own output item, sent back as the same JSON value.
     Native(Opaque),
+    /// A Responses screen-draw call, which requires image authority through send admission.
+    ScreenDraw(Opaque),
     /// An image from the user, right after the message it belongs to.
     Image(Jpeg),
 }
@@ -386,6 +392,7 @@ impl fmt::Debug for InputItem {
                 .field("output_bytes", &output.len())
                 .finish(),
             Self::Native(item) => f.debug_tuple("Native").field(item).finish(),
+            Self::ScreenDraw(item) => f.debug_tuple("ScreenDraw").field(item).finish(),
             Self::Image(image) => f.debug_tuple("Image").field(image).finish(),
         }
     }

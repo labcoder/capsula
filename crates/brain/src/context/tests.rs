@@ -804,6 +804,7 @@ fn reasoning_is_replayed_only_on_the_connection_that_made_it() {
             kind: Some(kumochi_protocol::message::ConnectionKind::ChatGpt),
             connection: ConnectionTag(tag),
             screen_model: None,
+            screen_draw: false,
             item: Opaque::new(vec![byte]).expect("small"),
         },
     };
@@ -846,6 +847,7 @@ fn native_items_replay_only_on_a_chatgpt_route() {
             kind: Some(kumochi_protocol::message::ConnectionKind::ChatGpt),
             connection: ConnectionTag(7),
             screen_model: None,
+            screen_draw: false,
             item: Opaque::new(vec![1]).expect("small"),
         },
     };
@@ -893,6 +895,7 @@ fn native_items_replay_only_on_a_chatgpt_route() {
                 kind: Some(ConnectionKind::ClaudeCode),
                 connection: ConnectionTag(7),
                 screen_model: None,
+                screen_draw: false,
                 item: Opaque::new(serde_json::to_vec(&call_item("c1")).expect("json"))
                     .expect("small"),
             },
@@ -1822,7 +1825,11 @@ fn a_two_round_run_replays_natively_through_its_final_message() {
 }
 
 #[test]
-fn a_stored_screen_call_replays_with_the_placeholder_boxes_it_was_stored_with() {
+#[expect(
+    clippy::too_many_lines,
+    reason = "one stored round and the two requests that replay it"
+)]
+fn screen_scene_context_requires_the_selected_chatgpt_model_to_take_images() {
     let mut world = world("ctx-screen-call");
     let (_, high) = world.store.high_water().expect("ids");
     let at = (world.main, RunId(high.0 + 1));
@@ -1830,34 +1837,107 @@ fn a_stored_screen_call_replays_with_the_placeholder_boxes_it_was_stored_with() 
         .store
         .begin_turn(world.main, None, at.1, "ask")
         .expect("turn");
-    let args = r#"{"records":[{"begin":{"scene":"m","surface":"screen","alt":"a"}},{"step":{"id":"s1","put":[{"highlight":{"id":"d","target":{"box":[186,598,450,78]},"style":"box"}}]}},{"end":{}}]}"#;
+    let args = r#"{"records":[{"begin":{"scene":"m","surface":"screen","alt":"a"}},{"step":{"id":"s1","put":[{"highlight":{"id":"zqxsentinellabel","target":{"box":[186,598,450,78]},"style":"box"}}]}},{"end":{}}]}"#;
     let native = json!({ "type": "function_call", "id": "fc_c1", "call_id": "c1", "name": "draw", "arguments": args });
     let native = Opaque::new(serde_json::to_vec(&native).expect("item")).expect("small");
     let stored: Value =
         serde_json::from_slice(crate::drawing::stored_item(native).bytes()).expect("item");
     assert!(!stored.to_string().contains("598"), "{stored}");
-    round(
-        &mut world,
-        at,
-        "Marked.",
-        &[said("assistant", "Marked."), stored.clone()],
-        &["c1"],
+    assert!(
+        stored["arguments"]
+            .as_str()
+            .unwrap()
+            .contains(crate::test_support::SENTINEL)
     );
+    let scrubbed = json!({
+        "type": "function_call", "id": "fc_c2", "call_id": "c2", "name": "draw",
+        "arguments": r#"{"records":[]}"#,
+    });
+    let overlay = json!({
+        "type": "function_call", "id": "fc_overlay", "call_id": "overlay", "name": "draw",
+        "arguments": r#"{"records":[{"begin":{"scene":"card","alt":"a"}},{"step":{"id":"title","put":[]}},{"end":{}}]}"#,
+    });
+    let size_error = "scene.SizeNotPicture: the picture is 1280 by 720 pixels";
+    let pairs = [
+        (stored, "c1", size_error, true),
+        (scrubbed, "c2", size_error, true),
+        (overlay, "overlay", "drawn: [title]", false),
+        (
+            call_item("lookup"),
+            "lookup",
+            r#"{"error":"unknown tool"}"#,
+            false,
+        ),
+    ];
+    let reply = said("assistant", "Marked.");
+    let items: Vec<_> = std::iter::once(&reply)
+        .chain(pairs.iter().map(|(call, ..)| call))
+        .map(|item| Opaque::new(serde_json::to_vec(item).expect("json")).expect("small"))
+        .collect();
+    let results = pairs
+        .each_ref()
+        .map(|(_, id, text, _)| (call(id), crate::dispatch::ToolOutput::Text((*text).into())));
+    world
+        .store
+        .append_round(at, Route::chatgpt(7), Some("Marked."), &items, &results)
+        .expect("round");
     world
         .store
         .end_run(at.0, at.1, &[], RunEnd::Done)
         .expect("ended");
     let (_, next) = world.run(Some(world.main), "next", None);
-    assert_eq!(
-        next_input(&world, next, 7),
-        [
-            said("user", "ask"),
-            said("assistant", "Marked."),
-            stored,
-            result_item("c1"),
-            next_ask(),
-        ]
-    );
+    let (_, drawings) = crate::drawing::tests::screen::overlay_then_screen();
+    let reader = Connection::open(world.scratch.db()).expect("reader");
+    let mut run = snapshot(Origin::Kumo, None);
+    let vision = PictureRecipient {
+        route: Route::chatgpt(7),
+        model: run.choice.as_ref().expect("selected model").model.clone(),
+    };
+    for (model, picture) in [(vision.model.as_str(), Some(&vision)), ("text-only", None)] {
+        run.choice.as_mut().expect("selected model").model = ModelSlug::new(model).unwrap();
+        let built = build(
+            Snapshot::begin(&reader).expect("snapshot"),
+            &run,
+            Turn {
+                thread: world.main,
+                run: next,
+                local_time: TIME,
+                picture,
+                key_results: &[],
+            },
+            Supplied {
+                drawings: drawings.clone(),
+                ..Supplied::default()
+            },
+            BOUND,
+        )
+        .expect("built");
+        crate::test_support::assert_no_preview(
+            &format!("{built:?}"),
+            crate::test_support::SENTINEL,
+        );
+        let body = crate::engines::responses::body(&built.request).expect("body");
+        let input = body["input"].as_array().expect("a list");
+        let (turn, history) = input.split_last().expect("a turn");
+        let mut expected = vec![said("user", "ask"), reply.clone()];
+        let kept = || {
+            pairs
+                .iter()
+                .filter(|(_, _, _, screen)| !screen || picture.is_some())
+        };
+        expected.extend(kept().map(|(call, ..)| call.clone()));
+        expected.extend(kept().map(|(_, id, text, _)| {
+            json!({"type": "function_call_output", "call_id": id, "output": text})
+        }));
+        assert_eq!(history, expected, "{model}");
+        let line = turn["content"].as_str().expect("user text");
+        assert!(line.contains("overlay_scene_kept"), "{model}");
+        assert_eq!(
+            line.contains("screen_scene_marker"),
+            picture.is_some(),
+            "{model}"
+        );
+    }
 }
 
 #[test]
