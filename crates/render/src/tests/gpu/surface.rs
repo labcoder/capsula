@@ -132,18 +132,21 @@ fn a_marker_reached_wakes_the_wait_and_a_device_at_rest_wakes_nothing() {
                 Ok(ONE_DRAWN)
             );
             let gate = gpu.hold();
-            assert_eq!(gpu.observe(), Ok(()), "the read that queues the marker");
+            let queued = gpu.observe();
+            let behind = woken(&gpu, Duration::from_millis(100));
+            let again = (gpu.observe(), gpu.rested());
+            gate.open();
+            assert_eq!(queued, Ok(()), "the read that queues the marker");
             assert_eq!(
-                woken(&gpu, Duration::from_millis(100)),
+                behind,
                 Some(Woke::Timer),
                 "a marker behind held work wakes nothing"
             );
-            assert_eq!(gpu.observe(), Ok(()));
-            assert!(
-                !gpu.rested(),
+            assert_eq!(
+                again,
+                (Ok(()), false),
                 "a marker queued and read again is not reached"
             );
-            gate.open();
             assert_eq!(
                 woken(&gpu, Duration::from_secs(5)),
                 Some(Woke::Device),
@@ -303,19 +306,30 @@ fn a_release_before_the_queue_is_done_forgets_the_surface_of_a_device_still_ther
                 gpu.present(&surface, &buf, &[&built], ORIGIN),
                 Ok(ONE_DRAWN)
             );
+            // The frame's own submission retires first, so only the missing proof can refuse.
+            let end = Instant::now() + Duration::from_secs(5);
+            while gpu.in_flight() > 0 {
+                assert!(
+                    !gpu.step() && Instant::now() < end,
+                    "the frame's submission retires"
+                );
+                thread::sleep(Duration::from_millis(1));
+            }
             let gate = gpu.hold();
             let charged = gpu.charged();
+            let released = gpu.release_polling(surface, 20).ok();
+            let left = (gpu.charged(), Gpu::poisoned());
+            gate.open();
             assert_eq!(
-                gpu.release_polling(surface, 20).ok(),
+                released,
                 Some(Released::Forgotten),
                 "twenty polls and the queue never reaches the marker"
             );
             assert_eq!(
-                (gpu.charged(), Gpu::poisoned()),
+                left,
                 (charged, true),
                 "no rest proved, so no surface dropped, whatever the device looks like"
             );
-            gate.open();
             gpu.release_built(built).expect("its own geometry");
         },
     );

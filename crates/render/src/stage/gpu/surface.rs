@@ -316,12 +316,15 @@ impl Gpu {
             if poisoned() || (lost && !self.rested()) {
                 break;
             }
-            // A non-blocking poll can't reach wgpu's fatal handler here, on a lost device either.
-            drop(self.device.poll(wgpu::PollType::Poll));
-            if self.rested() && self.retired.load(Ordering::Acquire) >= self.submitted {
-                surface.raw = None;
-                self.budget.refund(surface.bytes);
-                return Ok(Released::Dropped);
+            if self.rested() {
+                // A non-blocking poll can't reach wgpu's fatal handler here, on a lost device
+                // either. Until rest is proved nothing is polled: the marker arrives without it.
+                drop(self.device.poll(wgpu::PollType::Poll));
+                if self.retired.load(Ordering::Acquire) >= self.submitted {
+                    surface.raw = None;
+                    self.budget.refund(surface.bytes);
+                    return Ok(Released::Dropped);
+                }
             }
             thread::sleep(Duration::from_millis(1));
         }

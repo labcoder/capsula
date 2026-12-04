@@ -1367,13 +1367,13 @@ fn a_removed_device_answers_nothing_presented_ends_the_host_once_and_keeps_every
 fn settle(rig: &mut Rig) {
     let end = Instant::now() + Duration::from_secs(10);
     loop {
+        let now = Instant::now();
+        assert!(now < end, "the device comes to rest within ten seconds");
         let due = match rig.turn() {
             Turn::Again => continue,
             Turn::Idle(due) => due,
             Turn::End => panic!("the stage ended before its device came to rest"),
         };
-        let now = Instant::now();
-        assert!(now < end, "the device comes to rest within ten seconds");
         let rested = rig.stage.device().is_some_and(|gpu| gpu.rested());
         let quiet = now + Duration::from_millis(50);
         let until = if rested { quiet } else { end };
@@ -1520,15 +1520,22 @@ fn an_open_that_meets_a_device_removed_at_rest_first_opens_on_a_new_device() {
             let one = shape(1);
             rig.list(host, &[(1, &one, None)], Some(rig.batch(&[&one])));
             settle(&mut rig);
+            let shown = answers(&rig.reports());
+            let retire = RequestId::next();
             rig.send(Control::Retire {
-                request: RequestId::next(),
+                request: retire,
                 host,
             });
             settle(&mut rig);
+            let retired = rig.reports();
+            assert_eq!(shown, [(earned(&[Outcome::Presented]), Some(1))]);
             assert_eq!(
-                rig.reports().len(),
-                2,
-                "the frame's answer and the retire's"
+                retired,
+                [Report::Retired {
+                    request: retire,
+                    host,
+                    gone: true
+                }]
             );
             rig.stage.device().expect("the device is kept").remove();
             // No turn reads the removal before the open is taken.
@@ -1548,6 +1555,8 @@ fn a_device_removed_with_its_frame_in_flight_ends_the_host_unasked_and_stays_poi
         ),
         || {
             let (mut rig, host, hwnd) = opened();
+            // The open's configure is read as done and its wake taken: the next is the removal's.
+            settle(&mut rig);
             let one = shape(1);
             rig.list(host, &[(1, &one, None)], Some(rig.batch(&[&one])));
             rig.turn();

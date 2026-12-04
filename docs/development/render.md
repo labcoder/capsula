@@ -400,10 +400,11 @@ still poisons; that is a stated limit (below).
   `Device`, and each later open tries again.
 - **The stated limit.** A loss with work in flight, from a submission until its marker is read
   as reached, forgets the surface and poisons: drawing stays off until restart. That includes a
-  marker reached but not yet read, a window of one wake, and an `Open` whose configure meets
-  the removal: the lost device then has work handed, no proof and no surface, so it is kept and
-  every later open answers `Device`. No teardown tried in the process recovered a frame in
-  flight; a renderer in a process of its own would (OSC-1344).
+  marker reached but not yet read, a window of one wake. Separately, an `Open` whose configure
+  meets the removal leaves the lost device with work handed, no proof and no surface: nothing
+  is forgotten or poisoned, but the device is kept and every later open answers `Device`. No
+  teardown tried in the process recovered a frame in flight; a renderer in a process of its own
+  would (OSC-1344).
 - **Another system's watch.** The contract is the platform module's: a wake when the device
   finished what it was handed or is gone, and one read that tells the two apart. Metal has a
   completed handler on the present's command buffer and a removal notification for the device.
