@@ -94,6 +94,7 @@ pub struct TrayIcon {
     taskbar_created: u32,
     /// Set from a successful `add` until `forget`.
     added: Cell<bool>,
+    registration: Cell<u64>,
     notify: Notify,
 }
 
@@ -143,6 +144,7 @@ impl TrayIcon {
             tip: Cell::new(tip(tooltip)),
             taskbar_created,
             added: Cell::new(false),
+            registration: Cell::new(0),
             notify,
         };
         tray.register()?;
@@ -159,7 +161,11 @@ impl TrayIcon {
                 self.forget();
                 TrayMessage::Seen
             }
-            Route::ReAdd if self.added.get() => TrayMessage::ReAdded(self.register()),
+            Route::ReAdd if self.added.get() => {
+                self.registration
+                    .set(self.registration.get().wrapping_add(1));
+                TrayMessage::ReAdded(self.register())
+            }
             Route::SecondaryPress if self.added.get() => TrayMessage::SecondaryPress,
             Route::Select if self.added.get() => TrayMessage::Select(signed_words(wparam.0)),
             Route::Menu if self.added.get() => TrayMessage::Menu(signed_words(wparam.0)),
@@ -182,12 +188,13 @@ impl TrayIcon {
         if !self.added.get() || destroyed.get() {
             return Ok(None);
         }
-        pick(self.data.hWnd, labels, point, destroyed, None).map_err(WindowError::from)
+        pick(self.data.hWnd, labels, point, destroyed, None, || true).map_err(WindowError::from)
     }
 
     /// Shows the requested menu on the live panel instead of borrowing foreground for the proxy.
     /// The panel keeps focus on Escape; dismissal never restores over a newly selected app.
     /// `from` is the foreground the caller admitted and `destroyed` tracks this panel's lifetime.
+    /// Rechecks `admitted` before taking foreground, and discards a pick from a retired icon.
     ///
     /// # Errors
     /// Fails when Windows refuses to create or populate the menu.
@@ -198,11 +205,21 @@ impl TrayIcon {
         panel: HWND,
         from: HWND,
         destroyed: &Cell<bool>,
+        admitted: impl FnOnce() -> bool,
     ) -> Result<Option<TrayPick>, WindowError> {
         if !self.added.get() || destroyed.get() {
             return Ok(None);
         }
-        pick(panel, labels, point, destroyed, Some(from)).map_err(WindowError::from)
+        let registration = self.registration.get();
+        let live = || self.registered(registration) && !destroyed.get();
+        let answer = pick(panel, labels, point, destroyed, Some(from), || {
+            live() && admitted()
+        })?;
+        Ok(answer.filter(|_| live()))
+    }
+
+    fn registered(&self, registration: u64) -> bool {
+        self.added.get() && self.registration.get() == registration
     }
 
     /// Whether the secondary mouse button is physically held over this registered icon.
@@ -378,6 +395,7 @@ fn pick(
     [x, y]: [i32; 2],
     destroyed: &Cell<bool>,
     panel_from: Option<HWND>,
+    admitted: impl FnOnce() -> bool,
 ) -> windows::core::Result<Option<TrayPick>> {
     let menu = Menu::new()?;
     let positions = Menu::new()?;
@@ -409,7 +427,7 @@ fn pick(
 
     // SAFETY: reads the foreground handle without transferring ownership.
     let previous = unsafe { GetForegroundWindow() };
-    if destroyed.get() || panel_from.is_some_and(|from| from != previous) {
+    if destroyed.get() || panel_from.is_some_and(|from| from != previous) || !admitted() {
         return Ok(None);
     }
     // Without the foreground, the menu wouldn't close when the user clicks elsewhere.

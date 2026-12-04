@@ -263,6 +263,32 @@ fn a_forgotten_icon_is_removed_once_and_never_again() {
 }
 
 #[test]
+fn tray_menu_registration_is_terminal_across_explorer_restart_and_forget() {
+    let tray = add(None).expect("first registration");
+    let first = tray.registration.get();
+    assert!(tray.registered(first));
+    assert!(matches!(
+        send(&tray, tray.taskbar_created),
+        TrayMessage::ReAdded(Ok(()))
+    ));
+    assert!(
+        !tray.registered(first),
+        "a menu pick from before the restart is stale"
+    );
+    let second = tray.registration.get();
+    assert!(tray.registered(second));
+    tray.forget();
+    assert!(
+        !tray.registered(second),
+        "the removed icon cannot deliver a menu pick"
+    );
+    assert_eq!(
+        taken(),
+        [NIM_ADD, NIM_SETVERSION, NIM_ADD, NIM_SETVERSION, NIM_DELETE]
+    );
+}
+
+#[test]
 fn the_icon_routes_only_its_own_messages() {
     let created = WM_APP + 0x200;
     let tray = add(None).expect("an icon");

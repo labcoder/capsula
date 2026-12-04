@@ -220,11 +220,13 @@ fn tray_menu_uses_the_proxy_after_an_app_switch_even_before_chat_settles() {
     let taskbar = HWND(std::ptr::without_provenance_mut(2));
     let other = HWND(std::ptr::without_provenance_mut(3));
     let is_tray = |w| w == taskbar;
-    let active = Serving {
+    let mut active = Serving {
         claim: Claim::FieldConfirmed,
         active_window: Some(panel),
         ..Default::default()
     };
+    active.observe(panel, 1);
+    active.observe(taskbar, 2);
     assert!(active.owns_menu(panel, panel, is_tray));
     assert!(
         active.owns_menu(panel, taskbar, is_tray),
@@ -246,6 +248,91 @@ fn tray_menu_uses_the_proxy_after_an_app_switch_even_before_chat_settles() {
         .owns_menu(panel, taskbar, is_tray),
         "no field confirmation yet"
     );
+}
+
+#[test]
+fn tray_menu_continuity_is_lost_when_an_app_intervenes_before_explorer() {
+    let panel = HWND(std::ptr::without_provenance_mut(1));
+    let app = HWND(std::ptr::without_provenance_mut(2));
+    let explorer = HWND(std::ptr::without_provenance_mut(3));
+    let is_tray = |w| w == explorer;
+    let mut serving = Serving {
+        opening: 7,
+        claim: Claim::FieldConfirmed,
+        active_window: Some(panel),
+        handoff: Handoff::new(30),
+        ..Default::default()
+    };
+    assert!(serving.owns_menu(panel, panel, is_tray));
+    serving.observe(panel, 29);
+    serving.observe(explorer, 30);
+    assert!(
+        !serving.owns_menu(panel, explorer, is_tray),
+        "queued events from an earlier opening are not evidence"
+    );
+    serving.observe(panel, 31);
+    serving.observe(app, 32);
+    assert!(!serving.owns_menu(panel, app, is_tray));
+    serving.observe(explorer, 32);
+    assert!(
+        !serving.owns_menu(panel, explorer, is_tray),
+        "Chat → app → Explorer is not a direct transfer from Chat, even before the two departure samples"
+    );
+    serving.observe(panel, 34);
+    serving.observe(HWND::default(), 35);
+    serving.observe(explorer, 36);
+    assert!(
+        !serving.owns_menu(panel, explorer, is_tray),
+        "unknown breaks continuity too"
+    );
+    serving.observe(panel, 37);
+    assert!(
+        !serving.owns_menu(panel, explorer, is_tray),
+        "a live taskbar sample alone cannot supply the missing event"
+    );
+    serving.observe(explorer, 38);
+    assert!(
+        serving.owns_menu(panel, explorer, is_tray),
+        "the next witnessed direct handoff qualifies"
+    );
+}
+
+#[test]
+fn tray_menu_ignores_terminal_picks_from_a_retired_opening_or_icon() {
+    use kumochi_shell_core::platform::presence::TrayPick;
+    let panel = HWND(std::ptr::without_provenance_mut(1));
+    let opened = Serving {
+        opening: 8,
+        active_window: Some(panel),
+        claim: Claim::FieldConfirmed,
+        menu: Menu::Open,
+        ..Default::default()
+    };
+    let finish = |ticket, live: bool| {
+        menu::finish_menu(ticket, panel, live.then_some(Ok(Some(TrayPick::Quit))))
+            .expect("a menu pick")
+    };
+    SERVING.set(Some(opened));
+    assert_eq!(
+        finish(7, true),
+        None,
+        "the same HWND now serves a different opening"
+    );
+    assert_eq!(
+        finish(8, true),
+        Some(TrayPick::Quit),
+        "its current menu was not disturbed"
+    );
+    assert_eq!(finish(8, true), None, "once only");
+    SERVING.set(Some(opened));
+    assert_eq!(
+        finish(8, false),
+        None,
+        "the icon or panel retired inside the nested loop"
+    );
+    assert_eq!(finish(8, true), None, "a stale answer stays dropped");
+    SERVING.set(None);
+    assert_eq!(finish(8, true), None, "quit retired the opening");
 }
 
 #[test]

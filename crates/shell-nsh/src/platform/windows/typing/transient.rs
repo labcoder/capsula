@@ -6,13 +6,18 @@ use std::path::PathBuf;
 
 use kumochi_shell_core::platform::presence::focus;
 use windows::Win32::Foundation::{CloseHandle, HWND};
-use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+use windows::Win32::System::SystemInformation::{GetSystemWindowsDirectoryW, GetTickCount};
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Input::Ime::ImmGetDefaultIMEWnd;
 use windows::Win32::UI::WindowsAndMessaging::{GW_OWNER, GetClassNameW, GetShellWindow, GetWindow};
 use windows::core::PWSTR;
+
+pub(super) fn event_clock() -> u32 {
+    // SAFETY: reads the uptime clock used for WinEvent timestamps.
+    unsafe { GetTickCount() }
+}
 
 pub(super) fn taskbar(window: HWND) -> bool {
     // SAFETY: reads the desktop shell's window without acquiring it.
