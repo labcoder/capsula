@@ -668,7 +668,7 @@ async fn direct_dev_draw_refuses_before_store_or_vault_startup() {
 #[tokio::test]
 async fn native_library_entries_return_unsupported() {
     assert!(matches!(
-        Box::pin(run()).await,
+        Box::pin(run(|| panic!("unsupported runtime does not start logging"))).await,
         Err(BrainError::NativeRuntime(error)) if error.kind() == io::ErrorKind::Unsupported
     ));
     assert!(matches!(
