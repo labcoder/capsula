@@ -1,5 +1,6 @@
 //! What the stage side needs from the system, one set of names on every system: a compositor
 //! visual of the stage thread, the surface wgpu makes on it, whether Direct3D removed a device,
+//! the watch that wakes the stage thread when a device finished its work or is gone,
 //! and the stage thread's host: its wake, timer and wait, its messages, the refresh, and the
 //! host window; DirectWrite's shaping for the owner side's measure; and the label raster.
 //! Every unsafe block of the stage side, and the measure's, lives here.
@@ -7,19 +8,20 @@
 #[cfg(windows)]
 #[expect(
     unsafe_code,
-    reason = "the compositor, the Direct3D calls wgpu doesn't wrap, the stage thread's event, \
-              timer, wait, message and window calls, and DirectWrite's layout for the measure"
+    reason = "the compositor, the Direct3D calls wgpu doesn't wrap, a device's marker fence, the \
+              stage thread's event, timer, wait, message and window calls, and DirectWrite's \
+              layout for the measure"
 )]
 mod windows;
 
 #[cfg(not(windows))]
 pub(crate) use self::host::{Signal, Timer, Window, dispatch, refresh, wait};
+#[cfg(all(test, windows))]
+pub(crate) use self::windows::{Gate, join, leave, probe, read_source, remove, swap_chain};
 #[cfg(windows)]
-pub(crate) use self::windows::{Raster, Shaper, Visual, removed, surface};
+pub(crate) use self::windows::{Raster, Shaper, Visual, Watch, removed, surface};
 #[cfg(windows)]
 pub(crate) use self::windows::{Signal, Timer, Window, dispatch, refresh, wait};
-#[cfg(all(test, windows))]
-pub(crate) use self::windows::{join, leave, probe, read_source, remove, swap_chain};
 
 /// What woke the stage thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +30,12 @@ pub(crate) enum Woke {
     Signal,
     /// The timer fired.
     Timer,
+    /// The watched device reached a marker or was removed: there is something to read.
+    #[cfg_attr(
+        not(windows),
+        expect(dead_code, reason = "only Windows has a device to watch")
+    )]
+    Device,
     /// The thread's queue has a message.
     #[cfg_attr(
         not(windows),
@@ -149,6 +157,29 @@ pub(crate) fn removed(_: &wgpu::Device) -> bool {
     true
 }
 
+/// Without Direct3D there is no device to watch: no value of this type is ever made, so no
+/// device opens.
+#[cfg(not(windows))]
+pub(crate) enum Watch {}
+
+#[cfg(not(windows))]
+impl Watch {
+    /// None: this system has no watch.
+    pub(crate) fn new(_: &wgpu::Device) -> Option<Self> {
+        None
+    }
+
+    /// Never reached: no watch exists.
+    pub(crate) fn mark(&mut self) -> bool {
+        match *self {}
+    }
+
+    /// Never reached: no watch exists.
+    pub(crate) fn reached(&self) -> Option<bool> {
+        match *self {}
+    }
+}
+
 /// Off Windows the signal, the timer and the wait are std's, so the stage thread's loop is the
 /// same code, and every open answers `Window` with nothing left.
 #[cfg(not(windows))]
@@ -160,7 +191,7 @@ mod host {
 
     use kumochi_protocol::geometry::WindowRef;
 
-    use super::{Seen, Visual, Woke};
+    use super::{Seen, Visual, Watch, Woke};
     use crate::stage::{HostFailure, OpenFailure, Opened, Stack};
 
     /// The stage thread's wake: a raised flag and the condition it is waited on with.
@@ -210,8 +241,9 @@ mod host {
         }
     }
 
-    /// Sleeps until the signal is raised or the due passes; a timer wake forgets the due.
-    pub(crate) fn wait(signal: &Signal, timer: &mut Timer) -> Option<Woke> {
+    /// Sleeps until the signal is raised or the due passes; a timer wake forgets the due. No
+    /// watch exists to wake it.
+    pub(crate) fn wait(signal: &Signal, timer: &mut Timer, _: Option<&Watch>) -> Option<Woke> {
         let mut raised = signal.raised.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             if std::mem::take(&mut *raised) {

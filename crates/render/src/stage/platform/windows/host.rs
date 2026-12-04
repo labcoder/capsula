@@ -50,7 +50,7 @@ use windows::{
     core::{HSTRING, PCWSTR},
 };
 
-use super::Visual;
+use super::{Visual, Watch};
 use crate::stage::{
     HostFailure, OpenFailure, Opened, Stack,
     platform::{Seen, Woke},
@@ -78,6 +78,11 @@ impl Signal {
         // SAFETY: `self.0` is an open event until `Drop` closes it.
         let raised = unsafe { SetEvent(self.0) };
         debug_assert!(raised.is_ok(), "an open event can be raised");
+    }
+
+    /// The event itself, for Direct3D to raise.
+    pub(super) fn handle(&self) -> HANDLE {
+        self.0
     }
 }
 
@@ -155,24 +160,32 @@ impl Drop for Timer {
     }
 }
 
-/// Sleeps until the signal is raised, the timer fires or this thread's queue has a message, seen
-/// or not. A missed due is waited for by the wait's own timeout, to the millisecond, and answers
-/// as the timer. A timer wake forgets the timer's due, so asking for it again sets it again. None
-/// when the wait failed.
-pub(crate) fn wait(signal: &Signal, timer: &mut Timer) -> Option<Woke> {
-    let handles = [signal.0, timer.handle];
+/// Sleeps until the signal is raised, the timer fires, the device `watch` watches reaches a
+/// marker or is removed, or this thread's queue has a message, seen or not. A missed due is
+/// waited for by the wait's own timeout, to the millisecond, and answers as the timer. A timer
+/// wake forgets the timer's due, so asking for it again sets it again. None when the wait failed.
+pub(crate) fn wait(signal: &Signal, timer: &mut Timer, watch: Option<&Watch>) -> Option<Woke> {
+    let device = watch.map_or(signal.0, |watch| watch.wake().handle());
+    let handles = [signal.0, timer.handle, device];
+    let handles = if watch.is_some() {
+        &handles[..]
+    } else {
+        &handles[..2]
+    };
     let timeout = timer.missed.map_or(INFINITE, |due| {
         let left = due.saturating_duration_since(Instant::now()).as_micros();
         u32::try_from(left.div_ceil(1000)).map_or(INFINITE - 1, |left| left.min(INFINITE - 1))
     });
-    // SAFETY: both handles are open for the length of the call, which only reads the slice.
+    // SAFETY: every handle is open for the length of the call, which only reads the slice.
     let woke = unsafe {
-        MsgWaitForMultipleObjectsEx(Some(&handles), timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+        MsgWaitForMultipleObjectsEx(Some(handles), timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
     };
+    // The queue answers as the index one past the handles.
     let woke = match woke.0.wrapping_sub(WAIT_OBJECT_0.0) {
         0 => Woke::Signal,
         1 => Woke::Timer,
-        2 => Woke::Messages,
+        2 if watch.is_some() => Woke::Device,
+        2 | 3 => Woke::Messages,
         _ if woke == WAIT_TIMEOUT => Woke::Timer,
         _ => return None,
     };

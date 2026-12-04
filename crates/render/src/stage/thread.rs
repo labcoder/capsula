@@ -106,6 +106,9 @@ pub(crate) struct Stage {
     live: Option<Live>,
     slots: [Option<Built>; UPLOADED],
     gpu: Option<Gpu>,
+    /// How the stage opens its device: the system's choice, or the software adapter for a stage
+    /// a test lent that adapter's device.
+    open: fn(u64) -> Result<Gpu, GpuFailure>,
     show: Show,
     mesh: Mesh,
     sheet: Sheet,
@@ -160,6 +163,7 @@ impl Stage {
             live: None,
             slots: [const { None }; UPLOADED],
             gpu: None,
+            open: Gpu::open,
             show: Show::new(),
             mesh: Mesh::new(),
             sheet: Sheet::new(),
@@ -175,16 +179,21 @@ impl Stage {
         }
     }
 
-    /// Arms the timer for `due` and waits; what woke it, or none when the wait failed.
+    /// Arms the timer for `due` and waits, on the device's watch too while one is held; what
+    /// woke it, or none when the wait failed.
     pub(crate) fn sleep(&mut self, due: Option<Instant>, now: Instant) -> Option<Woke> {
         self.timer.arm(due, now);
         self.slept = true;
-        wait(&self.signal, &mut self.timer)
+        wait(
+            &self.signal,
+            &mut self.timer,
+            self.gpu.as_ref().map(Gpu::watch),
+        )
     }
 
     /// One turn: the thread's messages, every control in the order sent, the holds that ran out,
     /// then at most one frame while the device has room for it, then a tick that is due with no
-    /// frame to ride.
+    /// frame to ride, then one read of the device before the wait.
     pub(crate) fn turn(&mut self, clock: &impl Fn() -> Instant) -> Turn {
         self.messages();
         while !self.cut_short {
@@ -237,6 +246,7 @@ impl Stage {
         }
         if !self.cut_short {
             self.tick(clock());
+            self.observe();
         }
         if self.cut_short {
             return Turn::End;
@@ -267,6 +277,23 @@ impl Stage {
             return false;
         }
         full
+    }
+
+    /// Reads the device as the turn goes idle, after any frame's answer: the read that proves
+    /// its rest, or finds it lost with nothing sent. A loss ends the host.
+    fn observe(&mut self) {
+        if self.gpu.as_mut().is_some_and(|gpu| gpu.observe().is_err()) {
+            self.end(HostEnd::Device);
+            self.shed();
+        }
+    }
+
+    /// Drops a device lost at rest with no surface left on it, so the next open makes a new one.
+    /// Every geometry is back by then: a host's end and a retire give them up first.
+    fn shed(&mut self) {
+        if self.gpu.as_ref().is_some_and(Gpu::spent) {
+            self.gpu = None;
+        }
     }
 
     /// Dispatches this thread's messages, with a host or without. A host whose window went, or
@@ -363,21 +390,27 @@ impl Stage {
         OpenFailure { kind, gone }
     }
 
+    /// A surface on the kept device, or on a new one. A kept device lost at rest is dropped
+    /// first, while its proof still stands: a configure would hand it work, fail and leave it
+    /// kept for good.
     fn surface(&mut self, window: &Window, size: [u32; 2]) -> Result<Surface, GpuFailure> {
+        self.shed();
         let gpu = match &mut self.gpu {
             Some(gpu) => gpu,
-            gpu => gpu.insert(Gpu::open(GPU_BUDGET)?),
+            gpu => gpu.insert((self.open)(GPU_BUDGET)?),
         };
         gpu.surface(window.visual(), size)
     }
 
-    /// Gives a surface back through the device, the one way that doesn't poison. A forgotten
-    /// surface needs no report: every open from then on answers `Device`. There is one device
-    /// per stage, so no other device's surface reaches here.
+    /// Gives a surface back through the device, the one way that doesn't poison, then drops a
+    /// device that was lost at rest. A forgotten surface needs no report: every open from then
+    /// on answers `Device`. There is one device per stage, so no other device's surface
+    /// reaches here.
     fn release(&mut self, surface: Surface) {
         if let Some(gpu) = &mut self.gpu {
             drop(gpu.release_surface(surface));
         }
+        self.shed();
     }
 
     /// Places the held host again; any other host, or an ended one, reads `Wrong` untouched.
@@ -877,8 +910,12 @@ fn dropped(buf: &FrameBuf) -> [Option<Outcome>; PICTURES] {
 
 #[cfg(all(test, windows))]
 impl Stage {
-    /// Puts in the device the stage opens hosts on, before its first open.
+    /// Puts in the device the stage opens hosts on, before its first open. A stage lent the
+    /// software adapter's device opens that adapter again once this device is dropped.
     pub(crate) fn lend(&mut self, gpu: Gpu) {
+        if gpu.on_cpu() {
+            self.open = Gpu::software;
+        }
         self.gpu = Some(gpu);
     }
 
@@ -896,6 +933,11 @@ impl Stage {
         if let Labels::Ready(raster) = &mut self.raster {
             raster.refuse_lock();
         }
+    }
+
+    /// The device, while the stage keeps one.
+    pub(crate) fn device(&mut self) -> Option<&mut Gpu> {
+        self.gpu.as_mut()
     }
 
     /// The held host's window.
