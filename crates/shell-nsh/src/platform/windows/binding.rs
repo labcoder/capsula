@@ -246,6 +246,7 @@ unsafe extern "system" fn dock_display(
         && let Some(surface) = LIFE.get().and_then(|life| life.bound)
         && window(surface) == Some(hwnd)
     {
+        super::fullscreen::report();
         super::dock::display_changed(surface, hwnd);
         if message == WM_DPICHANGED
             && let Some(rect) = window_rect(hwnd)
@@ -875,6 +876,8 @@ pub(super) mod tests {
         let expect_peek = |visibility| {
             assert_eq!(placed(), Some(DockGeometry { visibility, ..rest }));
         };
+        expect_peek(None);
+        peek(Some(Visibility::Rest));
         expect_peek(Some(Visibility::Rest));
 
         peek(None);
@@ -910,7 +913,7 @@ pub(super) mod tests {
         assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
         tests::confirm_hidden(bind.surface, parent.0);
         assert!(matches!(told.try_recv(), Ok(NativeEvent::Display(_))));
-        expect_peek(Some(Visibility::Rest));
+        expect_peek(None);
         assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
         assert!(!presence::shown(proxy) && !presence::shown(parent.0));
     }
