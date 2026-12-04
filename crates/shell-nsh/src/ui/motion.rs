@@ -3,11 +3,12 @@
 //! one swing would take undamped, the scale the motion is felt at, not when it stops; a ratio of 1
 //! doesn't overshoot, and below 1 the motion passes its target and comes back.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use kumochi_shell_core::presence::geometry::peek::Visibility;
-use nsh_core::animation::{AnimationOp, Driver, Easing, Graph};
+use kumochi_shell_core::presence::kumo::Motion;
+use nsh_core::animation::{AnimationOp, Driver, Easing, Finished, Graph};
 use nsh_core::element::{
     Memo, Signal, Spring, computed, effect, next_frame, reduce_motion, signal, spawn,
 };
@@ -39,53 +40,113 @@ pub(crate) fn kumo() -> Spring {
     Spring::new(300.0).damping_ratio(0.50)
 }
 
-/// The bounds, Kumo and the two fades all read the same interruptible journey.
-#[derive(Clone, Copy)]
-pub(crate) struct Reveal {
-    pub(crate) fraction: Signal<f32>,
-    pub(crate) reduced: Memo<bool>,
-    visibility: Memo<Option<Visibility>>,
-    pub(crate) bounds: Memo<Option<[f32; 5]>>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Hidden,
+    Rest,
+    Peek,
+    Panel(u64),
 }
 
-impl Reveal {
-    #[expect(
-        clippy::float_cmp,
-        reason = "the bounded reveal snaps to an exact endpoint"
-    )]
-    pub(crate) fn new(geometry: Signal<Option<DockGeometry>>, preset: Option<Preset>) -> Self {
-        let reduced = computed(move || preset.is_some_and(|p| p.still) || reduce_motion());
-        let visibility = computed(move || {
-            geometry
-                .get()
-                .filter(|g| g.preview.is_none())
-                .and_then(|g| g.visibility)
-        });
-        let initial = f32::from(visibility.get_untracked() == Some(Visibility::Open));
-        let fraction = signal(initial);
-        let mut graph = Graph::default();
-        graph.apply(
-            AnimationOp::CreateValue {
-                node: 1,
-                value: initial,
+/// Two coordinates of one picture: how far it is from the bar, and how much of that
+/// distance belongs to the panel. Direct bar-to-panel travel never visits the peek.
+#[derive(Clone, Copy, PartialEq)]
+struct Picture {
+    visible: f32,
+    panel: f32,
+    words: f32,
+    content: f32,
+}
+
+impl Target {
+    fn from_geometry(g: Option<DockGeometry>) -> Self {
+        match g
+            .filter(|g| g.preview.is_none())
+            .map(|g| (g.panel, g.visibility))
+        {
+            Some((Some(ticket), _)) => Self::Panel(ticket),
+            Some((_, Some(Visibility::Open))) => Self::Peek,
+            Some((_, Some(Visibility::Rest))) => Self::Rest,
+            _ => Self::Hidden,
+        }
+    }
+
+    fn picture(self) -> Picture {
+        let peek = self == Self::Peek;
+        let panel = matches!(self, Self::Panel(_));
+        Picture {
+            visible: f32::from(peek || panel),
+            panel: f32::from(panel),
+            words: f32::from(peek),
+            content: f32::from(panel),
+        }
+    }
+}
+
+impl Picture {
+    fn at(self, visible: f32, panel: f32, target: Target, motion: Motion) -> Self {
+        let panel = panel.clamp(0.0, visible);
+        let words = if motion == Motion::Reduced {
+            visible - panel
+        } else {
+            (2.0 * visible - 1.0).min(1.0 - panel / 0.4).max(0.0)
+        };
+        let content = if motion == Motion::Reduced {
+            panel
+        } else if matches!(target, Target::Panel(_)) {
+            // A reopen can start partway through a closing fade.
+            let onset = self.panel.max(0.5);
+            let gain = ((panel - onset) / (1.0 - onset).max(f32::EPSILON)).clamp(0.0, 1.0);
+            between(self.content, 1.0, gain)
+        } else {
+            (self.content - (self.panel - panel).max(0.0) / 0.4).max(0.0)
+        };
+        Self {
+            visible,
+            panel,
+            words: if target == Target::Peek {
+                words
+            } else {
+                words.min(self.words)
             },
-            &mut Vec::new(),
-        );
-        let graph = Rc::new(RefCell::new(graph));
-        let epoch = now();
-        effect(move || {
-            let visible = visibility.get();
-            let reduced = reduced.get();
-            let to = f32::from(visible == Some(Visibility::Open));
-            let mut finished = Vec::new();
-            if visible.is_none() || fraction.get_untracked() == to {
-                graph.borrow_mut().set(1, to, &mut finished);
-                if fraction.get_untracked() != to {
-                    fraction.set(to);
-                }
-                return;
-            }
-            let driver = if reduced {
+            content,
+        }
+    }
+}
+
+/// Both coordinates retain their current velocity when a request reverses.
+struct Springs {
+    graph: Graph,
+    finished: Vec<Finished>,
+}
+
+impl Springs {
+    fn new(initial: Picture) -> Self {
+        let mut graph = Graph::default();
+        for (node, value) in [(1, initial.visible), (2, initial.panel)] {
+            graph.apply(AnimationOp::CreateValue { node, value }, &mut Vec::new());
+        }
+        Self {
+            graph,
+            finished: Vec::new(),
+        }
+    }
+
+    fn snap(&mut self, end: Picture) {
+        self.finished.clear();
+        self.graph.set(1, end.visible, &mut self.finished);
+        self.graph.set(2, end.panel, &mut self.finished);
+    }
+
+    fn aim(&mut self, start: Picture, end: Picture, motion: Motion, at: f64) {
+        self.finished.clear();
+        let spring = if start.panel > 0.0 || end.panel > 0.0 {
+            expand()
+        } else {
+            open()
+        };
+        for (node, to) in [(1, end.visible), (2, end.panel)] {
+            let driver = if motion == Motion::Reduced {
                 Driver::Timing {
                     to,
                     duration_ms: LIGHT_MS,
@@ -94,7 +155,6 @@ impl Reveal {
                     frame_rate: None,
                 }
             } else {
-                let spring = open();
                 Driver::Spring {
                     to,
                     stiffness: spring.stiffness,
@@ -104,77 +164,187 @@ impl Reveal {
                     frame_rate: None,
                 }
             };
-            let graph = Rc::clone(&graph);
-            graph.borrow_mut().apply(
+            self.graph.apply(
                 AnimationOp::Start {
-                    node: 1,
-                    animation: 1,
+                    node,
+                    animation: node,
                     driver,
                 },
-                &mut finished,
+                &mut self.finished,
             );
-            graph
-                .borrow_mut()
-                .tick(now().duration_since(epoch).as_secs_f64(), &mut finished);
+        }
+        self.graph.tick(at, &mut self.finished);
+    }
+
+    fn step(&mut self, start: Picture, target: Target, motion: Motion, at: f64) -> Picture {
+        self.graph.tick(at, &mut self.finished);
+        let value = |node| {
+            self.graph
+                .value(node)
+                .expect("the reveal owns its two values")
+                .clamp(0.0, 1.0)
+        };
+        let visible = value(1);
+        let panel = value(2).min(visible);
+        let end = target.picture();
+        if !self.graph.is_animating()
+            || [visible, panel].map(f32::to_bits) == [end.visible, end.panel].map(f32::to_bits)
+        {
+            self.snap(end);
+            end
+        } else {
+            start.at(visible, panel, target, motion)
+        }
+    }
+}
+
+/// The bounds, Kumo and both surfaces' copy read the same reversible journey.
+#[derive(Clone, Copy)]
+pub(crate) struct Reveal {
+    picture: Signal<Picture>,
+    target: Memo<Target>,
+    motion: Memo<Motion>,
+    pub(crate) bounds: Memo<Option<[f32; 5]>>,
+}
+
+impl Reveal {
+    pub(crate) fn new(
+        geometry: Signal<Option<DockGeometry>>,
+        preset: Option<Preset>,
+        finish: impl Fn(u64) + 'static,
+    ) -> Self {
+        let motion = computed(move || {
+            if preset.is_some_and(|p| p.still) || reduce_motion() {
+                Motion::Reduced
+            } else {
+                Motion::Full
+            }
+        });
+        let target = computed(move || Target::from_geometry(geometry.get()));
+        let placement = computed(move || geometry.get().map(|g| (g.position, g.area, g.scale)));
+        let previous = Cell::new(placement.get_untracked());
+        let picture = signal(target.get_untracked().picture());
+        let springs = Rc::new(RefCell::new(Springs::new(picture.get_untracked())));
+        let held = Rc::new(Cell::new(None));
+        let finish = Rc::new(finish);
+        let epoch = now();
+        effect(move || {
+            let target = target.get();
+            let motion = motion.get();
+            let display = placement.get();
+            let moved = previous.replace(display) != display;
+            let start = picture.get_untracked();
+            let end = target.picture();
+            if let Target::Panel(ticket) = target {
+                held.set(Some(ticket));
+            }
+            let (held, finish) = (Rc::clone(&held), Rc::clone(&finish));
+            let settled = move || {
+                if !matches!(target, Target::Panel(_))
+                    && let Some(ticket) = held.take()
+                {
+                    finish(ticket);
+                }
+            };
+            let springs = Rc::clone(&springs);
+            if moved || target == Target::Hidden || start == end {
+                springs.borrow_mut().snap(end);
+                if start != end {
+                    picture.set(end);
+                }
+                settled();
+                return;
+            }
+            springs.borrow_mut().aim(
+                start,
+                end,
+                motion,
+                now().duration_since(epoch).as_secs_f64(),
+            );
             spawn(async move {
                 loop {
                     let at = next_frame().await;
-                    let mut graph = graph.borrow_mut();
-                    graph.tick(at.duration_since(epoch).as_secs_f64(), &mut finished);
-                    let value = graph
-                        .value(1)
-                        .expect("the reveal owns its value")
-                        .clamp(0.0, 1.0);
-                    if fraction.get_untracked() != value {
-                        fraction.set(value);
-                    }
-                    if value == to || !graph.is_animating() {
-                        graph.set(1, to, &mut finished);
+                    let next = springs.borrow_mut().step(
+                        start,
+                        target,
+                        motion,
+                        at.duration_since(epoch).as_secs_f64(),
+                    );
+                    if next == end {
+                        picture.set(end);
+                        settled();
                         break;
+                    }
+                    if picture.get_untracked() != next {
+                        picture.set(next);
                     }
                 }
             });
         });
         let bounds = computed(move || {
-            let g = geometry
-                .get()
-                .filter(|g| g.visibility.is_some() && g.preview.is_none())?;
-            let p = fraction.get();
-            if p <= 0.0 {
+            let g = geometry.get().filter(|g| g.preview.is_none())?;
+            let p = picture.get();
+            if p.visible <= 0.0 || target.get() == Target::Hidden {
                 return None;
             }
+            let (travel, header) = layout(p, target.get(), motion.get());
             let pill = g.local_shape(g.shapes.pill());
             let card = g.local_shape(g.shapes.card());
-            let p = if reduced.get() { 1.0 } else { p };
-            Some(std::array::from_fn(|i| between(pill[i], card[i], p)))
+            let panel = g.local_shape(g.shapes.panel());
+            Some(std::array::from_fn(|i| {
+                between(pill[i], between(card[i], panel[i], header), travel)
+            }))
         });
         Self {
-            fraction,
-            reduced,
-            visibility,
+            picture,
+            target,
+            motion,
             bounds,
         }
     }
 
-    pub(crate) fn open(self) -> bool {
-        self.visibility.get() == Some(Visibility::Open)
+    pub(crate) fn reduced(self) -> bool {
+        self.motion.get() == Motion::Reduced
     }
 
-    pub(crate) fn travel(self) -> f32 {
-        if self.reduced.get() {
-            1.0
-        } else {
-            self.fraction.get()
-        }
+    pub(crate) fn open(self) -> bool {
+        self.target.get() == Target::Peek
+    }
+
+    pub(crate) fn panel_requested(self) -> bool {
+        matches!(self.target.get(), Target::Panel(_))
+    }
+
+    pub(crate) fn panel_content(self) -> f32 {
+        self.picture.get().content
+    }
+
+    pub(crate) fn visible(self) -> f32 {
+        self.picture.get().visible
+    }
+
+    pub(crate) fn travel(self) -> (f32, f32) {
+        layout(self.picture.get(), self.target.get(), self.motion.get())
     }
 
     pub(crate) fn words(self) -> f32 {
-        let fraction = self.fraction.get();
-        if self.reduced.get() {
-            fraction
-        } else {
-            (2.0 * fraction - 1.0).max(0.0)
-        }
+        self.picture.get().words
+    }
+}
+
+fn layout(p: Picture, target: Target, motion: Motion) -> (f32, f32) {
+    if motion == Motion::Reduced {
+        let header = matches!(target, Target::Panel(_)) || target == Target::Rest && p.panel > 0.0;
+        (1.0, f32::from(header))
+    } else {
+        (
+            p.visible,
+            if p.visible > 0.0 {
+                p.panel / p.visible
+            } else {
+                0.0
+            },
+        )
     }
 }
 
@@ -185,5 +355,49 @@ pub(crate) fn between(start: f32, end: f32, fraction: f32) -> f32 {
         end
     } else {
         start + (end - start) * fraction
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_the_bar_the_panel_takes_one_path_without_flashing_the_hint() {
+        let rest = Target::Rest.picture();
+        let panel = Target::Panel(9);
+        let mut springs = Springs::new(rest);
+        springs.aim(rest, panel.picture(), Motion::Full, 0.0);
+        let mut halfway = false;
+        let mut late = false;
+        for ms in (10..=500).step_by(10) {
+            let p = springs.step(rest, panel, Motion::Full, f64::from(ms) / 1000.0);
+            assert_eq!(p.words.to_bits(), 0);
+            assert_eq!(
+                p.visible.to_bits(),
+                p.panel.to_bits(),
+                "never visits the peek"
+            );
+            if (0.0..=0.5).contains(&p.visible) {
+                assert_eq!(p.content.to_bits(), 0);
+                halfway = true;
+            } else if p.visible < 1.0 {
+                assert!(p.content > 0.0 && p.content < 1.0);
+                late = true;
+            }
+        }
+        assert!(halfway && late);
+        let closing = panel.picture().at(0.75, 0.75, Target::Rest, Motion::Full);
+        assert_eq!(closing.content.to_bits(), 0.375_f32.to_bits());
+        let reversed = closing.at(0.75, 0.75, panel, Motion::Full);
+        assert_eq!(reversed.content.to_bits(), closing.content.to_bits());
+        assert_eq!(
+            panel
+                .picture()
+                .at(0.55, 0.55, Target::Rest, Motion::Full)
+                .content
+                .to_bits(),
+            0
+        );
     }
 }

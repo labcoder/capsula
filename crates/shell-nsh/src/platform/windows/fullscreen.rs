@@ -88,6 +88,7 @@ pub(super) fn start() {
 }
 
 pub(super) fn stop() -> Option<Summary> {
+    super::typing::reset_foregrounds();
     let mut watch = WATCH.take()?;
     let cleanup_refused = unhook(&mut watch.hooks) || watch.cleanup_refused;
     let gate = GATE_IDENTITY.then(|| {
@@ -122,7 +123,7 @@ unsafe extern "system" fn on_event(
     object: i32,
     child: i32,
     _: u32,
-    _: u32,
+    event_time: u32,
 ) {
     let invalidated = WATCH.with_borrow_mut(|slot| {
         let Some(watch) = slot.as_mut().filter(|watch| watch.live) else {
@@ -157,6 +158,11 @@ unsafe extern "system" fn on_event(
         true
     });
     if invalidated {
+        if event == EVENT_SYSTEM_FOREGROUND {
+            super::typing::foreground_event(window, event_time);
+        } else if event == EVENT_SYSTEM_DESKTOPSWITCH {
+            super::typing::reset_foregrounds();
+        }
         report();
     }
 }

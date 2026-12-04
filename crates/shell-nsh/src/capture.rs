@@ -46,8 +46,8 @@ pub(crate) enum Refusal {
     NoAdmission,
     /// The screen watch or its display evidence is unavailable.
     NoWatch,
-    /// The typing panel is asked to open and not yet seen.
-    TypingAsked,
+    /// The panel is arriving or a retiring window has not confirmed its hide.
+    TypingChanging,
     /// The UI thread stopped answering: final.
     RouteLost,
     /// No open connection.

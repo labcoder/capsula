@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Weak;
 use std::time::Duration;
 
-use kumochi_shell_core::presence::geometry::peek::Visibility;
+use kumochi_shell_core::presence::frame_rate::Focus;
 use kumochi_shell_core::presence::kumo::Wake;
 use nsh_base::theme;
 use nsh_core::color::Rgba;
@@ -72,14 +72,17 @@ pub(crate) fn on_peek(
 ) -> [AnyElement; 2] {
     let place = computed(move || {
         let geometry = geometry.get()?;
-        if geometry.visibility != Some(Visibility::Open) && reveal.fraction.get() <= 0.0 {
+        if geometry.preview.is_some()
+            || !reveal.open() && !reveal.panel_requested() && reveal.visible() <= 0.0
+        {
             return None;
         }
         let width = match preset {
             Some(preset) => Some(theme().number(preset.width.token())?),
             None => None,
         };
-        super::place(geometry, width, reveal.travel())
+        let (travel, header) = reveal.travel();
+        super::place(geometry, width, travel, header)
     });
     // Compiled once, by the warm-up or the first peek, whichever comes first.
     let compiled = Rc::new(OnceCell::new());
@@ -155,12 +158,16 @@ fn mounted(
     let fits = computed(move || place.with(|place| place.is_some_and(Place::drawn)));
     // Read after the mount too: the platform learns it has no GPU when its first shader mounts.
     let read = move || {
-        Input::new(
+        let mut input = Input::new(
             preset,
             facts.get(),
             reduce_motion(),
             compiles && shaders_available() && fits.get(),
-        )
+        );
+        if reveal.panel_requested() {
+            input.focus = Focus::Ambient;
+        }
+        input
     };
     let first = untracked(read);
     let stage = Rc::new(RefCell::new(Stage::new(first.told.at(start), start)));
@@ -235,7 +242,7 @@ fn mounted(
     let cloud = view()
         .absolute()
         .accessibility_elements_hidden(true)
-        .opacity(move || reveal.fraction.get())
+        .opacity(move || reveal.visible())
         .style_with(move |style| {
             let Some(place) = place.get() else {
                 return style.hidden();
