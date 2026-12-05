@@ -31,6 +31,8 @@ pub struct PrepareJob {
     input: Deferred<PrepareInput>,
     cancel: Arc<AtomicBool>,
     slot: Arc<()>,
+    /// The renderer rasters a picture's labels onto one page, so they must all fit it.
+    label_page: bool,
 }
 
 /// One connection's recovered batch: every scene in one call, under one budget.
@@ -92,6 +94,7 @@ impl PrepareJob {
         input: Deferred<PrepareInput>,
         cancel: Arc<AtomicBool>,
         slot: Arc<()>,
+        label_page: bool,
     ) -> Self {
         Self {
             id,
@@ -99,20 +102,26 @@ impl PrepareJob {
             input,
             cancel,
             slot,
+            label_page,
         }
     }
 
-    /// Prepares on the calling worker thread until done or cancelled, then admits the picture
-    /// only when its labels all fit the renderer's label page.
+    /// Prepares on the calling worker thread until done or cancelled, then, for a renderer with
+    /// a label page, admits the picture only when its labels all fit there.
     pub fn run(self, measure: &mut dyn TextMeasure) -> Completion {
-        let cancel = self.cancel;
+        let (cancel, label_page) = (self.cancel, self.label_page);
         let mut result = self.input.map(|input| {
             layout::prepare(
                 input.with_paint_cap(Some(PaintWork::LIMITS)),
                 measure,
                 &cancel,
             )
-            .and_then(|step| step.after.fit_label_page(measure, &cancel).map(|()| step))
+            .and_then(|step| {
+                if label_page {
+                    step.after.fit_label_page(measure, &cancel)?;
+                }
+                Ok(step)
+            })
         });
         let full_after = result.as_ref().map_or(0, PreparedStep::retained_bytes);
         let owner_bytes = result.as_ref().map_or(0, PreparedStep::owner_bytes);

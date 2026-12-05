@@ -1315,12 +1315,15 @@ cell doesn't fit its row. The renderer's sheet and preparation use these two, so
 disagree on how a page fills.
 
 `LayoutState::fit_label_page` measures every label of the picture a layout shows and places its
-cell in the renderer's order: objects by handle, then primitives in order. The shell's worker
-calls it after each step's preparation, with the same measure, and refuses the step with
-`OverLabelPage` at the first label the page can't take. With the renderer's DirectWrite measure
-the answer is the renderer's own, so a refusal comes while preparing, before `StepReady`, and
-never as a blank picture. The GPUI shell has no page, but its worker applies the same rule, so
-a drawing is refused alike in both shells.
+cell in the renderer's order: objects by handle, then primitives in order. When the presenter's
+`Stage` says it has a label page (`Stage::label_page`, true for the renderer's `Stager`), the
+shell's worker calls it after each step's preparation, with the same measure, and refuses the
+step with `OverLabelPage` at the first label the page can't take. A worker measuring with
+`render::Measure` in the stage's family shapes labels as the stage does, so its answer is the
+stage's own, and the refusal comes while preparing, before `StepReady`, not as a blank picture.
+The GPUI shell paints each label on its own and has no page, so its stage says no and it
+admits no differently; its measure doesn't cut a tall label as DirectWrite does, so packing its
+sizes would refuse labels the renderer keeps.
 
 ```mermaid
 flowchart LR
@@ -1334,8 +1337,9 @@ The brain doesn't pack labels: its profile measure is conservative, so its own p
 refuse pictures the shell draws. It only reports the shell's refusal (tools.md, "`draw`"). An
 empty label still takes a margin cell, as the renderer places one. Fitting re-measures the whole
 picture's labels on each step, at most one call per label before the first refusal, on the
-worker, never the UI thread. A cut keeps a subset of a fitted picture; shelf packing isn't
-strictly monotone, so a cut picture that no longer packs fails at the renderer, as before.
+worker, never the UI thread; its cost joins the renderer's label-fit measurement when the
+renderer's drawing path is switched on. A cut keeps a subset of a fitted picture; shelf packing
+isn't strictly monotone, so a cut picture that no longer packs fails at the renderer, as before.
 
 ### 3D preparation
 
@@ -2052,8 +2056,8 @@ At most eight jobs or undelivered answers retain worker slots; dropping an unspa
 releases its slot too. Recovered layouts, ready deltas and returned consumption owners
 share the unchanged 64 MiB allowance. An over-cap answer fails with `Residency` rather than
 waiting indefinitely for bytes; one whose paint work, with the other scenes', passes
-`PaintWork::LIMITS` fails with `PaintWork`. A step whose picture's labels don't fit the label page
-fails with `LabelPage` ("The label page"). Clearing, removal and disconnect release the presenter's
+`PaintWork::LIMITS` fails with `PaintWork`. With a stage that has a label page, a step whose
+picture's labels don't fit it fails with `LabelPage` ("The label page"). Clearing, removal and disconnect release the presenter's
 ownership but cannot release a result still held by its caller. Each mirrored scene also
 reserves a resting view and a frame inside this allowance: the view's cloned layout index,
 node/paint/track storage and generation, plus both frame buffers, and the frame's paint cache

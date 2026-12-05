@@ -9,24 +9,36 @@ use kumochi_scene::{
 use serde_json::{Value, json};
 use std::sync::{Arc, atomic::AtomicBool};
 
-/// Measures a label written `<width>x<height>` at that size, and an empty one as one line's
-/// height with no width, as the renderer's measure does.
+/// Measures a label written `<width>x<height>` at that size, narrowed to its wrap width and
+/// twice as tall in bold, and an empty one as one line's height with no width.
 struct Sized;
 impl TextMeasure for Sized {
     fn measure(
         &mut self,
         text: &str,
-        _style: TextStyle,
-        _max_width: Option<f32>,
+        style: TextStyle,
+        max_width: Option<f32>,
     ) -> Result<[f32; 2], MeasureError> {
         if text.is_empty() {
             return Ok([0.0, 10.0]);
         }
         let (width, height) = text.split_once('x').ok_or(MeasureError)?;
-        Ok([
+        let [width, height]: [f32; 2] = [
             width.parse().map_err(|_| MeasureError)?,
             height.parse().map_err(|_| MeasureError)?,
+        ];
+        Ok([
+            max_width.map_or(width, |wrap| width.min(wrap)),
+            if style.bold { 2.0 * height } else { height },
         ])
+    }
+}
+
+/// Refuses every label, so an answer other than `TextMeasure` measured none.
+struct Refusing;
+impl TextMeasure for Refusing {
+    fn measure(&mut self, _: &str, _: TextStyle, _: Option<f32>) -> Result<[f32; 2], MeasureError> {
+        Err(MeasureError)
     }
 }
 
@@ -53,7 +65,7 @@ fn layout(steps: &[Value]) -> LayoutState {
         let Record::Step(step) = parse_record(source.as_bytes()).expect("a step") else {
             panic!("a step");
         };
-        let Admission::New(candidate) = scene.admit(&step, &mut budget).expect("admitted") else {
+        let Admission::New(candidate) = scene.admit(&step, &budget).expect("admitted") else {
             panic!("a new step");
         };
         let committed = scene.commit(candidate, &mut budget).expect("committed");
@@ -133,11 +145,34 @@ fn many_tiny_labels_share_rows() {
 }
 
 #[test]
+fn labels_are_measured_with_their_own_wrap_and_weight() {
+    let styled = |size: &str, extra: Value| {
+        (0..4)
+            .map(|n| {
+                let mut text = json!({"id":format!("t{n}"),"at":[0,0],"text":size});
+                text.as_object_mut()
+                    .expect("an object")
+                    .extend(extra.as_object().expect("fields").clone());
+                json!({ "text": text })
+            })
+            .collect::<Value>()
+    };
+    let more = json!([{"text":{"id":"more","at":[0,0],"text":"1x1"}}]);
+    let wrapped = [styled("1022x158", json!({"max_width":500})), more.clone()];
+    assert_eq!(fit(&layout(&wrapped)), Ok(()), "four 502-pixel cells share one row");
+    let bold = [styled("1022x79", json!({"bold":true})), more];
+    assert_eq!(fit(&layout(&bold)), refused(), "four 160-pixel rows fill the page");
+}
+
+#[test]
 fn a_cancelled_admission_stops_before_measuring() {
-    assert_eq!(
-        layout(&[labels(&["1x1"])])
-            .fit_label_page(&mut Sized, &AtomicBool::new(true))
-            .map_err(|error| error.to_string()),
-        Err(PrepareError::Cancelled.to_string())
-    );
+    let cancelled = |layout: &LayoutState| {
+        layout
+            .fit_label_page(&mut Refusing, &AtomicBool::new(true))
+            .map_err(|error| error.to_string())
+    };
+    let rect = json!([{"shape":{"id":"r","kind":"rect","box":[0,0,40,40]}}]);
+    let expected = Err(PrepareError::Cancelled.to_string());
+    assert_eq!(cancelled(&layout(&[labels(&["1x1"])])), expected);
+    assert_eq!(cancelled(&layout(&[rect])), expected, "with no label to measure");
 }

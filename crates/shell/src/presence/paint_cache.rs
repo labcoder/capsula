@@ -42,6 +42,11 @@ impl Stage for Stager {
     fn fixed_bytes(&self) -> usize {
         self.0
     }
+
+    /// GPUI paints each label on its own.
+    fn label_page(&self) -> bool {
+        false
+    }
 }
 
 /// What one committed view's frames paint from, bound to that view's generation.

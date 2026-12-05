@@ -1166,7 +1166,12 @@ impl Presenter {
                 self.next_job += 1;
                 let slot = Arc::clone(&self.slots);
                 out.effects.push(Effect::Prepare(PrepareJob::new(
-                    job, id, input, cancel, slot,
+                    job,
+                    id,
+                    input,
+                    cancel,
+                    slot,
+                    self.stage.label_page(),
                 )));
                 Ok(())
             }

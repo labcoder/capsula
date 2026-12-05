@@ -40,6 +40,11 @@ impl Stage for Charged {
         0
     }
 
+    /// Stands in for the renderer, which has a label page.
+    fn label_page(&self) -> bool {
+        true
+    }
+
     fn stage(&self, _: &SceneView) -> Box<dyn SceneCache> {
         Box::new(Charged(self.0))
     }

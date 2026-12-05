@@ -25,6 +25,10 @@ impl Stage for Witness {
         0
     }
 
+    fn label_page(&self) -> bool {
+        false
+    }
+
     fn stage(&self, view: &SceneView) -> Box<dyn SceneCache> {
         Box::new(Witnessed(Arc::clone(view.generation())))
     }
@@ -42,6 +46,10 @@ struct Probed(Arc<()>);
 impl Stage for Probed {
     fn fixed_bytes(&self) -> usize {
         0
+    }
+
+    fn label_page(&self) -> bool {
+        false
     }
 
     fn stage(&self, _: &SceneView) -> Box<dyn SceneCache> {
@@ -440,31 +448,41 @@ fn labels(count: usize) -> Step {
 
 #[test]
 fn a_picture_whose_labels_pass_the_label_page_is_refused_while_preparing() {
+    /// What one step of `count` wide labels sends: its failures, then its ready announcements.
+    fn prepared(stage: Box<dyn Stage>, count: usize) -> [Vec<ControlToBrain>; 2] {
+        let mut presenter = Presenter::new(
+            SurfaceGeometry::Overlay {
+                default_canvas: [1920.0, 1080.0],
+            },
+            Arc::new(Theme::default()),
+            stage,
+        );
+        presenter.connected(GENERATION);
+        let now = Instant::now();
+        let described = presenter.described(GENERATION, &Bounded::default(), now);
+        assert!(described.expect("empty membership").is_empty());
+        begin(&mut presenter, LIVE, now);
+        let job = only_job(commit(&mut presenter, LIVE, 0, labels(count), now).expect("a step"));
+        let effects = presenter
+            .completed(job.run(&mut Wide), ms(now, 5))
+            .expect("an answer");
+        [effects, presenter.take_ready()].map(|effects| controls(&effects).into_iter().cloned().collect())
+    }
     let ready = ControlToBrain::StepReady {
         run: RUN,
         scene: LIVE,
         index: 0,
     };
-    let (mut presenter, now) = live();
-    begin(&mut presenter, LIVE, now);
-    let job = only_job(commit(&mut presenter, LIVE, 0, labels(2), now).expect("a matching step"));
-    let effects = presenter
-        .completed(job.run(&mut Wide), ms(now, 5))
-        .expect("an answer");
-    assert_eq!(controls(&effects), [] as [&ControlToBrain; 0]);
-    assert_eq!(controls(&presenter.take_ready()), [&ready]);
-
-    let (mut presenter, now) = live();
-    begin(&mut presenter, LIVE, now);
-    let job = only_job(commit(&mut presenter, LIVE, 0, labels(3), now).expect("a matching step"));
-    let effects = presenter
-        .completed(job.run(&mut Wide), ms(now, 5))
-        .expect("an answer");
+    assert_eq!(prepared(Box::new(Charged(0)), 2), [vec![], vec![ready.clone()]]);
     assert_eq!(
-        controls(&effects),
-        [&failed(LIVE, 0, SceneFailure::LabelPage)]
+        prepared(Box::new(Charged(0)), 3),
+        [vec![failed(LIVE, 0, SceneFailure::LabelPage)], vec![]]
     );
-    assert!(presenter.take_ready().is_empty());
+    assert_eq!(
+        prepared(Box::new(Witness), 3),
+        [vec![], vec![ready]],
+        "a renderer without a label page admits it"
+    );
 }
 
 #[test]

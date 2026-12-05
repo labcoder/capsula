@@ -1,6 +1,8 @@
 //! The label page's packing, shared by the shell's renderer, which rasters one picture's labels
 //! into the page, and preparation, which admits a picture only when its labels all fit there.
 
+use std::fmt;
+
 use crate::limits::{LABEL_PAGE, MAX_PAGE_LABELS};
 
 /// The cell a label measured at `size` logical pixels takes, `[width, height]`: rounded up to
@@ -24,7 +26,7 @@ pub fn label_cell(size: [f32; 2]) -> Option<[u16; 2]> {
 
 /// The page's rows: cells pack left to right, and a cell that doesn't fit its row starts the
 /// next one, below that row's tallest cell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Shelf {
     at: [u16; 2],
     row: u16,
@@ -60,6 +62,15 @@ impl Shelf {
     }
 }
 
+/// Where cells sit tells a label's size: the count only.
+impl fmt::Debug for Shelf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Shelf")
+            .field("labels", &self.labels)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Default for Shelf {
     fn default() -> Self {
         Self::EMPTY
@@ -79,6 +90,13 @@ mod tests {
         assert_eq!(label_cell([1.0, f32::INFINITY]), None);
         assert_eq!(label_cell([-3.5, 1.0]), None);
         assert_eq!(label_cell([65_534.0, 1.0]), None);
+    }
+
+    #[test]
+    fn debug_prints_the_count_not_where_cells_sit() {
+        let mut shelf = Shelf::EMPTY;
+        assert_eq!(shelf.place([1234, 56]), Some([0, 0]));
+        assert_eq!(format!("{shelf:?}"), "Shelf { labels: 1, .. }");
     }
 
     #[test]

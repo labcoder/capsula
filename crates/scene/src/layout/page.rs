@@ -19,6 +19,9 @@ impl LayoutState {
         measure: &mut dyn TextMeasure,
         cancel: &AtomicBool,
     ) -> Result<(), PrepareError> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(PrepareError::Cancelled);
+        }
         let mut objects: Vec<_> = self
             .placed()
             .map(|(item, ..)| (item.handle, &item.primitives))
