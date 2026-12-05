@@ -2692,6 +2692,7 @@ impl Link {
                 generation,
                 &self.shared,
                 queued.then_some(&credit),
+                self.relaunch,
                 &mut attendance,
             ),
             Ok(()) => {}
@@ -2750,6 +2751,10 @@ fn wait_for_retry(events: &Sender<LinkEvent>, retries: &Receiver<()>, state: Lin
 /// Reads the control pipe until the connection ends: answers pings and passes run states and
 /// scenes on. A repeated handshake ends the connection, as the brain treats a protocol violation.
 #[expect(clippy::too_many_lines, reason = "one arm per control message")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the connection's pipes, ids and the link's policy, all read per message"
+)]
 fn watch(
     control: &PipeClient,
     out: &Sender<ControlToBrain>,
@@ -2757,6 +2762,7 @@ fn watch(
     generation: u64,
     shared: &Arc<Shared>,
     queued: Option<&Arc<SessionIo>>,
+    relaunch: Relaunch,
     attendance: &mut Attendance,
 ) {
     let mut named = (RunId(0), ThreadId(0));
@@ -3006,6 +3012,7 @@ fn watch(
                 // The restart is decided on the owed answer itself, before anything hears it, so a
                 // quit asked from here on ends as the restart.
                 if state == EraseState::Restarting
+                    && relaunch == Relaunch::Ordinary
                     && !maintenance
                     && request.is_some_and(|request| shared.erase_owed.owes(generation, request))
                 {
