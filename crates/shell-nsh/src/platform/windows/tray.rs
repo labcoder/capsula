@@ -48,6 +48,7 @@ pub(super) struct TrayState {
 
 struct Labels {
     open: String,
+    settings: String,
     position_menu: String,
     positions: [String; 9],
     retry: String,
@@ -62,6 +63,7 @@ impl TrayState {
             tray: OnceCell::new(),
             labels: Labels {
                 open: strings.with_app(Text::OpenApp),
+                settings: strings.get(Text::OpenSettings),
                 position_menu: strings.get(Text::DockPosition),
                 positions: Text::POSITIONS.map(|text| strings.get(text)),
                 retry: strings.get(Text::Retry),
@@ -142,6 +144,7 @@ impl TrayState {
     fn menu(&self) -> TrayMenu<'_> {
         TrayMenu {
             open: Some(&self.labels.open),
+            settings: Some(&self.labels.settings),
             position_menu: &self.labels.position_menu,
             positions: &self.labels.positions,
             retry: &self.labels.retry,
@@ -160,6 +163,7 @@ impl TrayState {
 fn picked(pick: TrayPick, offer: Option<u64>) -> Option<NativeEvent> {
     Some(match pick {
         TrayPick::Open => NativeEvent::TrayOpen,
+        TrayPick::Settings => NativeEvent::Picked(Pick::Settings),
         TrayPick::Position(index) => {
             NativeEvent::Picked(Pick::Position(*DockPosition::ALL.get(index)?))
         }
@@ -238,6 +242,10 @@ pub(super) mod tests {
             picked(TrayPick::Open, None),
             Some(NativeEvent::TrayOpen)
         ));
+        assert!(matches!(
+            picked(TrayPick::Settings, None),
+            Some(NativeEvent::Picked(Pick::Settings))
+        ));
     }
 
     #[test]
@@ -246,6 +254,7 @@ pub(super) mod tests {
         let menu = state.menu();
         let open = format!("Open {}", kumochi_protocol::constants::DISPLAY_NAME);
         assert_eq!(menu.open, Some(open.as_str()));
+        assert_eq!(menu.settings, Some("Settings…"));
         assert_eq!((menu.position, menu.retry_enabled), (usize::MAX, false));
         assert!(!state.offer(Some(1)), "no icon, so nothing to offer it in");
         assert!(state.menu().retry_enabled);

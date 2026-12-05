@@ -974,6 +974,16 @@ pub(super) mod tests {
                 deliver(&said, Some(&link), now + long, |_, _| panic!("quit alert")),
                 Some(true)
             );
+
+            let link = LinkHandle::detached();
+            link.mark_restarting();
+            assert!(!link.is_quitting());
+            assert_eq!(
+                deliver(&said, Some(&link), now + long, |_, _| panic!(
+                    "restart alert"
+                )),
+                Some(true)
+            );
         });
     }
 

@@ -86,6 +86,7 @@ fn name(act: Option<&Act>) -> &'static str {
         Some(Act::Opened) => "opened",
         Some(Act::Reconnecting) => "reconnecting",
         Some(Act::Quit) => "quit",
+        Some(Act::Restart) => "restart",
         Some(Act::End(..)) => "end",
         Some(Act::Waiting) => "waiting",
         Some(Act::Retry(_)) => "retry",
@@ -375,7 +376,7 @@ fn a_quit_asked_twice_runs_once_and_arms_the_grace() {
         Limit::Start(Instant::now()),
         Duration::from_millis(50),
         NEVER,
-        move || fired.send(()).expect("the test is listening"),
+        move |_| fired.send(()).expect("the test is listening"),
     )
     .expect("the backstop starts");
     let link = LinkHandle::detached();
@@ -395,7 +396,7 @@ fn a_quit_asked_twice_runs_once_and_arms_the_grace() {
 
 #[test]
 fn a_quit_with_no_link_quits_at_once() {
-    let backstop = Backstop::arm(Limit::Start(Instant::now()), NEVER, NEVER, || {})
+    let backstop = Backstop::arm(Limit::Start(Instant::now()), NEVER, NEVER, |_| {})
         .expect("the backstop starts");
     assert!(matches!(
         Quit::new(backstop, None).begin(),
@@ -657,6 +658,7 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Typing(ask)) => format!("{ask:?}"),
             Owed::Next(Next::Exclusion(ask, _)) => format!("{:?} {:?}", ask.op, ask.slot),
             Owed::Next(Next::Wake(_)) => "wake".to_owned(),
+            Owed::Next(Next::Screen(_)) => "screen".to_owned(),
             Owed::Next(Next::DockPlaced(_)) => "placed".to_owned(),
             Owed::Next(Next::Present(want)) => match want.panel {
                 Some(id) => format!("panel {id} mask {:?}", want.peek),
@@ -977,6 +979,39 @@ fn queued_peek_speech_needs_both_the_native_opening_and_a_live_shell_claim() {
         !next.is_current(second.peek_opening),
         "quit was accepted before teardown"
     );
+}
+
+#[test]
+fn an_erase_restart_revokes_queued_peek_speech_without_asking_the_link_to_quit() {
+    let now = Instant::now();
+    let link = LinkHandle::detached();
+    let (mut shell, _) = placed(link.clone(), now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    let (_, open) = peek_at(1.0);
+    shell.native(NativeEvent::DockPlaced(Some(open)), now);
+    let queued = shell
+        .owed
+        .drain(..)
+        .find_map(|effect| match effect {
+            Owed::Next(Next::Announce(said)) => Some(said),
+            _ => None,
+        })
+        .expect("opening alert");
+    assert!(queued.is_current(open.peek_opening));
+    assert!(
+        shell
+            .apply(LinkEvent::State(LinkState::Restarting))
+            .is_none()
+    );
+    assert!(!queued.is_current(open.peek_opening));
+    assert!(
+        shell
+            .owed
+            .iter()
+            .any(|effect| matches!(effect, Owed::Act(Act::Restart)))
+    );
+    assert!(shell.closed().is_none());
+    assert!(!link.is_quitting());
 }
 
 #[test]

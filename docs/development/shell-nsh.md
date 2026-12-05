@@ -87,8 +87,9 @@ send. Any other build refuses it as an unknown flag.
 
 The Rust app root owns the link and quit tasks. NativeShell's host stays hidden; the root declares
 a separate `window()` with id `main` for the dock's invisible marker and line (both below).
-The root grants NativeShell only app lifecycle and its two windows, including the overlay
-capability required for the dock's click-through. The typing panel is the second window.
+The root grants NativeShell only app lifecycle and its three windows, including the overlay
+capability required for the dock's click-through. The typing panel is the second window, and the
+app window ([Delete everything](#delete-everything)) the third.
 The dock starts hidden, with no taskbar entry,
 under the app id `SHELL_APP_ID` (`ai.kumochi.dev.shell`, `ai.kumochi.gate.shell`; release's
 `ai.kumochi.shell` stays unused while it's refused) and the title `DISPLAY_NAME`. NativeShell's
@@ -631,9 +632,9 @@ localized status, never the task title, and its `Debug` prints a length.
 
 The adapter delivers in pump order and defers an alert during a nested native placement.
 Before raising it, the UI thread checks the opening read back as shown, the pump's live
-witness, and the link's accepted quit. Closing, replacing the peek with Chat or a drag preview,
-losing the dock, or quitting invalidates a queued alert. This does not cancel speech Windows
-already accepted.
+witness, and whether the link is quitting or restarting after an erase. Closing, replacing the
+peek with Chat or a drag preview, losing the dock, or ending the shell invalidates a queued alert.
+This does not cancel speech Windows already accepted.
 An announcement is polite where the platform has a polite level for a window without focus.
 There is no live region on the status sentence, where it would speak the title unasked. Chat
 takes focus as it opens, so Narrator reads its composer, whose accessible name is its placeholder.
@@ -667,7 +668,7 @@ at medium priority.
 ### The tray
 
 The dock's first placement adds the core's tray icon to its proxy (`IDI_APPLICATION`). Primary
-activation toggles the panel; secondary activation opens the menu. Its
+activation toggles the panel; secondary activation opens the menu. Its **Settings…** opens the app window's Settings ([Delete everything](#delete-everything)). Its
 tooltip joins the display name to the localized state word, never a task title or error detail.
 The secondary menu anchors to the registered icon rectangle, including on keyboard activation.
 If Explorer cannot report that rectangle, the menu does not open at an unrelated screen point.
@@ -908,6 +909,7 @@ sequenceDiagram
 
 ## Quit
 
+There is one way out, owned by the root: a quit, or the restart an erase asks for (below).
 There is one quit, owned by the root. Every way out asks it: the dock window's close press (the
 window keeps `close_on_press` off and listens with `on_close_press`), the app's quit request
 (`on_quit_request`), the tray's Quit, the deadline, the link's `OutputUnavailable`, its
@@ -935,6 +937,16 @@ a link that couldn't start. The first ask goes on and later asks do nothing:
    however they end. The no-op is a best-effort barrier, not proof that the retire ran.
 5. It calls NativeShell's `quit()`, once.
 
+The link's `Restarting` (an erase this shell asked for may be recorded) takes the same one ask
+as `Act::Restart` instead: `Quit::restart` arms the grace but never calls `begin_quit` or
+`finish_quit`, since the link already ended and must send no `Quitting`. The link decides the
+restart on the owed `Restarting` answer itself, before anything hears it, so a quit asked after
+that, before the pump heard it, finds `LinkHandle::restarting` and ends as the restart too. If the restart outstays its grace, the backstop exits with 76, not 124. The pump owes
+the window's restarting row before the restart, so the root hears them in that order. Steps 1, 4 and the host's
+proof run as above, and then the root ends the process itself with `SHELL_EXIT_RESTART` (76),
+because `run_app` would end it with 0 or 1. Every later ask, an event channel's end, a quit
+request or the tray's Quit, finds the ask taken and does nothing. The brain starts the fresh shell.
+
 With `--quit-after-ms`, `main` takes the deadline from taking the lock. The app can't carry an
 instant in its props, which take numbers, so the engine samples the milliseconds left when it
 mounts the root, which can come late (up to 10 s after a replaced process): none at all when it
@@ -947,6 +959,65 @@ process: 0 when the Windows message loop ends with 0, or 1 when it ends with a n
 The OS closes the lock's file handle; nothing in `main` is dropped on that path. If the framework's
 host window can't be created, the error dialog precedes exit 1 unless the backstop ends the
 process first. The shell's own code uses no Tokio API; NativeShell runs its own runtime inside.
+
+## Delete everything
+
+The app window (`erase.rs`, id `app`) is a normal, resizable window with a taskbar entry and a
+520 by 480 minimum. It is the smallest Settings host Delete everything needs: one page with
+Settings → Privacy's "Your data" group, and the maintenance page. The tray's **Settings…** opens
+it. The panel has no Settings tab yet, and there is no Welcome: NativeShell has no onboarding, so
+the one-time Complete notice that shell-core keeps (`Runs::erase_notice`) has nowhere to show
+until it does. Activation waits on that too.
+
+```mermaid
+stateDiagram-v2
+    Hidden --> Settings: tray Settings…
+    Settings --> Hidden: close press
+    Hidden --> Maintenance: maintenance status
+    Settings --> Maintenance: maintenance status
+    Maintenance --> Hidden: ordinary settings snapshot
+```
+
+**Who owns what.**
+
+- shell-core's `Runs` holds admission, correlation, the retry offer and the status ([ipc.md](ipc.md#the-shells-side)).
+- The pump's `Shell` (`shell/erase.rs`) feeds it the link's events and is the only writer of the page. After every event it hands the root a `Screen`: the page, the erase status, the link state, the page's link Retry and whether a confirmation can go. Only while the window shows, or as it closes.
+- The root opens, focuses or closes the one window for it.
+- What each page says is a plain projection, `row` and `maintenance`, tested without NativeShell. The views only lay it out.
+- The dialog's checkbox and open state live in the view. The checkbox is unchecked at every opening.
+
+**Settings → Privacy.** "Your data" holds Clear's row, placed with an inert **Clear…** (its flow
+isn't built here), and the Delete everything row.
+
+- **Delete…** opens a solid alert dialog with the approved consent. Cancel takes the focus as it opens. The dialog is never taller than the window: its body scrolls and its buttons stay in reach.
+- Escape closes the dialog. A press on its backdrop does nothing, and nothing clicks through.
+- The final **Delete everything** takes its press before anything re-renders and tells the pump `Confirm { opening, remove_models }`.
+- The pump issues each opening (`Screen::opening`): one as Settings opens, one when the profile opens under a shown Settings, and a new one after every press. A close or a new connection ends it, and the view closes a dialog made under an older one. So a press made before the profile opened, repeated, or carried across a close or a reconnect sends nothing. Only a press for the current opening, while the profile is open, reaches `Runs::confirm_erase`.
+- Opening, the checkbox, Cancel, Escape and closing the window send nothing.
+- The row then reads the status: requesting, the brain's refusal, a local refusal, offline, in use, or restarting. It never reads "deleted".
+
+**Off until activation.** `shell/erase.rs`'s `OFFERED` is false. While it is false, `Shell` takes no
+confirmation at all, and the dialog's final button shows disabled. The row and dialog still show,
+so they can be reviewed. `erase_is_off_in_the_shipped_shell` fails if it flips, and activation
+changes both on purpose. Maintenance's Try again isn't gated: it exists only after an erase was
+recorded.
+
+**Maintenance.** The first maintenance status opens the window on the maintenance page, even on a
+launch that never visited Settings. Nothing then reveals Settings: tray Settings…, the close press
+and Escape do nothing there.
+
+- **No dock or tray.** The dock is never placed: placement waits for an ordinary settings snapshot, and the pump ignores any settings on a maintenance connection. So there's no tray either.
+- **A window that can't open.** If NativeShell refuses the window, or it isn't open 5 seconds after it was declared, the root closes it and tells the pump (`Press::Unshown`). The pump issues an id for each window, one each time the page leaves hidden, and every close or unshown press carries the id of the window it came from, so a press about a window the page has since left changes nothing. The root opens at most one window per id. A maintenance page then takes the bounded quit, and the erase stays owed for the next shell, since nothing could ever answer the page.
+- **Quit and Retry live on the page.** Its Quit is the one quit. When the link fails while the page shows, the page offers the link's **Retry** under a new offer ID, and the backstop waits as it does for the tray's. That Retry is distinct from the erase's **Try again**, which only the current maintenance connection's Incomplete offers, under that offer's own ID.
+- **Incomplete** lists exactly the reported categories in `Category::ALL` order, and adds the Connections help only while Connections is reported.
+- **Opening.** A handover's `Complete` shows "Opening the new profile…" through the expected reconnect. A real link failure gets the link's own recovery instead.
+- **Inert while owed.** While an erase is requested or owed, the typing panel, the double tap, holds, tray clicks, dock moves and the dock's hover and bar tap do nothing. A typing panel open when the request goes is dismissed. The link's fence already refuses every write but `Quitting` and `EraseProfile`.
+
+Guide links ship only with activation, which picks the corrected public guide. Until then the
+help text stands alone. The window isn't one of the capture exclusion's slots yet, so a capture is
+refused while it shows. Screen holds aren't admitted in this shell. Not covered by tests: the
+views themselves (a headless check would need `nsh-testing`, whose driver brings a network stack into
+the test build), native focus and announcements, scaled text and reduced motion.
 
 ## The backstop
 

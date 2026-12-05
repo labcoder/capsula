@@ -1,6 +1,8 @@
 //! The backstop: a thread of its own that ends the process once the shell outstays its limit,
 //! whatever `NativeShell` is doing. A hidden shell must never keep the session's lock forever.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -105,9 +107,20 @@ impl Watch {
     }
 }
 
+/// How the process ends when the backstop fires.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ending {
+    Overdue,
+    /// A restart was under way: the brain still gets its fresh shell.
+    Restart,
+}
+
 /// How the shell tells the backstop what happened. Dropping every handle disarms nothing.
 #[derive(Clone, Debug)]
-pub(crate) struct Backstop(Sender<Order>);
+pub(crate) struct Backstop {
+    orders: Sender<Order>,
+    restart: Arc<AtomicBool>,
+}
 
 impl Backstop {
     /// Starts the thread that runs `expire` when [`Watch`] says, with `grace` for a quit and
@@ -116,23 +129,35 @@ impl Backstop {
         limit: Limit,
         grace: Duration,
         attempt: Duration,
-        expire: impl FnOnce() + Send + 'static,
+        expire: impl FnOnce(Ending) + Send + 'static,
     ) -> std::io::Result<Self> {
         let (orders, heard) = mpsc::channel();
+        let restart = Arc::new(AtomicBool::new(false));
+        let ending = Arc::clone(&restart);
         let watch = Watch::new(limit, attempt);
         thread::Builder::new()
             .name("shell-backstop".to_owned())
             .spawn(move || {
                 if follow(watch, &heard, grace, attempt) {
-                    expire();
+                    expire(if ending.load(Ordering::SeqCst) {
+                        Ending::Restart
+                    } else {
+                        Ending::Overdue
+                    });
                 }
             })?;
-        Ok(Self(orders))
+        Ok(Self { orders, restart })
     }
 
     pub(crate) fn tell(&self, order: Order) {
         // Refused only once the thread has fired, and the process is ending then.
-        let _fired = self.0.send(order);
+        let _fired = self.orders.send(order);
+    }
+
+    /// A restart began at `asked`: it gets a quit's grace, and firing ends it as a restart.
+    pub(crate) fn restarting(&self, asked: Instant) {
+        self.restart.store(true, Ordering::SeqCst);
+        self.tell(Order::Quitting(asked));
     }
 }
 
@@ -360,7 +385,8 @@ mod tests {
 
     fn armed(limit: Limit) -> (Backstop, mpsc::Receiver<Instant>) {
         let (fired, heard) = mpsc::channel();
-        let backstop = Backstop::arm(limit, GRACE_T, ATTEMPT_T, move || {
+        let backstop = Backstop::arm(limit, GRACE_T, ATTEMPT_T, move |ending| {
+            assert_eq!(ending, Ending::Overdue);
             fired.send(Instant::now()).expect("the test is listening");
         })
         .expect("the backstop starts");

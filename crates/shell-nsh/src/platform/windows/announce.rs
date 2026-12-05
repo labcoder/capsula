@@ -69,7 +69,7 @@ pub(super) fn deliver(
     due: Instant,
     raise: impl FnOnce(HWND, &str) -> Result<()>,
 ) -> Option<bool> {
-    if Instant::now() >= due || link.is_some_and(LinkHandle::is_quitting) {
+    if Instant::now() >= due || link.is_some_and(|link| link.is_quitting() || link.restarting()) {
         return Some(true);
     }
     let opening = match peek_opening() {
