@@ -200,14 +200,19 @@ pub(crate) fn run<S: CredentialStore>(
     if kept.is_none() {
         remaining.add(Category::Models);
     }
-    let others = owed.proved.or_else(|| {
-        let Erased::Clean { others } = Vault::erase(credentials, service, Arc::clone(lock)) else {
-            return None;
-        };
-        platform::mark_len(&local.join(owed.models.proved()), u64::from(others) + 1)
-            .is_ok()
-            .then_some(others)
-    });
+    // A resumed proof is flushed again too: its length may be visible before it's durable, and
+    // the authority goes only once the proof is.
+    let others = owed
+        .proved
+        .or_else(
+            || match Vault::erase(credentials, service, Arc::clone(lock)) {
+                Erased::Clean { others } => Some(others),
+                Erased::Remains => None,
+            },
+        )
+        .filter(|&others| {
+            platform::mark_len(&local.join(owed.models.proved()), u64::from(others) + 1).is_ok()
+        });
     let proved = others.is_some();
     if !proved {
         remaining.add(Category::Connections);
