@@ -359,7 +359,9 @@ flowchart LR
   class, since the window still exists there; the next `Proxy::new` finds the class still
   registered with the proxy's procedure, unregisters it and registers it again. That succeeds
   only once no proxy window is left, so a live proxy still refuses a second, and a class of the
-  same name with another procedure is refused and left alone.
+  same name with another procedure is refused and left alone. Proxy and hit-mask cleanup hand
+  typed failures to the shell. GPUI logs them inline; NativeShell sends them to its root to
+  log off the UI thread.
 - **Acceptance.** `Line`, in `crates/shell-core/src/presence/line/machine.rs` with no GPUI,
   keeps the accepted placement, the requested one, and what Windows holds: the proxy's mask,
   the overlay's position and whether the proxy is shown. A request becomes current only when all

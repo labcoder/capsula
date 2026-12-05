@@ -8,7 +8,7 @@ use kumochi_shell_core::platform::presence::HitMask;
 #[cfg(test)]
 pub(super) use kumochi_shell_core::platform::presence::proxy_proc;
 use kumochi_shell_core::platform::presence::{
-    Messages, Proxy, TrayIcon, TrayMenu, TrayMessage, TrayPick,
+    CleanupFailure, Messages, Proxy, TrayIcon, TrayMenu, TrayMessage, TrayPick,
 };
 use kumochi_shell_core::platform::screen_watch;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -104,6 +104,7 @@ impl PresenceNative {
             mask_size,
             Rc::clone(&state.hover.destroyed),
             messages(Rc::clone(&state)),
+            CleanupFailure::log,
         )?;
         // Every field Drop cleans up starts empty, so a failure below undoes only what was done.
         let native = Self {

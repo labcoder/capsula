@@ -19,6 +19,7 @@ mod window;
 use std::fmt;
 
 use windows::Win32::System::Performance::QueryPerformanceCounter;
+use windows::core::HRESULT;
 
 use super::os_code;
 pub use capture::Affinity;
@@ -28,6 +29,29 @@ pub use proxy::proxy_proc;
 pub use proxy::{HoverBoundary, Messages, Proxy, is_promoted_mouse};
 pub use tray::{TrayIcon, TrayMenu, TrayMessage, TrayPick, signed_words};
 pub use window::{cursor_position, hide, place, primary_work_area, scale, shown, shown_topmost};
+
+/// A refusal while releasing a dock proxy or its hit mask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CleanupFailure {
+    DestroyProxy(HRESULT),
+    UnregisterProxyClass(HRESULT),
+    DeleteMaskBitmap,
+    DeleteMaskDc,
+}
+
+impl CleanupFailure {
+    /// Records only the operation and, where Win32 supplies one, its code.
+    pub fn log(self) {
+        match self {
+            Self::DestroyProxy(code) => tracing::warn!(%code, "can't destroy the dock proxy"),
+            Self::UnregisterProxyClass(code) => {
+                tracing::debug!(%code, "can't unregister the proxy class");
+            }
+            Self::DeleteMaskBitmap => tracing::debug!("can't delete the hit mask's bitmap"),
+            Self::DeleteMaskDc => tracing::debug!("can't delete the hit mask's DC"),
+        }
+    }
+}
 
 /// Why a presence window operation was refused.
 #[derive(thiserror::Error)]
