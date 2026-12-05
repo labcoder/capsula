@@ -308,13 +308,14 @@ pub(crate) struct Driver<'a> {
 }
 
 impl Driver<'_> {
-    /// The reducer holds a new session: the presenter starts on it, and no answer to a frame of
-    /// the last one reaches it.
+    /// The reducer holds a new session: the presenter starts on it, no answer to a frame of the
+    /// last one reaches it, and the host follows what is left to draw.
     pub(crate) fn connected(&mut self) {
         self.drawings.painter.reconnect();
         if let Some(generation) = self.generation() {
             self.drawings.presenter.connected(generation);
         }
+        owner::draw_changed(self);
     }
 
     /// The connection's `ScenesV1`; a legacy `Scenes` passes an empty list.
@@ -355,6 +356,7 @@ impl Driver<'_> {
     /// The link left the connection: its session and drawings go at once, with a cut.
     pub(crate) fn ended(&mut self) {
         owner::forget_scene_connection(self);
+        owner::draw_changed(self);
     }
 
     /// One of the stage thread's events: the painter settles it, a failed or counted paint is
@@ -443,6 +445,9 @@ impl Driver<'_> {
     /// a sync that refuses when the host can't show the sample; after a refusal, one sync of what
     /// it left. One refusal per settle: a sample still refused is owed to the next.
     fn host_turn(&mut self) {
+        if self.link.is_quitting() {
+            self.retire_last();
+        }
         let refused = std::mem::take(&mut self.drawings.refuse) || self.sync_host().is_err();
         if refused {
             owner::refuse(self, Instant::now());
@@ -505,21 +510,22 @@ impl Driver<'_> {
                 gone,
             } => {
                 host.stopped(port, &frames, stopped, gone, terms);
-                Ok(())
+                Err(HostError::Lost)
             }
             _ => Ok(()),
         };
         drawings.refuse |= done.is_err();
     }
 
-    /// The stage's route ended: the renderer opens no host again. After a `Stopped` this changes
-    /// nothing more.
+    /// The stage's route ended: the renderer opens no host again, and every drawing, a pending one
+    /// included, is refused at the next settle. After a `Stopped` it finds nothing more to refuse.
     pub(crate) fn stage_ended(&mut self) {
         let drawings = &mut *self.drawings;
         let terms = drawings.terms(Instant::now());
         let frames = drawings.presenter.frames();
         let port = &mut HostDriver(&mut drawings.painter);
         drawings.host.stopped(port, &frames, None, false, terms);
+        drawings.refuse = true;
     }
 
     /// The dock's last confirmed placement pass named `anchor`, or none is confirmed: a host opening
@@ -539,12 +545,17 @@ impl Driver<'_> {
     /// The quit began: the host is retired for the last time, and `proved` is held until its
     /// proof, so the quit can wait for it.
     pub(crate) fn quit(&mut self, proved: Sender<()>) {
+        self.retire_last();
+        self.drawings.proved = self.drawings.host.awaiting().then_some(proved);
+    }
+
+    /// Retires the host for the last time; again changes nothing.
+    fn retire_last(&mut self) {
         let drawings = &mut *self.drawings;
         let terms = drawings.terms(Instant::now());
         let frames = drawings.presenter.frames();
         let port = &mut HostDriver(&mut drawings.painter);
         drawings.host.quit(port, &frames, terms);
-        drawings.proved = drawings.host.awaiting().then_some(proved);
     }
 
     /// The watchdog's deadline or the painter's next due, whichever is first. A due already asked

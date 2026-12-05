@@ -250,7 +250,8 @@ flowchart LR
   connection's `ScenesV1`, or an empty list for a legacy `Scenes`. `scene` passes every scene
   frame as a live run's (`Presenter::data`), stale ones included, so the presenter drops them and
   the session earns only what it credits. `ended` forgets the session and its drawings without
-  ending it (`owner::forget_scene_connection`).
+  ending it (`owner::forget_scene_connection`). `connected` and `ended` then redraw, as the GPUI
+  shell does after every link change, so the host follows a presenter the change emptied.
 - **Controls.** `send_control` sends on the open session. `send_stop` sends through `Sent::send`:
   a control the mailbox refuses on an open session seals it (`Session::close`) and asks the root
   for one `Act::End`, and the owner then forgets the session. `tell`, a stop whose local effect
@@ -267,15 +268,19 @@ flowchart LR
   Any other data frame credits its bytes only on its own connection.
 - **Host receipts.** `stage` hands `Opened`, `Retired`, `Ended`, `Stopped` and the current
   anchor's `Restacked` to the host's machine, and a counted paint to `painted`. A receipt the
-  machine answers with an error owes a refusal to the next settle. The stage route's end calls
-  `stopped(None, false)`, so a renderer that closed with no `Stopped` opens nothing again. The
+  machine answers with an error owes a refusal to the next settle; `Stopped` always does, so a
+  drawing still preparing is refused too. The stage route's end calls `stopped(None, false)` and
+  owes the same refusal, so a renderer that closed with no `Stopped` opens nothing again. The
   host opens with no lease until the drawing slot is bound to it (OSC-1378).
-- **The anchor.** The dock sends `Anchored` with the dock's window after each new confirmed
-  placement, and `DockPlaced(None)` clears it. An open carries the last anchor, and a new one
+- **The anchor.** The dock sends `Anchored` with the dock's window after each confirmed pass that
+  put it on top of the topmost band (a first placement, a move, or a refresh that re-tops it), and
+  `DockPlaced(None)` clears it. An open carries the last anchor, and a new one
   restacks the tracked host. Every anchor, a cleared one included, voids the restack before it,
   so only the current anchor's `Restacked` answers, and its `Wrong` stack ends the host as an
   `Ended` does. The anchor's Debug prints no window.
-- **Settle.** After every event, `settle` first gives the host its turn: the refusal a receipt
+- **Settle.** After every event, `settle` first gives the host its turn. Once the link's quit is
+  admitted (`LinkHandle::is_quitting`), the host is retired for the last time before anything
+  else, so a proof that lands before `QuitBegun` opens nothing. Then the refusal a receipt
   owes, in place of the first sync, or a sync of the last sample that refuses at once when it
   errs; after either refusal, one more sync of what it left. One refusal per settle: a sample
   still refused is owed to the next. Then it takes the owed cut, so it fences every later

@@ -33,6 +33,8 @@ struct DockUi {
     pointer: Rc<Pointer>,
     picture: DockPicture,
     confirmed: Option<DockGeometry>,
+    /// A pass put the window on top of the topmost band, so the drawing host goes behind it again.
+    placed: bool,
     wanted: Option<Position>,
     /// Set once the proxy's window is destroyed.
     destroyed: Rc<Cell<bool>>,
@@ -116,6 +118,7 @@ impl DockUi {
             pointer,
             picture: DockPicture::default(),
             confirmed: None,
+            placed: false,
             wanted: None,
             destroyed,
             tray,
@@ -182,10 +185,11 @@ impl DockUi {
             if self.upload(g).is_err() {
                 continue;
             }
-            if (binding::bounds(window) != Some(g.envelope) || !presence::shown_topmost(window))
-                && presence::place(window, g.envelope).is_err()
-            {
-                continue;
+            if binding::bounds(window) != Some(g.envelope) || !presence::shown_topmost(window) {
+                if presence::place(window, g.envelope).is_err() {
+                    continue;
+                }
+                self.placed = true;
             }
             if self.proxy.show().is_ok()
                 && !self.destroyed.get()
@@ -454,15 +458,18 @@ fn with_dock(
             ui.display.ensure_placed();
             Some(geometry)
         });
+        let placed = held
+            .as_mut()
+            .is_some_and(|ui| std::mem::take(&mut ui.placed));
         if after != before {
             binding::tell(NativeEvent::DockPlaced(after));
-            // A new placement sends the drawing host behind the dock again.
-            if after.is_some()
-                && let Some(window) = binding::window(surface)
-                && let Ok(id) = u64::try_from(window.0.addr())
-            {
-                binding::tell(NativeEvent::Anchored(Anchor(WindowRef(id))));
-            }
+        }
+        if placed
+            && after.is_some()
+            && let Some(window) = binding::window(surface)
+            && let Ok(id) = u64::try_from(window.0.addr())
+        {
+            binding::tell(NativeEvent::Anchored(Anchor(WindowRef(id))));
         }
         DOCK.set(held);
     } else {

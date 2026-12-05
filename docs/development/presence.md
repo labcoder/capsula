@@ -831,8 +831,12 @@ host: after a proof, the next sync that still has something to paint opens one.
 
 What the callers owe:
 - The shell maps each `Report` for the current host into these calls, holds no `Ref<Frames>`
-  across them, refuses drawings when a call answers an error or `overdue` answers true, and calls
-  `stopped(None, false)` once when `Painter::closed()` turns true with no `Stopped`.
+  across them, refuses drawings when a call answers an error or `overdue` answers true, and on
+  `Stopped`, pending ones included. It calls `stopped(None, false)` when the stage's route ends
+  with no `Stopped`: a closed painter's stage thread sees its inbox go, posts `Stopped` and drops
+  the route, so every receipt still queued is applied first.
+- The shell's `Sample` follows the presenter: a connection that starts or ends redraws, so an
+  emptied presenter leaves no visible sample behind.
 - The lease's owner builds `Lease` only through `Lease::of`, routes `Excluded` to the host before
   the exclusion, and calls `lease` after every change in liveness.
 - The shell calls `painted` for each counted paint, `quit` once when the quit begins, and holds

@@ -356,7 +356,10 @@ fn a_drawing_through_the_pump_is_shown_once_and_cut_when_the_link_leaves() {
     let (set, dropped) = (rig.set(), rig.dropped());
     assert!(answered > 0, "the step was painted");
     assert_eq!(shown, 1);
-    assert!(matches!(cut[..], [Asked::Barrier { .. }]), "{cut:?}");
+    assert!(
+        matches!(cut[..], [Asked::Retire { .. }, Asked::Barrier { .. }]),
+        "the empty host retires, then the cut: {cut:?}"
+    );
     assert!(behind, "nothing is painted behind the cut");
     assert!(!set.is_empty(), "the step's watchdog set a timer");
     assert!(

@@ -865,24 +865,26 @@ pub(super) mod tests {
         let _turn = tests::turn();
         let (notices, told) = async_channel::unbounded();
         watch(notices);
+        // Anchors ride along with placements; only the re-top below asks after one.
+        let next = || loop {
+            match told.try_recv() {
+                Ok(NativeEvent::Anchored(_)) => {}
+                other => break other,
+            }
+        };
         let parent = Window::top_level();
         let _marker = adopted(parent.0);
         let (bind, _) = requests();
         assert_eq!(outcome(bind), Outcome::Done);
         let proxy = made(bind.surface);
         let rest = tests::confirm_hidden(bind.surface, parent.0);
-        let Ok(NativeEvent::Display(display)) = told.try_recv() else {
+        let Ok(NativeEvent::Display(display)) = next() else {
             panic!("expected the placement's display witness")
         };
         let placed = || {
-            let Ok(NativeEvent::DockPlaced(geometry)) = told.try_recv() else {
+            let Ok(NativeEvent::DockPlaced(geometry)) = next() else {
                 panic!("expected confirmed placement")
             };
-            if geometry.is_some() {
-                let Ok(NativeEvent::Anchored(_)) = told.try_recv() else {
-                    panic!("expected the placement's anchor")
-                };
-            }
             geometry
         };
         let expect_peek = |visibility| {
@@ -900,13 +902,13 @@ pub(super) mod tests {
             inside(bind.surface, parent.0, Outcome::Done, || {
                 peek(Some(Visibility::Rest));
                 peek(Some(Visibility::Open));
-                assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
+                assert_eq!(next().err(), Some(TryRecvError::Empty));
             }),
             Outcome::Done
         );
         expect_peek(Some(Visibility::Open));
         assert!(!display.is_set());
-        assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
+        assert_eq!(next().err(), Some(TryRecvError::Empty));
         assert!(!presence::shown(proxy) && !presence::shown(parent.0));
 
         present(Presentation {
@@ -937,6 +939,29 @@ pub(super) mod tests {
             None,
             "a stale arrival cannot reclaim placement"
         );
+        assert_eq!(next().err(), Some(TryRecvError::Empty));
+
+        {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                HWND_NOTOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+            };
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            // SAFETY: `parent.0` is this thread's live window.
+            let demoted =
+                unsafe { SetWindowPos(parent.0, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags) };
+            assert!(demoted.is_ok(), "the dock leaves the topmost band");
+        }
+        super::super::dock::display_changed(bind.surface, parent.0);
+        let woke: Vec<_> = std::iter::from_fn(|| told.try_recv().ok()).collect();
+        let anchors = woke
+            .iter()
+            .filter(|event| matches!(event, NativeEvent::Anchored(_)));
+        assert_eq!(anchors.count(), 1, "{woke:?}");
+        assert!(
+            matches!(woke.last(), Some(NativeEvent::Anchored(_))),
+            "a pass that puts the dock back on top anchors the host behind it again: {woke:?}"
+        );
+        assert!(presence::shown_topmost(parent.0));
         assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
 
         let hide = Request {
@@ -945,7 +970,7 @@ pub(super) mod tests {
         };
         assert_eq!(outcome(hide), Outcome::Done);
         assert!(display.is_set());
-        assert!(matches!(told.try_recv(), Ok(NativeEvent::ScreenWoke)));
+        assert!(matches!(next(), Ok(NativeEvent::ScreenWoke)));
         assert_eq!(placed(), None);
         assert_eq!(
             inside(bind.surface, parent.0, Outcome::Done, || {
@@ -953,11 +978,11 @@ pub(super) mod tests {
             }),
             Outcome::Done
         );
-        assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
+        assert_eq!(next().err(), Some(TryRecvError::Empty));
         tests::confirm_hidden(bind.surface, parent.0);
-        assert!(matches!(told.try_recv(), Ok(NativeEvent::Display(_))));
+        assert!(matches!(next(), Ok(NativeEvent::Display(_))));
         expect_peek(None);
-        assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
+        assert_eq!(next().err(), Some(TryRecvError::Empty));
         assert!(!presence::shown(proxy) && !presence::shown(parent.0));
     }
 

@@ -480,10 +480,11 @@ fn the_cut_reaches_the_stage_before_the_next_paint() {
     rig.driver().ended();
     rig.drawings.dirty = true;
     rig.driver().settle();
-    assert!(matches!(
-        rig.stage().controls()[..],
-        [Asked::Barrier { .. }]
-    ));
+    let asked = rig.stage().controls();
+    assert!(
+        matches!(asked[..], [Asked::Retire { .. }, Asked::Barrier { .. }]),
+        "the empty host retires, then the cut: {asked:?}"
+    );
     assert_eq!(
         rig.answer(Outcome::Presented),
         0,
@@ -905,14 +906,39 @@ fn a_wrong_stack_ends_the_host_only_for_the_current_anchors_restack() {
 }
 
 #[test]
-fn a_stop_then_the_stage_end_refuse_the_drawing_once() {
-    let mut rig = Rig::drawn();
-    rig.answer(Outcome::Presented);
+fn a_stop_then_the_stage_end_refuse_a_drawing_still_preparing_once() {
+    let mut rig = Rig::new();
+    rig.frame(1, begin(A), 10);
+    rig.frame(1, commit_frame(A, 0, rect("a")), 20);
+    rig.driver().settle();
     rig.heard();
-    let host = rig.drawings.host.tracked();
-    let stopped = rig.stage().report(Report::Stopped { host, gone: true });
+    let stopped = rig.stage().report(Report::Stopped {
+        host: None,
+        gone: false,
+    });
     rig.driver().stage(stopped);
     rig.driver().settle();
+    assert_eq!(
+        failures(&rig.heard()),
+        1,
+        "the stop refuses in its own turn"
+    );
+    rig.driver().stage_ended();
+    rig.driver().settle();
+    assert_eq!(
+        failures(&rig.heard()),
+        0,
+        "the route's end finds nothing more"
+    );
+}
+
+#[test]
+fn the_stage_end_refuses_a_drawing_still_preparing() {
+    let mut rig = Rig::new();
+    rig.frame(1, begin(A), 10);
+    rig.frame(1, commit_frame(A, 0, rect("a")), 20);
+    rig.driver().settle();
+    rig.heard();
     rig.driver().stage_ended();
     rig.driver().settle();
     assert_eq!(failures(&rig.heard()), 1);
@@ -957,6 +983,134 @@ fn a_failed_open_refuses_the_drawing_once_at_the_next_settle() {
     rig.driver().settle();
     rig.driver().settle();
     assert_eq!(failures(&rig.heard()), 1);
+    assert_eq!(
+        opens(&rig.stage().controls()),
+        [],
+        "nothing reopens for what was refused"
+    );
+}
+
+#[test]
+fn an_open_the_painter_refuses_is_refused_in_the_same_settle() {
+    let mut link = LinkHandle::detached();
+    let heard = Some(link.record_controls());
+    let mut rig = Rig::connected(link, heard, fixture::closed(), None);
+    rig.frame(1, begin(A), 10);
+    rig.frame(1, commit_frame(A, 0, rect("a")), 20);
+    rig.work();
+    rig.driver().settle();
+    assert_eq!(failures(&rig.heard()), 1);
+    rig.driver().settle();
+    assert_eq!(failures(&rig.heard()), 0, "one refusal");
+}
+
+#[test]
+fn an_open_past_its_deadline_is_retired_and_its_drawing_refused() {
+    let mut rig = Rig::new();
+    rig.frame(1, begin(A), 10);
+    rig.frame(1, commit_frame(A, 0, rect("a")), 20);
+    rig.work();
+    rig.driver().settle();
+    assert_eq!(opens(&rig.stage().controls()).len(), 1);
+    rig.heard();
+    rig.driver()
+        .due(Instant::now() + kumochi_render::limits::OPEN_DEADLINE);
+    assert_eq!(retires(&rig.stage().controls()).len(), 1);
+    assert_eq!(failures(&rig.heard()), 1);
+}
+
+#[test]
+fn a_new_session_retires_the_last_sessions_host_before_its_scenes_arrive() {
+    let mut rig = Rig::drawn();
+    rig.answer(Outcome::Presented);
+    let _asked = rig.stage().controls();
+    rig.session = Some(Session::detached(2, Incarnation(2)));
+    rig.driver().connected();
+    rig.driver().settle();
+    assert_eq!(retires(&rig.stage().controls()).len(), 1);
+}
+
+#[test]
+fn a_forgotten_connection_retires_the_host_and_opens_nothing_after_its_proof() {
+    let mut rig = Rig::drawn();
+    rig.answer(Outcome::Presented);
+    let host = rig.drawings.host.tracked().expect("the open host");
+    let _asked = rig.stage().controls();
+    rig.driver().ended();
+    rig.driver().settle();
+    let [request] = retires(&rig.stage().controls())[..] else {
+        panic!("the empty host is retired");
+    };
+    let retired = rig.stage().report(Report::Retired {
+        request,
+        host,
+        gone: true,
+    });
+    rig.driver().stage(retired);
+    rig.driver().settle();
+    assert_eq!(opens(&rig.stage().controls()), []);
+}
+
+#[test]
+fn an_admitted_quit_retires_the_host_before_its_message_arrives() {
+    let mut rig = Rig::drawn();
+    rig.answer(Outcome::Presented);
+    rig.heard();
+    let host = rig.drawings.host.tracked().expect("the open host");
+    let _asked = rig.stage().controls();
+    assert!(rig.link.begin_quit());
+    rig.driver().settle();
+    let [request] = retires(&rig.stage().controls())[..] else {
+        panic!("the quit retires the host");
+    };
+    let retired = rig.stage().report(Report::Retired {
+        request,
+        host,
+        gone: true,
+    });
+    rig.driver().stage(retired);
+    rig.driver().settle();
+    assert_eq!(
+        opens(&rig.stage().controls()),
+        [],
+        "nothing opens after admission"
+    );
+    let (proved, proof) = async_channel::bounded(1);
+    rig.driver().quit(proved);
+    assert_eq!(
+        proof.try_recv(),
+        Err(TryRecvError::Closed),
+        "the proof is in already"
+    );
+}
+
+#[test]
+fn the_current_anchors_coalesced_restack_answers_for_it() {
+    let mut rig = Rig::drawn();
+    let host = rig.drawings.host.tracked().expect("the open host");
+    let _asked = rig.stage().controls();
+    rig.driver().anchored(Some(Anchor(WindowRef(7))));
+    let [(sent, _)] = restacks(&rig.stage().controls())[..] else {
+        panic!("one restack is sent");
+    };
+    rig.driver().anchored(Some(Anchor(WindowRef(8))));
+    let behind = rig.stage().report(Report::Restacked {
+        request: sent,
+        host,
+        stack: Stack::Behind,
+    });
+    rig.driver().stage(behind);
+    let [(queued, Some(WindowRef(8)))] = restacks(&rig.stage().controls())[..] else {
+        panic!("the waiting restack goes out for the current anchor");
+    };
+    let wrong = rig.stage().report(Report::Restacked {
+        request: queued,
+        host,
+        stack: Stack::Wrong,
+    });
+    rig.driver().stage(wrong);
+    rig.driver().settle();
+    assert_eq!(retires(&rig.stage().controls()).len(), 1);
 }
 
 #[test]
