@@ -21,8 +21,8 @@ use kumochi_protocol::message::{Category, Remaining, ThreadId};
 use kumochi_protocol::voice::{MODELS_DIR, VoicePart};
 
 use crate::config::Config;
+use crate::connections::vault::Vault;
 use crate::connections::vault::erase::Erased;
-use crate::connections::vault::{self, Vault};
 use crate::platform::credential::CredentialStore;
 use crate::platform::{self, SessionLock, Untrusted};
 
@@ -69,8 +69,9 @@ impl Models {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Owed {
     pub(crate) models: Models,
-    /// The credentials are proved gone; only their authority's files may be left.
-    proved: bool,
+    /// The credentials are proved gone, and this many generation names other profiles wrote were
+    /// left; only their authority's files may be left.
+    proved: Option<u32>,
 }
 
 /// The folders an erase empties besides the local product folder, which is the profile lock's.
@@ -101,12 +102,18 @@ pub(crate) fn owed(local: &Path) -> Result<Option<Owed>, Untrusted> {
         Err(Untrusted::Missing) => return Ok(None),
         held => held?,
     };
-    let mut found = [false; MARKERS.len()];
+    let mut found = [None; MARKERS.len()];
     for (found, name) in found.iter_mut().zip(MARKERS) {
-        *found = platform::marker(&local.join(name))?.is_some();
+        *found = platform::marker(&local.join(name))?
+            .map(|marker| marker.metadata().map(|metadata| metadata.len()))
+            .transpose()
+            .map_err(|_| Untrusted::Io)?;
     }
     let [keep, remove, keep_proved, remove_proved] = found;
-    let models = match (keep || keep_proved, remove || remove_proved) {
+    let models = match (
+        keep.or(keep_proved).is_some(),
+        remove.or(remove_proved).is_some(),
+    ) {
         (true, true) => return Err(Untrusted::Unsafe),
         (true, false) => Models::Keep,
         (false, true) => Models::Remove,
@@ -114,7 +121,10 @@ pub(crate) fn owed(local: &Path) -> Result<Option<Owed>, Untrusted> {
     };
     Ok(Some(Owed {
         models,
-        proved: keep_proved || remove_proved,
+        // The proof's length is the count it found, so a resume never asks the store again.
+        proved: keep_proved
+            .or(remove_proved)
+            .map(|len| u32::try_from(len).unwrap_or(u32::MAX)),
     }))
 }
 
@@ -149,11 +159,12 @@ pub(crate) fn remote_confirmed(local: &Path) -> bool {
 ///
 /// # Errors
 /// What's still on this computer. A complete erase answers how many generation names other
-/// profiles wrote are still in the credential store, never touched.
-pub(crate) fn run<S: CredentialStore + Clone>(
+/// profiles wrote its proof found in the credential store, never touched; the proof's length
+/// keeps that count for a resume, which never asks the store again.
+pub(crate) fn run<S: CredentialStore>(
     lock: &Arc<SessionLock>,
     profile: &Profile,
-    credentials: &S,
+    credentials: S,
     service: &str,
     forget_container: impl FnOnce() -> std::io::Result<()>,
 ) -> Result<u32, Remaining> {
@@ -186,15 +197,16 @@ pub(crate) fn run<S: CredentialStore + Clone>(
     if kept.is_none() {
         remaining.add(Category::Models);
     }
-    let proved = owed.proved
-        || (matches!(
-            Vault::erase(credentials.clone(), service, Arc::clone(lock)),
-            Erased::Clean
-        ) && platform::mark(&local.join(owed.models.proved())).is_ok());
-    let others = proved
-        .then(|| vault::erase::others(credentials, service).ok())
-        .flatten();
-    if others.is_none() {
+    let others = owed.proved.or_else(|| {
+        let Erased::Clean { others } = Vault::erase(credentials, service, Arc::clone(lock)) else {
+            return None;
+        };
+        platform::mark_len(&local.join(owed.models.proved()), u64::from(others))
+            .is_ok()
+            .then_some(others)
+    });
+    let proved = others.is_some();
+    if !proved {
         remaining.add(Category::Connections);
     }
     if forget_container().is_err() {

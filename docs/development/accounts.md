@@ -1289,12 +1289,15 @@ listed name is classified on its own:
 - With a v6 authority, other listed names, including those earlier builds wrote, are ignored: v6
   never writes them.
 
-Once the erase has proved every name of this profile's gone, it counts the generation names still
-listed under `<service>/`, and `Complete { remote_confirmed, others }` carries that count. The
-shell tells the user that many other Kumochi sign-in entries are still in Credential Manager,
-weren't created by this profile and were left alone (`erase-others-left`). If that listing fails,
-Connections stay remaining and the erase stays owed, so a `Complete` never hides what it couldn't
-count.
+A clean verifying pass also returns how many names it skipped as another file's, counted from
+the same listing it classified, never from a later one, so a name of this profile's that comes
+back afterwards is never counted as someone else's. Maintenance keeps that count as the length of
+the `.proved` marker it makes before deleting the authority, so a resume after a crash reports the
+proof's count without asking the store again (and without judging names it can no longer
+classify). `Complete { remote_confirmed, others }` carries it, and shell-core has the user's words
+for it ready for the Delete everything screen: that many other Kumochi sign-in entries are still
+in Credential Manager, weren't created by this profile and were left alone
+(`erase-others-left`, `Strings::erase_others_left`).
 
 What this costs: names only a path stamp tied to the profile are no longer erased, and a profile
 created before v6 can't use Delete everything at all. Names an earlier `credentials.db` in the

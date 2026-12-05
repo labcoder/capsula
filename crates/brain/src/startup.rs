@@ -500,7 +500,7 @@ fn erase_profile(lock: &Arc<SessionLock>) -> Result<u32, Remaining> {
     let credentials = platform::credential::admitted_store();
     match (erase_roots(lock.data_dir()), credentials) {
         (Ok(profile), Ok(credentials)) => {
-            erase::run(lock, &profile, &credentials, CREDENTIAL_SERVICE, || {
+            erase::run(lock, &profile, credentials, CREDENTIAL_SERVICE, || {
                 platform::Container::delete(VOICE_CONTAINER)
             })
         }

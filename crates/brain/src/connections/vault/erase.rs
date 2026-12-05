@@ -8,7 +8,7 @@
 //! passes in two authority lifetimes and the second one verifies. None of an ordinary open's
 //! sweeps run. This profile is its v6 authority file (owner, OSC-1366): a generation name that file
 //! has no row for was never written through it, so it's never touched and doesn't keep the erase
-//! owed; [`others`] counts what's left for the user to be told.
+//! owed. A clean verifying pass counts them, from the same listing, for the user to be told.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -42,8 +42,9 @@ enum Lifetime {
 /// What an erase left in Credential Manager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Erased {
-    /// Nothing of this profile's, or that may be, is left.
-    Clean,
+    /// Nothing of this profile's, or that may be, is left; this many generation names other
+    /// authority files wrote are, untouched.
+    Clean { others: u32 },
     /// A name of this profile's, or its authority's record of one, is still there, or whose a
     /// name is can't be told.
     Remains,
@@ -75,7 +76,7 @@ impl<S: CredentialStore> Vault<S> {
         };
         if held.first().is_some_and(Option::is_none) {
             return match erase_listed(&store, service, None) {
-                Ok(true) => Erased::Clean,
+                Ok((true, others)) => Erased::Clean { others },
                 _ => Erased::Remains,
             };
         }
@@ -131,9 +132,9 @@ impl<S: CredentialStore> Vault<S> {
                 self.authority.observed(&row, observed)?;
             }
         }
-        let listed = erase_listed(&self.store, &self.service, Some(&self.authority))?;
+        let (listed, others) = erase_listed(&self.store, &self.service, Some(&self.authority))?;
         Ok(if clean && listed && self.authority.all_swept()? {
-            Erased::Clean
+            Erased::Clean { others }
         } else {
             Erased::Remains
         })
@@ -144,12 +145,13 @@ impl<S: CredentialStore> Vault<S> {
 /// profile's. A pathname stamp can't: a profile that moved away keeps it, and this profile's own
 /// names keep an old path. A v6 authority's names it has no row for are another file's and are
 /// skipped; a quarantined one stays untouched and may be this profile's. With no authority every
-/// name, including those earlier builds wrote, may be. Returns whether none of these was there.
+/// name, including those earlier builds wrote, may be. Returns whether none of these was there, and
+/// how many names were skipped as another file's.
 fn erase_listed(
     store: &dyn CredentialStore,
     service: &str,
     authority: Option<&Authority>,
-) -> Result<bool, VaultError> {
+) -> Result<(bool, u32), VaultError> {
     let prefix = format!("{service}/");
     let mut listed = store.owned(&prefix)?;
     let recorded_only = authority.is_some_and(Authority::uses_inline_host);
@@ -159,6 +161,7 @@ fn erase_listed(
         }
     }
     let mut clean = true;
+    let mut others = 0_u32;
     for stamped in listed {
         let found = generation::generation_of(service, &stamped.target);
         if found.is_none()
@@ -171,6 +174,7 @@ fn erase_listed(
             _ => (false, false),
         };
         if recorded_only && !recorded {
+            others = others.saturating_add(1);
             continue;
         }
         clean = false;
@@ -178,21 +182,7 @@ fn erase_listed(
             store.delete(&stamped.target).ok();
         }
     }
-    Ok(clean)
-}
-
-/// How many generation names are listed under `service`. Once an erase has proved every name of
-/// this profile's gone, each one left is another profile's, which the user is told about.
-///
-/// # Errors
-/// The listing's refusal, including a store that can't list names.
-pub(crate) fn others(store: &dyn CredentialStore, service: &str) -> Result<u32, VaultError> {
-    let listed = store.owned(&format!("{service}/"))?;
-    let count = listed
-        .iter()
-        .filter(|stamped| generation::generation_of(service, &stamped.target).is_some())
-        .count();
-    Ok(u32::try_from(count).unwrap_or(u32::MAX))
+    Ok((clean, others))
 }
 
 #[cfg(test)]
@@ -355,7 +345,7 @@ mod tests {
             let mut erasing = vault(Authority::open_for_erase_with_custody(&lock, 1, 1).unwrap());
             assert_eq!(
                 erasing.erase_pass(lifetime).unwrap(),
-                Erased::Clean,
+                Erased::Clean { others: 1 },
                 "a name this file has no row for was never written through it"
             );
             assert_eq!(store.names().as_slice(), std::slice::from_ref(&old_name));
@@ -413,15 +403,11 @@ mod tests {
         );
         assert_eq!(
             open_erase().erase_pass(Lifetime::Verifying).unwrap(),
-            Erased::Clean,
-            "names this file never recorded don't keep the erase owed, whatever their stamps"
+            Erased::Clean { others: 3 },
+            "names this file never recorded don't keep the erase owed, whatever their stamps; \
+             the generation names are counted, not the fixed one"
         );
         assert_eq!(store.names(), unrecorded, "and they're never touched");
-        assert_eq!(
-            others(&store, service).unwrap(),
-            3,
-            "the generation names, not the fixed one"
-        );
 
         store
             .set_owned(
@@ -438,7 +424,7 @@ mod tests {
         assert_eq!(store.names(), unrecorded);
         assert_eq!(
             open_erase().erase_pass(Lifetime::Verifying).unwrap(),
-            Erased::Clean
+            Erased::Clean { others: 3 }
         );
 
         rusqlite::Connection::open(lock.authority_path())
@@ -554,7 +540,7 @@ mod tests {
         let mut verifying = open_erase();
         assert_eq!(
             verifying.erase_pass(Lifetime::Verifying).unwrap(),
-            Erased::Clean,
+            Erased::Clean { others: 1 },
             "a name without a row was never this profile's"
         );
         assert_eq!(store.names().as_slice(), std::slice::from_ref(&foreign));
@@ -563,7 +549,7 @@ mod tests {
         store.delete(&foreign).unwrap();
         assert_eq!(
             open_erase().erase_pass(Lifetime::Verifying).unwrap(),
-            Erased::Clean
+            Erased::Clean { others: 0 }
         );
     }
 }

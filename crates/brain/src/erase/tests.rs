@@ -81,7 +81,7 @@ fn erase(fixture: &Fixture) -> Remaining {
     run(
         &fixture.lock,
         &fixture.profile,
-        &fixture.store,
+        fixture.store.clone(),
         SERVICE,
         || Ok(()),
     )
@@ -212,7 +212,7 @@ fn a_file_held_without_delete_sharing_remains_and_the_erase_stays_owed() {
         owed(&fixture.local),
         Ok(Some(Owed {
             models: Models::Remove,
-            proved: true
+            proved: Some(0)
         }))
     );
     drop(held);
@@ -236,7 +236,7 @@ fn a_crash_mid_erase_resumes_at_the_next_start() {
         owed(&fixture.local),
         Ok(Some(Owed {
             models: Models::Remove,
-            proved: false
+            proved: None
         }))
     );
     assert!(
@@ -252,62 +252,76 @@ fn a_crash_mid_erase_resumes_at_the_next_start() {
 fn a_crash_after_the_proof_finishes_without_judging_other_names() {
     let fixture = profile_in_use("erase-proved");
     mark(&fixture.local, Models::Remove).expect("owed");
-    // The proof was made and the authority deleted; then the process ended.
-    platform::mark(&fixture.local.join(REMOVE_PROVED)).expect("proof");
+    // The proof was made, counting two other profiles' names, and the authority deleted; then
+    // the process ended. The profile's own name is still listed, as one brought back would be.
+    platform::mark_len(&fixture.local.join(REMOVE_PROVED), 2).expect("proof");
     platform::remove_tree(&fixture.local.join(AUTHORITY_FILE)).expect("authority gone");
     let before = fixture.store.names();
 
-    assert_eq!(erase(&fixture), Remaining::default());
+    assert_eq!(
+        run(
+            &fixture.lock,
+            &fixture.profile,
+            fixture.store.clone(),
+            SERVICE,
+            || Ok(())
+        ),
+        Ok(2),
+        "the proof's own count, never one taken after it"
+    );
 
     assert_eq!(
         fixture.store.names(),
         before,
-        "a proved erase deletes nothing more"
+        "a proved erase never asks the store again"
     );
     assert_eq!(names(&fixture.local), [CLAUDE_CODE_LOCK, SESSION_LOCK]);
 }
 
 #[test]
-fn a_proved_erase_that_cant_count_whats_left_stays_owed() {
-    let fixture = profile_in_use("erase-uncounted");
+fn a_proof_keeps_its_count_when_the_erase_resumes() {
+    let fixture = profile_in_use("erase-resumed");
     mark(&fixture.local, Models::Remove).expect("owed");
-    platform::mark(&fixture.local.join(REMOVE_PROVED)).expect("proof");
-    platform::remove_tree(&fixture.local.join(AUTHORITY_FILE)).expect("authority gone");
-    for name in fixture.store.names() {
-        fixture.store.delete(&name).expect("the proof's deletes");
-    }
+    let mine = fixture.store.names();
     let theirs =
         kumochi_protocol::constants::generation_target(SERVICE, "github", &"ef".repeat(16), 0);
+    let bytes = || kumochi_protocol::Secret::new(zeroize::Zeroizing::new(vec![1]));
     fixture
         .store
-        .set(
-            &theirs,
-            &kumochi_protocol::Secret::new(zeroize::Zeroizing::new(vec![1])),
-        )
+        .set(&theirs, &bytes())
         .expect("a name another profile wrote");
-    fixture.store.0.lock().expect("fake lock").refuse_listing = true;
-    let counted = || {
+    let held = OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(fixture.local.join(STORE_FILE))
+        .expect("a reader that shares nothing");
+    let resumed = || {
         run(
             &fixture.lock,
             &fixture.profile,
-            &fixture.store,
+            fixture.store.clone(),
             SERVICE,
             || Ok(()),
         )
     };
 
-    assert_eq!(counted(), Err(only(&[Category::Connections])));
+    assert_eq!(resumed(), Err(only(&[Category::History])));
     assert_eq!(
         owed(&fixture.local),
         Ok(Some(Owed {
             models: Models::Remove,
-            proved: true
-        })),
-        "a Complete never hides what it couldn't count"
+            proved: Some(1)
+        }))
     );
-    fixture.store.0.lock().expect("fake lock").refuse_listing = false;
-    assert_eq!(counted(), Ok(1));
-    assert_eq!(fixture.store.names(), [theirs]);
+    drop(held);
+    for name in &mine {
+        fixture.store.set(name, &bytes()).expect("brought back");
+    }
+    assert_eq!(
+        resumed(),
+        Ok(1),
+        "a name brought back after the proof isn't counted as another profile's"
+    );
 }
 
 #[test]
@@ -343,7 +357,7 @@ fn a_complete_erase_counts_another_profiles_credential_and_leaves_it() {
         run(
             &fixture.lock,
             &fixture.profile,
-            &fixture.store,
+            fixture.store.clone(),
             SERVICE,
             || Ok(())
         ),
@@ -371,7 +385,7 @@ fn an_unprovable_credential_keeps_the_erase_owed_even_with_no_authority_file() {
         owed(&fixture.local),
         Ok(Some(Owed {
             models: Models::Remove,
-            proved: false
+            proved: None
         }))
     );
 }
@@ -384,7 +398,7 @@ fn a_container_that_stays_keeps_the_erase_owed() {
     let remaining = run(
         &fixture.lock,
         &fixture.profile,
-        &fixture.store,
+        fixture.store.clone(),
         SERVICE,
         || Err(std::io::Error::other("refused")),
     );

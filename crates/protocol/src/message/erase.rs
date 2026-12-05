@@ -108,9 +108,10 @@ mod tests {
     use super::{Category, EraseState, Remaining};
     use crate::message::ControlToShell;
 
-    /// Erase tags are append-only: every earlier answer keeps its bytes and `TooOld` takes the
-    /// next tag, which a build without it refuses rather than misreads. `Complete`'s count of
-    /// other profiles' credentials follows its old field as a varint.
+    /// Erase tags are append-only: every earlier answer keeps its tag and `TooOld` takes the
+    /// next one, which a build without it refuses rather than misreads. `Complete`'s bytes change
+    /// on purpose: its count of other profiles' credentials follows its old field as a varint, and
+    /// Hello's exact-build check means no other build reads it.
     #[test]
     fn too_old_appends_the_next_erase_tag() {
         let mut history = Remaining::default();
