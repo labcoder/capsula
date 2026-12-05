@@ -146,7 +146,7 @@ impl Rig {
         self.drawings.open();
         let opens = self.stage().controls().into_iter();
         let mut opens = opens.filter_map(|asked| match asked {
-            Asked::Open { host, request } => Some((host, request)),
+            Asked::Open { host, request, .. } => Some((host, request)),
             _ => None,
         });
         let (Some((host, request)), None) = (opens.next(), opens.next()) else {
@@ -501,10 +501,14 @@ fn two_cuts_in_one_event_send_one_barrier() {
     owner::scene_effects_at(&mut rig.driver(), Ok(failed), Instant::now());
     rig.driver().ended();
     rig.driver().settle();
-    let mut barriers = rig.stage().controls().into_iter().filter_map(|asked| match asked {
-        Asked::Barrier { request } => Some(request),
-        _ => None,
-    });
+    let mut barriers = rig
+        .stage()
+        .controls()
+        .into_iter()
+        .filter_map(|asked| match asked {
+            Asked::Barrier { request } => Some(request),
+            _ => None,
+        });
     let (Some(request), None) = (barriers.next(), barriers.next()) else {
         panic!("one barrier");
     };
@@ -793,4 +797,199 @@ fn a_new_run_after_a_stopped_one_still_draws() {
         scene: B,
         index: 0
     }));
+}
+
+fn opens(asked: &[Asked]) -> Vec<(HostId, RequestId)> {
+    let opens = asked.iter().filter_map(|asked| match *asked {
+        Asked::Open { host, request, .. } => Some((host, request)),
+        _ => None,
+    });
+    opens.collect()
+}
+
+fn restacks(asked: &[Asked]) -> Vec<(RequestId, Option<WindowRef>)> {
+    let restacks = asked.iter().filter_map(|asked| match *asked {
+        Asked::Restack {
+            request, behind, ..
+        } => Some((request, behind)),
+        _ => None,
+    });
+    restacks.collect()
+}
+
+fn retires(asked: &[Asked]) -> Vec<RequestId> {
+    let retires = asked.iter().filter_map(|asked| match *asked {
+        Asked::Retire { request, .. } => Some(request),
+        _ => None,
+    });
+    retires.collect()
+}
+
+fn failures(heard: &[ControlToBrain]) -> usize {
+    heard.iter().filter(|control| failure(control)).count()
+}
+
+#[test]
+fn the_open_carries_the_last_anchor_and_a_new_placement_restacks_once() {
+    let mut rig = Rig::new();
+    rig.driver().anchored(Some(Anchor(WindowRef(7))));
+    assert_eq!(rig.stage().controls(), [], "no host to place yet");
+    rig.drawings.open();
+    let asked = rig.stage().controls();
+    let [
+        Asked::Open {
+            host,
+            request,
+            behind,
+        },
+    ] = asked[..]
+    else {
+        panic!("one open: {asked:?}");
+    };
+    assert_eq!(behind, Some(WindowRef(7)));
+    let opened = rig.stage().opened(host, request);
+    rig.driver().stage(opened);
+    let _asked = rig.stage().controls();
+    rig.driver().anchored(Some(Anchor(WindowRef(8))));
+    let placed = restacks(&rig.stage().controls());
+    assert_eq!(
+        placed.iter().map(|(_, behind)| *behind).collect::<Vec<_>>(),
+        [Some(WindowRef(8))]
+    );
+}
+
+#[test]
+fn a_wrong_stack_ends_the_host_only_for_the_current_anchors_restack() {
+    let mut rig = Rig::drawn();
+    let host = rig.drawings.host.tracked().expect("the open host");
+    let _asked = rig.stage().controls();
+    let wrong = |request| Report::Restacked {
+        request,
+        host,
+        stack: Stack::Wrong,
+    };
+    rig.driver().anchored(Some(Anchor(WindowRef(7))));
+    let [(sent, _)] = restacks(&rig.stage().controls())[..] else {
+        panic!("one restack is sent");
+    };
+    rig.driver().anchored(Some(Anchor(WindowRef(8))));
+    rig.driver().anchored(None);
+    let answer = rig.stage().report(wrong(sent));
+    rig.driver().stage(answer);
+    rig.driver().settle();
+    let asked = rig.stage().controls();
+    let [(queued, _)] = restacks(&asked)[..] else {
+        panic!("the waiting restack goes out");
+    };
+    let answer = rig.stage().report(wrong(queued));
+    rig.driver().stage(answer);
+    rig.driver().settle();
+    let asked = [asked, rig.stage().controls()].concat();
+    assert_eq!(
+        retires(&asked),
+        [],
+        "neither answers for the cleared anchor"
+    );
+    rig.driver().anchored(Some(Anchor(WindowRef(9))));
+    let [(current, _)] = restacks(&rig.stage().controls())[..] else {
+        panic!("the new anchor's restack is sent");
+    };
+    let answer = rig.stage().report(wrong(current));
+    rig.driver().stage(answer);
+    rig.driver().settle();
+    assert_eq!(
+        retires(&rig.stage().controls()).len(),
+        1,
+        "the current anchor's answer ends the host"
+    );
+}
+
+#[test]
+fn a_stop_then_the_stage_end_refuse_the_drawing_once() {
+    let mut rig = Rig::drawn();
+    rig.answer(Outcome::Presented);
+    rig.heard();
+    let host = rig.drawings.host.tracked();
+    let stopped = rig.stage().report(Report::Stopped { host, gone: true });
+    rig.driver().stage(stopped);
+    rig.driver().settle();
+    rig.driver().stage_ended();
+    rig.driver().settle();
+    assert_eq!(failures(&rig.heard()), 1);
+}
+
+#[test]
+fn the_stage_end_refuses_the_drawing_once() {
+    let mut rig = Rig::drawn();
+    rig.answer(Outcome::Presented);
+    rig.heard();
+    rig.driver().stage_ended();
+    rig.driver().settle();
+    rig.driver().settle();
+    assert_eq!(failures(&rig.heard()), 1);
+}
+
+#[test]
+fn a_failed_open_refuses_the_drawing_once_at_the_next_settle() {
+    let mut rig = Rig::new();
+    rig.frame(1, begin(A), 10);
+    rig.frame(1, commit_frame(A, 0, rect("a")), 20);
+    rig.work();
+    rig.driver().settle();
+    let [(host, request)] = opens(&rig.stage().controls())[..] else {
+        panic!("the visible sample opens the host");
+    };
+    let result = Err(kumochi_render::OpenFailure {
+        kind: kumochi_render::HostFailure::Window,
+        gone: true,
+    });
+    let failed = rig.stage().report(Report::Opened {
+        request,
+        host,
+        result,
+    });
+    rig.driver().stage(failed);
+    assert_eq!(
+        failures(&rig.heard()),
+        0,
+        "the receipt only owes the refusal"
+    );
+    rig.driver().settle();
+    rig.driver().settle();
+    assert_eq!(failures(&rig.heard()), 1);
+}
+
+#[test]
+fn the_quit_holds_its_proof_until_the_retire_answers_and_opens_nothing_after() {
+    let mut rig = Rig::drawn();
+    rig.answer(Outcome::Presented);
+    rig.heard();
+    let host = rig.drawings.host.tracked().expect("the open host");
+    let _asked = rig.stage().controls();
+    let (proved, proof) = async_channel::bounded(1);
+    rig.driver().quit(proved);
+    rig.driver().settle();
+    let [request] = retires(&rig.stage().controls())[..] else {
+        panic!("the quit retires the host");
+    };
+    assert_eq!(
+        failures(&rig.heard()),
+        1,
+        "refused while the proof is withheld"
+    );
+    assert_eq!(proof.try_recv(), Err(TryRecvError::Empty));
+    let retired = rig.stage().report(Report::Retired {
+        request,
+        host,
+        gone: true,
+    });
+    rig.driver().stage(retired);
+    rig.driver().settle();
+    assert_eq!(proof.try_recv(), Err(TryRecvError::Closed));
+    rig.frame(1, begin(B), 10);
+    rig.frame(1, commit_frame(B, 0, rect("b")), 20);
+    rig.work();
+    rig.driver().settle();
+    assert_eq!(opens(&rig.stage().controls()), []);
+    assert_eq!(failures(&rig.heard()), 1, "the new drawing is refused");
 }

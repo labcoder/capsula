@@ -209,7 +209,7 @@ fn rigged(prepare: Prepare, host: Host) -> (Rig, impl Future<Output = ()>) {
 fn opens(stage: &fixture::Stage) -> Vec<(HostId, RequestId)> {
     let asked = stage.controls().into_iter();
     let opens = asked.filter_map(|asked| match asked {
-        Asked::Open { host, request } => Some((host, request)),
+        Asked::Open { host, request, .. } => Some((host, request)),
         _ => None,
     });
     opens.collect()

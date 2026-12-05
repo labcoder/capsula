@@ -221,7 +221,9 @@ presenter, its frame loop, the scene watchdog's deadline with the session it was
 renderer's `Painter`, the `Spawn` that runs each preparation (`Work`) off the engine thread with a
 text measure (its `Completion` comes back as `NativeEvent::Prepared`), the last synced sample,
 whether that sample changed since the painter last painted, the painter due already asked about,
-whether the host's receipts say it is shown, and whether a cut is owed. The painter posts to a
+the drawing host's machine (`DrawingHost`, [presence.md](presence.md#the-drawing-host)), the
+dock's anchor and the restack out for it, a refusal a receipt owes, the quit's wait for the host's
+proof, and whether a cut is owed. The painter posts to a
 `Sink`: a lock-free queue (`concurrent-queue`) as deep as `SINK_EVENTS`, render's limit on what the
 stage may owe at once, and the pump's `AtomicWaker`. The queue never waits, locks or allocates,
 which async-channel's wake can't promise, and an event it can't take comes back to the stage.
@@ -263,7 +265,20 @@ flowchart LR
   and asks for another only while the drawing moves and the painter is open; a barrier's report asks
   after an overdue host (`owner::overdue`). `prepared` hands a worker's `Completion` to the owner.
   Any other data frame credits its bytes only on its own connection.
-- **Settle.** After every event, `settle` takes the owed cut first, so it fences every later
+- **Host receipts.** `stage` hands `Opened`, `Retired`, `Ended`, `Stopped` and the current
+  anchor's `Restacked` to the host's machine, and a counted paint to `painted`. A receipt the
+  machine answers with an error owes a refusal to the next settle. The stage route's end calls
+  `stopped(None, false)`, so a renderer that closed with no `Stopped` opens nothing again. The
+  host opens with no lease until the drawing slot is bound to it (OSC-1378).
+- **The anchor.** The dock sends `Anchored` with the dock's window after each new confirmed
+  placement, and `DockPlaced(None)` clears it. An open carries the last anchor, and a new one
+  restacks the tracked host. Every anchor, a cleared one included, voids the restack before it,
+  so only the current anchor's `Restacked` answers, and its `Wrong` stack ends the host as an
+  `Ended` does. The anchor's Debug prints no window.
+- **Settle.** After every event, `settle` first gives the host its turn: the refusal a receipt
+  owes, in place of the first sync, or a sync of the last sample that refuses at once when it
+  errs; after either refusal, one more sync of what it left. One refusal per settle: a sample
+  still refused is owed to the next. Then it takes the owed cut, so it fences every later
   submission, then paints the committed sample once if it changed (`sync` latches that, never
   painting inside an owner sequence) or the painter owes a paint. A picture that fails to record is
   refused through `ack_paint`, which can cut, so the cut is retaken and the paint tried again, at
@@ -271,21 +286,16 @@ flowchart LR
   due. A due already asked about is left out, so a stuck one never wakes the pump again but can't
   hide the watchdog, and a closed painter has none while the watchdog still stands. `due` fires
   the watchdog if its deadline is past and asks after an overdue host if a painter due is.
-- **Not wired yet.** `place` does nothing until the dock's geometry reaches the engine, and
-  `counted` follows `host_shown`, which nothing calls until the host's receipts reach it.
+- **Not wired yet.** `place` does nothing until the dock's geometry reaches the engine.
   Narration, the plain escape, line repaints, activity and run changes
   do nothing: this shell asks for plain narration and has no run state to update. What the next
   parts inherit:
   - Every frame is a live run's (`RunDisposition::Live`), so a stopped run's late commit is still
     prepared and shown until this shell records stopped runs and maps them through `scene_disposition`.
-  - `host_overdue` keeps the trait's default, false, so `owner::overdue` never retires or refuses
-    until the host lands and overrides it; a default compiles, so the override's test must fail while the default stands. `sync`
-    records the sample and answers `Ok` while nothing is shown, so the owner's refusal of a drawing
-    that can't be shown can't fire here; the overdue path is the refusal.
   - When `place` becomes real, the intake sites must place or clear too: `scene` places before a
     current frame and `connected` clears the stage, as the GPUI shell's do.
-  - Nothing opens the host, measures text or stages with the renderer's `Stager` in production yet;
-    those come with the host and the switch.
+  - Nothing measures text or stages with the renderer's `Stager` in production yet, and since
+    production refuses every drawing, no host opens there either; those come with the switch.
 
 ## The hidden window's binding
 
@@ -758,11 +768,16 @@ window keeps `close_on_press` off and listens with `on_close_press`), the app's 
 `Failed` unless the tray shows Retry for it ([the tray](#the-tray)), the event channel's end, and
 a link that couldn't start. The first ask goes on and later asks do nothing:
 
-1. It switches the backstop to the quit grace.
+1. It switches the backstop to the quit grace, and sends the pump `QuitBegun`: the drawing owner
+   retires the host for the last time and holds the sender it carries until that retire is
+   answered.
 2. It calls `LinkHandle::begin_quit`.
 3. It waits for `finish_quit` on NativeShell's blocking pool, since that can take 13 s and quit
    hooks get 200 ms. A link that never started has nothing to wait for. However that wait
-   ends, a failed blocking task included, the quit goes on, and nothing is logged for it.
+   ends, a failed blocking task included, the quit goes on, and nothing is logged for it. Then it
+   waits for the host's proof, the sender's drop, until `RETIRE_DEADLINE` (3 s) from the ask, so
+   the two waits together take the longer of the two, not their sum. A native route too full to
+   take `QuitBegun` skips this wait.
 4. It retires the binding while the UI thread still pumps (`shell::retired`): it sends the
    pump `Quitting`, and the pump stops the dock's placing and asks the retire at once, with no
    hide before it, since the retire hides the dock itself. An open typing panel's hide, with no

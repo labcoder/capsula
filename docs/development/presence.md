@@ -786,16 +786,18 @@ stateDiagram-v2
     Closed --> Opening: visible sample / open, bind if a lease is in force
     Opening --> Open: Opened shown
     Opening --> Closed: Opened failed, gone / revoke, gone
-    Opening --> Retiring: hidden sample, Ended or overdue / retire
-    Open --> Retiring: hidden sample, Ended or overdue / blank, hidden, retire
-    Retiring --> Closed: Retired gone / gone, then open if still wanted
-    Closed --> Lost: open refused
+    Opening --> Retiring: hidden sample, Ended, overdue or quit / retire
+    Open --> Retiring: hidden sample, Ended, overdue or quit / blank, hidden, retire
+    Retiring --> Closed: Retired gone / gone
+    Retiring --> Lost: Retired gone after the last retire / gone
+    Closed --> Lost: open refused or quit
     Opening --> Lost: Opened with a window left, retire refused
     Open --> Lost: retire refused
     Retiring --> Lost: Retired not gone
 ```
 
-`stopped` sends every state to `Lost`; the diagram leaves those edges out.
+`stopped` sends every state to `Lost`; the diagram leaves those edges out. No receipt opens a
+host: after a proof, the next sync that still has something to paint opens one.
 
 - **Counting.** Paints count while the host is `Open` and either no lease is live or the host is
   kept out of capture under the live one, by its `Opened` or a later `Excluded`. A lease in force
@@ -805,7 +807,8 @@ stateDiagram-v2
   failed open revokes that generation only. `gone` runs on every proof: `Retired { gone: true }`,
   a failed open that left no window, or `Stopped { gone: true }` for the tracked host.
 - **Lost is final.** It comes only from render's final cases: a `gone: false` receipt, `open`
-  answering none, `retire` answering false, or `stopped`. A visible sample then fails every time
+  answering none, `retire` answering false, or `stopped`, and from the last retire. A visible
+  sample then fails every time
   and nothing opens. A missed deadline isn't one of them: `overdue` retires an open or opening
   host, names a late retire once, and the host reopens after the late proof, as render does.
   A retire refused from `Opening` drops the lease that open was asked under, so a later failed
@@ -815,9 +818,16 @@ stateDiagram-v2
   and the retire's receipt decides. No open is sent before the last host is proved gone. A
   failed open that left no window returns to `Closed`, so each visible sample opens again with
   no bound, as GPUI does, until a later rule bounds it.
+- **Unasked ends.** An `Ended` retires the host. The first since a paint counted lets the next
+  sync reopen it after the proof. A second before a paint counts makes that retire the last and
+  refuses, so a host the system keeps ending stops instead of reopening forever.
+- **The last retire.** `quit`, or a second unasked end, retires the host for the last time. While
+  that retire is out, a visible sample is refused at once rather than waiting for the proof, and
+  its proof ends in `Lost`.
 - **Departure from GPUI.** After a refused hide or a failed open that left a window, GPUI opens a
   fresh window at the next show. The renderer admits no second window before the first is proved
-  gone, so the drawing host goes to `Lost` instead.
+  gone, so the drawing host goes to `Lost` instead. GPUI also reopens after every `Ended`; the
+  drawing host stops at the second before a paint counts.
 
 What the callers owe:
 - The shell maps each `Report` for the current host into these calls, holds no `Ref<Frames>`
@@ -825,8 +835,8 @@ What the callers owe:
   `stopped(None, false)` once when `Painter::closed()` turns true with no `Stopped`.
 - The lease's owner builds `Lease` only through `Lease::of`, routes `Excluded` to the host before
   the exclusion, and calls `lease` after every change in liveness.
-- Every `Ended` reopens once (a `shortcut:` in the code). RB-4c's rule that a second `Ended`
-  before a present refuses all replaces it, and drawings don't switch on before it lands.
+- The shell calls `painted` for each counted paint, `quit` once when the quit begins, and holds
+  the quit until `awaiting()` turns false or its deadline passes.
 
 ## A screen hold's pointer line
 

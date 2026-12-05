@@ -398,13 +398,7 @@ impl<H: Copy + Eq> DrawingHost<H> {
         gone: bool,
         t: Terms,
     ) {
-        let tracked = match self.state {
-            State::Closed => None,
-            State::Opening { host, .. }
-            | State::Open { host, .. }
-            | State::Retiring { host, .. } => Some(host),
-            State::Lost { host } => host,
-        };
+        let tracked = self.tracked();
         if let State::Open {
             host,
             counted: true,
