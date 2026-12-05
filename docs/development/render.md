@@ -730,7 +730,8 @@ leases are lost to their own.
 - **Leases.** Each path returns every lease it took, and a flight leaves its slot in the same
   `take` that brings its buffer home. A refused buffer that can't be restored, a buffer home with
   no free flight, or no buffer home with none in flight means a lease was lost: a debug build
-  asserts, and a release build fails closed. `closed()` turns true and nothing more is drawn.
+  asserts, and a release build fails closed by closing the renderer's queues, so
+  `closed()` turns true, nothing more is drawn, and the stage thread ends with its `Stopped`.
 - **No allocation.** `paint` and `take` allocate nothing once warm, with a batch riding in some
   rounds; the owner thread's counter shows it over 64 rounds. No lock is held across Kumochi's
   work: by reading, since nothing counts locks. `cargo xtask bench painter` measures the owner's
@@ -967,8 +968,11 @@ only after the mesh took that part, so the sheet numbers every shape as the mesh
 takes a number too, and a continued part keeps counting) and never answers `Order` itself.
 `Sheet::finish` follows `Mesh::finish` and can't fail.
 
-Cells pack in rows, left to right. A cell that doesn't fit its row starts the next one, below
-that row's tallest cell. A cell wider or taller than the page, one past the bottom, or a label
+Cells pack in rows, left to right, by the scene crate's `display::Shelf`, with each cell from
+`display::label_cell`. `Measure::label_page` is true, so a preparation worker measuring with
+it admits a picture by the same two, and a step whose labels don't fit is refused before it
+activates (scene.md, "The label page"). A cell that doesn't fit
+its row starts the next one, below that row's tallest cell. A cell wider or taller than the page, one past the bottom, or a label
 past `limits::MAX_LABELS` (4,096) answers `Failure::Label`, and nothing is placed. 4,096 is
 the list's reservation, not the usual capacity: the page fills first. A 14 px label takes a
 cell of about 100 by 19 pixels, so the page holds on the order of 300.

@@ -1305,6 +1305,43 @@ never its own arrival. With no sample yet, or a moving, delayed or spinning view
 the rest and view (a new frame epoch) at the tracks' end values, and `carry_spin` keeps the yaw
 the latched sample showed as a still angle when the cut view is the same view.
 
+### The label page
+
+The shell's renderer rasters every label of one picture into one label page,
+`limits::LABEL_PAGE`, 2,048 by 320 pixels, at most `MAX_PAGE_LABELS` (4,096) labels.
+`display::label_cell` gives a label's cell, its measured size rounded up with a pixel of margin on
+every side, and `display::Shelf` packs cells in rows, left to right, starting a row below when a
+cell doesn't fit its row. The renderer's sheet and preparation use these two, so they can't
+disagree on how a page fills.
+
+`LayoutState::fit_label_page` measures every label of the picture a layout shows and places its
+cell in the renderer's order: objects by handle, then primitives in order. When the worker's
+measure shapes for a renderer with a label page (`TextMeasure::label_page`, true only for
+`render::Measure`, the stage's own shaper), the shell's worker calls it after each step's
+preparation, with that measure, and refuses the step with `OverLabelPage` at the first label the
+page can't take. In the stage's family it shapes labels as the stage does, so the answer is the
+stage's own, and the refusal comes while preparing, before `StepReady`, not as a blank picture.
+The fit is exact only with that measure, which is why the measure, not the presenter, carries
+the flag. The GPUI shell paints each label on its own and has no page, so its measure says no
+and it admits as before; it also doesn't cut a tall label as DirectWrite does, so packing its
+sizes would refuse labels the renderer keeps.
+
+```mermaid
+flowchart LR
+  P["prepare(step)"] --> F["after.fit_label_page(measure)"]
+  F -->|fits| R["StepReady"]
+  F -->|OverLabelPage| X["StepFailed(LabelPage)"]
+  X --> B["brain: drawing.TooMuchLabelText"]
+```
+
+The brain doesn't pack labels: its profile measure is conservative, so its own packing would
+refuse pictures the shell draws. It only reports the shell's refusal (tools.md, "`draw`"). An
+empty label still takes a margin cell, as the renderer places one. Fitting re-measures the whole
+picture's labels on each step, at most one call per label before the first refusal, on the
+worker, never the UI thread; its cost joins the renderer's label-fit measurement when the
+renderer's drawing path is switched on. A cut keeps a subset of a fitted picture; shelf packing
+isn't strictly monotone, so a cut picture that no longer packs fails at the renderer, as before.
+
 ### 3D preparation
 
 A 3D `put` clones its `view3d` or `solid` record once into an `Arc` on the state object.
@@ -2020,7 +2057,8 @@ At most eight jobs or undelivered answers retain worker slots; dropping an unspa
 releases its slot too. Recovered layouts, ready deltas and returned consumption owners
 share the unchanged 64 MiB allowance. An over-cap answer fails with `Residency` rather than
 waiting indefinitely for bytes; one whose paint work, with the other scenes', passes
-`PaintWork::LIMITS` fails with `PaintWork`. Clearing, removal and disconnect release the presenter's
+`PaintWork::LIMITS` fails with `PaintWork`. With the renderer's measure, a step whose picture's
+labels don't fit its label page fails with `LabelPage` ("The label page"). Clearing, removal and disconnect release the presenter's
 ownership but cannot release a result still held by its caller. Each mirrored scene also
 reserves a resting view and a frame inside this allowance: the view's cloned layout index,
 node/paint/track storage and generation, plus both frame buffers, and the frame's paint cache

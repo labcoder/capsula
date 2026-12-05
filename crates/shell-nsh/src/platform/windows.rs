@@ -52,6 +52,7 @@ mod typing;
 mod typing_view;
 mod watch;
 
+use std::pin::pin;
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -59,6 +60,7 @@ use std::time::{Duration, Instant};
 
 use async_channel::Sender;
 use kumochi_protocol::constants;
+use kumochi_render::limits::RETIRE_DEADLINE;
 use kumochi_shell_core::instance::InstanceLock;
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::logging;
@@ -380,8 +382,9 @@ fn offer(id: Option<u64>, natives: &Sender<NativeEvent>, root: Owner) {
     );
 }
 
-/// Asks the one quit. The first ask waits for the link's quit on the blocking pool, since it can
-/// take 13 s and quit hooks get 200 ms, then for the binding's retire, then calls `quit()`, once,
+/// Asks the one quit. The first ask retires the drawing host at once, waits for the link's quit on
+/// the blocking pool, since it can take 13 s and quit hooks get 200 ms, then for the host's proof
+/// until `RETIRE_DEADLINE` from the ask, then for the binding's retire, then calls `quit()`, once,
 /// in a task `root` owns.
 fn ask_quit(owner: &Quit, root: Owner, natives: &Sender<NativeEvent>, panel: &Rc<typing::Panel>) {
     let Some(begun) = owner.begin() else {
@@ -390,12 +393,20 @@ fn ask_quit(owner: &Quit, root: Owner, natives: &Sender<NativeEvent>, panel: &Rc
     panel.end();
     // Here, not in the retire barrier: a binding that doesn't settle by `ANSWER` skips the barrier.
     drop(run_on_main_thread(backdrop::stop));
+    let asked = Instant::now();
+    let (drawn, proved) = async_channel::bounded::<()>(1);
+    let told = natives.try_send(NativeEvent::QuitBegun(drawn)).is_ok();
     let natives = natives.clone();
     root.run(|| {
         spawn(async move {
             if let Begun::Finish(link) = begun {
                 // Quit goes on however the wait ended.
                 let _ended = blocking(move || link.finish_quit()).await;
+            }
+            // The host's retire ran beside the link's quit; quit goes on however this ends.
+            if told {
+                let _proved =
+                    before(pin!(proved.recv()), timer_until(asked + RETIRE_DEADLINE)).await;
             }
             retire(&natives).await;
             quit();

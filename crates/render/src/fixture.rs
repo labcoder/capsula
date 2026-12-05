@@ -3,6 +3,8 @@
 
 use std::time::{Duration, Instant};
 
+use kumochi_protocol::geometry::WindowRef;
+
 use crate::{
     Event, HostId, Opened, Outcome, Painter, Renderer, Report, RequestId, Tick,
     limits::PICTURES,
@@ -18,6 +20,24 @@ pub enum Asked {
         host: HostId,
         /// The request its answer quotes.
         request: RequestId,
+        /// The window it opens behind.
+        behind: Option<WindowRef>,
+    },
+    /// Place the host behind another window.
+    Restack {
+        /// The host to place.
+        host: HostId,
+        /// The request its answer quotes.
+        request: RequestId,
+        /// The window it goes behind.
+        behind: Option<WindowRef>,
+    },
+    /// Retire the host.
+    Retire {
+        /// The host to retire.
+        host: HostId,
+        /// The request its answer quotes.
+        request: RequestId,
     },
     /// Drop queued frames and present the cut.
     Barrier {
@@ -26,7 +46,7 @@ pub enum Asked {
     },
     /// One tick at the next refresh.
     Tick,
-    /// A retire, restack, exclude or restore.
+    /// An exclude or restore.
     Other,
 }
 
@@ -56,13 +76,24 @@ impl Stage {
     #[must_use]
     pub fn controls(&self) -> Vec<Asked> {
         let asked = std::iter::from_fn(|| self.inbox.control().ok()).map(|control| match control {
-            Control::Open { host, request, .. } => Asked::Open { host, request },
+            Control::Open {
+                host,
+                request,
+                open,
+            } => Asked::Open {
+                host,
+                request,
+                behind: open.behind,
+            },
+            Control::Restack { host, request, to } => Asked::Restack {
+                host,
+                request,
+                behind: to.behind,
+            },
+            Control::Retire { request, host } => Asked::Retire { host, request },
             Control::Barrier { request, .. } => Asked::Barrier { request },
             Control::Tick => Asked::Tick,
-            Control::Retire { .. }
-            | Control::Restack { .. }
-            | Control::Exclude { .. }
-            | Control::Restore { .. } => Asked::Other,
+            Control::Exclude { .. } | Control::Restore { .. } => Asked::Other,
         });
         asked.collect()
     }
@@ -115,6 +146,11 @@ impl Stage {
             request,
             cleared: true,
         };
+        Event::report(&self.inbox, report)
+    }
+
+    /// Any other report, as the stage would post it.
+    pub fn report(&self, report: Report) -> Event {
         Event::report(&self.inbox, report)
     }
 

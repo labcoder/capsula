@@ -425,6 +425,7 @@ impl Coordinator {
                 CallError::Store => b"store",
                 CallError::Failed => b"preparation",
                 CallError::TooMuchToPaint { .. } => b"paint",
+                CallError::TooMuchLabelText { .. } => b"labels",
                 CallError::NoScreenPicture
                 | CallError::OtherDisplay
                 | CallError::ScreenOff

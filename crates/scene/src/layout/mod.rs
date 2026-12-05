@@ -7,6 +7,7 @@ mod edge_labels;
 mod edges;
 pub(crate) mod heap;
 mod nodes;
+mod page;
 mod path;
 mod place;
 mod prepare;
@@ -242,6 +243,9 @@ pub enum PrepareError {
     /// outline exceeds a single tessellation build.
     #[error("scene.OverPaintWork")]
     OverPaintWork,
+    /// The picture's labels together don't fit the shell's label page.
+    #[error("scene.OverLabelPage")]
+    OverLabelPage,
     /// Semantic or measured geometry validation failed.
     #[error(transparent)]
     Layout(#[from] StepError),

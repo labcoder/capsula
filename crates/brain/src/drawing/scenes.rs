@@ -548,11 +548,15 @@ impl Drawing {
 
 /// What a call drawing in a scene hears when the shell couldn't prepare a step there.
 pub(super) fn failure(reason: SceneFailure, cut: &StopCut) -> super::CallError {
-    if reason == SceneFailure::PaintWork {
-        super::CallError::TooMuchToPaint {
-            cleared: cut.activated == 0,
-        }
-    } else {
-        super::CallError::Failed
+    let cleared = cut.activated == 0;
+    match reason {
+        SceneFailure::PaintWork => super::CallError::TooMuchToPaint { cleared },
+        SceneFailure::LabelPage => super::CallError::TooMuchLabelText { cleared },
+        SceneFailure::Cancelled
+        | SceneFailure::Timeout
+        | SceneFailure::Validation
+        | SceneFailure::Layout
+        | SceneFailure::Residency
+        | SceneFailure::TextMeasure => super::CallError::Failed,
     }
 }

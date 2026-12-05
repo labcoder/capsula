@@ -1405,6 +1405,7 @@ fn failure(error: &PrepareError) -> SceneFailure {
         PrepareError::TextMeasure => SceneFailure::TextMeasure,
         PrepareError::OverResidency => SceneFailure::Residency,
         PrepareError::OverPaintWork => SceneFailure::PaintWork,
+        PrepareError::OverLabelPage => SceneFailure::LabelPage,
         PrepareError::Layout(_) => SceneFailure::Layout,
     }
 }
