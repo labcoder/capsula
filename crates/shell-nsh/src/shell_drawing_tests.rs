@@ -470,7 +470,9 @@ fn a_deadline_owed_when_the_pump_starts_is_armed_and_dropped_once_met() {
 
 #[test]
 fn the_watchdog_comes_through_the_pump_timer_after_the_painter_closed() {
-    let at = Instant::now() - Duration::from_secs(1);
+    let at = Instant::now()
+        .checked_sub(Duration::from_secs(1))
+        .expect("a past admission time");
     let (rig, running) = rigged(Host::Closed, Some(at));
     let mut running = pin!(running);
     drain(running.as_mut());
