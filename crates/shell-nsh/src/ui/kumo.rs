@@ -7,10 +7,10 @@ use std::f32::consts::TAU;
 use std::time::{Duration, Instant};
 
 use kumochi_shell_core::link::LinkState;
-use kumochi_shell_core::presence::frame_rate::{Focus, FrameLoop, KumoRate};
+use kumochi_shell_core::presence::frame_rate::{Focus, KumoRate};
 use kumochi_shell_core::presence::geometry::peek::RoundedRect;
 use kumochi_shell_core::presence::kumo::{
-    Animator, DONE, Facts, FrameState, Mood, Motion, Run, Voice, Wake,
+    DONE, Facts, FrameState, Mood, Motion, Presenter, Run, Voice, Wake,
 };
 
 use crate::platform::shell::{DockGeometry, Told};
@@ -101,13 +101,7 @@ pub(crate) fn words(pose: &FrameState) -> Words {
             LIGHT[2] * (pose.glow_r / idle.glow_r),
             pose.rim_k,
         ],
-        // The rain's clock counts only while it rains, so a dry pose's words stay equal.
-        fx: [
-            1.0 - pose.saturation,
-            pose.mouth,
-            pose.rain,
-            if pose.rain > 0.0 { pose.time } else { 0.0 },
-        ],
+        fx: [1.0 - pose.saturation, pose.mouth, pose.rain, pose.rain_secs],
     }
 }
 
@@ -400,20 +394,18 @@ pub(crate) struct Shown {
     pub(crate) wake: Wake,
 }
 
-/// The mounted Kumo's presenter and the pacing of its frames. The view that owns it steps it when
+/// The mounted Kumo's presenter, which paces its own frames. The view that owns it steps it when
 /// its input changes and when the wake it last asked for comes.
 #[derive(Debug)]
 pub(crate) struct Stage {
-    animator: Animator,
-    frames: FrameLoop,
+    presenter: Presenter,
 }
 
 impl Stage {
     /// Kumo as `facts` have it at `now`, already in that state's pose.
     pub(crate) fn new(facts: Facts, now: Instant) -> Self {
         Self {
-            animator: Animator::new(facts.mood(now), 1),
-            frames: FrameLoop::default(),
+            presenter: Presenter::new(facts.mood(now), 1),
         }
     }
 
@@ -426,12 +418,7 @@ impl Stage {
         };
         // shortcut: no voice level reaches this shell yet, so a voice state breathes and blinks
         // without following the voice; pass the level once the audio route lands here.
-        let shown = self.animator.present(input.told.at(now), now, motion, 0.0);
-        if shown.next_wake == Wake::Frame {
-            self.frames.want(now);
-        } else {
-            self.frames.idle();
-        }
+        let shown = self.presenter.present(input.told, now, motion, 0.0);
         Shown {
             state: shown.state,
             words: words(&shown.pose),
@@ -442,9 +429,6 @@ impl Stage {
     /// Whether the display's frame at `now` is one to step on: every frame when uncapped, else
     /// those the cap admits at this `refresh`.
     pub(crate) fn admits(&mut self, input: Input, now: Instant, refresh: Option<Duration>) -> bool {
-        input
-            .rate
-            .cap(input.focus)
-            .is_none_or(|cap| self.frames.frame(now, cap, refresh).is_some())
+        self.presenter.admits(input.rate, input.focus, now, refresh)
     }
 }

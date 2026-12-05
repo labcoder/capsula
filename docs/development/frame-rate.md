@@ -76,7 +76,10 @@ The NativeShell shell's Kumo ([kumo.md](kumo.md#the-shader-kumo)) has a rate of 
 content (`Focus::Ambient`), and Uncapped steps it on every refresh. Both numbers are caps. `KumoRate::cap` gives the same
 `Pacer` its cap, so the divisor rule above holds: at 144 Hz, Balanced draws 48 a second in focus
 and 28.8 ambient. No setting picks Uncapped yet and no surface is ambient yet; a Gate preset
-reaches both. A Kumo at rest asks for no frame at any rate.
+reaches both. A Kumo at rest asks for no frame at any rate. Kumo's `Presenter` holds that pacer
+and eases on an absolute clock, so a capped pace shows the same pose at the same instant as
+every refresh would, apart from a face still easing from a pose only some paces drew
+([kumo.md](kumo.md#the-presenters-clock)).
 
 ## The drawing overlay
 

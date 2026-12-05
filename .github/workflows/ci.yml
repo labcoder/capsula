@@ -14,7 +14,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}-${{ github.event_name == 'schedule' }}
+  # An unrelated label event must not cancel the admitted run.
+  group: ci-${{ github.ref }}-${{ github.event_name == 'schedule' }}-${{ github.event.action == 'labeled' && github.event.label.name != 'cloud-ci' }}
   cancel-in-progress: true
 
 env:
@@ -34,31 +35,56 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
-      - name: Detect dependency changes
-        id: dependencies
+      # Share the routing rule without putting another job on the critical path.
+      - &select_checks
+        name: Select checks
+        id: select
+        shell: bash
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          if ($env:EVENT -in @('schedule', 'workflow_dispatch')) {
-            'changed=True' >> $env:GITHUB_OUTPUT
-            exit 0
-          }
-          if ([string]::IsNullOrWhiteSpace($env:HEAD)) { throw 'Missing dependency comparison head' }
-          $base = $env:BASE
-          if ($env:EVENT -eq 'push') {
-            $base = git merge-base origin/main $env:HEAD
-            if ($LASTEXITCODE -ne 0) { throw 'Could not find the main merge base' }
-          }
-          if ([string]::IsNullOrWhiteSpace($base)) { throw 'Missing dependency comparison base' }
-          "base=$base" >> $env:GITHUB_OUTPUT
-          $changed = git diff --name-only "$base...$env:HEAD" -- Cargo.lock Cargo.toml '**/Cargo.toml' rust-toolchain.toml deny.toml .cargo/config.toml .github/workflows/ci.yml
-          if ($LASTEXITCODE -ne 0) { throw 'Could not compare dependency files' }
-          "changed=$([bool]$changed)" >> $env:GITHUB_OUTPUT
-          if (-not $changed) {
-            Write-Output "::notice::cargo deny skipped: no dependency or CI configuration changes since $base"
-          }
+          full=true
+          deny=true
+          gpui=false
+          nsh=false
+          if [[ "$EVENT" == pull_request || "$EVENT" == push ]]; then
+            paths=$(mktemp)
+            trap 'rm -f -- "$paths"' EXIT
+            if [[ "$EVENT" == pull_request ]]; then
+              if [[ -z "$BASE" || -z "$PR_HEAD" || "$(git rev-parse --verify HEAD^2)" != "$PR_HEAD" ]]; then
+                echo '::error::Missing comparison base or expected PR merge'
+                exit 1
+              fi
+              # Count both sides of a rename, and paths that the merge redirected.
+              git diff --no-renames --name-only -z "$BASE...$PR_HEAD" -- > "$paths"
+              git diff --no-renames --name-only -z 'HEAD^1..HEAD' -- >> "$paths"
+              full=false
+            else
+              BASE=$(git merge-base origin/main HEAD)
+              git diff --no-renames --name-only -z "$BASE..HEAD" -- > "$paths"
+            fi
+            deny=false
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                Cargo.lock|Cargo.toml|*/Cargo.toml|rust-toolchain.toml|deny.toml|.cargo|.cargo/*|.github/workflows|.github/workflows/*)
+                  full=true; deny=true ;;
+                crates/shell/src/*|crates/shell/tests/*) gpui=true ;;
+                crates/shell-nsh/src/*|crates/shell-nsh/tests/*|crates/shell-nsh/theme.json) nsh=true ;;
+                *) full=true ;;
+              esac
+            done < "$paths"
+            if [[ "$gpui" == false && "$nsh" == false ]]; then
+              full=true
+            fi
+          fi
+          if [[ "$full" == true ]]; then
+            gpui=true
+            nsh=true
+          fi
+          printf '%s\n' "base=$BASE" "full=$full" "gpui=$gpui" "nsh=$nsh" "deny=$deny" >> "$GITHUB_OUTPUT"
+          echo "CI selection: full=$full, GPUI=$gpui, NativeShell=$nsh, deny=$deny"
       - name: Install the pinned toolchain
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -76,30 +102,36 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
-        if: steps.dependencies.outputs.changed == 'True'
+        if: steps.select.outputs.deny == 'true'
         with:
           tool: cargo-deny@0.20.2
       - run: cargo fmt --all --check
       # kumochi-shell-nsh is gated in its own steps, so NativeShell's features stay out of the shipped crates' gates.
       - name: Deny (shared crates)
         run: cargo deny --locked --exclude kumochi-shell-nsh check
-        if: steps.dependencies.outputs.changed == 'True'
+        if: steps.select.outputs.deny == 'true'
       - name: Deny (NativeShell shell)
         run: cargo deny --locked --manifest-path crates/shell-nsh/Cargo.toml check
-        if: steps.dependencies.outputs.changed == 'True'
+        if: steps.select.outputs.deny == 'true'
       - run: cargo xtask check-vendor
       - run: cargo xtask notices --check
       - run: cargo xtask check-core
       - name: Check platform cfg boundaries
         env:
-          BASE: ${{ github.event_name == 'push' && 'origin/main' || steps.dependencies.outputs.base }}
+          BASE: ${{ github.event_name == 'push' && 'origin/main' || steps.select.outputs.base }}
         run: |
           $baseline = @()
           if ($env:BASE) { $baseline = @('--base', $env:BASE) }
           cargo xtask check-platform-cfg @baseline
       - run: cargo clippy -p kumochi-shell-core --lib --locked -- -D warnings
+        if: steps.select.outputs.full == 'true'
       - run: cargo clippy --workspace --exclude kumochi-shell-nsh --all-targets --locked -- -D warnings
+        if: steps.select.outputs.full == 'true'
+      - name: Clippy (GPUI shell only)
+        if: steps.select.outputs.full == 'false' && steps.select.outputs.gpui == 'true'
+        run: cargo clippy -p kumochi-shell --all-targets --locked -- -D warnings
       - name: Clippy (NativeShell shell)
+        if: steps.select.outputs.nsh == 'true'
         run: cargo clippy -p kumochi-shell-nsh --all-targets --locked -- -D warnings
 
   # Keeps the single job's id, so its cache key and the cache main already saved still match.
@@ -112,6 +144,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
+      - *select_checks
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -121,23 +154,34 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --workspace --exclude kumochi-shell-nsh --locked
+        if: steps.select.outputs.full == 'true'
         env:
           # The tests mostly wait on processes, pipes and deadlines, so 4 threads keep 2 vCPUs busy.
           RUST_TEST_THREADS: 4
           # The tests' scratch folders make many durable writes, which the work disk takes 7-10x faster than C:.
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
+      - name: Test (GPUI shell only)
+        if: steps.select.outputs.full == 'false' && steps.select.outputs.gpui == 'true'
+        run: cargo test -p kumochi-shell --locked
+        env:
+          RUST_TEST_THREADS: 4
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
       - name: Test (NativeShell shell)
+        if: steps.select.outputs.nsh == 'true'
         run: cargo test -p kumochi-shell-nsh --locked
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
       - name: Test (first light's link refuses here)
+        if: steps.select.outputs.full == 'true'
         run: cargo test -p kumochi-shell-core --features first-light --locked --lib first_light
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
       - run: cargo test -p gpui-pre-windows --locked --lib vsync
+        if: steps.select.outputs.gpui == 'true'
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
