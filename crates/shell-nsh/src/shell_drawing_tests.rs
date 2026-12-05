@@ -1,0 +1,451 @@
+//! The pump with the drawing owner in place of the refuser: its three routes, its one timer and
+//! what each event owes the drawing, over a fake stage.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Wake, Waker};
+
+use kumochi_protocol::message::{DataToShell, Incarnation, SceneId};
+use kumochi_render::fixture::{self, Asked};
+use kumochi_render::limits::SINK_EVENTS;
+use kumochi_render::{EventSink, Outcome};
+use kumochi_shell_core::link::Session;
+use kumochi_shell_core::presenter::fixture::{RUN, Shaper, commit_frame, header, rect};
+
+use super::*;
+use crate::drawing::tests::staged;
+use crate::drawing::{Sink, route};
+
+const A: SceneId = SceneId(1);
+
+/// Counts its wakes.
+#[derive(Default)]
+struct Wakes(AtomicUsize);
+
+impl Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// The deadlines the pump set timers for and dropped them at, and the one the test fired.
+#[derive(Default)]
+struct Timers {
+    set: RefCell<Vec<Instant>>,
+    dropped: RefCell<Vec<Instant>>,
+    fired: Cell<Option<Instant>>,
+}
+
+/// One of the pump's timers: ready once the test fires its deadline, noted when dropped.
+struct Timer {
+    at: Instant,
+    timers: Rc<Timers>,
+}
+
+impl Future for Timer {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+        if self.timers.fired.get() == Some(self.at) {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    }
+}
+
+impl Drop for Timer {
+    fn drop(&mut self) {
+        self.timers.dropped.borrow_mut().push(self.at);
+    }
+}
+
+/// The routes' far ends, the fake stage, what the pump asked, and its timers.
+struct Rig {
+    links: Sender<LinkEvent>,
+    natives: Sender<NativeEvent>,
+    sink: Rc<Sink>,
+    stage: Option<fixture::Stage>,
+    /// An event the root's quit posts on the stage route, and whether the route took it.
+    at_quit: Rc<RefCell<(Option<kumochi_render::Event>, Option<bool>)>>,
+    opened: kumochi_render::Event,
+    controls: Receiver<ControlToBrain>,
+    acts: Rc<RefCell<Vec<&'static str>>>,
+    timers: Rc<Timers>,
+}
+
+/// A pump over a drawing shell whose host is shown, its open's receipt already on the stage
+/// route, and whose preparations run inline and come back on the native route.
+fn pump() -> (Rig, impl Future<Output = ()>) {
+    opened(Prepare::Inline)
+}
+
+/// How the pump's preparations run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Prepare {
+    /// At once, coming back on the native route.
+    Inline,
+    /// Never: each is held forever.
+    Held,
+}
+
+/// The same, with preparations run as `prepare` says.
+fn opened(prepare: Prepare) -> (Rig, impl Future<Output = ()>) {
+    let (mut rig, running) = unopened(prepare);
+    let tick = rig.stage().tick(None);
+    let opened = std::mem::replace(&mut rig.opened, tick);
+    assert!(rig.sink.post(opened).is_ok());
+    (rig, running)
+}
+
+/// The same with the open's receipt held in `opened`, not yet posted.
+fn unopened(prepare: Prepare) -> (Rig, impl Future<Output = ()>) {
+    let (links, link_events) = async_channel::unbounded();
+    let (natives, native_events) = async_channel::unbounded();
+    let (sink, stage_events) = route();
+    let sink = Rc::new(sink);
+    let at_quit = Rc::new(RefCell::new((None, None)));
+    let (quitting, late) = (Rc::clone(&sink), Rc::clone(&at_quit));
+    let (painter, stage) = fixture::painter();
+    let prepared = natives.clone();
+    let mut held = Vec::new();
+    let spawn: crate::drawing::Spawn = Box::new(move |work| {
+        if prepare == Prepare::Held {
+            held.push(work);
+            return;
+        }
+        let done = work(&mut Shaper);
+        prepared
+            .try_send(NativeEvent::Prepared(Box::new(done)))
+            .expect("the native route is open");
+    });
+    let mut drawings = Drawings::new(staged(), painter, spawn);
+    let (host, request) = drawings.show();
+    assert_eq!(stage.controls(), [Asked::Open { host, request }]);
+    let opened = stage.opened(host, request);
+    let mut link = LinkHandle::detached();
+    let controls = link.record_controls();
+    let shell = Shell::drawing(link.clone(), drawings);
+    let acts = Rc::new(RefCell::new(Vec::new()));
+    let timers = Rc::new(Timers::default());
+    let (done, set) = (Rc::clone(&acts), Rc::clone(&timers));
+    let timer = move |at| {
+        set.set.borrow_mut().push(at);
+        Timer {
+            at,
+            timers: Rc::clone(&set),
+        }
+    };
+    let running = run(
+        shell,
+        link_events,
+        native_events,
+        Some(Stage {
+            events: stage_events,
+            timer,
+        }),
+        Report::wired(&[]),
+        move |act| {
+            if matches!(act, Act::Quit) {
+                let mut late = late.borrow_mut();
+                if let Some(event) = late.0.take() {
+                    late.1 = Some(quitting.post(event).is_ok());
+                }
+            }
+            done.borrow_mut().push(match act {
+                Act::Quit => "quit",
+                Act::End(..) => "end",
+                _ => "other",
+            });
+        },
+        |_| {},
+    );
+    let rig = Rig {
+        links,
+        natives,
+        sink,
+        stage: Some(stage),
+        at_quit,
+        opened,
+        controls,
+        acts,
+        timers,
+    };
+    (rig, running)
+}
+
+fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
+    future.poll(&mut Context::from_waker(Waker::noop()))
+}
+
+/// Polls until the pump waits with nothing ready, at most a few times.
+fn drain<F: Future<Output = ()>>(mut future: Pin<&mut F>) {
+    for _ in 0..16 {
+        if poll(future.as_mut()).is_ready() {
+            return;
+        }
+    }
+}
+
+fn connected(generation: u64) -> (Session, [LinkEvent; 2]) {
+    let session = Session::detached(generation, Incarnation(generation));
+    let events = [
+        LinkEvent::Connected(session.clone()),
+        LinkEvent::ScenesV1 {
+            generation,
+            scenes: Bounded::default(),
+        },
+    ];
+    (session, events)
+}
+
+fn scene(generation: u64, frame: DataToShell, bytes: u32) -> LinkEvent {
+    LinkEvent::SceneData {
+        generation,
+        frame: kumochi_scene::deferred::Deferred::new(frame, 0),
+        bytes,
+    }
+}
+
+fn begin(scene: SceneId) -> DataToShell {
+    DataToShell::SceneBegin {
+        scene,
+        header: header(),
+    }
+}
+
+impl Rig {
+    fn send(&self, events: impl IntoIterator<Item = LinkEvent>) {
+        for event in events {
+            self.links.try_send(event).expect("unbounded");
+        }
+    }
+
+    fn heard(&self) -> Vec<ControlToBrain> {
+        std::iter::from_fn(|| self.controls.try_recv().ok()).collect()
+    }
+
+    fn stage(&self) -> &fixture::Stage {
+        self.stage.as_ref().expect("the fake stage")
+    }
+
+    fn set(&self) -> Vec<Instant> {
+        self.timers.set.borrow().clone()
+    }
+
+    fn dropped(&self) -> Vec<Instant> {
+        self.timers.dropped.borrow().clone()
+    }
+
+    /// Fires the timer for `at` once it has passed.
+    fn fire(&self, at: Instant) {
+        let wait = at.saturating_duration_since(Instant::now());
+        assert!(wait <= Duration::from_secs(1), "a deadline {wait:?} away");
+        std::thread::sleep(wait);
+        self.timers.fired.set(Some(at));
+    }
+}
+
+fn failure(control: &ControlToBrain) -> bool {
+    matches!(
+        control,
+        ControlToBrain::SceneFailed { .. } | ControlToBrain::StepFailed { .. }
+    )
+}
+
+#[test]
+fn every_frame_earns_its_bytes_once_on_its_own_connection_only() {
+    let (rig, running) = pump();
+    let (session, open) = connected(1);
+    rig.send(open);
+    rig.send([
+        scene(1, begin(A), 10),
+        LinkEvent::Data {
+            generation: 1,
+            message: DataToShell::RunEnd { run: RUN },
+            bytes: 7,
+        },
+        LinkEvent::Data {
+            generation: 2,
+            message: DataToShell::RunEnd { run: RUN },
+            bytes: 5,
+        },
+        scene(0, begin(SceneId(2)), 3),
+    ]);
+    drop(rig.links);
+    let mut running = pin!(running);
+    drain(running.as_mut());
+    assert_eq!(session.granted(), 17);
+}
+
+#[test]
+fn a_drawing_through_the_pump_is_shown_once_and_cut_when_the_link_leaves() {
+    let (rig, running) = pump();
+    let mut running = pin!(running);
+    let (_session, open) = connected(1);
+    rig.send(open);
+    rig.send([
+        scene(1, begin(A), 10),
+        scene(1, commit_frame(A, 0, rect("a")), 20),
+    ]);
+    drain(running.as_mut());
+    let mut answered = 0;
+    while answered < 16
+        && let Some(event) = rig.stage().answer(Outcome::Presented, None)
+    {
+        answered += 1;
+        assert!(rig.sink.post(event).is_ok());
+        drain(running.as_mut());
+    }
+    let shown = rig
+        .heard()
+        .into_iter()
+        .filter(|control| matches!(control, ControlToBrain::StepShown { .. }))
+        .count();
+    let _asked = rig.stage().controls();
+    rig.send([LinkEvent::State(LinkState::Reconnecting)]);
+    drain(running.as_mut());
+    let cut = rig.stage().controls();
+    let behind = rig.stage().answer(Outcome::Presented, None).is_none();
+    let (set, dropped) = (rig.set(), rig.dropped());
+    assert!(answered > 0, "the step was painted");
+    assert_eq!(shown, 1);
+    assert!(matches!(cut[..], [Asked::Barrier { .. }]), "{cut:?}");
+    assert!(behind, "nothing is painted behind the cut");
+    assert!(!set.is_empty(), "the step's watchdog set a timer");
+    assert!(
+        set.windows(2).all(|pair| pair[0] != pair[1]),
+        "a timer is set again only for a new deadline: {set:?}"
+    );
+    assert_eq!(
+        dropped,
+        set[..set.len() - 1],
+        "each timer replaced is dropped"
+    );
+}
+
+#[test]
+fn each_route_takes_one_turn_a_poll_with_the_stage_attached() {
+    let (rig, running) = pump();
+    let stale = || LinkEvent::Data {
+        generation: 9,
+        message: DataToShell::RunEnd { run: RUN },
+        bytes: 1,
+    };
+    rig.send((0..1000).map(|_| stale()));
+    for _ in 0..1000 {
+        rig.natives.try_send(NativeEvent::Due).expect("unbounded");
+    }
+    let flood = SINK_EVENTS - 1;
+    for _ in 0..flood {
+        assert!(rig.sink.post(rig.stage().tick(None)).is_ok());
+    }
+    let mut running = pin!(running);
+    let mut taken = Vec::new();
+    for _ in 0..2 {
+        assert_eq!(poll(running.as_mut()), Poll::Pending);
+        taken.push((rig.links.len(), rig.natives.len(), rig.sink_len()));
+    }
+    assert_eq!(
+        taken,
+        [(744, 999, flood), (488, 998, flood - 1)],
+        "each poll: one batch of 256 link events, one native event, one stage event"
+    );
+}
+
+#[test]
+fn a_deadline_owed_when_the_pump_starts_is_armed_and_dropped_once_met() {
+    let (mut rig, running) = unopened(Prepare::Inline);
+    let mut running = pin!(running);
+    assert_eq!(poll(running.as_mut()), Poll::Pending);
+    let owed = rig.set();
+    let tick = rig.stage().tick(None);
+    let opened = std::mem::replace(&mut rig.opened, tick);
+    assert!(rig.sink.post(opened).is_ok());
+    drain(running.as_mut());
+    for _ in 0..16 {
+        let Some(frame) = rig.stage().answer(Outcome::Presented, None) else {
+            break;
+        };
+        assert!(rig.sink.post(frame).is_ok());
+        drain(running.as_mut());
+    }
+    let (set, dropped) = (rig.set(), rig.dropped());
+    assert_eq!(owed.len(), 1, "armed before the pump first waits: {owed:?}");
+    assert_eq!(set.first(), owed.first());
+    assert_eq!(dropped, set, "every timer is gone once nothing is due");
+}
+
+#[test]
+fn the_watchdog_comes_through_the_pump_timer_after_the_painter_closed() {
+    let (mut rig, running) = opened(Prepare::Held);
+    let mut running = pin!(running);
+    rig.stage = None;
+    let (_session, open) = connected(1);
+    rig.send(open);
+    rig.send([
+        scene(1, begin(A), 10),
+        scene(1, commit_frame(A, 0, rect("a")), 20),
+    ]);
+    drain(running.as_mut());
+    let before = rig.heard();
+    let watchdog = *rig.set().last().expect("the step's watchdog");
+    rig.fire(watchdog);
+    drain(running.as_mut());
+    let after = rig.heard();
+    assert!(!before.iter().any(failure), "{before:?}");
+    assert_eq!(after.iter().filter(|c| failure(c)).count(), 1, "{after:?}");
+    assert!(rig.dropped().contains(&watchdog), "the fired timer is gone");
+}
+
+#[test]
+fn the_pump_end_settles_the_queued_stage_events_and_refuses_later_ones() {
+    let (rig, running) = pump();
+    let mut running = pin!(running);
+    assert!(rig.sink.post(rig.stage().tick(None)).is_ok());
+    rig.at_quit.borrow_mut().0 = Some(rig.stage().tick(None));
+    rig.links.close();
+    assert_eq!(poll(running.as_mut()), Poll::Ready(()));
+    assert_eq!(
+        (rig.sink_len(), rig.at_quit.borrow().1),
+        (0, Some(false)),
+        "a post after the drain, while the pump still runs, comes back to the stage"
+    );
+}
+
+#[test]
+fn the_pump_with_the_stage_attached_never_wakes_itself_at_rest() {
+    let (rig, running) = pump();
+    let wakes = Arc::new(Wakes::default());
+    let noted = Waker::from(Arc::clone(&wakes));
+    let mut cx = Context::from_waker(&noted);
+    let mut running = pin!(running);
+    let mut quiet = || quiet(running.as_mut(), &mut cx, &wakes);
+    assert!(quiet(), "the open's receipt and the frame it owed");
+    let frame = rig
+        .stage()
+        .answer(Outcome::Presented, None)
+        .expect("the owed frame");
+    assert!(rig.sink.post(frame).is_ok());
+    let settled = (0..4).any(|_| quiet());
+    assert!(settled && quiet(), "no wake of its own at rest");
+    assert_eq!((rig.acts.borrow().len(), rig.sink_len()), (0, 0));
+}
+
+/// Polls once: true when the pump waited without waking itself.
+fn quiet<F: Future>(running: Pin<&mut F>, cx: &mut Context<'_>, wakes: &Wakes) -> bool {
+    let before = wakes.0.load(Ordering::Relaxed);
+    running.poll(cx).is_pending() && wakes.0.load(Ordering::Relaxed) == before
+}
+
+impl Rig {
+    fn sink_len(&self) -> usize {
+        self.sink.len()
+    }
+}

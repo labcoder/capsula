@@ -31,6 +31,9 @@ pub const FRAME_BUFFERS: usize = 3;
 /// the handle sends the next of a kind only once the last one's report is settled, and two kept
 /// for the capture cover's exclude and restore.
 pub const CONTROL_SLOTS: usize = 7;
+/// Events the host shell's route must hold at once ([`crate::EventSink`]): an answer to each
+/// frame buffer and each control slot, an `Ended` and a `Stopped`.
+pub const SINK_EVENTS: usize = FRAME_BUFFERS + CONTROL_SLOTS + 2;
 /// Geometries uploaded at once: one per picture of a frame, and one more uploading in place of
 /// a picture's while that one still draws. Each slot's range tables hold a geometry at the caps.
 pub const UPLOADED: usize = PICTURES + 1;

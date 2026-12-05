@@ -507,8 +507,12 @@ stage thread that reads them is "The stage thread" below.
   its renderer; a dropped batch lease wipes what it copied. Their `Debug` prints counts only.
 - **Events.** An `Event` is a `Report` and the leases it brings home. The host shell's
   `EventSink` must carry events in order without blocking or, once warm, allocating, and hold
-  twelve at once: three frames, one each of barrier, open, retire, restack and tick, an `Ended`,
-  a `Stopped`, and two kept for the capture cover's receipts.
+  twelve at once (`limits::SINK_EVENTS`): three frames, one each of barrier, open, retire, restack
+  and tick, an `Ended`, a `Stopped`, and two kept for the capture cover's receipts.
+- **A fake stage for shells' tests.** `fixture` (under `cfg(test)` or the `test-support` feature)
+  pairs a real `Painter` with a `Stage` the test drives on its own thread: it lists the requests
+  queued (`controls`) and makes the stage's answers (`opened`, `answer`, `cleared`, `tick`), so a
+  host shell's pump is tested without a device.
 - **The stage's end.** `Inbox` holds the receiving ends of two bounded queues: frames, one slot
   per frame buffer (`limits::FRAME_BUFFERS`), and control requests, one slot each for a
   barrier, an open, a retire, a restack and a tick, and two kept for the capture cover's exclude
