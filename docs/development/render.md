@@ -1182,8 +1182,10 @@ numbers, and the fixture draws no labels, so the label raster and its page are n
   seconds, as the driver releases what it deferred.
 - Nothing more comes back between 10 and 30 seconds after the first retire: 30 seconds on it
   is +12.6 to +12.7 MiB, against 10 MiB for 1.0. After a second open and retire it is +9.1 to
-  +9.2 MiB. Ending the stage thread too takes back under 1 MiB more after the first retire,
-  because what stays outlives the whole renderer: about 5 MiB stays in the process after
-  shutdown. Process totals can't tell the driver's deferred releases from allocator retention.
+  +9.2 MiB. A variant of the test that shut the whole renderer down at each retire, interleaved
+  with these runs, read +11.7 to +12.3 MiB 30 seconds after the first retire: ending the stage
+  thread takes back under 1 MiB more there, so what stays is not the stage's. After the second
+  retire and the shutdown, +5.4 to +5.8 MiB stays. Process totals can't tell the driver's
+  deferred releases from allocator retention.
 - The first open of a process took 83 to 152 ms to its first present. "First present" is the
   stage's answer, not ink on the display; the first-ink bar is measured outside the process.

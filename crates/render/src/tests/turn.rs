@@ -1518,7 +1518,7 @@ fn the_last_host_s_retire_gives_back_the_mesh_and_the_label_raster_and_the_next_
     let labelled = super::cache(3, 1, &[super::label("a")]);
     rig.list(host, &[(3, &labelled, None)], Some(rig.batch(&[&labelled])));
     settle(&mut rig);
-    let held = (Mesh::new().reserved(), true);
+    let held = (Mesh::BYTES, true);
     assert_eq!(
         (answers(&rig.reports()), holds(&rig)),
         (presented.clone(), held),
@@ -1899,14 +1899,30 @@ fn a_missing_family_fails_every_label_and_the_raster_is_tried_once() {
         super::cache(2, 1, &[super::label("b")]),
     );
     trace();
-    for (scene, view) in [(1, &one), (2, &two)] {
-        rig.list(host, &[(scene, view, None)], Some(rig.batch(&[view])));
-        rig.turn();
-    }
+    rig.list(host, &[(1, &one, None)], Some(rig.batch(&[&one])));
+    rig.turn();
+    let first = answers(&rig.reports());
+    rig.send(Control::Retire {
+        request: RequestId::next(),
+        host,
+    });
+    rig.turn();
+    let retired = rig.reports();
+    assert!(
+        matches!(retired[..], [Report::Retired { gone: true, .. }]),
+        "{retired:?}"
+    );
+    let (next, _) = open(&mut rig);
+    rig.list(next, &[(2, &two, None)], Some(rig.batch(&[&two])));
+    rig.turn();
     let made = traced().into_iter().filter(|step| *step == Step::Raster);
-    assert_eq!(made.count(), 1, "a refused raster is remembered");
     assert_eq!(
-        answers(&rig.reports()),
+        made.count(),
+        1,
+        "a refused raster is remembered, past the last host's retire too"
+    );
+    assert_eq!(
+        [first, answers(&rig.reports())].concat(),
         [(earned(&[Outcome::Failed(Failure::Label)]), Some(0)); 2]
     );
 }
