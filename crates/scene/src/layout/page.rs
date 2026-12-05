@@ -24,7 +24,7 @@ impl LayoutState {
             .map(|(item, ..)| (item.handle, &item.primitives))
             .collect();
         objects.sort_unstable_by_key(|(handle, _)| *handle);
-        let mut shelf = Shelf::EMPTY;
+        let mut page = Shelf::EMPTY;
         for prim in objects.iter().flat_map(|(_, prims)| prims.iter()) {
             let Prim::Text {
                 text,
@@ -42,7 +42,7 @@ impl LayoutState {
                 .measure(text.as_str(), *style, *max_width)
                 .map_err(|_| PrepareError::TextMeasure)?;
             label_cell(size)
-                .and_then(|cell| shelf.place(cell))
+                .and_then(|cell| page.place(cell))
                 .ok_or(PrepareError::OverLabelPage)?;
         }
         Ok(())

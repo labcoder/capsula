@@ -28,11 +28,10 @@ use windows::Win32::{
         CoUninitialize,
     },
 };
-use kumochi_scene::display::label_cell;
 use windows_numerics::Vector2;
 
 use super::text::Shaper;
-use crate::limits::{LABEL_TEXT_UNITS, PAGE};
+use crate::limits::{LABEL_TEXT_UNITS, PAGE, label_cell};
 use crate::stage::{BuildInput, Failure, Label, Part, Shape, Sheet, Weight, colour_glyphs, units};
 
 /// One geometry's labels on the page. Fields drop in this order: the target, brush and page
@@ -207,10 +206,9 @@ impl Raster {
             .shaper
             .shaped(&self.text16, size, weight, max_width, align)
             .ok_or(Failure::Label)?;
-        let (Some([width, height]), Some(baseline)) = (
-            label_cell(shaped.size),
-            whole(shaped.ascent.round() + 1.0),
-        ) else {
+        let (Some([width, height]), Some(baseline)) =
+            (label_cell(shaped.size), whole(shaped.ascent.round() + 1.0))
+        else {
             return Err(Failure::Label);
         };
         let label = Label {

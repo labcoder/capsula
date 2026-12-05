@@ -115,13 +115,21 @@ fn labels_pack_in_the_renderer_s_order_by_handle_not_by_id() {
         {"text":{"id":"z","at":[0,0],"text":"1022x158"}},
         {"text":{"id":"n","at":[0,0],"text":"2046x158"}},
     ]);
-    assert_eq!(fit(&layout(&[put])), Ok(()), "m and z share a row; by id, n would split them");
+    assert_eq!(
+        fit(&layout(&[put])),
+        Ok(()),
+        "m and z share a row; by id, n would split them"
+    );
 }
 
 #[test]
 fn many_tiny_labels_share_rows() {
     let tiny = ["2x8"; 300];
-    assert_eq!(fit(&layout(&[labels(&tiny)])), Ok(()), "300 cells of 5 by 10");
+    assert_eq!(
+        fit(&layout(&[labels(&tiny)])),
+        Ok(()),
+        "300 cells of 5 by 10"
+    );
 }
 
 #[test]

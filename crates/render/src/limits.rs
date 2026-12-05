@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-pub use kumochi_scene::display::{rounded_point, tessellate_fill};
+pub use kumochi_scene::display::{Shelf, label_cell, rounded_point, tessellate_fill};
 use kumochi_scene::{
     display,
     limits::{

@@ -5,10 +5,8 @@
 
 use std::fmt;
 
-use kumochi_scene::display::Shelf;
-
 use super::{BuildInput, Color, Failure, GeometryId, Part, Shape};
-use crate::limits::MAX_LABELS;
+use crate::limits::{MAX_LABELS, Shelf};
 
 /// What drawing a label takes besides its cell.
 #[derive(Clone, Copy, PartialEq)]

@@ -1294,7 +1294,10 @@ fn a_picture_with_too_much_label_text_ends_its_call_asking_for_shorter_labels() 
             ),
         );
         for (index, id) in (0..).zip(steps) {
-            store.run(&mut drawing, streamed("big", index + 1, &step(&text(id, id))));
+            store.run(
+                &mut drawing,
+                streamed("big", index + 1, &step(&text(id, id))),
+            );
         }
         if shown {
             store.run(

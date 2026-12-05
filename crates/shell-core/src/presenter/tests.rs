@@ -432,7 +432,10 @@ fn labels(count: usize) -> Step {
     let put: Vec<String> = (0..count)
         .map(|n| format!(r#"{{"text":{{"id":"t{n}","at":[10,10],"text":"t"}}}}"#))
         .collect();
-    step(&format!(r#"{{"step":{{"id":"s","put":[{}]}}}}"#, put.join(",")))
+    step(&format!(
+        r#"{{"step":{{"id":"s","put":[{}]}}}}"#,
+        put.join(",")
+    ))
 }
 
 #[test]

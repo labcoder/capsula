@@ -86,7 +86,11 @@ mod tests {
         let mut shelf = Shelf::EMPTY;
         assert_eq!(shelf.place([1024, 10]), Some([0, 0]));
         assert_eq!(shelf.place([1024, 20]), Some([1024, 0]));
-        assert_eq!(shelf.place([1, 5]), Some([0, 20]), "below the row's tallest cell");
+        assert_eq!(
+            shelf.place([1, 5]),
+            Some([0, 20]),
+            "below the row's tallest cell"
+        );
         assert_eq!(shelf.place([2048, 5]), Some([0, 25]));
     }
 
@@ -96,7 +100,11 @@ mod tests {
         assert_eq!(shelf.place([2048, 300]), Some([0, 0]));
         assert_eq!(shelf.place([10, 21]), None, "a pixel past the bottom");
         assert_eq!(shelf.place([2049, 1]), None, "wider than the page");
-        assert_eq!(shelf.place([10, 20]), Some([0, 300]), "the refusals moved nothing");
+        assert_eq!(
+            shelf.place([10, 20]),
+            Some([0, 300]),
+            "the refusals moved nothing"
+        );
         assert_eq!(shelf.place([2, 2]), Some([10, 300]));
         assert_eq!(shelf.place([2048, 1]), None, "nothing below the last row");
     }
@@ -106,7 +114,11 @@ mod tests {
         let mut shelf = Shelf::EMPTY;
         let placed: Vec<_> = (0..MAX_PAGE_LABELS).map(|_| shelf.place([2, 2])).collect();
         assert!(placed.iter().all(Option::is_some));
-        assert_eq!(placed.last(), Some(&Some([2046, 6])), "four full rows of 1,024");
+        assert_eq!(
+            placed.last(),
+            Some(&Some([2046, 6])),
+            "four full rows of 1,024"
+        );
         assert_eq!(shelf.place([2, 2]), None, "one past the reservation");
     }
 }
