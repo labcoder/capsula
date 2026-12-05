@@ -159,9 +159,17 @@ fn labels_are_measured_with_their_own_wrap_and_weight() {
     };
     let more = json!([{"text":{"id":"more","at":[0,0],"text":"1x1"}}]);
     let wrapped = [styled("1022x158", json!({"max_width":500})), more.clone()];
-    assert_eq!(fit(&layout(&wrapped)), Ok(()), "four 502-pixel cells share one row");
+    assert_eq!(
+        fit(&layout(&wrapped)),
+        Ok(()),
+        "four 502-pixel cells share one row"
+    );
     let bold = [styled("1022x79", json!({"bold":true})), more];
-    assert_eq!(fit(&layout(&bold)), refused(), "four 160-pixel rows fill the page");
+    assert_eq!(
+        fit(&layout(&bold)),
+        refused(),
+        "four 160-pixel rows fill the page"
+    );
 }
 
 #[test]
@@ -174,5 +182,9 @@ fn a_cancelled_admission_stops_before_measuring() {
     let rect = json!([{"shape":{"id":"r","kind":"rect","box":[0,0,40,40]}}]);
     let expected = Err(PrepareError::Cancelled.to_string());
     assert_eq!(cancelled(&layout(&[labels(&["1x1"])])), expected);
-    assert_eq!(cancelled(&layout(&[rect])), expected, "with no label to measure");
+    assert_eq!(
+        cancelled(&layout(&[rect])),
+        expected,
+        "with no label to measure"
+    );
 }

@@ -466,14 +466,18 @@ fn a_picture_whose_labels_pass_the_label_page_is_refused_while_preparing() {
         let effects = presenter
             .completed(job.run(&mut Wide), ms(now, 5))
             .expect("an answer");
-        [effects, presenter.take_ready()].map(|effects| controls(&effects).into_iter().cloned().collect())
+        [effects, presenter.take_ready()]
+            .map(|effects| controls(&effects).into_iter().cloned().collect())
     }
     let ready = ControlToBrain::StepReady {
         run: RUN,
         scene: LIVE,
         index: 0,
     };
-    assert_eq!(prepared(Box::new(Charged(0)), 2), [vec![], vec![ready.clone()]]);
+    assert_eq!(
+        prepared(Box::new(Charged(0)), 2),
+        [vec![], vec![ready.clone()]]
+    );
     assert_eq!(
         prepared(Box::new(Charged(0)), 3),
         [vec![failed(LIVE, 0, SceneFailure::LabelPage)], vec![]]
