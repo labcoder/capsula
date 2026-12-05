@@ -47,6 +47,7 @@ pub fn prepare(
         surface,
         theme,
         paint_cap,
+        report_cuts,
     } = input;
     let viewport = surface.viewport(ticket.canvas_size)?;
     let mut build = Build {
@@ -520,6 +521,7 @@ pub fn prepare(
         .map(|(_, object)| object.item.clone())
         .collect();
     items.sort_by_key(|item| item.handle);
+    let labels_cut = report_cuts && cuts_label(&items, &before, &mut build)?;
     let resident_bytes = residency(before.objects.values().map(|object| &object.item), &items)
         + heap::shared_bytes(before.objects.values(), after.objects.values())
         + heap::compiled_bytes(&ticket.step, &ticket.run)
@@ -553,10 +555,51 @@ pub fn prepare(
         after,
         resident_bytes,
         scratch_bytes,
+        labels_cut,
         ticket,
         base: Arc::clone(&before.version),
         theme,
     })
+}
+
+/// Whether a label of `items` that its item didn't draw the same before measures taller than the
+/// shell's label page lets it be, at the width it's drawn at. Copies match one for one, so a
+/// third identical label beside two earlier ones is new.
+fn cuts_label(
+    items: &[Item],
+    before: &LayoutState,
+    build: &mut Build<'_>,
+) -> Result<bool, PrepareError> {
+    for item in items {
+        let old = before
+            .handles
+            .get(&item.handle)
+            .and_then(|id| before.objects.get(id))
+            .map(|object| &object.item.primitives);
+        for (at, prim) in item.primitives.iter().enumerate() {
+            let Prim::Text {
+                text,
+                style,
+                max_width,
+                ..
+            } = prim
+            else {
+                continue;
+            };
+            let same = |was: &&Prim| {
+                matches!(was, Prim::Text { text: t, style: s, max_width: w, .. }
+                    if t == text && s == style && w == max_width)
+            };
+            let copy = item.primitives[..at].iter().filter(same).count();
+            if old.is_some_and(|old| old.iter().filter(same).count() > copy) {
+                continue;
+            }
+            if build.measure(text, *style, *max_width)?.y > crate::limits::MAX_LABEL_HEIGHT {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Rebuilds semantic state and layout together, skipping preparations later cuts drop.

@@ -331,6 +331,51 @@ texts! {
     // Delete everything
     EraseTooOld => "erase-too-old",
     EraseOthersLeft => "erase-others-left",
+    EraseGroup => "erase-group",
+    EraseTitle => "erase-title",
+    EraseRowHelp => "erase-row-help",
+    EraseOpen => "erase-open",
+    EraseConfirmTitle => "erase-confirm-title",
+    EraseScopeHistory => "erase-scope-history",
+    EraseScopeConnections => "erase-scope-connections",
+    EraseScopeSettings => "erase-scope-settings",
+    EraseScopeLogs => "erase-scope-logs",
+    EraseOutside => "erase-outside",
+    EraseModelsChoice => "erase-models-choice",
+    EraseModelsHelp => "erase-models-help",
+    EraseWarning => "erase-warning",
+    EraseCancel => "erase-cancel",
+    EraseOffline => "erase-offline",
+    EraseInUse => "erase-in-use",
+    EraseLocalBusy => "erase-local-busy",
+    EraseUnsent => "erase-unsent",
+    EraseRequesting => "erase-requesting",
+    EraseBusy => "erase-busy",
+    EraseFailed => "erase-failed",
+    EraseOldHelp => "erase-old-help",
+    EraseOldGuide => "erase-old-guide",
+    EraseRestarting => "erase-restarting",
+    EraseErasing => "erase-erasing",
+    EraseOwed => "erase-owed",
+    EraseIncomplete => "erase-incomplete",
+    EraseRemaining => "erase-remaining",
+    EraseRemHistory => "erase-rem-history",
+    EraseRemConnections => "erase-rem-connections",
+    EraseRemClaude => "erase-rem-claude",
+    EraseRemSettings => "erase-rem-settings",
+    EraseRemLogs => "erase-rem-logs",
+    EraseRemModels => "erase-rem-models",
+    EraseRemOther => "erase-rem-other",
+    EraseConnectionsHelp => "erase-connections-help",
+    EraseConnectionsGuide => "erase-connections-guide",
+    EraseTryAgain => "erase-try-again",
+    EraseRetryPending => "erase-retry-pending",
+    EraseMaintBusy => "erase-maint-busy",
+    EraseOpening => "erase-opening",
+    EraseComplete => "erase-complete",
+    EraseCompleteUnconfirmed => "erase-complete-unconfirmed",
+    ClearChatTitle => "clear-chat-title",
+    ClearChatOpen => "clear-chat-open",
 
     // Onboarding
     OnboardingClose => "onboarding-close",
@@ -578,6 +623,14 @@ impl Strings {
     pub fn with_app(&self, text: Text) -> String {
         let mut args = FluentArgs::new();
         args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
+        self.format(text.id(), Some(&args))
+    }
+
+    /// A text that names the assistant as well as the product.
+    pub fn with_names(&self, text: Text, assistant: &str) -> String {
+        let mut args = FluentArgs::new();
+        args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
+        args.set("assistant", assistant);
         self.format(text.id(), Some(&args))
     }
 
@@ -878,6 +931,31 @@ mod tests {
             format!(
                 "This profile was made by an older version of {app} and can't be erased, so nothing was deleted. Start a fresh profile instead."
             )
+        );
+    }
+
+    #[test]
+    fn the_erase_consent_names_the_assistant_and_the_product() {
+        let app = kumochi_protocol::constants::DISPLAY_NAME;
+        let strings = Strings::english();
+        assert_eq!(
+            strings.with_names(Text::EraseScopeHistory, "Mochi"),
+            "Mochi’s chat, every task, and all their messages and drawings"
+        );
+        assert_eq!(
+            strings.with_names(Text::ClearChatTitle, "Mochi"),
+            "Clear Mochi’s chat"
+        );
+        assert_eq!(
+            strings.with_app(Text::EraseWarning),
+            format!(
+                "This can’t be undone. Deletion can continue offline. You won’t be able to use this profile again until deletion finishes. {app} will restart. If it doesn’t reopen, open it again."
+            )
+        );
+        assert_eq!(
+            strings.get(Text::EraseModelsChoice),
+            "Also remove downloaded voice models",
+            "no size: installed models vary"
         );
     }
 

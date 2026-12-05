@@ -42,7 +42,16 @@ fn erased(event: LinkEvent) -> (u64, Option<u32>, EraseState) {
             generation,
             request,
             state,
+            ..
         } => (generation, request, state),
+        other => panic!("an erase report, got {other:?}"),
+    }
+}
+
+/// The link's word on whether an erase report's connection is maintenance's.
+fn classified(event: &LinkEvent) -> bool {
+    match event {
+        LinkEvent::ProfileErase { maintenance, .. } => *maintenance,
         other => panic!("an erase report, got {other:?}"),
     }
 }
@@ -56,6 +65,7 @@ fn an_unanswered_erase_fences_every_write_and_a_restart_is_no_lost_brain() {
     let mut runs = Runs::default();
     runs.connected(generation);
     runs.settings(ThreadId(1));
+    runs.profile_opened(generation);
     runs.confirm_erase(false, &KeyPaste::default(), |message| {
         link.handle.send_control(&session, message)
     })
@@ -91,7 +101,7 @@ fn an_unanswered_erase_fences_every_write_and_a_restart_is_no_lost_brain() {
         (generation, Some(1), EraseState::Busy)
     );
     assert_eq!(
-        runs.profile_erased(from, request, state),
+        runs.profile_erased(from, request, state, false),
         Some(EraseUpdate::Busy)
     );
     assert!(link.handle.send_control(&session, ControlToBrain::Pong));
@@ -145,10 +155,12 @@ fn a_maintenance_start_stays_connected_without_settings_and_takes_try_again() {
     let session = connected(next(&events));
     let generation = session.generation();
     report(&link.control, None, EraseState::Erasing);
-    assert_eq!(
-        erased(next(&events)),
-        (generation, None, EraseState::Erasing)
+    let first = next(&events);
+    assert!(
+        classified(&first),
+        "the first frame itself is maintenance's"
     );
+    assert_eq!(erased(first), (generation, None, EraseState::Erasing));
     thread::sleep(HANDSHAKE_TIMEOUT + Duration::from_secs(1));
     assert!(
         session.open(),
@@ -166,8 +178,10 @@ fn a_maintenance_start_stays_connected_without_settings_and_takes_try_again() {
     assert!(link.handle.send_control(&session, erase(1)));
     assert_eq!(read(&link.control), erase(1));
     report(&link.control, Some(1), EraseState::Incomplete { remaining });
+    let retried = next(&events);
+    assert!(classified(&retried), "a retry's answer stays maintenance's");
     assert_eq!(
-        erased(next(&events)),
+        erased(retried),
         (generation, Some(1), EraseState::Incomplete { remaining })
     );
     assert!(
@@ -267,6 +281,10 @@ fn restarting_ends_the_link_for_a_fresh_shell_but_try_again_in_maintenance_does_
         (ordinary.generation(), Some(1), EraseState::Restarting)
     );
     assert!(
+        link.restarting(),
+        "decided before the answer is heard, so a quit in between ends as the restart"
+    );
+    assert!(
         matches!(next(&states), LinkEvent::State(LinkState::Restarting)),
         "the link ends the connection without waiting for the brain to close it"
     );
@@ -331,10 +349,12 @@ fn an_answer_with_a_retry_state_doesnt_make_an_ordinary_connection_maintenance()
         (Some(1), EraseState::Incomplete { remaining }),
     ] {
         report(&control, request, state);
-        assert_eq!(
-            erased(next(&states)),
-            (session.generation(), request, state)
+        let event = next(&states);
+        assert!(
+            !classified(&event),
+            "{state:?} for {request:?} is no maintenance"
         );
+        assert_eq!(erased(event), (session.generation(), request, state));
         assert!(
             !link.send_control(&session, ControlToBrain::Pong),
             "{state:?} for {request:?} leaves the erase owed"
@@ -357,6 +377,28 @@ fn a_link_that_never_relaunches_ends_lost_instead_of_restarting() {
     assert!(link.send_control(&session, erase(1)));
     assert_eq!(read(&control), erase(1));
     drop((control, data));
+    assert!(matches!(next(&states), LinkEvent::State(LinkState::Failed)));
+    assert_eq!(link.refusal(), Some(Refusal::Lost));
+    assert!(!link.restarting());
+
+    let (link, states, brains) = scripted(
+        "erase-never-answered",
+        AudioSession::Legacy,
+        Relaunch::Never,
+    );
+    let (control, _data) = brains.recv_timeout(PATIENCE).expect("an attempt");
+    let session = connected(next(&states));
+    assert!(link.send_control(&session, erase(1)));
+    assert_eq!(read(&control), erase(1));
+    report(&control, Some(1), EraseState::Restarting);
+    assert_eq!(
+        erased(next(&states)),
+        (session.generation(), Some(1), EraseState::Restarting)
+    );
+    assert!(
+        !link.restarting(),
+        "an answered Restarting doesn't restart a link that never relaunches"
+    );
     assert!(matches!(next(&states), LinkEvent::State(LinkState::Failed)));
     assert_eq!(link.refusal(), Some(Refusal::Lost));
     assert!(!link.restarting());

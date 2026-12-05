@@ -366,7 +366,52 @@ error-config-unreadable = Your settings file can't be read, so changes aren't sa
 
 # Delete everything
 
+erase-group = Your data
+erase-title = Delete everything
+erase-row-help = Remove this profile’s data from this computer.
+erase-open = Delete…
+erase-confirm-title = Delete everything in this profile?
+erase-scope-history = { $assistant }’s chat, every task, and all their messages and drawings
+erase-scope-connections = This profile’s saved connections, keys and Claude Code sign-in folder. { $app } tries to sign out with the providers that support it.
+erase-scope-settings = Your settings and options, including the names you chose
+erase-scope-logs = { $app }’s diagnostic logs
+erase-outside = This won’t delete anything already sent to a provider, issues filed on GitHub, or exports and other files saved outside this profile. It won’t close your provider accounts or revoke your API keys.
+erase-models-choice = Also remove downloaded voice models
+erase-models-help = Leave unchecked to keep fully installed voice models.
+erase-warning = This can’t be undone. Deletion can continue offline. You won’t be able to use this profile again until deletion finishes. { $app } will restart. If it doesn’t reopen, open it again.
+erase-cancel = Cancel
+erase-offline = Connect to the background process to delete this profile.
+erase-in-use = Wait for the current operation to finish before deleting this profile.
+erase-local-busy = The request wasn’t sent. Wait for the current operation to finish.
+erase-unsent = Couldn’t send the request to the background process.
+erase-requesting = Requesting deletion…
+erase-busy = This profile is in use. Nothing was deleted. When the current work has finished, reopen { $app } to request deletion again.
+erase-failed = Couldn’t start deleting this profile. Nothing was deleted.
 erase-too-old = This profile was made by an older version of { $app } and can't be erased, so nothing was deleted. Start a fresh profile instead.
+erase-old-help = Starting fresh leaves the old profile and its saved sign-ins in place. Deleting the new profile can stop on those sign-ins too.
+erase-old-guide = How to start a fresh profile (opens in browser)
+erase-restarting = Restarting { $app } to check this profile…
+erase-erasing = Deleting this profile’s data…
+erase-owed = You can’t use this profile until deletion finishes. If you quit, { $app } will try again when you open it.
+erase-incomplete = Couldn’t finish deleting this profile.
+erase-remaining = Still to clear or verify:
+erase-rem-history = Chats, tasks and drawings
+erase-rem-connections = Saved connections and keys
+erase-rem-claude = Claude Code sign-in folder
+erase-rem-settings = Settings and names
+erase-rem-logs = Diagnostic logs
+erase-rem-models = Downloaded voice models
+erase-rem-other = Other profile files
+erase-connections-help = A saved sign-in may belong to another profile. If { $app } can’t tell, it leaves the sign-in alone. You may return to this page every time you open the app. Only remove a sign-in yourself if you know it’s yours. If you’re unsure, leave it in place.
+erase-connections-guide = What to do about remaining sign-ins (opens in browser)
+erase-try-again = Try again
+erase-retry-pending = Requesting another deletion attempt…
+erase-maint-busy = Another deletion attempt couldn’t start. This profile’s deletion is still pending.
+erase-opening = Opening the new profile…
+erase-complete = This profile’s local data was deleted.
+erase-complete-unconfirmed = This profile’s local data was deleted. Not all provider sign-outs were confirmed. You can check your sessions with your providers.
+clear-chat-title = Clear { $assistant }’s chat
+clear-chat-open = Clear…
 erase-others-left = { $count ->
     [one] 1 other { $app } sign-in entry was left in Windows Credential Manager. This profile didn't create it, so it wasn't touched. It may belong to another copy of { $app } or an earlier install.
    *[other] { $count } other { $app } sign-in entries were left in Windows Credential Manager. This profile didn't create them, so they weren't touched. They may belong to another copy of { $app } or an earlier install.

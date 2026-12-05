@@ -188,7 +188,9 @@ impl Drawing {
         let input = PrepareInput::new(ticket, before, SURFACE, Arc::clone(&self.theme))
             .map_err(|(error, _)| error)?;
         Ok(Some(StepInput::Live(
-            input.with_paint_cap(Some(PaintWork::LIMITS)),
+            input
+                .with_paint_cap(Some(PaintWork::LIMITS))
+                .reporting_cuts(),
         )))
     }
 
@@ -384,7 +386,8 @@ impl PrepareJob {
         let mut measure = ProfileMeasure::new(self.metrics);
         let (result, failed_prefix) = match input {
             Some(StepInput::Live(input)) => (
-                prepare(input, &mut measure, &self.cancel).map(|step| Some(step.after)),
+                prepare(input, &mut measure, &self.cancel)
+                    .map(|step| Some((step.after, step.labels_cut))),
                 false,
             ),
             Some(StepInput::Replay {
@@ -416,10 +419,10 @@ impl PrepareJob {
             return Prepared::Geometry;
         }
         match result {
-            Ok(Some(after)) => Prepared::Layout {
+            Ok(Some((after, shortened))) => Prepared::Layout {
                 bytes: after.resident_bytes(),
                 layout: Shared(Arc::new(after)),
-                shortened: measure.shortened(),
+                shortened,
             },
             Ok(None) => Prepared::VerifiedUncounted,
             Err(error) => match Prepared::from(error) {
