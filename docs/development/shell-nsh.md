@@ -201,14 +201,17 @@ stops its reads. There is no timer or tick in the pump: a deadline arrives as `D
 **The drawing's route.** `serve` is `run` with no stage route, which is what production runs, so
 the two routes and `TURNS` above are unchanged. Given a `Stage` (the drawing owner's tests do),
 `run` takes a third route, the stage thread's events, in the same rotation (link, native, stage),
-with a third turn per poll. After every event of any route the pump settles the drawing
-(`Driver::settle`, below) and keeps one timer, made by the stage's `timer` for the deadline settle
-returns. A new deadline replaces it and the old one drops, which cancels it (NativeShell's
+with a third turn per poll. After every event of any route, including each event within a link
+batch, the pump settles the drawing (`Driver::settle`, below) and keeps one timer, made by
+the stage's `timer` for the next deadline. A new deadline replaces it and the old one drops,
+which cancels it (NativeShell's
 `timer_until` cancels on drop). No deadline means no timer, so a drawing at rest never wakes the
 pump. The pump takes a queued event without registering a waiter, so a backlog on one route costs
 the idle ones nothing. When the link ends, the pump closes the stage route, so a later post comes
 back to the stage, and gives the events still queued to the painter so their leases come home,
 without applying them. A deadline already owed when the pump starts is armed before it first waits.
+Native events print only their kind in `Debug`: even a prepared drawing's worker result and
+metadata stay out of the output.
 
 A reconnect repeats the credential read and the brain launch that the start limit exists for, and
 the link's own attempt deadline can't interrupt them, so with no flag `Reconnecting` arms the
