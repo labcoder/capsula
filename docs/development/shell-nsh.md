@@ -107,12 +107,8 @@ link pump. The retire barrier drops the root's sender, but a dock held by a nest
 keeps its sender through teardown. Ordered quit waits for the single consumer to finish its
 last write within the same deadline. Incomplete construction releases whatever it acquired
 and reports secondary cleanup failures to the same owner.
-The core tray continues to log six lines on the UI thread
-(`crates/shell-core/src/platform/windows/presence/tray.rs`): `the tray icon was
-already gone`, `can't remove the partially initialized tray icon`, `the tray menu didn't get the
-foreground` and `can't restore focus after the tray menu`, fixed text alone, and `can't destroy a
-menu` and `can't nudge the tray menu closed` with the Win32 code. None of them takes the tooltip,
-a label or any other text. The tray's own notes in this crate (`the tray refused the icon`, `the
+The core tray logs fixed diagnostics, with Win32 codes for native cleanup errors. None takes
+the tooltip, a label or any other text. The tray's own notes in this crate (`the tray refused the icon`, `the
 tray icon couldn't be added back` and `the tray menu failed`) go to the pump as fixed text and are
 written on the blocking pool, as is `a retry is already pending`, since the Retry runs there.
 
@@ -669,6 +665,8 @@ at medium priority.
 The dock's first placement adds the core's tray icon to its proxy (`IDI_APPLICATION`). Primary
 activation toggles the panel; secondary activation opens the menu. Its
 tooltip joins the display name to the localized state word, never a task title or error detail.
+The secondary menu anchors to the registered icon rectangle, including on keyboard activation.
+If Explorer cannot report that rectangle, the menu does not open at an unrelated screen point.
 Explorer re-adds the latest wording on restart. A refused icon leaves the dock without a tray and is told to the pump. The menu's
 labels come from the English catalog once per proxy, its check follows the last placement Windows
 read back, and its Retry is greyed out unless the pump offered it. An available Retry is the
@@ -708,7 +706,7 @@ background fullscreen, and exclusive modes without a matching window are not det
 
 Only the process whose window is being checked supplies location-change events. A foreground
 switch updates that subscription and reads the new window's current bounds. While the tray
-proxy or typing panel holds focus, the subscription stays with the previous app because its
+menu or typing panel holds focus, the subscription stays with the previous app because its
 window can still affect the dock. Foreground, desktop, minimize, visibility, destroy and cloak
 events remain global.
 
@@ -781,11 +779,22 @@ A refusal discards a partial first window but hides a reused
 window without destroying its mounted field. The root keeps committed draft text in memory across both. Enter does
 not send a request, and the draft never enters the pump, logs or storage.
 
-The field handles Escape outside composition directly; the shared keyboard map and its ordering
-with other panel actions are not implemented here. Escape may restore the previous window only
-if the panel still has the foreground and the previous HWND still belongs to its original process.
-A confirmed departure to another app closes without restoring. An activation change within
-Kumochi or an input-method interaction is not by itself evidence of departure.
+### Keyboard and accessibility
+
+Double-tapping the shortcut or choosing Open Kumochi in the notification-area menu opens Chat.
+The overlay and hit proxy are not keyboard surfaces. The peek exposes names and hints for its
+pointer actions without advertising a keyboard stop or a separate Invoke action. The native menu
+offers the same Open and Retry actions with localized names, as well as Position and Quit. Retry
+still requires its live offer. The tray callback receiver does not own the popup: either the
+confirmed Chat handoff or a separate temporary menu window takes foreground for the menu.
+
+Chat's draft field is the only Tab stop. The expanded panel's eventual tree order is header,
+sections, content, then composer; it doesn't add stops for regions that haven't shipped.
+The editor's focused outline uses the theme's primary color, two logical pixels wide with a
+two-pixel gap. Escape outside composition may restore the previous window only if the panel
+still has the foreground and the previous HWND still belongs to its original process. A confirmed
+departure to another app closes without restoring. An activation change within Kumochi or an
+input-method interaction is not by itself evidence of departure.
 
 ## Capture exclusion
 
