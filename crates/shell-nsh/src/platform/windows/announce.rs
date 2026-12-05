@@ -7,9 +7,13 @@
 
 use std::ffi::c_void;
 use std::ptr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering, fence};
+use std::time::Instant;
 
-use nsh_core::element::{blocking, run_on_main_thread, spawn};
+use async_channel::Sender;
+use kumochi_shell_core::link::LinkHandle;
+use nsh_core::element::{Owner, blocking, spawn};
 use windows::Win32::Foundation::{E_NOINTERFACE, E_POINTER, HWND, S_OK};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
@@ -22,31 +26,69 @@ use windows::Win32::UI::Accessibility::{
 use windows::core::{BSTR, GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, Result};
 
 use super::binding;
-use crate::platform::shell::Announcement;
+use super::dock::{PeekOpening, peek_opening};
+use crate::platform::shell::{ANSWER, Announcement};
 
-/// Says `said` on the UI thread, which owns the dock's window; a failure is logged back here.
-pub(super) fn post(said: Announcement) {
-    let said = run_on_main_thread(move || say(&said).is_ok());
-    spawn(async move {
-        if !matches!(said.await, Ok(true)) {
-            drop(blocking(|| {
-                tracing::warn!("can't announce the peek's status");
-            }));
-        }
+pub(super) fn start(link: Option<LinkHandle>, root: Owner) -> Sender<(Announcement, Instant)> {
+    let (send, receive) = async_channel::unbounded::<(Announcement, Instant)>();
+    root.run(|| {
+        spawn(async move {
+            while let Ok((said, due)) = receive.recv().await {
+                if Instant::now() >= due {
+                    continue;
+                }
+                let said = Arc::new(said);
+                let link = link.clone();
+                let (answered, reply) = async_channel::bounded(1);
+                super::ask(
+                    move || deliver(&said, link.as_ref(), due, say),
+                    Some(due),
+                    root,
+                    move |answer| {
+                        answered.try_send(answer).ok();
+                    },
+                );
+                if reply.recv().await != Ok(Some(Some(true))) {
+                    drop(blocking(|| {
+                        tracing::warn!("can't announce the peek's status");
+                    }));
+                }
+            }
+        })
     });
+    send
 }
 
-/// Has a screen reader say `said` from the dock's window; nothing while no dock is bound or no
-/// client listens.
-fn say(said: &Announcement) -> Result<()> {
-    let Some(window) = binding::bound() else {
-        return Ok(());
+pub(super) fn post(speech: &Sender<(Announcement, Instant)>, said: Announcement) {
+    speech.try_send((said, Instant::now() + ANSWER)).ok();
+}
+
+pub(super) fn deliver(
+    said: &Announcement,
+    link: Option<&LinkHandle>,
+    due: Instant,
+    raise: impl FnOnce(HWND, &str) -> Result<()>,
+) -> Option<bool> {
+    if Instant::now() >= due || link.is_some_and(|link| link.is_quitting() || link.restarting()) {
+        return Some(true);
+    }
+    let opening = match peek_opening() {
+        PeekOpening::Busy => return None,
+        PeekOpening::Closed => return Some(true),
+        PeekOpening::Shown(id) => id,
     };
+    if !said.is_current(Some(opening)) {
+        return Some(true);
+    }
+    Some(binding::bound().is_none_or(|window| raise(window, said.text()).is_ok()))
+}
+
+fn say(window: HWND, text: &str) -> Result<()> {
     // SAFETY: a plain query with no arguments.
     if !unsafe { UiaClientsAreListening() }.as_bool() {
         return Ok(());
     }
-    let alert = Alert::provider(window, BSTR::from(said.text()));
+    let alert = Alert::provider(window, BSTR::from(text));
     // SAFETY: the provider outlives the call; UI Automation keeps its own reference.
     unsafe { UiaRaiseAutomationEvent(&alert, UIA_SystemAlertEventId) }
 }

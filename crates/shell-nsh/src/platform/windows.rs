@@ -124,6 +124,10 @@ impl Component for EmptyApp {
     type Props = EmptyAppProps;
     type Event = NoEvent;
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one root owns the pump and native routes"
+    )]
     fn view(props: EmptyAppProps, _: Scope<NoEvent>) -> impl IntoElement {
         let backstop = BACKSTOP
             .get()
@@ -165,6 +169,7 @@ impl Component for EmptyApp {
         let poster = natives.clone();
         let marker = element_ref();
         let copy = signal(shell::PeekCopy::default());
+        let speech = announce::start(link.clone(), root);
         let (kumo, mood) = bar_status(natives.clone());
         let quit_panel = Rc::clone(&panel);
         let acts = move |act: Act| match act {
@@ -195,7 +200,7 @@ impl Component for EmptyApp {
                 Next::Kumo(facts) => kumo.set(facts),
                 Next::Screen(next) => show(next),
                 Next::Drawable(most) => drawable.set(most),
-                Next::Announce(said) => announce::post(said),
+                Next::Announce(said) => announce::post(&speech, said),
                 Next::PeekCopy(lines) => copy.set(lines),
                 Next::Present(want) => drop(run_on_main_thread(move || dock::present(want))),
                 Next::SettleBar(id) => drop(run_on_main_thread(move || dock::preview(Some(id)))),

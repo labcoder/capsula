@@ -2,6 +2,7 @@
 //! `NativeShell` can pump posted work inside `WM_SIZE`; the placement turn owns nested display changes.
 
 use std::cell::{Cell, RefCell};
+use std::num::NonZeroU64;
 use std::rc::Rc;
 
 use async_channel::Sender;
@@ -70,6 +71,7 @@ thread_local! {
     static DISPLAY_CHANGED: Cell<bool> = const { Cell::new(false) };
     static PENDING_PREVIEW: Cell<Option<Change>> = const { Cell::new(None) };
     static PENDING_PRESENTATION: Cell<Option<Presentation>> = const { Cell::new(None) };
+    static LAST_PEEK_OPENING: Cell<u64> = const { Cell::new(0) };
     static CLEANUPS: RefCell<Option<Sender<CleanupFailure>>> = const { RefCell::new(None) };
     /// The proxy's window and destruction witness while its dock lives, for capture receipts,
     /// which a dock turn doesn't hold up.
@@ -163,6 +165,28 @@ impl Drop for DockUi {
 }
 
 impl DockUi {
+    fn read_shown(&mut self, window: HWND) -> bool {
+        let shown = presence::shown(window);
+        if !shown && let Some(g) = self.confirmed.as_mut() {
+            g.peek_opening = None;
+        }
+        shown
+    }
+
+    fn confirm(&mut self, mut g: DockGeometry) {
+        g.peek_opening = if g.peek_open() {
+            self.confirmed.and_then(|old| old.peek_opening).or_else(|| {
+                let next = LAST_PEEK_OPENING.get().checked_add(1)?;
+                LAST_PEEK_OPENING.set(next);
+                NonZeroU64::new(next)
+            })
+        } else {
+            None
+        };
+        self.confirmed = Some(g);
+        self.pointer.set(Some(g));
+    }
+
     fn upload(&mut self, g: DockGeometry) -> Result<(), WindowError> {
         let spans = |y| {
             g.visibility
@@ -200,6 +224,7 @@ impl DockUi {
 
     fn place(&mut self, window: HWND, g: DockGeometry) -> Outcome {
         for _ in 0..3 {
+            self.read_shown(window);
             if self.upload(g).is_err() {
                 continue;
             }
@@ -215,9 +240,8 @@ impl DockUi {
                 && binding::bounds(window) == Some(g.envelope)
                 && binding::bounds(self.proxy.hwnd()) == Some(g.proxy)
             {
-                self.confirmed = Some(g);
                 self.placed = true;
-                self.pointer.set(Some(g));
+                self.confirm(g);
                 self.tray.position.set(g.position.standard_index());
                 return Outcome::Done;
             }
@@ -298,6 +322,30 @@ pub(super) fn panel_geometry(ticket: u64) -> Option<DockGeometry> {
     geometry.filter(|g| g.panel == Some(ticket) && g.preview.is_none())
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum PeekOpening {
+    Busy,
+    Closed,
+    Shown(NonZeroU64),
+}
+
+pub(super) fn peek_opening() -> PeekOpening {
+    if busy() {
+        return PeekOpening::Busy;
+    }
+    let mut held = DOCK.take();
+    let opening = held
+        .as_mut()
+        .filter(|ui| !ui.destroyed.get())
+        .and_then(|ui| {
+            let window = binding::window(ui.surface)?;
+            ui.read_shown(window).then_some(ui.confirmed).flatten()
+        })
+        .and_then(|g| g.peek_opening);
+    DOCK.set(held);
+    opening.map_or(PeekOpening::Closed, PeekOpening::Shown)
+}
+
 pub(super) fn preview(settle: Option<u64>) {
     if busy() {
         let stamp = match PENDING_PREVIEW.get() {
@@ -357,6 +405,7 @@ fn apply(held: &mut Option<DockUi>, window: HWND, change: Change) -> Outcome {
             }
             Change::Preview(None) => {}
         }
+        let shown = ui.read_shown(window);
         if let (Some(old), Some(position)) = (ui.confirmed, ui.wanted) {
             let preview = ui.pointer.preview();
             let Some(mut g) = DockGeometry::new(
@@ -369,16 +418,18 @@ fn apply(held: &mut Option<DockUi>, window: HWND, change: Change) -> Outcome {
             };
             g.position = position;
             g.preview = preview;
-            let g = ui.picture.current().place(g);
-            if old == g && !matches!(change, Change::Present(_)) {
+            let mut g = ui.picture.current().place(g);
+            g.peek_opening = old.peek_opening.filter(|_| g.peek_open());
+            if shown && old == g && !matches!(change, Change::Present(_)) {
                 return Outcome::Done;
             }
-            if binding::bounds(window) == Some(g.envelope)
+            if shown
+                && binding::bounds(window) == Some(g.envelope)
                 && binding::bounds(ui.proxy.hwnd()) == Some(g.proxy)
                 && ui.upload(g).is_ok()
+                && ui.read_shown(window)
             {
-                ui.confirmed = Some(g);
-                ui.pointer.set(Some(g));
+                ui.confirm(g);
                 return Outcome::Done;
             }
             return ui.place(window, g);
@@ -653,6 +704,33 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn the_confirmed_peek_ticket_survives_refresh_but_not_a_drag_or_reopen() {
+        let _turn = turn();
+        let mut ui = DockUi::new(DOCK_SURFACE, [58, 21]).expect("a hidden proxy");
+        let open = DockGeometry::new(
+            Position::TopCenter,
+            [0, 0, 1920, 1080],
+            1.0,
+            Some(Visibility::Open),
+        )
+        .expect("a placed peek");
+        ui.confirm(open);
+        let first = ui.confirmed.unwrap().peek_opening.expect("first opening");
+        ui.confirm(open);
+        assert_eq!(ui.confirmed.unwrap().peek_opening, Some(first));
+        ui.confirm(DockGeometry {
+            preview: Some(Position::Center),
+            ..open
+        });
+        assert_eq!(ui.confirmed.unwrap().peek_opening, None);
+        ui.confirm(open);
+        assert_eq!(
+            ui.confirmed.unwrap().peek_opening.map(NonZeroU64::get),
+            Some(first.get() + 1)
+        );
+    }
+
+    #[test]
     fn a_live_dock_can_upload_its_band_through_each_scale_without_recreating_the_proxy() {
         let _turn = turn();
         let mut ui = DockUi::new(DOCK_SURFACE, [58, 21]).expect("a hidden proxy");
@@ -678,15 +756,12 @@ pub(super) mod tests {
         destroy(window);
     }
 
-    #[test]
-    fn a_stationary_proxy_gives_windows_the_current_mask_at_every_placement() {
-        use windows::Win32::Foundation::POINT;
+    pub(in crate::platform::windows) fn on_private_desktop<T>(run: impl FnOnce() -> T) -> T {
         use windows::Win32::System::StationsAndDesktops::{
             CloseDesktop, CreateDesktopW, DESKTOP_CONTROL_FLAGS, DESKTOP_CREATEWINDOW,
             DESKTOP_READOBJECTS, DESKTOP_WRITEOBJECTS, GetThreadDesktop, SetThreadDesktop,
         };
         use windows::Win32::System::Threading::GetCurrentThreadId;
-        use windows::Win32::UI::WindowsAndMessaging::WindowFromPoint;
         use windows::core::HSTRING;
 
         let _turn = turn();
@@ -709,7 +784,20 @@ pub(super) mod tests {
         .expect("private desktop");
         // SAFETY: only attaches this windowless thread; the input desktop never changes.
         unsafe { SetThreadDesktop(desktop) }.expect("test thread attached");
-        let hits = {
+        let result = run();
+        // SAFETY: the test windows have dropped; the original thread desktop remains live.
+        unsafe { SetThreadDesktop(original) }.expect("thread restored");
+        // SAFETY: the test created this desktop and no thread is attached now.
+        unsafe { CloseDesktop(desktop) }.expect("private desktop released");
+        result
+    }
+
+    #[test]
+    fn a_stationary_proxy_gives_windows_the_current_mask_at_every_placement() {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::WindowsAndMessaging::WindowFromPoint;
+
+        let hits = on_private_desktop(|| {
             let mut ui = DockUi::new(DOCK_SURFACE, [1, 1]).expect("test proxy");
             [
                 (0, None),
@@ -731,11 +819,7 @@ pub(super) mod tests {
                     (unsafe { WindowFromPoint(POINT { x: x + offset, y }) }) == ui.proxy.hwnd()
                 })
             })
-        };
-        // SAFETY: the test proxy has dropped; the original thread desktop remains live.
-        unsafe { SetThreadDesktop(original) }.expect("thread restored");
-        // SAFETY: the test created this desktop and no thread is attached now.
-        unsafe { CloseDesktop(desktop) }.expect("private desktop released");
+        });
         assert_eq!(
             hits,
             [
@@ -746,6 +830,161 @@ pub(super) mod tests {
                 [true, false, false, false],
             ]
         );
+    }
+
+    fn with_peek(run: impl FnOnce(HWND, Presentation, NonZeroU64)) {
+        use kumochi_shell_core::presence::role::{Report, Role};
+        use kumochi_shell_core::presence::surface::Binding;
+
+        on_private_desktop(|| {
+            let window = binding::tests::Window::top_level();
+            let _marker = binding::tests::dock_under(window.0);
+            let mut bind = Binding::new(Slot::Dock);
+            let request = bind
+                .bind(Report::wired(&[Role::Surfaces]), Instant::now())
+                .expect("wired");
+            assert_eq!(request.surface, DOCK_SURFACE);
+            assert_eq!(
+                binding::run(request, None).map(|r| r.outcome),
+                Some(Outcome::Done)
+            );
+            let geometry = DockGeometry::new(
+                Position::TopCenter,
+                [0, 0, 800, 600],
+                1.0,
+                Some(Visibility::Open),
+            )
+            .expect("fits");
+            let want = Presentation {
+                panel: None,
+                peek: Some(Visibility::Open),
+            };
+            assert_eq!(
+                with_dock(DOCK_SURFACE, window.0, |held| {
+                    let mut ui = DockUi::new(DOCK_SURFACE, [1, 1]).expect("test proxy");
+                    ui.wanted = Some(geometry.position);
+                    ui.picture.request(want);
+                    let outcome = ui.place(window.0, geometry);
+                    *held = Some(ui);
+                    outcome
+                }),
+                Outcome::Done
+            );
+            run(window.0, want, shown_opening());
+            let request = bind.retire().expect("bound");
+            assert_eq!(
+                binding::run(request, None).map(|r| r.outcome),
+                Some(Outcome::Done)
+            );
+        });
+    }
+
+    fn shown_opening() -> NonZeroU64 {
+        let PeekOpening::Shown(opening) = peek_opening() else {
+            panic!("expected a shown peek");
+        };
+        opening
+    }
+
+    #[test]
+    fn a_busy_turn_defers_speech_for_the_live_opening_but_not_for_a_closed_one() {
+        use std::sync::Arc;
+
+        use super::super::announce::deliver;
+        use crate::platform::shell::Announcement;
+
+        with_peek(|window, _, opening| {
+            let owner = Arc::new(());
+            let said = Announcement::fixture(opening, &owner);
+            let calls = Cell::new(0);
+            let now = Instant::now();
+            let try_delivery = || {
+                deliver(
+                    &said,
+                    None,
+                    now + Duration::from_secs(60),
+                    |target, word| {
+                        assert_eq!((target, word), (window, "Ready"));
+                        calls.set(calls.get() + 1);
+                        Ok(())
+                    },
+                )
+            };
+            assert_eq!(
+                inside(DOCK_SURFACE, window, Outcome::Done, || {
+                    assert_eq!(try_delivery(), None);
+                }),
+                Outcome::Done
+            );
+            assert_eq!((try_delivery(), calls.get()), (Some(true), 1));
+            assert_eq!(
+                inside(DOCK_SURFACE, window, Outcome::Done, || {
+                    assert_eq!(try_delivery(), None);
+                    present(Presentation::default());
+                }),
+                Outcome::Done
+            );
+            assert_eq!((try_delivery(), calls.get()), (Some(true), 1));
+        });
+    }
+
+    #[test]
+    fn hiding_a_still_bound_overlay_retires_its_opening_at_readback_and_placement() {
+        with_peek(|window, want, first| {
+            let bounds = binding::bounds(window);
+            presence::hide(window).expect("hidden without moving");
+            assert_eq!(binding::bounds(window), bounds);
+            assert_eq!(peek_opening(), PeekOpening::Closed);
+            present(want);
+            let second = shown_opening();
+            assert_ne!(first, second);
+
+            presence::hide(window).expect("hidden without moving");
+            present(want);
+            let third = shown_opening();
+            assert_ne!(second, third);
+            assert_eq!(binding::bounds(window), bounds);
+        });
+    }
+
+    #[test]
+    fn an_accepted_root_quit_drops_a_queued_alert_before_native_teardown() {
+        use kumochi_shell_core::link::LinkHandle;
+        use std::sync::Arc;
+
+        use super::super::announce::deliver;
+        use crate::platform::backstop::{Backstop, Limit};
+        use crate::platform::shell::{Announcement, Begun, Quit};
+
+        with_peek(|_, _, opening| {
+            let live = Arc::new(());
+            let said = Announcement::fixture(opening, &live);
+            let now = Instant::now();
+            let long = Duration::from_secs(60);
+            let backstop = Backstop::arm(Limit::Start(now), long, long, |_| {}).expect("backstop");
+            let link = LinkHandle::detached();
+            let quit = Quit::new(backstop, Some(link.clone()));
+            assert_eq!(
+                deliver(&said, Some(&link), now, |_, _| panic!("expired alert")),
+                Some(true)
+            );
+            assert!(matches!(quit.begin(), Some(Begun::Finish(_))));
+            assert_eq!(peek_opening(), PeekOpening::Shown(opening));
+            assert_eq!(
+                deliver(&said, Some(&link), now + long, |_, _| panic!("quit alert")),
+                Some(true)
+            );
+
+            let link = LinkHandle::detached();
+            link.mark_restarting();
+            assert!(!link.is_quitting());
+            assert_eq!(
+                deliver(&said, Some(&link), now + long, |_, _| panic!(
+                    "restart alert"
+                )),
+                Some(true)
+            );
+        });
     }
 
     #[test]

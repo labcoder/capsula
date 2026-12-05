@@ -777,6 +777,7 @@ fn peek_at(scale: f32) -> (DockGeometry, DockGeometry) {
     .expect("the monitor fits the dock");
     let open = DockGeometry {
         visibility: Some(Visibility::Open),
+        peek_opening: std::num::NonZeroU64::new(1),
         ..rest
     };
     (rest, open)
@@ -845,15 +846,204 @@ fn an_opening_says_the_status_alone_as_it_stands_at_that_moment() {
 }
 
 #[test]
+fn an_open_peek_announces_completion_and_distinct_failures_without_the_task() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(settings_at(1, DockPosition::TopCenter));
+    shell.native(NativeEvent::DockPlaced(Some(peek_at(1.0).1)), now);
+    assert_eq!(said(&mut shell).0, ["Ready"]);
+
+    let run = |thread, id, phase, error: Option<ErrorKey>| LinkEvent::RunState {
+        generation: 1,
+        thread: ThreadId(thread),
+        run: RunId(id),
+        phase,
+        error: error.map(Into::into),
+        origin: None,
+    };
+    let wall = i64::try_from(UNIX_EPOCH.elapsed().unwrap().as_millis()).unwrap();
+    let finished = |id, title: &str| LinkEvent::TaskAttention {
+        generation: 1,
+        completed: Some(Box::new(ThreadRow {
+            id: ThreadId(2),
+            title: title.into(),
+            updated_ms: wall,
+            kind: ThreadKind::Thread,
+            choice: None,
+            task: Some(TaskFact {
+                latest_run: Some(TaskRun {
+                    id: RunId(id),
+                    outcome: TaskRunOutcome::Done,
+                }),
+                last_activity_ms: wall,
+                state: TaskState::Done,
+            }),
+        })),
+        task: None,
+    };
+    for id in [7, 8] {
+        shell.apply(run(2, id, Phase::Thinking, None));
+        assert_eq!(said(&mut shell), (vec![], Some("Working".to_owned())));
+        shell.apply(run(2, id, Phase::Done, None));
+        shell.apply(finished(id, "private-task-title"));
+        let order: Vec<_> = shell
+            .owed
+            .iter()
+            .filter_map(|effect| match effect {
+                Owed::Next(Next::PeekCopy(copy)) if copy.first == "Done · private-task-title" => {
+                    Some("copy")
+                }
+                Owed::Next(Next::Announce(_)) => Some("announce"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(order, ["copy", "announce"]);
+        assert_eq!(
+            said(&mut shell),
+            (
+                vec!["Done".to_owned()],
+                Some("Done · private-task-title".to_owned())
+            )
+        );
+    }
+    for (id, cause, spoken) in [
+        (
+            9,
+            ErrorKey::UsageLimit,
+            "Your ChatGPT plan is used up for now.",
+        ),
+        (
+            10,
+            ErrorKey::AnthropicCredit,
+            "Your Anthropic account is out of credit.",
+        ),
+    ] {
+        shell.apply(run(1, id, Phase::Thinking, None));
+        assert_eq!(said(&mut shell).0, Vec::<String>::new());
+        shell.apply(run(1, id, Phase::Failed, Some(cause)));
+        assert_eq!(
+            said(&mut shell),
+            (vec![spoken.to_owned()], Some(spoken.to_owned()))
+        );
+    }
+    shell.apply(run(1, 11, Phase::Failed, Some(ErrorKey::AnthropicCredit)));
+    assert_eq!(
+        said(&mut shell).0,
+        ["Your Anthropic account is out of credit."],
+        "a distinct failed run need not show Working first"
+    );
+}
+
+#[test]
+fn queued_peek_speech_needs_both_the_native_opening_and_a_live_shell_claim() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    shell.apply(settings_at(1, DockPosition::TopCenter));
+    let (rest, first) = peek_at(1.0);
+    let second = DockGeometry {
+        peek_opening: std::num::NonZeroU64::new(2),
+        ..first
+    };
+    let queued = |shell: &mut Shell, g| {
+        shell.native(NativeEvent::DockPlaced(Some(g)), now);
+        shell
+            .owed
+            .drain(..)
+            .find_map(|event| match event {
+                Owed::Next(Next::Announce(said)) => Some(said),
+                _ => None,
+            })
+            .expect("one opening alert")
+    };
+    let old = queued(&mut shell, first);
+    assert_eq!(old.text(), "Ready");
+    assert_eq!(format!("{old:?}"), "Announcement { len: 5, .. }");
+    assert!(old.is_current(first.peek_opening));
+    assert!(!old.is_current(None), "UI already hid or replaced the peek");
+    assert!(
+        !old.is_current(second.peek_opening),
+        "the UI already reopened it"
+    );
+
+    shell.native(NativeEvent::DockPlaced(Some(rest)), now);
+    assert!(
+        !old.is_current(first.peek_opening),
+        "the reducer retired the old opening"
+    );
+    let next = queued(&mut shell, second);
+    assert!(next.is_current(second.peek_opening));
+    assert!(matches!(shell.closed(), Some(Act::Quit)));
+    assert!(
+        !next.is_current(second.peek_opening),
+        "quit was accepted before teardown"
+    );
+}
+
+#[test]
+fn an_erase_restart_revokes_queued_peek_speech_without_asking_the_link_to_quit() {
+    let now = Instant::now();
+    let link = LinkHandle::detached();
+    let (mut shell, _) = placed(link.clone(), now);
+    shell.apply(LinkEvent::Connected(session(1)));
+    let (_, open) = peek_at(1.0);
+    shell.native(NativeEvent::DockPlaced(Some(open)), now);
+    let queued = shell
+        .owed
+        .drain(..)
+        .find_map(|effect| match effect {
+            Owed::Next(Next::Announce(said)) => Some(said),
+            _ => None,
+        })
+        .expect("opening alert");
+    assert!(queued.is_current(open.peek_opening));
+    assert!(
+        shell
+            .apply(LinkEvent::State(LinkState::Restarting))
+            .is_none()
+    );
+    assert!(!queued.is_current(open.peek_opening));
+    assert!(
+        shell
+            .owed
+            .iter()
+            .any(|effect| matches!(effect, Owed::Act(Act::Restart)))
+    );
+    assert!(shell.closed().is_none());
+    assert!(!link.is_quitting());
+}
+
+#[test]
 fn nothing_is_announced_once_the_quit_begins() {
     let now = Instant::now();
     let (mut shell, _) = placed(LinkHandle::detached(), now);
     shell.apply(LinkEvent::Connected(session(1)));
+    let open = Some(peek_at(1.0).1);
+    shell.native(NativeEvent::DockPlaced(open), now);
+    let queued = shell
+        .owed
+        .drain(..)
+        .find_map(|effect| match effect {
+            Owed::Next(Next::Announce(said)) => Some(said),
+            _ => None,
+        })
+        .expect("opening alert");
+    let (proved, _proof) = async_channel::bounded(1);
+    shell.native(NativeEvent::QuitBegun(proved), now);
+    assert!(!queued.is_current(open.and_then(|g| g.peek_opening)));
+    shell.native(NativeEvent::DockPlaced(None), now);
+    shell.native(NativeEvent::DockPlaced(open), now);
+    assert_eq!(
+        said(&mut shell).0,
+        Vec::<String>::new(),
+        "before native teardown"
+    );
+
     let (told, settled) = async_channel::bounded(1);
     let retire = shell
         .native(NativeEvent::Quitting(told), now)
         .expect("the quit retires the binding at once");
-    let open = Some(peek_at(1.0).1);
     shell.native(NativeEvent::DockPlaced(open), now);
     assert_eq!(
         said(&mut shell).0,

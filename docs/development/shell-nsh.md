@@ -623,17 +623,21 @@ an animation frame.
 
 The peek never takes focus, so a screen reader hears it only through an announcement. The
 shared contract is `shell::Announcement` and its rule, `PeekVoice`: each time the confirmed
-geometry the view receives opens the peek (open, no Chat panel grown from it, no drag preview),
-the pump owes one `Next::Announce`. It is made after the event's copy is projected, so an
-opening at a completion hop's end says the status that shows from then. It carries the localized
-status alone (`Done`, `Needs you`, `The reply failed.`), never the task title the peek shows
-beside it, since a title can be the first line of the user's own turn; its `Debug` prints a
-length. A refreshed placement, a display change or a Chat panel isn't an opening, and once the
-quit begins nothing is announced. An announcement is polite where the platform has a polite
-level for a window without focus. The peek's lines carry no live region: the title is inline in
-the status sentence, so a change would be read unasked with it, and a change while the peek stays
-open is not announced yet. Chat takes focus as it opens, so Narrator reads its composer,
-whose accessible name is its placeholder.
+geometry opens the peek (no Chat panel or drag preview), the pump owes one `Next::Announce`.
+While it stays open, a newly displayed completion or failure speaks. Completions and run
+failures use the connection and run identity, so two runs can both say “Done” or the same
+failure. A refresh, a change to the task title, model or Retry offer, or the return to an
+existing Needs you notice after a completion doesn't speak. The alert carries only the
+localized status, never the task title, and its `Debug` prints a length.
+
+The adapter delivers in pump order and defers an alert during a nested native placement.
+Before raising it, the UI thread checks the opening read back as shown, the pump's live
+witness, and whether the link is quitting or restarting after an erase. Closing, replacing the
+peek with Chat or a drag preview, losing the dock, or ending the shell invalidates a queued alert.
+This does not cancel speech Windows already accepted.
+An announcement is polite where the platform has a polite level for a window without focus.
+There is no live region on the status sentence, where it would speak the title unasked. Chat
+takes focus as it opens, so Narrator reads its composer, whose accessible name is its placeholder.
 
 ```mermaid
 sequenceDiagram
