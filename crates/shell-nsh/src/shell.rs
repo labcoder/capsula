@@ -3,6 +3,7 @@
 //! thread.
 
 use std::cell::Cell;
+use std::fmt;
 use std::future::{Future, Pending, poll_fn};
 use std::pin::{Pin, pin};
 use std::task::{Context, Poll};
@@ -98,7 +99,6 @@ pub(crate) use peek::{DockGeometry, DockPicture, Presentation};
 
 /// What reaches the pump beside the link: the UI thread's answers, their deadlines, the bound
 /// window's end, and the quit.
-#[derive(Debug)]
 pub(crate) enum NativeEvent {
     /// Physical placement read back by the UI thread, or no confirmed line.
     DockPlaced(Option<DockGeometry>),
@@ -170,6 +170,40 @@ pub(crate) enum NativeEvent {
         )
     )]
     Prepared(Box<Completion>),
+}
+
+impl fmt::Debug for NativeEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::DockPlaced(_) => "DockPlaced",
+            Self::Anchored(_) => "Anchored",
+            Self::BarReleased { .. } => "BarReleased",
+            Self::Pointer(_) => "Pointer",
+            Self::PeekClicked => "PeekClicked",
+            Self::Fullscreen(_) => "Fullscreen",
+            Self::Receipt(_) => "Receipt",
+            Self::Due => "Due",
+            Self::Destroyed(_) => "Destroyed",
+            Self::QuitBegun(_) => "QuitBegun",
+            Self::Quitting(_) => "Quitting",
+            Self::Picked(_) => "Picked",
+            Self::Offered { .. } => "Offered",
+            Self::TrayLost(_) => "TrayLost",
+            Self::Noted(_) => "Noted",
+            Self::OpenTyping => "OpenTyping",
+            Self::TrayClicked => "TrayClicked",
+            Self::TrayOpen => "TrayOpen",
+            Self::Typing(_) => "Typing",
+            Self::Keys { .. } => "Keys",
+            Self::KeysLost => "KeysLost",
+            Self::Exclusion(_) => "Exclusion",
+            Self::Display(_) => "Display",
+            Self::WatchStarted { .. } => "WatchStarted",
+            Self::ScreenWoke => "ScreenWoke",
+            Self::Tick => "Tick",
+            Self::Prepared(_) => "Prepared",
+        })
+    }
 }
 
 /// What the dock's keys tell the pump: no key, layout or content.
