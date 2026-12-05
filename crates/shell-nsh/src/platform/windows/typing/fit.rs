@@ -51,22 +51,21 @@ impl<P: Copy + PartialEq> Fit<P> {
         !std::mem::replace(&mut self.out, true)
     }
 
-    /// The step's answer: the placement it installed, or none once it is gone.
+    /// The step's answer: the placement it installed, stale or not, or none once it is gone.
     pub(super) fn answer(&mut self, installed: Option<P>) -> Fitted<P> {
         self.out = false;
+        self.installed = installed;
         match installed {
-            Some(place) if self.wanted == Some(place) => {
-                self.installed = Some(place);
-                Fitted::Current(place)
-            }
+            Some(place) if self.wanted == Some(place) => Fitted::Current(place),
             Some(_) => Fitted::Again,
             None => Fitted::Lost,
         }
     }
 
-    /// Whether the newest placement's region is installed, so the panel may take the pointer.
+    /// Whether the newest placement's region is installed and no step may change it, so the panel
+    /// may take the pointer.
     pub(super) fn current(&self) -> bool {
-        self.installed.is_some() && self.installed == self.wanted
+        !self.out && self.installed.is_some() && self.installed == self.wanted
     }
 }
 
@@ -117,6 +116,22 @@ mod tests {
         assert_eq!(fit.answer(None), Fitted::Lost);
         assert!(!fit.current());
         assert!(fit.start(), "the answer ended the step");
+    }
+
+    #[test]
+    fn a_move_back_while_a_step_is_out_waits_for_the_region_it_installs() {
+        let mut fit = Fit::default();
+        fit.open('a');
+        assert!(fit.start());
+        assert_eq!(fit.answer(Some('a')), Fitted::Current('a'));
+        assert!(fit.want('b') && fit.start());
+        assert!(fit.want('a'));
+        assert!(!fit.current(), "the step out may install another region");
+        assert_eq!(fit.answer(Some('b')), Fitted::Again);
+        assert!(!fit.current(), "b is installed and a is wanted");
+        assert!(fit.start());
+        assert_eq!(fit.answer(Some('a')), Fitted::Current('a'));
+        assert!(fit.current());
     }
 
     #[test]
