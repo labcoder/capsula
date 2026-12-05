@@ -563,7 +563,8 @@ pub fn prepare(
 }
 
 /// Whether a label of `items` that its item didn't draw the same before measures taller than the
-/// shell's label page lets it be, at the width it's drawn at.
+/// shell's label page lets it be, at the width it's drawn at. Copies match one for one, so a
+/// third identical label beside two earlier ones is new.
 fn cuts_label(
     items: &[Item],
     before: &LayoutState,
@@ -575,7 +576,7 @@ fn cuts_label(
             .get(&item.handle)
             .and_then(|id| before.objects.get(id))
             .map(|object| &object.item.primitives);
-        for prim in &*item.primitives {
+        for (at, prim) in item.primitives.iter().enumerate() {
             let Prim::Text {
                 text,
                 style,
@@ -585,11 +586,12 @@ fn cuts_label(
             else {
                 continue;
             };
-            let same = |was: &Prim| {
+            let same = |was: &&Prim| {
                 matches!(was, Prim::Text { text: t, style: s, max_width: w, .. }
                     if t == text && s == style && w == max_width)
             };
-            if old.is_some_and(|old| old.iter().any(same)) {
+            let copy = item.primitives[..at].iter().filter(same).count();
+            if old.is_some_and(|old| old.iter().filter(same).count() > copy) {
                 continue;
             }
             if build.measure(text, *style, *max_width)?.y > crate::limits::MAX_LABEL_HEIGHT {

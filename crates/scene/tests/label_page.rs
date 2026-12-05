@@ -137,6 +137,20 @@ fn a_cut_label_cuts_no_later_step_and_changing_a_label_cuts_by_its_new_size() {
 }
 
 #[test]
+fn a_repeated_cut_label_cuts_the_step_that_adds_a_copy() {
+    let series = |id: &str| json!({"series":{"id":id,"in":"c","name":"10x400","data":[1,2]}});
+    let steps = [
+        json!([{"chart":{"id":"c","kind":"line"}}, series("a"), series("b")]),
+        json!([series("third")]),
+    ];
+    assert_eq!(
+        cuts(&steps),
+        [true, true],
+        "the legend draws a third copy of the name"
+    );
+}
+
+#[test]
 fn a_label_measured_but_never_drawn_cuts_nothing() {
     let chart =
         json!([{"chart":{"id":"c","kind":"line","box":[0,0,300,200],"x":{"label":"10x400"}}}]);

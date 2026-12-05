@@ -32,7 +32,8 @@ fn segoe_ui_samples_a_valid_profile_with_its_line() {
 /// The brain measures with the profile this shell sends, so it must count at least as many lines
 /// as DirectWrite lays out for the same label, width and style, or a label it thought fit the
 /// page would be cut, or one it laid out would overlap the next. DirectWrite's measure keeps only
-/// the lines that fit [`LABEL_HEIGHT`], so for a label it cut, the brain must measure past that.
+/// the lines that fit [`LABEL_HEIGHT`], so its count is compared as kept, and a label with more
+/// lines than fit, which it certainly cuts, must measure past that in the brain too.
 #[test]
 fn the_brain_never_counts_fewer_lines_than_directwrite() {
     let mut measure = segoe();
@@ -61,6 +62,18 @@ fn the_brain_never_counts_fewer_lines_than_directwrite() {
         for size in [base, base - 2.0, base * 0.8] {
             let line = measure.line(&font, size);
             let style = TextStyle { size, bold };
+            let kept = (LABEL_HEIGHT / line).floor();
+            let over = ["l"; 30].join("\n");
+            let shell = TextMeasure::measure(&mut measure, &over, style, None)
+                .expect("DirectWrite measures it");
+            let ours = brain
+                .measure(&over, style, None)
+                .expect("the brain measures it");
+            assert_eq!(
+                ((shell[1] / line).round(), ours[1] > LABEL_HEIGHT),
+                (kept, true),
+                "thirty lines are cut to {kept} at {size} px, bold {bold}"
+            );
             for width in [None, Some(40.0), Some(180.0), Some(3000.0)] {
                 for label in labels {
                     let shell = TextMeasure::measure(&mut measure, label, style, width)
@@ -75,14 +88,10 @@ fn the_brain_never_counts_fewer_lines_than_directwrite() {
                         "{size} px, bold {bold}, width {width:?}, label {} chars",
                         label.chars().count()
                     );
-                    if shell_lines >= (LABEL_HEIGHT / line).floor() {
-                        assert!(ours[1] > LABEL_HEIGHT, "a cut label fits the brain at {at}");
-                    } else {
-                        assert!(
-                            our_lines >= shell_lines,
-                            "{our_lines} < {shell_lines} lines at {at}"
-                        );
-                    }
+                    assert!(
+                        our_lines >= shell_lines,
+                        "{our_lines} < {shell_lines} lines at {at}"
+                    );
                 }
             }
         }
