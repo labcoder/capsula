@@ -43,11 +43,12 @@ fn a_job_runs_off_the_calling_thread_and_answers_once() {
     .expect("the threads start");
     spawn(Box::new(|_| thread::current().id()));
     let ran_on = answers.recv_timeout(WAIT).expect("the job answers");
+    drop(spawn);
     assert_ne!(ran_on, thread::current().id());
     assert_eq!(
-        answers.recv_timeout(Duration::from_millis(100)),
-        Err(mpsc::RecvTimeoutError::Timeout),
-        "one answer"
+        answers.recv_timeout(WAIT),
+        Err(mpsc::RecvTimeoutError::Disconnected),
+        "one answer, then the threads end"
     );
 }
 
@@ -148,38 +149,48 @@ fn the_profile_is_sampled_in_segoe_ui() {
 }
 
 #[test]
-fn a_held_probe_leaves_the_attempt_with_the_family_and_answers_the_next() {
+fn a_held_probe_leaves_the_attempt_with_the_family_and_answers_a_later_one() {
     let (release, probes) = (
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicUsize::new(0)),
     );
-    let answered = Arc::new(AtomicBool::new(false));
-    let (held, count, done) = (
+    let given = Arc::new(std::sync::Mutex::new(None));
+    let (held, count, deadline) = (
         Arc::clone(&release),
         Arc::clone(&probes),
-        Arc::clone(&answered),
+        Arc::clone(&given),
     );
-    let mut text = profiles("Test Family", move |_, _| {
+    let mut text = profiles("Test Family", move |_, by| {
         count.fetch_add(1, Ordering::SeqCst);
-        let released = until(&held);
-        done.store(true, Ordering::SeqCst);
-        released.then_some(PROFILE)
+        *deadline.lock().expect("the test never panics holding it") = Some(by);
+        until(&held).then_some(PROFILE)
     });
     let asked = Instant::now();
     let first = text(asked + Duration::from_millis(50));
     let waited = asked.elapsed();
+    let while_held = text(Instant::now() + Duration::from_millis(50)).profile;
     release.store(true, Ordering::SeqCst);
-    assert!(until(&answered), "the held probe answers once released");
-    let second = text(Instant::now() + WAIT);
+    let end = Instant::now() + WAIT;
+    let mut later = None;
+    while later.is_none() && Instant::now() < end {
+        later = text(Instant::now()).profile;
+        thread::sleep(Duration::from_millis(1));
+    }
+    let given = *given.lock().expect("the probe never panics holding it");
+    assert!(
+        given.is_some_and(|by| by <= asked + Duration::from_millis(50)),
+        "the probe got the attempt's deadline, not the budget's: {given:?}"
+    );
     assert_eq!(
         (
             first.profile,
             first.font_family.as_deref(),
             waited < Duration::from_secs(1),
-            second.profile,
+            while_held,
+            later,
             probes.load(Ordering::SeqCst),
         ),
-        (None, Some("Test Family"), true, Some(PROFILE), 1)
+        (None, Some("Test Family"), true, None, Some(PROFILE), 1)
     );
 }
 
@@ -190,11 +201,11 @@ fn a_missing_profile_is_probed_again_and_a_kept_one_needs_no_probe() {
     let mut text = profiles("Test Family", move |_, _| {
         (count.fetch_add(1, Ordering::SeqCst) > 0).then_some(PROFILE)
     });
-    let failed = text(Instant::now() + WAIT).profile;
-    let probed = text(Instant::now() + WAIT).profile;
+    let missing = text(Instant::now() + WAIT).profile;
+    let found = text(Instant::now() + WAIT).profile;
     let kept = text(Instant::now()).profile;
     assert_eq!(
-        (failed, probed, kept, probes.load(Ordering::SeqCst)),
+        (missing, found, kept, probes.load(Ordering::SeqCst)),
         (None, Some(PROFILE), Some(PROFILE), 2)
     );
 }

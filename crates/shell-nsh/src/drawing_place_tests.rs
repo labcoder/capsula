@@ -1,10 +1,8 @@
 //! Placement: the dock's settled geometry gives the drawings their stage, in its scale's units, and
 //! a frame goes out only while the open host shows at that scale.
 
-use std::sync::mpsc;
-use std::time::Duration;
-
 use kumochi_protocol::message::SceneDescriptorV1;
+use kumochi_render::HostEnd;
 use kumochi_scene::geom::{Rect, Vec2};
 use kumochi_shell_core::presence::geometry::Position;
 
@@ -51,10 +49,14 @@ impl Rig {
         self.driver().stage(opened);
     }
 
-    /// A's first step committed and prepared, then settled.
+    /// A's first step, a rectangle with no entrance so each change is one frame, committed and
+    /// prepared, then settled.
     fn commit(&mut self) {
+        let still = step(
+            r#"{"step":{"id":"a","put":[{"shape":{"id":"a","kind":"rect","box":[0,0,10,10],"enter":"none"}}]}}"#,
+        );
         self.frame(1, begin(A), 10);
-        self.frame(1, commit_frame(A, 0, rect("a")), 20);
+        self.frame(1, commit_frame(A, 0, still), 20);
         self.work();
         self.driver().settle();
     }
@@ -81,6 +83,7 @@ fn a_scale_change_places_in_the_new_units_and_paints_only_while_the_host_agrees(
     let painted = rig.answer(Outcome::Presented);
     rig.docked(dock(Position::BottomCenter, 1.5));
     let moved = rig.drawings.stage().expect("a stage");
+    rig.clear();
     let withheld = rig.answer(Outcome::Presented);
     rig.docked(dock(Position::BottomCenter, 1.0));
     let agreed = rig.answer(Outcome::Presented);
@@ -99,15 +102,98 @@ fn a_scale_change_places_in_the_new_units_and_paints_only_while_the_host_agrees(
 }
 
 #[test]
+fn a_display_change_fences_the_old_receipt_and_the_reopened_host_counts_once() {
+    let mut rig = Rig::new();
+    rig.docked(dock(Position::BottomCenter, 1.0));
+    rig.show();
+    rig.commit();
+    rig.docked(dock(Position::BottomCenter, 1.5));
+    let cleared = rig.clear();
+    let late = rig.answer(Outcome::Presented);
+    let before = rig.heard();
+    let host = rig.drawings.host.tracked().expect("the host is open");
+    let ended = rig.stage().report(Report::Ended {
+        host,
+        why: HostEnd::Display,
+    });
+    rig.driver().stage(ended);
+    rig.driver().settle();
+    let [request] = retires(&rig.stage().controls())[..] else {
+        panic!("the ended host is retired");
+    };
+    let retired = rig.stage().report(Report::Retired {
+        request,
+        host,
+        gone: true,
+    });
+    rig.driver().stage(retired);
+    rig.driver().settle();
+    let [(host, request)] = opens(&rig.stage().controls())[..] else {
+        panic!("one host reopens");
+    };
+    let opened = rig.stage().opened_at(host, request, 1.5);
+    rig.driver().stage(opened);
+    rig.driver().settle();
+    let painted = rig.answer(Outcome::Presented);
+    let shown_only = |heard: Vec<ControlToBrain>| -> Vec<_> {
+        let shown = |control: &ControlToBrain| matches!(control, ControlToBrain::StepShown { .. });
+        heard.into_iter().filter(shown).collect()
+    };
+    assert_eq!(
+        (
+            cleared,
+            late,
+            shown_only(before),
+            painted,
+            shown_only(rig.heard())
+        ),
+        (1, 1, vec![], 1, vec![shown(A, 0)])
+    );
+}
+
+#[test]
+fn a_mismatch_past_its_wait_refuses_the_drawing_and_agreement_brings_nothing_back() {
+    let mut rig = Rig::new();
+    rig.docked(dock(Position::BottomCenter, 1.0));
+    rig.show_at(1.5);
+    rig.commit();
+    rig.clear();
+    let asked = Instant::now();
+    let wait = rig.driver().settle().expect("the scale wait is armed");
+    rig.driver().due(wait);
+    rig.driver().settle();
+    let refused = failures(&rig.heard());
+    rig.docked(dock(Position::BottomCenter, 1.5));
+    let painted = rig.answer(Outcome::Presented);
+    assert!(wait <= asked + SCALE_WAIT, "{wait:?} after {asked:?}");
+    assert_eq!((refused, painted, failures(&rig.heard())), (1, 0, 0));
+}
+
+#[test]
 fn a_host_at_another_scale_paints_once_the_dock_settles_at_its_scale() {
     let mut rig = Rig::new();
     rig.docked(dock(Position::BottomCenter, 1.0));
     rig.show_at(1.5);
     rig.commit();
+    rig.clear();
     let withheld = rig.answer(Outcome::Presented);
     rig.docked(dock(Position::BottomCenter, 1.5));
     let agreed = rig.answer(Outcome::Presented);
     assert_eq!((withheld, agreed), (0, 1));
+}
+
+#[test]
+fn a_dock_moved_at_the_same_scale_draws_the_drawing_again_on_its_new_stage() {
+    let mut rig = Rig::new();
+    rig.docked(dock(Position::BottomCenter, 1.0));
+    rig.show();
+    rig.commit();
+    let painted = rig.answer(Outcome::Presented);
+    let before = rig.drawings.stage();
+    rig.docked(dock(Position::TopCenter, 1.0));
+    let moved = rig.answer(Outcome::Presented);
+    assert_ne!(rig.drawings.stage(), before);
+    assert_eq!((painted, moved), (1, 1));
 }
 
 #[test]
@@ -186,7 +272,7 @@ fn a_new_scene_after_a_removal_takes_the_best_stage_and_a_stale_frame_places_not
 #[test]
 fn the_started_owner_prepares_a_labelled_step_on_its_own_threads() {
     kumochi_scene::deferred::start().expect("the dropper starts");
-    let (answered, answers) = mpsc::channel();
+    let (answered, answers) = std::sync::mpsc::channel();
     let (mut drawings, _events) = Drawings::start(move |done| {
         answered.send(done).ok();
     })
@@ -204,7 +290,8 @@ fn the_started_owner_prepares_a_labelled_step_on_its_own_threads() {
     driver.connected();
     driver.described(1, &Bounded::default());
     driver.scene(1, Deferred::new(begin(A), 0), 10);
-    driver.scene(1, Deferred::new(commit_frame(A, 0, rect("a")), 0), 20);
+    let labelled = r#"{"step":{"id":"s","put":[{"shape":{"id":"a","kind":"rect","box":[0,0,120,40],"label":"Hello"}}]}}"#;
+    driver.scene(1, Deferred::new(commit_frame(A, 0, step(labelled)), 0), 20);
     while let Ok(done) = answers.recv_timeout(Duration::from_secs(5)) {
         driver.prepared(done);
         if driver.drawings.sample.is_some_and(|sample| sample.visible) {
@@ -212,7 +299,7 @@ fn the_started_owner_prepares_a_labelled_step_on_its_own_threads() {
         }
     }
     let failed = std::iter::from_fn(|| heard.try_recv().ok())
-        .filter(|control| failure(control))
+        .filter(failure)
         .count();
     assert_eq!(
         (drawings.sample.map(|sample| sample.visible), failed),

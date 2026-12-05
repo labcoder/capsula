@@ -36,9 +36,10 @@ pub(crate) fn workers(done: impl Fn(Completion) + Clone + Send + 'static) -> io:
     pool(FAMILY, done)
 }
 
-/// One thread per visible picture on one queue, so no picture's step waits behind another's; the
-/// presenter's job slots bound the queue. Each thread makes its own measure, since DirectWrite
-/// measures on the thread that made it, and the threads end once the returned spawn drops.
+/// One thread per visible picture on one queue, so four jobs run at once; the presenter's job
+/// slots, cancelled jobs included, bound what waits. Each thread makes its own measure, since
+/// DirectWrite measures on the thread that made it, and the threads end once the returned spawn
+/// drops.
 fn pool<T: 'static>(
     family: &'static str,
     done: impl Fn(T) + Clone + Send + 'static,

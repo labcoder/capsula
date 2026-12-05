@@ -57,6 +57,12 @@ pub(crate) struct Watchdog {
     pub(crate) generation: Option<u64>,
 }
 
+/// How long the drawings wait for the dock and the host to agree on a new scale before they're
+/// refused.
+// shortcut: a margin over a display change's dock pass and host reopen, neither measured; measure
+// both before drawings are switched on (OSC-1359).
+const SCALE_WAIT: Duration = Duration::from_secs(2);
+
 /// The stage thread's route to the pump: a lock-free queue as deep as [`SINK_EVENTS`], which the
 /// stage never has more unsettled than, and the pump's waker. The queue never waits, locks or
 /// allocates, and an event it can't take comes back; closing it ends posts, and the pump hears the
@@ -195,8 +201,11 @@ pub(crate) struct Drawings {
     dock: Option<DockGeometry>,
     /// The stage drawings were last given, kept through a panel closing while they show.
     placed: Option<Placed>,
-    /// The scale the open host shows at, from its open's receipt.
-    host_scale: Option<f32>,
+    /// The host and the scale it opened at, from its open's receipt.
+    host_scale: Option<(HostId, f32)>,
+    /// While the scales disagree, when the drawings are refused if they still do; none while they
+    /// agree.
+    mismatch: Option<Instant>,
     /// What the root must do: a sealed session's end.
     acts: Vec<Act>,
 }
@@ -222,6 +231,7 @@ impl Drawings {
             dock: None,
             placed: None,
             host_scale: None,
+            mismatch: None,
             acts: Vec::new(),
         }
     }
@@ -259,13 +269,14 @@ impl Drawings {
         self.placed.map(|placed| placed.stage())
     }
 
-    /// Whether a frame drawn now lands in the units it was placed in: false while the open host
-    /// shows at another scale than the dock settled at, until one catches up with the other.
+    /// Whether a frame drawn now lands in the units it was placed in: false while the host the
+    /// machine tracks shows at another scale than the dock settled at.
     fn scales_agree(&self) -> bool {
+        let tracked = self.host.tracked();
+        let host = self.host_scale.filter(|(host, _)| Some(*host) == tracked);
         let dock = self.dock.map(|g| g.scale);
-        self.host_scale
-            .zip(dock)
-            .is_none_or(|(host, dock)| host.to_bits() == dock.to_bits())
+        host.zip(dock)
+            .is_none_or(|((_, host), dock)| host.to_bits() == dock.to_bits())
     }
 
     /// The owed cut, once: true when a cut came since the last take.
@@ -474,7 +485,8 @@ impl Driver<'_> {
     }
 
     /// The pump's timer for [`Driver::settle`]'s deadline fired: the watchdog fires if its
-    /// deadline is past, and a painter due that is past asks after an overdue host.
+    /// deadline is past, a painter due that is past asks after an overdue host, and a scale wait
+    /// that is past refuses the drawings, again each wait while the scales still disagree.
     pub(crate) fn due(&mut self, now: Instant) {
         if let Some(watchdog) = self.drawings.watchdog.filter(|w| w.deadline <= now) {
             let Ok(()) = owner::watchdog_fired(self, watchdog.deadline, watchdog.generation);
@@ -483,6 +495,24 @@ impl Driver<'_> {
             self.drawings.asked = Some(due);
             owner::overdue(self, now);
         }
+        if self.drawings.mismatch.is_some_and(|at| at <= now) {
+            self.drawings.mismatch = Some(now + SCALE_WAIT);
+            owner::refuse(self, now);
+        }
+    }
+
+    /// Follows the scales at each settle. Losing agreement fences every frame submitted before,
+    /// so none counts in the old units, and starts the wait; regaining it ends the wait. Either
+    /// way the drawing is painted again once they agree.
+    fn follow_scales(&mut self, now: Instant) {
+        let drawings = &mut *self.drawings;
+        let agree = drawings.scales_agree();
+        if agree == drawings.mismatch.is_none() {
+            return;
+        }
+        drawings.mismatch = (!agree).then_some(now + SCALE_WAIT);
+        drawings.cut |= !agree;
+        drawings.dirty = true;
     }
 
     /// What the pump owes the drawing after each event, in order: the owed cut, so it fences
@@ -491,6 +521,7 @@ impl Driver<'_> {
     /// earliest deadline to wake for, the watchdog's or the painter's, none at rest.
     pub(crate) fn settle(&mut self) -> Option<Instant> {
         self.host_turn();
+        self.follow_scales(Instant::now());
         let mut failures = 0;
         loop {
             let now = Instant::now();
@@ -569,7 +600,7 @@ impl Driver<'_> {
                 if let (Ok(shown), Some(tracked)) = (result, host.tracked())
                     && tracked == opened
                 {
-                    drawings.host_scale = Some(shown.scale);
+                    drawings.host_scale = Some((opened, shown.scale));
                 }
                 done
             }
@@ -672,9 +703,9 @@ impl Driver<'_> {
         drawings.host.quit(port, &frames, terms);
     }
 
-    /// The watchdog's deadline or the painter's next due, whichever is first. A due already asked
-    /// and still standing is left out, so the pump never wakes for it again; a closed painter has
-    /// none.
+    /// The watchdog's deadline, the scale wait's or the painter's next due, whichever is first. A
+    /// due already asked and still standing is left out, so the pump never wakes for it again; a
+    /// closed painter has none.
     fn deadline(&self) -> Option<Instant> {
         let painter = &self.drawings.painter;
         let due = (!painter.closed())
@@ -682,7 +713,11 @@ impl Driver<'_> {
             .flatten()
             .filter(|due| Some(*due) != self.drawings.asked);
         let watchdog = self.drawings.watchdog.map(|watchdog| watchdog.deadline);
-        watchdog.into_iter().chain(due).min()
+        watchdog
+            .into_iter()
+            .chain(self.drawings.mismatch)
+            .chain(due)
+            .min()
     }
 
     /// One tick: a frame, and another tick while the drawing moves.

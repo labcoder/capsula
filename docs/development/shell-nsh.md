@@ -310,15 +310,18 @@ flowchart LR
   covers the primary monitor and maps logical to physical at its own `Opened.scale`. A display or
   DPI change reaches both apart: the dock's next pass settles at the new scale, which drops a kept
   stage, and the stage thread ends the host (`HostEnd::Display`), which reopens after its proof.
-  While the open host shows at a scale other than the dock's, `settle` paints nothing and the
-  changed sample stays owed, so no frame in the wrong units goes out or counts; it paints once
-  either side catches up, in either order. A dock that never settles again leaves the drawing
-  unpainted, with no deadline of its own.
+  While the host the machine tracks shows at a scale other than the dock's, `settle` paints
+  nothing and the changed sample stays owed. Losing agreement also cuts the painter, so a frame
+  submitted before in the old units can't count when its receipt comes back. It paints again
+  once either side catches up, in either order. If they still disagree `SCALE_WAIT` (2 s, not
+  yet measured) after agreement was lost, the drawings are refused, and again each wait while
+  they disagree, so a dock that never settles again can't leave a drawing pending.
 - **Preparation and text.** `Drawings::start` is what the switch builds: a presenter on the
   overlay surface staged by render's `Stager`, a `Painter` that shapes labels in `FAMILY`
   (Segoe UI) and posts to the route it returns, and the preparation threads
   (`drawing/prepare.rs`). There is one thread per visible picture on one async-channel queue, so
-  no picture's step waits behind another's; the presenter's job slots bound the queue. Each thread
+  four jobs run at once; the presenter's eight job slots, cancelled jobs included, bound what
+  waits. Each thread
   makes its own render `Measure` in `FAMILY`, since DirectWrite measures on the thread that made
   it, and hands each `Completion` to the pump as `NativeEvent::Prepared`. Without the family (off
   Windows) every label fails at once with the measure's failure. A job is enqueued without waiting;
@@ -328,7 +331,7 @@ flowchart LR
   once it has one, and always the family. So the profile, the preparation and the label raster
   use one text engine and one family.
 - **Not wired yet.** Narration, the plain escape, line repaints, activity and run changes do
-  nothing: this shell asks for plain narration and has no run state to update. Production builds
+  nothing: this shell asks for plain narration and has no run state to update. Production calls
   neither `Drawings::start` nor `text_profiles` (each carries `expect(dead_code)` outside tests),
   so it measures nothing, opens no host and still refuses every drawing. What the next parts
   inherit:
