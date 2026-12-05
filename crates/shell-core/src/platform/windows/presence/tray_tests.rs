@@ -1,6 +1,6 @@
 use std::cell::{Cell, RefCell};
 
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::Shell::{
     NIM_ADD, NIM_DELETE, NIM_SETVERSION, NIN_BALLOONSHOW, NIN_SELECT, NINF_KEY,
     NOTIFY_ICON_MESSAGE, NOTIFYICONDATAW,
@@ -98,27 +98,47 @@ fn a_cancelled_menu_picks_nothing() {
 #[test]
 fn tray_menu_dismissal_keeps_the_panel_and_never_overrides_another_foreground() {
     let panel = owner();
-    let taskbar = HWND(std::ptr::without_provenance_mut(2));
     let other = HWND(std::ptr::without_provenance_mut(3));
-    assert_eq!(
-        super::borrowed_foreground(Some(taskbar), panel, panel, taskbar),
-        None,
+    assert!(
+        !super::MenuTarget::Panel(panel).borrowed(panel),
         "Escape leaves the panel, not the taskbar, with the keyboard"
     );
-    assert_eq!(
-        super::borrowed_foreground(Some(taskbar), panel, other, taskbar),
-        None,
+    assert!(
+        !super::MenuTarget::Panel(panel).borrowed(other),
         "a click-away stays in the other app"
     );
-    assert_eq!(
-        super::borrowed_foreground(None, panel, panel, taskbar),
-        Some(taskbar),
-        "the ordinary proxy menu still returns the foreground it borrowed"
+    assert!(
+        super::MenuTarget::Popup(panel).borrowed(panel),
+        "the standalone menu hands foreground back while it still owns it"
     );
-    assert_eq!(
-        super::borrowed_foreground(None, panel, other, taskbar),
-        None
-    );
+    assert!(!super::MenuTarget::Popup(panel).borrowed(other));
+}
+
+#[test]
+fn the_tray_receiver_is_not_the_menu_owner_and_unconfirmed_foreground_refuses() {
+    let tray = add(None).expect("an icon");
+    taken();
+    let from = owner();
+    let destroyed = Cell::new(false);
+    tray.with_popup(&destroyed, |target, _, live| {
+        let hwnd = target.hwnd();
+        assert_ne!(hwnd, tray.data.hWnd, "the hit proxy does not host menus");
+        for refused in [false, true] {
+            assert!(
+                !super::menu_foreground(hwnd, from, live, || true, || from, |received| {
+                    assert_eq!(received, hwnd);
+                    !refused
+                }),
+                "neither an explicit refusal nor a successful call without the foreground admits tracking"
+            );
+        }
+        let front = Cell::new(from);
+        assert!(super::menu_foreground(hwnd, from, live, || true, || front.get(), |received| {
+            front.set(received);
+            true
+        }));
+        Ok(super::MenuExit::Refused)
+    }).unwrap();
 }
 
 #[test]
@@ -289,6 +309,66 @@ fn tray_menu_registration_is_terminal_across_explorer_restart_and_forget() {
 }
 
 #[test]
+fn a_context_menu_request_without_a_live_icon_never_uses_the_packed_point() {
+    let tray = add(None).expect("a test registration without an Explorer icon");
+    taken();
+    assert!(matches!(
+        tray.on_message(TRAY_MESSAGE, WPARAM(0x0014_FFF6), callback(WM_CONTEXTMENU)),
+        TrayMessage::Seen
+    ));
+}
+
+#[test]
+fn a_context_menu_opens_at_the_icon_even_on_a_negative_coordinate_display() {
+    let tray = add(None).expect("an icon");
+    taken();
+    assert!(matches!(
+        tray.on_message_with_icon_rect(
+            TRAY_MESSAGE,
+            WPARAM(0x0014_FFF6),
+            callback(WM_CONTEXTMENU),
+            || Some(RECT {
+                left: -80,
+                top: -26,
+                right: -60,
+                bottom: -6
+            }),
+        ),
+        TrayMessage::Menu([-80, -6])
+    ));
+}
+
+#[test]
+fn the_open_tray_menu_refuses_reentry_and_drops_a_pick_after_reregistration() {
+    let tray = add(None).expect("an icon");
+    taken();
+    let destroyed = Cell::new(false);
+    let pick = tray
+        .with_menu(&destroyed, |live| {
+            assert!(live());
+            assert_eq!(
+                tray.with_menu(&destroyed, |_| panic!("the second menu entered"))
+                    .unwrap(),
+                None
+            );
+            assert!(matches!(
+                send(&tray, tray.taskbar_created),
+                TrayMessage::ReAdded(Ok(()))
+            ));
+            assert!(!live());
+            Ok(Some(TrayPick::Retry))
+        })
+        .unwrap();
+    assert_eq!(pick, None, "a pick from the old icon must not dispatch");
+    assert_eq!(
+        tray.with_menu(&destroyed, |_| Ok(Some(TrayPick::Quit)))
+            .unwrap(),
+        Some(TrayPick::Quit),
+        "the new icon may open its own menu"
+    );
+}
+
+#[test]
 fn the_icon_routes_only_its_own_messages() {
     let created = WM_APP + 0x200;
     let tray = add(None).expect("an icon");
@@ -301,8 +381,8 @@ fn the_icon_routes_only_its_own_messages() {
         );
     }
     assert!(
-        matches!(action(WM_CONTEXTMENU), TrayMessage::Menu([-10, 20])),
-        "the secondary action requests the menu"
+        matches!(action(WM_CONTEXTMENU), TrayMessage::Seen),
+        "the secondary action needs a live icon rectangle to open the menu"
     );
     for event in [NIN_BALLOONSHOW, WM_MOUSEMOVE, WM_LBUTTONUP] {
         assert_eq!(
