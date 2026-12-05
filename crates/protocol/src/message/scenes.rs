@@ -266,6 +266,8 @@ pub enum SceneFailure {
     TextMeasure,
     /// The step's paint work passed the shell's cap: too many shapes to paint.
     PaintWork,
+    /// The picture's labels together passed the shell's label page: too much label text.
+    LabelPage,
 }
 
 #[cfg(test)]

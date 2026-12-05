@@ -20,8 +20,10 @@ use std::{
 };
 
 mod metrics;
+mod page;
 mod wide;
 pub use metrics::TextMetricsV1;
+pub use page::{Shelf, label_cell};
 pub use wide::{ProfileMeasure, WideMeasure};
 
 /// Text shaping parameters shared with painting.

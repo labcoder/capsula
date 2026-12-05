@@ -269,10 +269,15 @@ fn failures_round_trip_without_content() {
         SceneFailure::Residency,
         SceneFailure::TextMeasure,
         SceneFailure::PaintWork,
+        SceneFailure::LabelPage,
     ]) {
         assert_eq!(postcard::to_allocvec(&failure), Ok(vec![tag]));
         assert_eq!(decode::<SceneFailure>(&failure), Ok(failure));
     }
+    assert!(
+        postcard::from_bytes::<SceneFailure>(&[8]).is_err(),
+        "a reason past the last is refused, never read as another"
+    );
 }
 
 #[test]

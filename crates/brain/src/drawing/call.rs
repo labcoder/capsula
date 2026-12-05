@@ -72,6 +72,10 @@ const CLEARED_HINT: &str = concat!(
     paint_budget!(),
     "; begin a new scene with a new name and fewer or simpler shapes"
 );
+/// Follows a step whose picture's labels together don't fit the shell's label page.
+const LABEL_HINT: &str = "; the picture stays at its last shown step; its labels together are more text than one picture can hold; shorten or drop labels and call draw again";
+/// Follows such a step that left its scene with nothing shown, so it was removed.
+const LABEL_CLEARED_HINT: &str = "; nothing of this scene was shown, so it was removed; its labels together are more text than one picture can hold; begin a new scene with a new name and shorter or fewer labels";
 /// Follows any early stop once the run accepts no further draw call.
 const SPENT_HINT: &str = "; no further draw call will be accepted in this turn";
 /// Follows each refusal of a screen scene, which no correction of the call can draw.
@@ -108,6 +112,13 @@ pub enum CallError {
     /// The shell couldn't paint a step of the call's scene: it held too many shapes.
     #[error("drawing.TooMuchToPaint")]
     TooMuchToPaint {
+        /// Nothing of the scene was shown, so it was removed.
+        cleared: bool,
+    },
+    /// The shell couldn't draw a step of the call's scene: its picture's labels together don't
+    /// fit the shell's label page.
+    #[error("drawing.TooMuchLabelText")]
+    TooMuchLabelText {
         /// Nothing of the scene was shown, so it was removed.
         cleared: bool,
     },
@@ -216,7 +227,10 @@ impl CallEnd {
                 (Remaining::Nothing, _) => SPENT_HINT,
                 (
                     Remaining::Calls,
-                    CallError::Step(_) | CallError::Token(_) | CallError::TooMuchToPaint { .. },
+                    CallError::Step(_)
+                    | CallError::Token(_)
+                    | CallError::TooMuchToPaint { .. }
+                    | CallError::TooMuchLabelText { .. },
                 ) => FULL_HINT,
                 (Remaining::Steps, CallError::Step(_) | CallError::Token(_))
                     if self.drawn.is_empty() || cleared =>
@@ -226,6 +240,10 @@ impl CallEnd {
                 (Remaining::Steps, CallError::Step(_) | CallError::Token(_)) => DRAWN_RETRY_HINT,
                 (Remaining::Steps, CallError::TooMuchToPaint { cleared: false }) => PAINT_HINT,
                 (Remaining::Steps, CallError::TooMuchToPaint { cleared: true }) => CLEARED_HINT,
+                (Remaining::Steps, CallError::TooMuchLabelText { cleared: false }) => LABEL_HINT,
+                (Remaining::Steps, CallError::TooMuchLabelText { cleared: true }) => {
+                    LABEL_CLEARED_HINT
+                }
                 _ => "",
             });
         } else {

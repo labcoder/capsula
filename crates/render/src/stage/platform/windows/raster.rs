@@ -28,6 +28,7 @@ use windows::Win32::{
         CoUninitialize,
     },
 };
+use kumochi_scene::display::label_cell;
 use windows_numerics::Vector2;
 
 use super::text::Shaper;
@@ -206,11 +207,10 @@ impl Raster {
             .shaper
             .shaped(&self.text16, size, weight, max_width, align)
             .ok_or(Failure::Label)?;
-        let [Some(width), Some(height), Some(baseline)] = [
-            whole(shaped.size[0].ceil() + 2.0),
-            whole(shaped.size[1].ceil() + 2.0),
+        let (Some([width, height]), Some(baseline)) = (
+            label_cell(shaped.size),
             whole(shaped.ascent.round() + 1.0),
-        ] else {
+        ) else {
             return Err(Failure::Label);
         };
         let label = Label {

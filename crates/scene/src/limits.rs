@@ -10,6 +10,11 @@ pub const MAX_JSON_DEPTH: usize = 16;
 pub const MAX_ID_CHARS: usize = 40;
 /// Maximum Unicode scalar values in text.
 pub const MAX_TEXT_CHARS: usize = 400;
+/// The label page, `[width, height]` in pixels: every label of one picture gets a cell on it.
+pub const LABEL_PAGE: [u16; 2] = [2048, 320];
+/// Labels one page holds [reservation]: the most the shell's sheet reserves, not the usual
+/// limit, since the page fills first.
+pub const MAX_PAGE_LABELS: usize = 4_096;
 /// The widest a label lays out, in logical pixels: the shell's label page less a cell's margin.
 /// Wider text wraps at it, in the brain's measure as in the shell's.
 pub const MAX_LABEL_WIDTH: f32 = 2_046.0;

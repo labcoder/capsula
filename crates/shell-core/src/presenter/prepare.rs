@@ -102,7 +102,8 @@ impl PrepareJob {
         }
     }
 
-    /// Prepares on the calling worker thread until done or cancelled.
+    /// Prepares on the calling worker thread until done or cancelled, then admits the picture
+    /// only when its labels all fit the renderer's label page.
     pub fn run(self, measure: &mut dyn TextMeasure) -> Completion {
         let cancel = self.cancel;
         let mut result = self.input.map(|input| {
@@ -111,6 +112,7 @@ impl PrepareJob {
                 measure,
                 &cancel,
             )
+            .and_then(|step| step.after.fit_label_page(measure, &cancel).map(|()| step))
         });
         let full_after = result.as_ref().map_or(0, PreparedStep::retained_bytes);
         let owner_bytes = result.as_ref().map_or(0, PreparedStep::owner_bytes);

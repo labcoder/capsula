@@ -414,6 +414,56 @@ fn a_failed_preparation_cuts_its_scene_with_a_content_free_reason() {
     );
 }
 
+/// Measures every label at 1,100 by 150 pixels: two cells share the label page, a third can't.
+struct Wide;
+
+impl kumochi_scene::display::TextMeasure for Wide {
+    fn measure(
+        &mut self,
+        _text: &str,
+        _style: kumochi_scene::display::TextStyle,
+        _width: Option<f32>,
+    ) -> Result<[f32; 2], kumochi_scene::display::MeasureError> {
+        Ok([1100.0, 150.0])
+    }
+}
+
+fn labels(count: usize) -> Step {
+    let put: Vec<String> = (0..count)
+        .map(|n| format!(r#"{{"text":{{"id":"t{n}","at":[10,10],"text":"t"}}}}"#))
+        .collect();
+    step(&format!(r#"{{"step":{{"id":"s","put":[{}]}}}}"#, put.join(",")))
+}
+
+#[test]
+fn a_picture_whose_labels_pass_the_label_page_is_refused_while_preparing() {
+    let ready = ControlToBrain::StepReady {
+        run: RUN,
+        scene: LIVE,
+        index: 0,
+    };
+    let (mut presenter, now) = live();
+    begin(&mut presenter, LIVE, now);
+    let job = only_job(commit(&mut presenter, LIVE, 0, labels(2), now).expect("a matching step"));
+    let effects = presenter
+        .completed(job.run(&mut Wide), ms(now, 5))
+        .expect("an answer");
+    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&presenter.take_ready()), [&ready]);
+
+    let (mut presenter, now) = live();
+    begin(&mut presenter, LIVE, now);
+    let job = only_job(commit(&mut presenter, LIVE, 0, labels(3), now).expect("a matching step"));
+    let effects = presenter
+        .completed(job.run(&mut Wide), ms(now, 5))
+        .expect("an answer");
+    assert_eq!(
+        controls(&effects),
+        [&failed(LIVE, 0, SceneFailure::LabelPage)]
+    );
+    assert!(presenter.take_ready().is_empty());
+}
+
 #[test]
 fn each_prepared_step_is_announced_once_and_a_refused_or_late_one_never() {
     let ready = |index| ControlToBrain::StepReady {
