@@ -35,6 +35,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
+          persist-credentials: false
       # Share the routing rule without putting another job on the critical path.
       - &select_checks
         name: Select checks
@@ -86,7 +87,7 @@ jobs:
           printf '%s\n' "base=$BASE" "full=$full" "gpui=$gpui" "nsh=$nsh" "deny=$deny" >> "$GITHUB_OUTPUT"
           echo "CI selection: full=$full, GPUI=$gpui, NativeShell=$nsh, deny=$deny"
       - name: Install the pinned toolchain
-        run: |
+        run: &install_toolchain |
           $PSNativeCommandUseErrorActionPreference = $true
           rustup toolchain install
           $pinned = ((rustup show active-toolchain) -split '\s+')[0]
@@ -134,27 +135,36 @@ jobs:
         if: steps.select.outputs.nsh == 'true'
         run: cargo clippy -p kumochi-shell-nsh --all-targets --locked -- -D warnings
 
-  # Keeps the single job's id, so its cache key and the cache main already saved still match.
+  # Main warms one cache with all test variants; the parallel lanes share it read-only.
   check:
     if: github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'cloud-ci') && (github.event.action != 'labeled' || github.event.label.name == 'cloud-ci'))
-    name: test
+    name: ${{ matrix.lane == 'variants' && 'test (NativeShell, first light)' || 'test' }}
     runs-on: windows-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: ${{ fromJSON(github.ref == 'refs/heads/main' && '["all"]' || '["workspace", "variants"]') }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
+          persist-credentials: false
       - *select_checks
       - name: Install the pinned toolchain
-        run: rustup toolchain install
+        if: &lane_has_tests >-
+          (matrix.lane != 'variants' && steps.select.outputs.gpui == 'true') ||
+          (matrix.lane != 'workspace' && steps.select.outputs.nsh == 'true')
+        run: *install_toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: *lane_has_tests
         with:
           # rust-cache doesn't hash a virtual workspace's root manifest, where the profiles live.
           key: ${{ hashFiles('Cargo.toml') }}
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --workspace --exclude kumochi-shell-nsh --locked
-        if: steps.select.outputs.full == 'true'
+        if: matrix.lane != 'variants' && steps.select.outputs.full == 'true'
         env:
           # The tests mostly wait on processes, pipes and deadlines, so 4 threads keep 2 vCPUs busy.
           RUST_TEST_THREADS: 4
@@ -162,26 +172,26 @@ jobs:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
       - name: Test (GPUI shell only)
-        if: steps.select.outputs.full == 'false' && steps.select.outputs.gpui == 'true'
+        if: matrix.lane != 'variants' && steps.select.outputs.full == 'false' && steps.select.outputs.gpui == 'true'
         run: cargo test -p kumochi-shell --locked
         env:
           RUST_TEST_THREADS: 4
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
       - name: Test (NativeShell shell)
-        if: steps.select.outputs.nsh == 'true'
+        if: matrix.lane != 'workspace' && steps.select.outputs.nsh == 'true'
         run: cargo test -p kumochi-shell-nsh --locked
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
       - name: Test (first light's link refuses here)
-        if: steps.select.outputs.full == 'true'
+        if: matrix.lane != 'workspace' && steps.select.outputs.full == 'true'
         run: cargo test -p kumochi-shell-core --features first-light --locked --lib first_light
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
       - run: cargo test -p gpui-pre-windows --locked --lib vsync
-        if: steps.select.outputs.gpui == 'true'
+        if: matrix.lane != 'variants' && steps.select.outputs.gpui == 'true'
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
