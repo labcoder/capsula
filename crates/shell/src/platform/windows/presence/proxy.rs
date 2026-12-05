@@ -47,6 +47,7 @@ impl ProxyState {
     fn menu(&self) -> TrayMenu<'_> {
         TrayMenu {
             open: None,
+            settings: None,
             position_menu: &self.labels.position_menu,
             positions: &self.labels.positions,
             retry: &self.labels.retry,
@@ -328,7 +329,7 @@ fn messages(state: Rc<ProxyState>) -> Messages {
                             send(&state.hover.events, PresenceEvent::Retry);
                         }
                         Ok(Some(TrayPick::Quit)) => send(&state.hover.events, PresenceEvent::Quit),
-                        Ok(None | Some(TrayPick::Open)) => {}
+                        Ok(None | Some(TrayPick::Open | TrayPick::Settings)) => {}
                         Err(error) => tracing::warn!(?error, "the tray menu failed"),
                     }
                     return Some(LRESULT(0));

@@ -86,6 +86,7 @@ fn name(act: Option<&Act>) -> &'static str {
         Some(Act::Opened) => "opened",
         Some(Act::Reconnecting) => "reconnecting",
         Some(Act::Quit) => "quit",
+        Some(Act::Restart) => "restart",
         Some(Act::End(..)) => "end",
         Some(Act::Waiting) => "waiting",
         Some(Act::Retry(_)) => "retry",
@@ -375,7 +376,7 @@ fn a_quit_asked_twice_runs_once_and_arms_the_grace() {
         Limit::Start(Instant::now()),
         Duration::from_millis(50),
         NEVER,
-        move || fired.send(()).expect("the test is listening"),
+        move |_| fired.send(()).expect("the test is listening"),
     )
     .expect("the backstop starts");
     let link = LinkHandle::detached();
@@ -395,7 +396,7 @@ fn a_quit_asked_twice_runs_once_and_arms_the_grace() {
 
 #[test]
 fn a_quit_with_no_link_quits_at_once() {
-    let backstop = Backstop::arm(Limit::Start(Instant::now()), NEVER, NEVER, || {})
+    let backstop = Backstop::arm(Limit::Start(Instant::now()), NEVER, NEVER, |_| {})
         .expect("the backstop starts");
     assert!(matches!(
         Quit::new(backstop, None).begin(),
@@ -657,6 +658,7 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Typing(ask)) => format!("{ask:?}"),
             Owed::Next(Next::Exclusion(ask, _)) => format!("{:?} {:?}", ask.op, ask.slot),
             Owed::Next(Next::Wake(_)) => "wake".to_owned(),
+            Owed::Next(Next::Screen(_)) => "screen".to_owned(),
             Owed::Next(Next::DockPlaced(_)) => "placed".to_owned(),
             Owed::Next(Next::Present(want)) => match want.panel {
                 Some(id) => format!("panel {id} mask {:?}", want.peek),

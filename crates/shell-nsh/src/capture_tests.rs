@@ -19,7 +19,7 @@ const COVERED: [Slot; 3] = [Slot::Dock, Slot::Proxy, Slot::Text];
 type Out = (Ask, Option<Held>);
 
 /// A shell connected on generation 1 with its dock bound and placed, and what it sends.
-fn connected(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
+pub(super) fn connected(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
     let mut link = LinkHandle::detached();
     let heard = link.record_controls();
     let mut shell = Shell::new(link);
@@ -429,6 +429,23 @@ fn a_closing_panels_last_pixels_stay_fenced_until_its_own_hidden_receipt() {
         Err(Refusal::TypingChanging)
     );
     shell.native(NativeEvent::Typing(TypingEvent::Hidden(1)), now);
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
+}
+
+/// The app window isn't one of the exclusion's slots, so a capture waits for it to close.
+#[test]
+fn a_shown_app_window_refuses_a_capture_until_it_closes() {
+    let now = Instant::now();
+    let (mut shell, _) = connected(now);
+    shell.native(NativeEvent::Picked(Pick::Settings), now);
+    assert_eq!(shell.page, Page::Settings);
+    assert_eq!(
+        shell.request_capture(HOLD, ADMITTED, now),
+        Err(Refusal::Busy)
+    );
+    assert_eq!(ops(&asks(&mut shell)), []);
+    let window = shell.window;
+    shell.native(NativeEvent::Erase(Press::Close { window }), now);
     assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
 }
 

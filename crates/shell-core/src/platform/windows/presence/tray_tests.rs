@@ -56,6 +56,7 @@ static NO_LABELS: [String; 9] = [const { String::new() }; 9];
 fn enabled() -> TrayMenu<'static> {
     TrayMenu {
         open: None,
+        settings: None,
         position_menu: "",
         positions: &NO_LABELS,
         retry: "",
