@@ -35,6 +35,7 @@ use crate::platform::{self, Connection, HANDSHAKE_TIMEOUT, PipeClient, RETRY_DEL
 #[cfg(any(test, feature = "test-support"))]
 use crate::speaker;
 
+mod erase;
 mod microphone;
 mod narrated;
 pub mod output;
@@ -739,9 +740,9 @@ struct Shared {
     refusal: OnceLock<Refusal>,
     /// A maintenance start's connection, or zero: it takes only `Quitting` and `EraseProfile`.
     erase_fence: AtomicU64,
-    /// The connection an unanswered erase was sent on, or zero. It takes only `Quitting` and
-    /// `EraseProfile` until Busy or Failed.
-    erase_owed: AtomicU64,
+    /// The erase a connection sent and its brain hasn't settled: that connection takes only
+    /// `Quitting` until the answer to that request is Busy, Failed or `TooOld`.
+    erase_owed: erase::OwedErase,
     /// An erase ended an ordinary link: the shell exits with `SHELL_EXIT_RESTART`.
     restart: AtomicBool,
 }
@@ -1033,7 +1034,7 @@ impl Shared {
 
     fn erase_fenced(&self, generation: u64) -> bool {
         generation != 0
-            && (self.erase_owed.load(Ordering::SeqCst) == generation
+            && (self.erase_owed.on(generation)
                 || self.erase_fence.load(Ordering::SeqCst) == generation)
     }
 
@@ -1575,7 +1576,8 @@ impl LinkHandle {
 
     /// Queues a control message for `session`'s brain. False when the connection ended or the
     /// mailbox refused. Stop, drawing clears and scene refusals don't take the outbox lock. Once an
-    /// erase is sent or reported, the connection takes only `Quitting` and `EraseProfile`.
+    /// erase is sent or reported, the connection takes only `Quitting` and `EraseProfile`, and
+    /// no `EraseProfile` while the one it sent is unsettled.
     /// shortcut: control Debug prints physical points for assertions; use only redacted kinds if adding diagnostics here.
     #[expect(
         clippy::too_many_lines,
@@ -1665,26 +1667,40 @@ impl LinkHandle {
             }
             return queued;
         }
-        let owed = erase.then(|| shared.erase_owed.swap(session.generation, Ordering::SeqCst));
-        let queued = shared
+        let generation = session.generation;
+        // The fence, the erase's debt and the queue change together under the outbox, so no
+        // write passes an erase queued meanwhile and an erase that isn't queued owes nothing.
+        shared
             .outbox(session, |outbox| {
+                if shared.erase_fenced(generation) && !erase && message != ControlToBrain::Quitting
+                {
+                    return false;
+                }
+                let owed = match &message {
+                    ControlToBrain::EraseProfile { request, .. } => {
+                        let Some(replaced) = shared.erase_owed.owe(generation, *request) else {
+                            return false;
+                        };
+                        Some((*request, replaced))
+                    }
+                    _ => None,
+                };
                 if let ControlToBrain::ClearMainChat { after_turns, .. } = &mut message {
                     *after_turns = outbox.submits.load(Ordering::SeqCst);
                 }
                 let queued = send(&outbox.control, &mut outbox.queued_input, message);
-                if !queued && mutation {
-                    shared.lose(session.generation, &session.alive);
-                    shared.abort_connection(session.generation, &outbox.pipe);
+                if !queued {
+                    if mutation {
+                        shared.lose(generation, &session.alive);
+                        shared.abort_connection(generation, &outbox.pipe);
+                    }
+                    if let Some((request, replaced)) = owed {
+                        shared.erase_owed.unsend(generation, request, replaced);
+                    }
                 }
                 queued
             })
-            .unwrap_or(false);
-        if let Some(owed) = owed
-            && !queued
-        {
-            shared.erase_owed.store(owed, Ordering::SeqCst);
-        }
-        queued
+            .unwrap_or(false)
     }
 
     /// Offers the preference without interrupting a queued pair's work.
@@ -1708,6 +1724,9 @@ impl LinkHandle {
         let shared = &self.shared;
         shared
             .outbox(session, |outbox| {
+                if shared.erase_fenced(session.generation) {
+                    return Err(Denied::Stale);
+                }
                 let input = &mut outbox.queued_input;
                 if input.hold.is_some() || input.settings_answers != 0 || self.voice_stop_pending()
                 {
@@ -1772,14 +1791,14 @@ impl LinkHandle {
             _ => None,
         };
         let out = DataOut::Submit(message);
-        if !session.open()
-            || self.shared.erase_fenced(session.generation)
-            || (mic.is_some() && self.is_quitting())
-        {
+        if !session.open() || (mic.is_some() && self.is_quitting()) {
             return false;
         }
         #[cfg(any(test, feature = "test-support"))]
         if let Some(recording) = &self.recording {
+            if self.shared.erase_fenced(session.generation) {
+                return false;
+            }
             let mut out = out;
             let DataOut::Submit(message) = &mut out else {
                 return false;
@@ -1791,7 +1810,10 @@ impl LinkHandle {
         }
         self.shared
             .outbox(session, |outbox| {
-                if mic.is_some() && self.is_quitting() {
+                // Under the outbox, so a microphone packet can't follow an erase queued meanwhile.
+                if self.shared.erase_fenced(session.generation)
+                    || mic.is_some() && self.is_quitting()
+                {
                     return false;
                 }
                 let turn = matches!(
@@ -2239,7 +2261,7 @@ impl Link {
             // An erase unanswered on an ordinary connection outranks every reason it ended.
             if self.relaunch == Relaunch::Ordinary
                 && attempt.generation.get().is_some_and(|&generation| {
-                    self.shared.erase_owed.load(Ordering::SeqCst) == generation
+                    self.shared.erase_owed.on(generation)
                         && self.shared.erase_fence.load(Ordering::SeqCst) != generation
                 })
             {
@@ -2731,8 +2753,11 @@ fn watch(
     attendance: &mut Attendance,
 ) {
     let mut named = (RunId(0), ThreadId(0));
+    let mut opening = true;
     loop {
-        match frame::read::<ControlToShell>(&mut &*control, Pipe::Control) {
+        let read = frame::read::<ControlToShell>(&mut &*control, Pipe::Control);
+        let first = std::mem::take(&mut opening);
+        match read {
             Ok(None) => return,
             Ok(Some(ControlToShell::SpeechDecisionTaken(key))) => {
                 if !queued
@@ -2939,28 +2964,35 @@ fn watch(
                 }
             }
             Ok(Some(ControlToShell::ProfileErase { request, state })) => {
+                // A maintenance connection is one whose brain's first frame told it the erase
+                // unasked; only there do the retry's states mean anything. Only the answer to the
+                // request this connection owes lets it go, and maintenance's Incomplete lets the
+                // next Try again.
+                let maintenance = shared.erase_fence.load(Ordering::SeqCst) == generation;
                 match state {
-                    // Only an answer lets the erase go; a start never sends these unasked.
-                    EraseState::Busy | EraseState::Failed | EraseState::TooOld
-                        if request.is_some() =>
+                    EraseState::Erasing | EraseState::Incomplete { .. }
+                        if first && request.is_none() =>
                     {
-                        shared.erase_owed.store(0, Ordering::SeqCst);
-                    }
-                    EraseState::Busy
-                    | EraseState::Failed
-                    | EraseState::TooOld
-                    | EraseState::Restarting => {}
-                    EraseState::Complete { .. } => {
-                        if shared.erase_fence.load(Ordering::SeqCst) == generation {
-                            *attendance = Attendance::Handover;
-                        }
-                    }
-                    EraseState::Erasing | EraseState::Incomplete { .. } => {
                         shared.erase_fence.store(generation, Ordering::SeqCst);
-                        if request.is_none() && queued.is_some() {
+                        if queued.is_some() {
                             shared.output.excuse_registration(generation);
                         }
                     }
+                    EraseState::Complete { .. } if maintenance => {
+                        *attendance = Attendance::Handover;
+                    }
+                    _ => {}
+                }
+                if let Some(request) = request
+                    && match state {
+                        EraseState::Busy | EraseState::Failed | EraseState::TooOld => true,
+                        EraseState::Incomplete { .. } => maintenance,
+                        EraseState::Erasing
+                        | EraseState::Restarting
+                        | EraseState::Complete { .. } => false,
+                    }
+                {
+                    shared.erase_owed.settle(generation, request);
                 }
                 // Restarting ends the connection here, whether or not the brain closes it.
                 if events

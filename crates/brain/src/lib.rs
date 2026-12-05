@@ -739,34 +739,37 @@ async fn serve(
                 tracing::info!("no shell connected; exiting");
                 return Ok(None);
             }
-            Session::ShellLost => {
-                let plan = brain.crashes.plan(std::time::Instant::now());
-                if !brain.clear_before_relaunch(&plan.clear).await {
-                    tracing::error!("drawing clears were not confirmed; not relaunching the shell");
-                    continue;
-                }
-                let Some(delay) = plan.delay else {
-                    tracing::error!("the shell keeps crashing; not relaunching it");
+            Session::ShellLost | Session::Restart => {
+                let Some(delay) = relaunch_delay(brain, &session).await else {
                     continue;
                 };
-                tracing::warn!(?delay, "the shell died; relaunching it");
                 let (exited, exit) = oneshot::channel();
                 launched = Some(exit);
                 relaunches.spawn(relaunch(identity.shell_image.clone(), delay, exited));
             }
-            // Asked for, not a crash: no count, no backoff and no drawing clear.
-            Session::Restart => {
-                tracing::info!("the shell asked for a fresh one; starting it");
-                let (exited, exit) = oneshot::channel();
-                launched = Some(exit);
-                relaunches.spawn(relaunch(
-                    identity.shell_image.clone(),
-                    Duration::ZERO,
-                    exited,
-                ));
-            }
         }
     }
+}
+
+/// How long after its shell ended the brain starts another, or none. A shell that asked for a
+/// fresh one (`Session::Restart`) gets it at once: no crash count, no backoff and no drawing
+/// clear. A lost shell is a crash: counted, its drawings cleared and its relaunch backed off.
+async fn relaunch_delay(brain: &mut Brain, ended: &Session) -> Option<Duration> {
+    if *ended == Session::Restart {
+        tracing::info!("the shell asked for a fresh one; starting it");
+        return Some(Duration::ZERO);
+    }
+    let plan = brain.crashes.plan(std::time::Instant::now());
+    if !brain.clear_before_relaunch(&plan.clear).await {
+        tracing::error!("drawing clears were not confirmed; not relaunching the shell");
+        return None;
+    }
+    let Some(delay) = plan.delay else {
+        tracing::error!("the shell keeps crashing; not relaunching it");
+        return None;
+    };
+    tracing::warn!(?delay, "the shell died; relaunching it");
+    Some(delay)
 }
 
 /// A fresh shell an erase that may be recorded owes: `main` starts it as the brain's last act,

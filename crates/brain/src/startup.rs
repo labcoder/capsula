@@ -93,9 +93,14 @@ pub(super) async fn run_admitted(
     let receipt = match erase::owed(profile.data_dir()) {
         Ok(None) => None,
         Ok(Some(_)) => {
-            let maintained = lifecycle.maintain(&profile).await;
-            // Its capability goes however maintenance ended; the ordinary start publishes anew.
-            lifecycle.retract_capability();
+            let maintained = lifecycle
+                .maintain(
+                    &profile,
+                    erase_profile,
+                    credential::store,
+                    credential::delete,
+                )
+                .await;
             let Some(complete) = maintained? else {
                 return Ok(None);
             };
@@ -112,7 +117,7 @@ pub(super) async fn run_admitted(
         let brain = lifecycle.stages.brain.as_mut().expect("started brain");
         brain.owe_erase_receipt(receipt);
     }
-    let identity = lifecycle.publish_capability()?;
+    let identity = lifecycle.publish_capability(credential::store)?;
     tracing::info!(target: STARTUP_LOG_TARGET, incarnation = ?identity.incarnation, build = BUILD_ID, "listening");
     let brain = lifecycle.stages.brain.as_mut().expect("started brain");
     let ended = serve(&mut lifecycle.pipes, &identity, brain).await;
@@ -207,7 +212,10 @@ impl Lifecycle {
         Ok(self)
     }
 
-    fn publish_capability(&mut self) -> Result<Identity, BrainError> {
+    fn publish_capability(
+        &mut self,
+        store: impl FnOnce(u32, &Capability) -> Result<(), credential::CredentialError>,
+    ) -> Result<Identity, BrainError> {
         let mut bytes = [0; CAPABILITY_LEN];
         getrandom::fill(&mut bytes)?;
         let identity = Identity {
@@ -215,24 +223,41 @@ impl Lifecycle {
             incarnation: Incarnation(getrandom::u64()?),
             shell_image: self.exe.with_file_name(SHELL_EXE),
         };
-        credential::store(self.session, &identity.capability)
-            .map_err(BrainError::publish_refused)?;
+        store(self.session, &identity.capability).map_err(BrainError::publish_refused)?;
         self.published = true;
         Ok(identity)
     }
 
     /// Serves a start that owes an erase until it's complete or the shell quits: the `Complete` it
     /// reached, or none. It runs before logging and before anything else of the profile opens.
-    /// The first attempt runs before the capability is published, since the erase removes the
-    /// instance capability it finds; a publication that fails then ends only the serving.
+    /// `erase` erases the profile, `store` publishes the capability and `delete` retracts it.
+    /// Whichever way maintenance ends, it asks `delete` to retract the capability it published; the
+    /// ordinary start publishes anew.
     async fn maintain(
         &mut self,
         profile: &Arc<SessionLock>,
+        erase: impl Fn(&Arc<SessionLock>) -> Remaining + Clone + Send + 'static,
+        store: impl FnOnce(u32, &Capability) -> Result<(), credential::CredentialError>,
+        delete: impl FnOnce(u32) -> Result<(), credential::CredentialError>,
+    ) -> Result<Option<EraseState>, BrainError> {
+        let maintained = self.serve_erase(profile, erase, store).await;
+        self.retract_capability(delete);
+        maintained
+    }
+
+    /// The first attempt runs before the capability is published, since the erase removes the
+    /// instance capability it finds; a publication that fails then ends only the serving.
+    async fn serve_erase(
+        &mut self,
+        profile: &Arc<SessionLock>,
+        erase_profile: impl Fn(&Arc<SessionLock>) -> Remaining + Clone + Send + 'static,
+        store: impl FnOnce(u32, &Capability) -> Result<(), credential::CredentialError>,
     ) -> Result<Option<EraseState>, BrainError> {
         let remote_confirmed = erase::remote_confirmed(profile.data_dir());
         let lock = Arc::clone(profile);
         let erase = move || {
             let lock = Arc::clone(&lock);
+            let erase_profile = erase_profile.clone();
             tokio::task::spawn_blocking(move || {
                 let remaining = erase_profile(&lock);
                 if remaining.is_empty() {
@@ -246,7 +271,7 @@ impl Lifecycle {
         if matches!(first, EraseState::Complete { .. }) {
             return Ok(Some(first));
         }
-        let identity = self.publish_capability()?;
+        let identity = self.publish_capability(store)?;
         let epochs = &mut self.stages.epochs;
         let incarnation = identity.incarnation;
         let maintained = self
@@ -296,9 +321,12 @@ impl Lifecycle {
         settled && ended && released
     }
 
-    /// Deletes the capability this lifecycle published, the item its session names.
-    fn retract_capability(&mut self) {
-        if self.published && credential::delete(self.session).is_ok() {
+    /// Deletes the capability this lifecycle published, the item its session names, with `delete`.
+    fn retract_capability(
+        &mut self,
+        delete: impl FnOnce(u32) -> Result<(), credential::CredentialError>,
+    ) {
+        if self.published && delete(self.session).is_ok() {
             self.published = false;
         }
     }
