@@ -12,6 +12,9 @@ pub(super) struct Erase {
     /// opens the profile again.
     maintenance: Option<Maintenance>,
     notice: Option<Notice>,
+    /// The last retry offer's id: each Incomplete's offer is new, so a press made for an older
+    /// one spends nothing.
+    offers: u64,
 }
 
 /// One connection's erase.
@@ -37,8 +40,8 @@ enum Offer {
     None,
     /// The user's one confirmation on an ordinary connection.
     Consent,
-    /// Try again after this maintenance connection's current Incomplete.
-    Retry,
+    /// Try again after this maintenance connection's current Incomplete, under its id.
+    Retry(u64),
 }
 
 /// Where Delete everything stands for the views: the Privacy row, the maintenance page and
@@ -84,10 +87,11 @@ pub enum Maintenance {
     /// The connection was lost, or a new one hasn't said yet.
     Starting,
     Erasing,
-    /// These are left. `retry` is this connection's one Try again after this Incomplete.
+    /// These are left. `retry` is the id of this connection's one Try again after this
+    /// Incomplete, while it stands.
     Incomplete {
         remaining: Remaining,
-        retry: bool,
+        retry: Option<u64>,
     },
     /// Try again was sent and isn't answered.
     Retrying,
@@ -190,6 +194,12 @@ impl Erase {
 }
 
 impl Runs {
+    /// The link said this connection is maintenance's: nothing it sends opens the profile.
+    #[must_use]
+    pub fn maintenance_connection(&self) -> bool {
+        self.erase.connection.maintenance
+    }
+
     /// An accepted ordinary settings snapshot from connection `generation`: the profile is open,
     /// so maintenance is over and this connection's one confirmation may go.
     pub fn profile_opened(&mut self, generation: u64) {
@@ -240,21 +250,24 @@ impl Runs {
         outcome
     }
 
-    /// Try again: the one retry this maintenance connection's current Incomplete allows. The
-    /// press spends it, sent or not; the brain keeps the models choice it recorded.
+    /// Try again: the one retry offer `offer`, while it is this maintenance connection's current
+    /// one. The press spends it, sent or not; the brain keeps the models choice it recorded.
     ///
     /// # Errors
     /// Busy unless that offer stands; Offline with no connection or when the link won't send it.
-    pub fn try_again(&mut self, send: impl FnOnce(ControlToBrain) -> bool) -> Result<(), Refused> {
+    pub fn try_again(
+        &mut self,
+        offer: u64,
+        send: impl FnOnce(ControlToBrain) -> bool,
+    ) -> Result<(), Refused> {
         if self.connection.is_none() {
             return Err(Refused::Offline);
         }
         let erase = &mut self.erase;
-        if !erase.connection.maintenance
-            || std::mem::take(&mut erase.connection.offer) != Offer::Retry
-        {
+        if !erase.connection.maintenance || erase.connection.offer != Offer::Retry(offer) {
             return Err(Refused::Busy);
         }
+        erase.connection.offer = Offer::None;
         erase.send(false, send)?;
         erase.maintenance = Some(Maintenance::Retrying);
         Ok(())
@@ -282,21 +295,26 @@ impl Runs {
     ) -> Option<EraseUpdate> {
         let erase = &mut self.erase;
         let connection = &mut erase.connection;
+        // An answer is to the request this connection owes, and while one is owed an unasked
+        // frame changes nothing.
         if connection.generation != Some(generation)
-            || request.is_some_and(|request| connection.pending != Some(request))
+            || (request.is_some() || connection.pending.is_some()) && request != connection.pending
         {
             return None;
         }
         if maintenance {
             let (now, offer) = match state {
                 EraseState::Erasing => (Maintenance::Erasing, Offer::None),
-                EraseState::Incomplete { remaining } => (
-                    Maintenance::Incomplete {
-                        remaining,
-                        retry: false,
-                    },
-                    Offer::Retry,
-                ),
+                EraseState::Incomplete { remaining } => {
+                    erase.offers += 1;
+                    (
+                        Maintenance::Incomplete {
+                            remaining,
+                            retry: None,
+                        },
+                        Offer::Retry(erase.offers),
+                    )
+                }
                 EraseState::Complete { .. } => (Maintenance::Opening, Offer::None),
                 EraseState::Busy | EraseState::Failed | EraseState::TooOld if request.is_some() => {
                     (Maintenance::Busy, Offer::None)
@@ -342,7 +360,10 @@ impl Runs {
             return EraseStatus::Maintenance(match maintenance {
                 Maintenance::Incomplete { remaining, .. } => Maintenance::Incomplete {
                     remaining,
-                    retry: connection.offer == Offer::Retry,
+                    retry: match connection.offer {
+                        Offer::Retry(id) => Some(id),
+                        Offer::None | Offer::Consent => None,
+                    },
                 },
                 other => other,
             });
