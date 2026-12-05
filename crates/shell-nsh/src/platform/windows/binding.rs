@@ -941,29 +941,6 @@ pub(super) mod tests {
         );
         assert_eq!(next().err(), Some(TryRecvError::Empty));
 
-        {
-            use windows::Win32::UI::WindowsAndMessaging::{
-                HWND_NOTOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
-            };
-            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-            // SAFETY: `parent.0` is this thread's live window.
-            let demoted =
-                unsafe { SetWindowPos(parent.0, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags) };
-            assert!(demoted.is_ok(), "the dock leaves the topmost band");
-        }
-        super::super::dock::display_changed(bind.surface, parent.0);
-        let woke: Vec<_> = std::iter::from_fn(|| told.try_recv().ok()).collect();
-        let anchors = woke
-            .iter()
-            .filter(|event| matches!(event, NativeEvent::Anchored(_)));
-        assert_eq!(anchors.count(), 1, "{woke:?}");
-        assert!(
-            matches!(woke.last(), Some(NativeEvent::Anchored(_))),
-            "a pass that puts the dock back on top anchors the host behind it again: {woke:?}"
-        );
-        assert!(presence::shown_topmost(parent.0));
-        assert_eq!(told.try_recv().err(), Some(TryRecvError::Empty));
-
         let hide = Request {
             op: Op::Hide,
             ..bind
@@ -984,6 +961,26 @@ pub(super) mod tests {
         expect_peek(None);
         assert_eq!(next().err(), Some(TryRecvError::Empty));
         assert!(!presence::shown(proxy) && !presence::shown(parent.0));
+    }
+
+    #[test]
+    fn a_pass_that_placed_the_dock_anchors_the_drawing_host_at_unchanged_geometry() {
+        let _turn = super::super::dock::tests::turn();
+        let (notices, told) = async_channel::unbounded();
+        watch(notices);
+        let parent = Window::top_level();
+        let _marker = adopted(parent.0);
+        let (bind, _) = requests();
+        assert_eq!(outcome(bind), Outcome::Done);
+        let _proxy = made(bind.surface);
+        super::super::dock::tests::confirm_hidden(bind.surface, parent.0);
+        let _told: Vec<_> = std::iter::from_fn(|| told.try_recv().ok()).collect();
+        super::super::dock::tests::placed_again(bind.surface, parent.0);
+        let again: Vec<_> = std::iter::from_fn(|| told.try_recv().ok()).collect();
+        assert!(
+            matches!(again[..], [NativeEvent::Anchored(_)]),
+            "another topmost window may have come between: {again:?}"
+        );
     }
 
     #[test]

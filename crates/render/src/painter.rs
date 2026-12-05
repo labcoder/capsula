@@ -78,17 +78,12 @@ pub struct Taken {
 /// is out or on an uncertain host, and passes an answer on only for the current connection and
 /// host, at or after the fence.
 #[derive(Debug)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "four independent facts: the show, the host's doubt, a lost lease and the debt"
-)]
 pub struct Painter {
     renderer: Renderer,
     connection: u64,
     host: Option<HostId>,
     shown: bool,
     uncertain: bool,
-    lost: bool,
     opening: Option<(HostId, Instant)>,
     retiring: Option<(HostId, Instant)>,
     barrier: Option<(RequestId, Instant, Option<HostId>)>,
@@ -120,7 +115,6 @@ impl Painter {
             host: None,
             shown: false,
             uncertain: false,
-            lost: false,
             opening: None,
             retiring: None,
             barrier: None,
@@ -215,10 +209,10 @@ impl Painter {
         self.renderer.want_tick();
     }
 
-    /// Whether nothing more can be drawn: the queues are closed, or a lease was lost.
+    /// Whether nothing more can be drawn: the queues are closed, as a lost lease also closes them.
     #[must_use]
     pub fn closed(&self) -> bool {
-        self.lost || self.renderer.closed()
+        self.renderer.closed()
     }
 
     /// Asks the stage thread to end, for a caller off the UI thread to wait on.
@@ -256,8 +250,11 @@ impl Painter {
             return Pass::default();
         }
         let Some(mut buf) = self.renderer.buffer() else {
-            self.lost |= self.flights.iter().all(Option::is_none);
-            debug_assert!(!self.lost, "every frame buffer is home or in flight");
+            let lost = self.flights.iter().all(Option::is_none);
+            if lost {
+                self.renderer.close();
+            }
+            debug_assert!(!lost, "every frame buffer is home or in flight");
             self.owed = true;
             if self.left(frames) {
                 self.cut(frames, now);
@@ -299,7 +296,9 @@ impl Painter {
         match self.renderer.submit(host, buf, batch) {
             Ok(id) => {
                 let free = self.flights.iter_mut().find(|slot| slot.is_none());
-                self.lost |= free.is_none();
+                if free.is_none() {
+                    self.renderer.close();
+                }
                 debug_assert!(free.is_some(), "a frame buffer at home means a free flight");
                 if let Some(free) = free {
                     *free = Some(Flight {
@@ -584,7 +583,9 @@ impl Painter {
     fn home(&mut self, buf: Option<FrameLease>, input: Option<BatchLease>) {
         let buf = buf.is_none_or(|buf| self.renderer.restore_buffer(buf).is_ok());
         let input = input.is_none_or(|input| self.renderer.restore_input(input).is_ok());
-        self.lost |= !(buf && input);
+        if !(buf && input) {
+            self.renderer.close();
+        }
         debug_assert!(
             buf && input,
             "a lease kept back is this renderer's and has its place"

@@ -273,8 +273,8 @@ flowchart LR
   owes the same refusal, so a renderer that closed with no `Stopped` opens nothing again. The
   host opens with no lease until the drawing slot is bound to it (OSC-1378).
 - **The anchor.** The dock sends `Anchored` with the dock's window after each confirmed pass that
-  put it on top of the topmost band (a first placement, a move, or a refresh that re-tops it), and
-  `DockPlaced(None)` clears it. An open carries the last anchor, and a new one
+  placed it (a first placement, a move or a display refresh), since another topmost window may
+  have come between them, and `DockPlaced(None)` clears it. An open carries the last anchor, and a new one
   restacks the tracked host. Every anchor, a cleared one included, voids the restack before it,
   so only the current anchor's `Restacked` answers, and its `Wrong` stack ends the host as an
   `Ended` does. The anchor's Debug prints no window.

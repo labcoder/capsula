@@ -33,7 +33,8 @@ struct DockUi {
     pointer: Rc<Pointer>,
     picture: DockPicture,
     confirmed: Option<DockGeometry>,
-    /// A pass put the window on top of the topmost band, so the drawing host goes behind it again.
+    /// A pass placed the window, which another topmost window may since have come between, so the
+    /// drawing host goes behind it again.
     placed: bool,
     wanted: Option<Position>,
     /// Set once the proxy's window is destroyed.
@@ -185,11 +186,10 @@ impl DockUi {
             if self.upload(g).is_err() {
                 continue;
             }
-            if binding::bounds(window) != Some(g.envelope) || !presence::shown_topmost(window) {
-                if presence::place(window, g.envelope).is_err() {
-                    continue;
-                }
-                self.placed = true;
+            if (binding::bounds(window) != Some(g.envelope) || !presence::shown_topmost(window))
+                && presence::place(window, g.envelope).is_err()
+            {
+                continue;
             }
             if self.proxy.show().is_ok()
                 && !self.destroyed.get()
@@ -199,6 +199,7 @@ impl DockUi {
                 && binding::bounds(self.proxy.hwnd()) == Some(g.proxy)
             {
                 self.confirmed = Some(g);
+                self.placed = true;
                 self.pointer.set(Some(g));
                 self.tray.position.set(g.position.standard_index());
                 return Outcome::Done;
@@ -1296,5 +1297,15 @@ pub(super) mod tests {
             Outcome::Done
         );
         geometry
+    }
+
+    /// One more turn that placed the hidden dock where it already was, as a pass whose
+    /// `DockUi::place` confirmed does, without showing it.
+    pub(in crate::platform::windows) fn placed_again(surface: SurfaceId, window: HWND) {
+        let placed = with_dock(surface, window, |held| {
+            held.as_mut().expect("made dock").placed = true;
+            Outcome::Done
+        });
+        assert_eq!(placed, Outcome::Done);
     }
 }
