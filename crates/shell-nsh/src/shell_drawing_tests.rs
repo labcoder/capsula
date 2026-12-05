@@ -10,9 +10,10 @@ use std::task::{Wake, Waker};
 use kumochi_protocol::message::{DataToShell, Incarnation, SceneId};
 use kumochi_render::fixture::{self, Asked};
 use kumochi_render::limits::SINK_EVENTS;
-use kumochi_render::{EventSink, Outcome};
+use kumochi_render::{EventSink, HostId, Outcome, RequestId};
 use kumochi_shell_core::link::Session;
-use kumochi_shell_core::presenter::fixture::{RUN, Shaper, commit_frame, header, rect};
+use kumochi_shell_core::presenter::fixture::{RUN, Shaper, arrive, commit_frame, header, rect};
+use kumochi_shell_core::presenter::owner::{self, Port};
 
 use super::*;
 use crate::drawing::tests::staged;
@@ -71,9 +72,10 @@ struct Rig {
     links: Sender<LinkEvent>,
     natives: Sender<NativeEvent>,
     sink: Rc<Sink>,
-    stage: Option<fixture::Stage>,
+    stage: Rc<fixture::Stage>,
     /// An event the root's quit posts on the stage route, and whether the route took it.
     at_quit: Rc<RefCell<(Option<kumochi_render::Event>, Option<bool>)>>,
+    cut_at_quit: Rc<Cell<Option<bool>>>,
     opened: kumochi_render::Event,
     controls: Receiver<ControlToBrain>,
     acts: Rc<RefCell<Vec<&'static str>>>,
@@ -83,21 +85,7 @@ struct Rig {
 /// A pump over a drawing shell whose host is shown, its open's receipt already on the stage
 /// route, and whose preparations run inline and come back on the native route.
 fn pump() -> (Rig, impl Future<Output = ()>) {
-    opened(Prepare::Inline)
-}
-
-/// How the pump's preparations run.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Prepare {
-    /// At once, coming back on the native route.
-    Inline,
-    /// Never: each is held forever.
-    Held,
-}
-
-/// The same, with preparations run as `prepare` says.
-fn opened(prepare: Prepare) -> (Rig, impl Future<Output = ()>) {
-    let (mut rig, running) = unopened(prepare);
+    let (mut rig, running) = unopened();
     let tick = rig.stage().tick(None);
     let opened = std::mem::replace(&mut rig.opened, tick);
     assert!(rig.sink.post(opened).is_ok());
@@ -105,7 +93,28 @@ fn opened(prepare: Prepare) -> (Rig, impl Future<Output = ()>) {
 }
 
 /// The same with the open's receipt held in `opened`, not yet posted.
-fn unopened(prepare: Prepare) -> (Rig, impl Future<Output = ()>) {
+fn unopened() -> (Rig, impl Future<Output = ()>) {
+    rigged(Host::Ahead, None)
+}
+
+/// A pump whose host opens only when the first visible sample asks, as in production.
+fn closed() -> (Rig, impl Future<Output = ()>) {
+    rigged(Host::Asked, None)
+}
+
+/// When the pump's host opens.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Host {
+    /// Before the pump runs, its receipt held in `opened`.
+    Ahead,
+    /// When a visible sample asks for it.
+    Asked,
+    /// The painter's stage route is gone before the pump starts.
+    Closed,
+}
+
+/// The pump, its host opened as `host` says.
+fn rigged(host: Host, admitted_at: Option<Instant>) -> (Rig, impl Future<Output = ()>) {
     let (links, link_events) = async_channel::unbounded();
     let (natives, native_events) = async_channel::unbounded();
     let (sink, stage_events) = route();
@@ -113,11 +122,21 @@ fn unopened(prepare: Prepare) -> (Rig, impl Future<Output = ()>) {
     let at_quit = Rc::new(RefCell::new((None, None)));
     let (quitting, late) = (Rc::clone(&sink), Rc::clone(&at_quit));
     let (painter, stage) = fixture::painter();
+    let painter = if host == Host::Closed {
+        let mut closed = fixture::closed();
+        closed.want_tick();
+        assert!(closed.closed(), "the stage refused the tick");
+        closed
+    } else {
+        painter
+    };
+    let stage = Rc::new(stage);
+    let stage_at_quit = Rc::downgrade(&stage);
+    let cut_at_quit = Rc::new(Cell::new(None));
+    let observed_cut = Rc::clone(&cut_at_quit);
     let prepared = natives.clone();
-    let mut held = Vec::new();
     let spawn: crate::drawing::Spawn = Box::new(move |work| {
-        if prepare == Prepare::Held {
-            held.push(work);
+        if admitted_at.is_some() {
             return;
         }
         let done = work(&mut Shaper);
@@ -126,12 +145,21 @@ fn unopened(prepare: Prepare) -> (Rig, impl Future<Output = ()>) {
             .expect("the native route is open");
     });
     let mut drawings = Drawings::new(staged(), painter, spawn);
-    let (host, request) = drawings.show();
-    assert_eq!(stage.controls(), [Asked::Open { host, request }]);
-    let opened = stage.opened(host, request);
+    let opened = if host == Host::Ahead {
+        drawings.open();
+        let [(host, request)] = opens(&stage)[..] else {
+            panic!("one open is sent");
+        };
+        stage.opened(host, request)
+    } else {
+        stage.tick(None)
+    };
     let mut link = LinkHandle::detached();
     let controls = link.record_controls();
-    let shell = Shell::drawing(link.clone(), drawings);
+    let mut shell = Shell::drawing(link.clone(), drawings);
+    if let Some(at) = admitted_at {
+        seed_admission(&mut shell, at);
+    }
     let acts = Rc::new(RefCell::new(Vec::new()));
     let timers = Rc::new(Timers::default());
     let (done, set) = (Rc::clone(&acts), Rc::clone(&timers));
@@ -153,6 +181,14 @@ fn unopened(prepare: Prepare) -> (Rig, impl Future<Output = ()>) {
         Report::wired(&[]),
         move |act| {
             if matches!(act, Act::Quit) {
+                if let Some(stage) = stage_at_quit.upgrade() {
+                    observed_cut.set(Some(
+                        stage
+                            .controls()
+                            .iter()
+                            .any(|ask| matches!(ask, Asked::Barrier { .. })),
+                    ));
+                }
                 let mut late = late.borrow_mut();
                 if let Some(event) = late.0.take() {
                     late.1 = Some(quitting.post(event).is_ok());
@@ -170,14 +206,42 @@ fn unopened(prepare: Prepare) -> (Rig, impl Future<Output = ()>) {
         links,
         natives,
         sink,
-        stage: Some(stage),
+        stage,
         at_quit,
+        cut_at_quit,
         opened,
         controls,
         acts,
         timers,
     };
     (rig, running)
+}
+
+fn seed_admission(shell: &mut Shell, at: Instant) {
+    let (_, open) = connected(1);
+    for event in open {
+        let _opened = shell.apply(event);
+    }
+    shell.drive(|driver| {
+        for frame in [begin(A), commit_frame(A, 0, rect("a"))] {
+            let effects = arrive(driver.presenter(), frame, at);
+            owner::scene_effects_at(driver, effects, at);
+        }
+        assert!(
+            driver.armed().is_some(),
+            "the unfinished admission arms a watchdog"
+        );
+    });
+}
+
+/// The opens the stage was asked for, other requests dropped.
+fn opens(stage: &fixture::Stage) -> Vec<(HostId, RequestId)> {
+    let asked = stage.controls().into_iter();
+    let opens = asked.filter_map(|asked| match asked {
+        Asked::Open { host, request, .. } => Some((host, request)),
+        _ => None,
+    });
+    opens.collect()
 }
 
 fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
@@ -232,7 +296,7 @@ impl Rig {
     }
 
     fn stage(&self) -> &fixture::Stage {
-        self.stage.as_ref().expect("the fake stage")
+        &self.stage
     }
 
     fn set(&self) -> Vec<Instant> {
@@ -243,20 +307,14 @@ impl Rig {
         self.timers.dropped.borrow().clone()
     }
 
-    /// Fires the timer for `at` once it has passed.
+    /// Fires an already-due timer without waiting on the wall clock.
     fn fire(&self, at: Instant) {
-        let wait = at.saturating_duration_since(Instant::now());
-        assert!(wait <= Duration::from_secs(1), "a deadline {wait:?} away");
-        std::thread::sleep(wait);
+        assert!(
+            at <= Instant::now(),
+            "the test must seed an already-due timer"
+        );
         self.timers.fired.set(Some(at));
     }
-}
-
-fn failure(control: &ControlToBrain) -> bool {
-    matches!(
-        control,
-        ControlToBrain::SceneFailed { .. } | ControlToBrain::StepFailed { .. }
-    )
 }
 
 #[test]
@@ -286,7 +344,7 @@ fn every_frame_earns_its_bytes_once_on_its_own_connection_only() {
 
 #[test]
 fn a_drawing_through_the_pump_is_shown_once_and_cut_when_the_link_leaves() {
-    let (rig, running) = pump();
+    let (rig, running) = closed();
     let mut running = pin!(running);
     let (_session, open) = connected(1);
     rig.send(open);
@@ -294,6 +352,11 @@ fn a_drawing_through_the_pump_is_shown_once_and_cut_when_the_link_leaves() {
         scene(1, begin(A), 10),
         scene(1, commit_frame(A, 0, rect("a")), 20),
     ]);
+    drain(running.as_mut());
+    let [(host, request)] = opens(rig.stage())[..] else {
+        panic!("the visible sample opens the host once");
+    };
+    assert!(rig.sink.post(rig.stage().opened(host, request)).is_ok());
     drain(running.as_mut());
     let mut answered = 0;
     while answered < 16
@@ -316,7 +379,10 @@ fn a_drawing_through_the_pump_is_shown_once_and_cut_when_the_link_leaves() {
     let (set, dropped) = (rig.set(), rig.dropped());
     assert!(answered > 0, "the step was painted");
     assert_eq!(shown, 1);
-    assert!(matches!(cut[..], [Asked::Barrier { .. }]), "{cut:?}");
+    assert!(
+        matches!(cut[..], [Asked::Retire { .. }, Asked::Barrier { .. }]),
+        "the empty host retires, then the cut: {cut:?}"
+    );
     assert!(behind, "nothing is painted behind the cut");
     assert!(!set.is_empty(), "the step's watchdog set a timer");
     assert!(
@@ -360,8 +426,28 @@ fn each_route_takes_one_turn_a_poll_with_the_stage_attached() {
 }
 
 #[test]
+fn a_link_event_cuts_the_drawing_before_the_next_event_in_its_batch() {
+    let (rig, running) = pump();
+    let mut running = pin!(running);
+    let (_session, open) = connected(1);
+    rig.send(open);
+    drain(running.as_mut());
+    let _prior = rig.stage().controls();
+    rig.send([
+        LinkEvent::State(LinkState::Reconnecting),
+        LinkEvent::State(LinkState::OutputUnavailable),
+    ]);
+    drain(running.as_mut());
+    assert_eq!(
+        rig.cut_at_quit.get(),
+        Some(true),
+        "the root saw the cut before quit"
+    );
+}
+
+#[test]
 fn a_deadline_owed_when_the_pump_starts_is_armed_and_dropped_once_met() {
-    let (mut rig, running) = unopened(Prepare::Inline);
+    let (mut rig, running) = unopened();
     let mut running = pin!(running);
     assert_eq!(poll(running.as_mut()), Poll::Pending);
     let owed = rig.set();
@@ -384,23 +470,17 @@ fn a_deadline_owed_when_the_pump_starts_is_armed_and_dropped_once_met() {
 
 #[test]
 fn the_watchdog_comes_through_the_pump_timer_after_the_painter_closed() {
-    let (mut rig, running) = opened(Prepare::Held);
+    let at = Instant::now()
+        .checked_sub(Duration::from_secs(1))
+        .expect("a past admission time");
+    let (rig, running) = rigged(Host::Closed, Some(at));
     let mut running = pin!(running);
-    rig.stage = None;
-    let (_session, open) = connected(1);
-    rig.send(open);
-    rig.send([
-        scene(1, begin(A), 10),
-        scene(1, commit_frame(A, 0, rect("a")), 20),
-    ]);
     drain(running.as_mut());
-    let before = rig.heard();
+    assert_eq!(rig.heard(), [], "no failure before the pump timer fires");
     let watchdog = *rig.set().last().expect("the step's watchdog");
     rig.fire(watchdog);
     drain(running.as_mut());
-    let after = rig.heard();
-    assert!(!before.iter().any(failure), "{before:?}");
-    assert_eq!(after.iter().filter(|c| failure(c)).count(), 1, "{after:?}");
+    assert_eq!(rig.heard(), [ControlToBrain::SceneFailed { scene: A }]);
     assert!(rig.dropped().contains(&watchdog), "the fired timer is gone");
 }
 

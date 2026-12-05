@@ -130,6 +130,10 @@ pub struct DrawingHost<H> {
     state: State<H>,
     /// The last sample had something to paint.
     want: bool,
+    /// An unasked end reopened the host, and no paint has counted since.
+    reopened: bool,
+    /// No host opens again: a retire still out ends in `Lost`, and a visible sample is refused.
+    last: bool,
 }
 
 impl<H> Default for DrawingHost<H> {
@@ -137,6 +141,8 @@ impl<H> Default for DrawingHost<H> {
         Self {
             state: State::Closed,
             want: false,
+            reopened: false,
+            last: false,
         }
     }
 }
@@ -147,8 +153,29 @@ impl<H: Copy + Eq> DrawingHost<H> {
         matches!(self.state, State::Open { counted: true, .. })
     }
 
+    /// The host a window may be left of: one opening, open, retiring or lost unproved.
+    pub fn tracked(&self) -> Option<H> {
+        match self.state {
+            State::Closed => None,
+            State::Opening { host, .. }
+            | State::Open { host, .. }
+            | State::Retiring { host, .. } => Some(host),
+            State::Lost { host } => host,
+        }
+    }
+
+    /// Whether a retire is out, waiting for its receipt.
+    pub fn awaiting(&self) -> bool {
+        matches!(self.state, State::Retiring { .. })
+    }
+
+    /// A paint counted on the open host: a later unasked end may reopen it again.
+    pub fn painted(&mut self) {
+        self.reopened = false;
+    }
+
     /// Opens a host while `sample` has something to paint and retires it otherwise. A host still
-    /// retiring opens nothing until its proof.
+    /// retiring opens nothing until its proof, and one retiring for the last time refuses.
     pub fn sync<P: HostPort<Host = H>>(
         &mut self,
         p: &mut P,
@@ -168,6 +195,7 @@ impl<H: Copy + Eq> DrawingHost<H> {
                 self.refused()
             }
             State::Lost { .. } if sample.visible => Err(HostError::Lost),
+            State::Retiring { .. } if sample.visible && self.last => Err(HostError::Lost),
             _ => Ok(()),
         }
     }
@@ -253,8 +281,9 @@ impl<H: Copy + Eq> DrawingHost<H> {
         self.recount(p, frames, t);
     }
 
-    /// The retire's receipt. Proved gone, the host is released and a fresh one opens if the
-    /// drawing still wants one; not proved gone, no host opens again.
+    /// The retire's receipt. Proved gone, the host is released, and the next sync opens a fresh one
+    /// with the terms of that moment unless this was the last retire; not proved gone, no host
+    /// opens again.
     #[expect(
         clippy::fn_params_excessive_bools,
         reason = "whether no window is left, as render's receipt reports it"
@@ -278,12 +307,16 @@ impl<H: Copy + Eq> DrawingHost<H> {
             };
         }
         p.gone(t.now, host);
-        self.state = State::Closed;
-        if self.want { self.open(p, t) } else { Ok(()) }
+        self.state = if self.last {
+            State::Lost { host: None }
+        } else {
+            State::Closed
+        };
+        Ok(())
     }
 
-    /// The host ended unasked: it is retired, and a fresh one opens after its proof.
-    // shortcut: every Ended reopens once, until RB-4c's second-Ended rule refuses instead.
+    /// The host ended unasked: it is retired. The first end since a paint counted reopens after
+    /// its proof; a second before one counts makes that retire the last and refuses.
     pub fn ended<P: HostPort<Host = H>>(
         &mut self,
         p: &mut P,
@@ -291,16 +324,29 @@ impl<H: Copy + Eq> DrawingHost<H> {
         host: H,
         t: Terms,
     ) -> Result<(), HostError> {
+        let asked = match self.state {
+            State::Opening { host: open, asked } if open == host => asked,
+            State::Open { host: open, .. } if open == host => None,
+            _ => return Ok(()),
+        };
+        self.last |= std::mem::replace(&mut self.reopened, true);
+        self.retire(p, frames, host, asked, t);
+        if self.last {
+            Err(HostError::Lost)
+        } else {
+            self.refused()
+        }
+    }
+
+    /// The shell quits: an opening or open host is blanked and retired for the last time, a retire
+    /// already out becomes the last, and nothing opens again.
+    pub fn quit<P: HostPort<Host = H>>(&mut self, p: &mut P, frames: &RefCell<Frames>, t: Terms) {
+        self.last = true;
         match self.state {
-            State::Opening { host: open, asked } if open == host => {
-                self.retire(p, frames, host, asked, t);
-                self.refused()
-            }
-            State::Open { host: open, .. } if open == host => {
-                self.retire(p, frames, host, None, t);
-                self.refused()
-            }
-            _ => Ok(()),
+            State::Closed => self.state = State::Lost { host: None },
+            State::Opening { host, asked } => self.retire(p, frames, host, asked, t),
+            State::Open { host, .. } => self.retire(p, frames, host, None, t),
+            State::Retiring { .. } | State::Lost { .. } => {}
         }
     }
 
@@ -352,13 +398,7 @@ impl<H: Copy + Eq> DrawingHost<H> {
         gone: bool,
         t: Terms,
     ) {
-        let tracked = match self.state {
-            State::Closed => None,
-            State::Opening { host, .. }
-            | State::Open { host, .. }
-            | State::Retiring { host, .. } => Some(host),
-            State::Lost { host } => host,
-        };
+        let tracked = self.tracked();
         if let State::Open {
             host,
             counted: true,

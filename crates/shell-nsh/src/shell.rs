@@ -3,6 +3,7 @@
 //! thread.
 
 use std::cell::Cell;
+use std::fmt;
 use std::future::{Future, Pending, poll_fn};
 use std::pin::{Pin, pin};
 use std::task::{Context, Poll};
@@ -39,7 +40,7 @@ use kumochi_shell_core::settings::{Save, Settings, Update};
 
 use super::backstop::{Backstop, Order};
 use super::capture::{Answer, Ask, Capture, Held, Refusal, Reply, Stand};
-use crate::drawing::{Drawings, Driver, Events};
+use crate::drawing::{Anchor, Drawings, Driver, Events};
 
 /// How long a request that asks the UI thread for something new, a bind or a place, waits for its
 /// answer, and how long a quit waits for the binding's retire; an undo, a hide or a retire, has no
@@ -97,10 +98,11 @@ pub(crate) use peek::{DockGeometry, DockPicture, Presentation};
 
 /// What reaches the pump beside the link: the UI thread's answers, their deadlines, the bound
 /// window's end, and the quit.
-#[derive(Debug)]
 pub(crate) enum NativeEvent {
     /// Physical placement read back by the UI thread, or no confirmed line.
     DockPlaced(Option<DockGeometry>),
+    /// A confirmed placement pass of the dock, whose window the drawing host sits behind.
+    Anchored(Anchor),
     BarReleased {
         stamp: u64,
         from: Position,
@@ -116,6 +118,9 @@ pub(crate) enum NativeEvent {
     /// The UI thread saw the bound marker's window or the dock's proxy destroyed: that surface is
     /// gone for good.
     Destroyed(SurfaceId),
+    /// The one quit was admitted: the drawing host retires for the last time, and the pump drops
+    /// this once its retire is answered.
+    QuitBegun(Sender<()>),
     /// The one quit began: the binding retires, and the pump drops this once nothing is owed.
     Quitting(Sender<()>),
     /// The user picked from the tray.
@@ -161,6 +166,40 @@ pub(crate) enum NativeEvent {
         )
     )]
     Prepared(Box<Completion>),
+}
+
+impl fmt::Debug for NativeEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::DockPlaced(_) => "DockPlaced",
+            Self::Anchored(_) => "Anchored",
+            Self::BarReleased { .. } => "BarReleased",
+            Self::Pointer(_) => "Pointer",
+            Self::PeekClicked => "PeekClicked",
+            Self::Fullscreen(_) => "Fullscreen",
+            Self::Receipt(_) => "Receipt",
+            Self::Due => "Due",
+            Self::Destroyed(_) => "Destroyed",
+            Self::QuitBegun(_) => "QuitBegun",
+            Self::Quitting(_) => "Quitting",
+            Self::Picked(_) => "Picked",
+            Self::Offered { .. } => "Offered",
+            Self::TrayLost(_) => "TrayLost",
+            Self::Noted(_) => "Noted",
+            Self::OpenTyping => "OpenTyping",
+            Self::TrayClicked => "TrayClicked",
+            Self::TrayOpen => "TrayOpen",
+            Self::Typing(_) => "Typing",
+            Self::Keys { .. } => "Keys",
+            Self::KeysLost => "KeysLost",
+            Self::Exclusion(_) => "Exclusion",
+            Self::Display(_) => "Display",
+            Self::WatchStarted { .. } => "WatchStarted",
+            Self::ScreenWoke => "ScreenWoke",
+            Self::Tick => "Tick",
+            Self::Prepared(_) => "Prepared",
+        })
+    }
 }
 
 /// What the dock's keys tell the pump: no key, layout or content.
@@ -464,6 +503,15 @@ impl Shell {
         self.drive(|driver| driver.stage(event));
     }
 
+    /// The drawing stage's route ended.
+    pub(crate) fn stage_ended(&mut self) {
+        #[expect(
+            clippy::redundant_closure_for_method_calls,
+            reason = "the method's path fixes the driver's lifetime before the borrow names it"
+        )]
+        self.drive(|driver| driver.stage_ended());
+    }
+
     /// The drawing's deadline came.
     pub(crate) fn due(&mut self, now: Instant) {
         self.drive(|driver| driver.due(now));
@@ -513,7 +561,10 @@ impl Shell {
     #[expect(clippy::too_many_lines, reason = "one arm per native event")]
     pub(crate) fn native(&mut self, event: NativeEvent, now: Instant) -> Option<Post> {
         let out = self.dock.due();
-        let decides = !matches!(event, NativeEvent::Quitting(_));
+        let decides = !matches!(
+            event,
+            NativeEvent::Quitting(_) | NativeEvent::QuitBegun(_) | NativeEvent::Anchored(_)
+        );
         let mut answered = None;
         let mut opened = false;
         let next = match event {
@@ -534,6 +585,17 @@ impl Shell {
                     let event = peek.placed(geometry);
                     self.surface(event, now);
                 }
+                if geometry.is_none() {
+                    self.drive(|driver| driver.anchored(None));
+                }
+                None
+            }
+            NativeEvent::Anchored(anchor) => {
+                self.drive(|driver| driver.anchored(Some(anchor)));
+                None
+            }
+            NativeEvent::QuitBegun(proved) => {
+                self.drive(|driver| driver.quit(proved));
                 None
             }
             NativeEvent::Receipt(receipt) => {
@@ -1366,7 +1428,12 @@ pub(crate) async fn run<F: Future<Output = ()>>(
                 settle(&mut shell, &mut act, &mut post);
                 turn = Route::Link;
             }
-            Heard::Stage(Err(RecvError)) => events = None,
+            Heard::Stage(Err(RecvError)) => {
+                events = None;
+                shell.stage_ended();
+                wake.settle(&mut shell, due.as_mut());
+                settle(&mut shell, &mut act, &mut post);
+            }
             Heard::Due => {
                 wake.at = None;
                 due.set(None);

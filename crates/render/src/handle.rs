@@ -170,6 +170,13 @@ impl Renderer {
         self.queues.is_none()
     }
 
+    /// Closes the queues for good, as a drop does: the stage thread wakes, finds them closed,
+    /// retires what it holds and posts `Stopped`.
+    pub fn close(&mut self) {
+        self.queues = None;
+        (self.wake)();
+    }
+
     /// The stage thread, once started.
     #[cfg(all(test, windows))]
     pub(crate) fn thread(&self) -> Option<&JoinHandle<()>> {
