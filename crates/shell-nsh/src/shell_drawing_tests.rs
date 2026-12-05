@@ -529,3 +529,30 @@ impl Rig {
         self.sink.len()
     }
 }
+
+/// The stage the drawing owner last gave its drawings.
+fn drawn_stage(shell: &Shell) -> Option<kumochi_scene::geom::Rect> {
+    let Scenes::Drawn(drawings) = &shell.scenes else {
+        panic!("the drawing owner");
+    };
+    drawings.stage()
+}
+
+#[test]
+fn a_settled_dock_reaches_the_drawings_and_an_unconfirmed_one_keeps_their_stage() {
+    let (painter, _stage) = fixture::painter();
+    let drawings = Drawings::new(staged(), painter, Box::new(|_| {}));
+    let mut shell = Shell::drawing(LinkHandle::detached(), drawings);
+    let position = kumochi_shell_core::presence::geometry::Position::BottomCenter;
+    let g = DockGeometry::new(position, [0, 0, 2560, 1400], 1.0, None).expect("a dock fits");
+    let now = Instant::now();
+    shell.native(NativeEvent::DockPlaced(Some(g)), now);
+    let settled = drawn_stage(&shell);
+    shell.native(NativeEvent::DockPlaced(None), now);
+    // Above the bottom-centre dock, clear of Kumo's square at 1,214, inside the 32-pixel margin.
+    let above = kumochi_scene::geom::Rect {
+        origin: kumochi_scene::geom::Vec2::new(32.0, 32.0),
+        size: kumochi_scene::geom::Vec2::new(2496.0, 1150.0),
+    };
+    assert_eq!((settled, drawn_stage(&shell)), (Some(above), Some(above)));
+}

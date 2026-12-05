@@ -5,6 +5,7 @@
 
 use std::convert::Infallible;
 use std::fmt;
+use std::io;
 use std::time::{Duration, Instant};
 
 use std::sync::Arc;
@@ -19,21 +20,29 @@ use kumochi_protocol::message::{
     SceneDescriptorV1,
 };
 use kumochi_render::limits::{PICTURES, SINK_EVENTS};
-use kumochi_render::{Event, EventSink, HostId, Open, Painter, Report, RequestId, Stack};
+use kumochi_render::{Event, EventSink, HostId, Open, Painter, Report, RequestId, Stack, Stager};
 use kumochi_scene::deferred::Deferred;
 use kumochi_scene::display::TextMeasure;
+#[cfg(test)]
+use kumochi_scene::geom::Rect;
+use kumochi_scene::layout::{DEFAULT_CANVAS, SurfaceGeometry};
 use kumochi_scene::text::Bounded;
+use kumochi_scene::theme::Theme;
 use kumochi_shell_core::link::policy::Sent;
 use kumochi_shell_core::link::{LinkHandle, Session};
 use kumochi_shell_core::presence::drawing_host::machine::{
     DrawingHost, HostError, HostPort, Opened, Terms,
 };
 use kumochi_shell_core::presence::frame_rate::FrameLoop;
+use kumochi_shell_core::presence::geometry::Layout;
+use kumochi_shell_core::presence::stage::machine::{Placed, settle};
 use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::presenter::{Completion, Presenter, Sample};
 use kumochi_shell_core::settings::Settings;
 
-use crate::platform::shell::Act;
+use crate::platform::shell::{Act, DockGeometry};
+
+mod prepare;
 
 /// A preparation to run off the engine thread with a text measure.
 pub(crate) type Work = Box<dyn FnOnce(&mut dyn TextMeasure) -> Completion + Send>;
@@ -47,6 +56,12 @@ pub(crate) struct Watchdog {
     pub(crate) deadline: Instant,
     pub(crate) generation: Option<u64>,
 }
+
+/// How long the drawings wait for the dock and the host to agree on a new scale before they're
+/// refused.
+// shortcut: a margin over a display change's dock pass and host reopen, neither measured; measure
+// both before drawings are switched on (OSC-1359).
+const SCALE_WAIT: Duration = Duration::from_secs(2);
 
 /// The stage thread's route to the pump: a lock-free queue as deep as [`SINK_EVENTS`], which the
 /// stage never has more unsettled than, and the pump's waker. The queue never waits, locks or
@@ -182,6 +197,15 @@ pub(crate) struct Drawings {
     proved: Option<Sender<()>>,
     /// A cut is owed to the painter. Owing one twice owes one.
     cut: bool,
+    /// The dock's last settled placement, which drawings keep clear of.
+    dock: Option<DockGeometry>,
+    /// The stage drawings were last given, kept through a panel closing while they show.
+    placed: Option<Placed>,
+    /// The host and the scale it opened at, from its open's receipt.
+    host_scale: Option<(HostId, f32)>,
+    /// While the scales disagree, when the drawings are refused if they still do; none while they
+    /// agree.
+    mismatch: Option<Instant>,
     /// What the root must do: a sealed session's end.
     acts: Vec<Act>,
 }
@@ -204,8 +228,56 @@ impl Drawings {
             refuse: false,
             proved: None,
             cut: false,
+            dock: None,
+            placed: None,
+            host_scale: None,
+            mismatch: None,
             acts: Vec::new(),
         }
+    }
+
+    /// What the switch builds: a presenter on the overlay surface staged by the renderer's
+    /// `Stager`, a painter that shapes labels in the measure's family and posts to the returned
+    /// route, and the preparation threads, whose completions go to `done`.
+    ///
+    /// # Errors
+    /// The OS refused a preparation thread.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "nothing builds the drawing owner until the switch"
+        )
+    )]
+    pub(crate) fn start(
+        done: impl Fn(Completion) + Clone + Send + 'static,
+    ) -> io::Result<(Self, Events)> {
+        let spawn = prepare::workers(done)?;
+        let (sink, events) = route();
+        let surface = SurfaceGeometry::Overlay {
+            default_canvas: DEFAULT_CANVAS,
+        };
+        let presenter =
+            Presenter::new(surface, Arc::new(Theme::default()), Box::new(Stager::new()));
+        let painter = Painter::new(Box::new(sink), prepare::FAMILY);
+        Ok((Self::new(presenter, painter, spawn), events))
+    }
+
+    /// The stage drawings were last given.
+    #[cfg(test)]
+    pub(crate) fn stage(&self) -> Option<Rect> {
+        self.placed.map(|placed| placed.stage())
+    }
+
+    /// Whether a frame drawn now lands in the units it was placed in: false while the host whose
+    /// paints count shows at another scale than the dock settled at. A host that can't paint
+    /// (opening, uncounted, retiring or lost) disagrees with nothing, so it keeps no scale wait.
+    fn scales_agree(&self) -> bool {
+        let counted = self.host.tracked().filter(|_| self.host.counted());
+        let host = self.host_scale.filter(|(host, _)| Some(*host) == counted);
+        let dock = self.dock.map(|g| g.scale);
+        host.zip(dock)
+            .is_none_or(|((_, host), dock)| host.to_bits() == dock.to_bits())
     }
 
     /// The owed cut, once: true when a cut came since the last take.
@@ -257,6 +329,16 @@ impl Drawings {
             behind: self.anchor,
             lease: None,
         }
+    }
+}
+
+/// The dock as the shared placement keeps drawings clear of it: the pill's corridor with the
+/// peek's card, Kumo's square above the card, and the overlay they're drawn in.
+fn footprint(g: &DockGeometry) -> Layout {
+    Layout {
+        dock: g.shapes.bounds(),
+        panel: g.shapes.kumo(),
+        overlay: g.envelope,
     }
 }
 
@@ -315,6 +397,8 @@ impl Driver<'_> {
         if let Some(generation) = self.generation() {
             self.drawings.presenter.connected(generation);
         }
+        // Recovered drawings start on a cleared screen, so none keeps the last session's stage.
+        self.drawings.placed = None;
         owner::draw_changed(self);
     }
 
@@ -334,7 +418,11 @@ impl Driver<'_> {
     /// One scene frame, stale ones included, so the presenter drops them: it earns what the
     /// presenter credits. Every frame is a live run's until this shell records stopped runs
     /// and maps them through `scene_disposition`, so a stopped run's late commit is still prepared.
+    /// A frame of the current session places the drawings first, so a new one takes the best stage.
     pub(crate) fn scene(&mut self, generation: u64, frame: Deferred<DataToShell>, bytes: u32) {
+        if self.generation() == Some(generation) {
+            self.place();
+        }
         let effects = self
             .drawings
             .presenter
@@ -398,7 +486,8 @@ impl Driver<'_> {
     }
 
     /// The pump's timer for [`Driver::settle`]'s deadline fired: the watchdog fires if its
-    /// deadline is past, and a painter due that is past asks after an overdue host.
+    /// deadline is past, a painter due that is past asks after an overdue host, and a scale wait
+    /// that is past refuses the drawings, again each wait while the scales still disagree.
     pub(crate) fn due(&mut self, now: Instant) {
         if let Some(watchdog) = self.drawings.watchdog.filter(|w| w.deadline <= now) {
             let Ok(()) = owner::watchdog_fired(self, watchdog.deadline, watchdog.generation);
@@ -407,6 +496,24 @@ impl Driver<'_> {
             self.drawings.asked = Some(due);
             owner::overdue(self, now);
         }
+        if self.drawings.mismatch.is_some_and(|at| at <= now) {
+            self.drawings.mismatch = Some(now + SCALE_WAIT);
+            owner::refuse(self, now);
+        }
+    }
+
+    /// Follows the scales at each settle. Losing agreement fences every frame submitted before,
+    /// so none counts in the old units, and starts the wait; regaining it ends the wait. Either
+    /// way the drawing is painted again once they agree.
+    fn follow_scales(&mut self, now: Instant) {
+        let drawings = &mut *self.drawings;
+        let agree = drawings.scales_agree();
+        if agree == drawings.mismatch.is_none() {
+            return;
+        }
+        drawings.mismatch = (!agree).then_some(now + SCALE_WAIT);
+        drawings.cut |= !agree;
+        drawings.dirty = true;
     }
 
     /// What the pump owes the drawing after each event, in order: the owed cut, so it fences
@@ -415,12 +522,17 @@ impl Driver<'_> {
     /// earliest deadline to wake for, the watchdog's or the painter's, none at rest.
     pub(crate) fn settle(&mut self) -> Option<Instant> {
         self.host_turn();
+        self.follow_scales(Instant::now());
         let mut failures = 0;
         loop {
             let now = Instant::now();
             let frames = self.drawings.presenter.frames();
             if self.drawings.take_cut() {
                 self.drawings.painter.cut(&frames.borrow(), now);
+            }
+            // A frame in the other scale's units would land in the wrong place: it stays owed.
+            if !self.drawings.scales_agree() {
+                break;
             }
             let owed = std::mem::take(&mut self.drawings.dirty) || self.drawings.painter.owed();
             // Each failure drops a picture, so a fifth would mean the painter broke its word.
@@ -485,7 +597,13 @@ impl Driver<'_> {
                     |failure| Opened::Failed { gone: failure.gone },
                     |opened| Opened::Shown(opened.excluded),
                 );
-                host.opened(port, &frames, opened, opened_as, terms)
+                let done = host.opened(port, &frames, opened, opened_as, terms);
+                if let (Ok(shown), Some(tracked)) = (result, host.tracked())
+                    && tracked == opened
+                {
+                    drawings.host_scale = Some((opened, shown.scale));
+                }
+                done
             }
             Report::Retired {
                 host: retired,
@@ -542,6 +660,34 @@ impl Driver<'_> {
         }
     }
 
+    /// The dock settled at `g`: drawings take the free stage beside it, in its scale's units, and
+    /// a changed stage is drawn again. A drag preview isn't a placement, so it moves nothing.
+    pub(crate) fn docked(&mut self, g: DockGeometry) {
+        if g.preview.is_some() {
+            return;
+        }
+        self.drawings.dock = Some(g);
+        if self.restage() {
+            owner::draw_changed(self);
+        }
+    }
+
+    /// Gives the presenter the free stage beside the dock's last settled placement, keeping the
+    /// last one while it shows a drawing and still fits; whether the presenter's stage changed.
+    fn restage(&mut self) -> bool {
+        let drawings = &mut *self.drawings;
+        let Some(g) = drawings.dock else {
+            return false;
+        };
+        let shown = drawings
+            .placed
+            .filter(|_| drawings.presenter.holds_scenes());
+        let panel = g.panel.map(|_| g.shapes.panel().rect);
+        let placed = settle(shown, g.area, footprint(&g), g.scale, panel);
+        drawings.placed = Some(placed);
+        drawings.presenter.set_stage(placed.stage())
+    }
+
     /// The quit began: the host is retired for the last time, and `proved` is held until its
     /// proof, so the quit can wait for it.
     pub(crate) fn quit(&mut self, proved: Sender<()>) {
@@ -558,9 +704,9 @@ impl Driver<'_> {
         drawings.host.quit(port, &frames, terms);
     }
 
-    /// The watchdog's deadline or the painter's next due, whichever is first. A due already asked
-    /// and still standing is left out, so the pump never wakes for it again; a closed painter has
-    /// none.
+    /// The watchdog's deadline, the scale wait's or the painter's next due, whichever is first. A
+    /// due already asked and still standing is left out, so the pump never wakes for it again; a
+    /// closed painter has none.
     fn deadline(&self) -> Option<Instant> {
         let painter = &self.drawings.painter;
         let due = (!painter.closed())
@@ -568,7 +714,11 @@ impl Driver<'_> {
             .flatten()
             .filter(|due| Some(*due) != self.drawings.asked);
         let watchdog = self.drawings.watchdog.map(|watchdog| watchdog.deadline);
-        watchdog.into_iter().chain(due).min()
+        watchdog
+            .into_iter()
+            .chain(self.drawings.mismatch)
+            .chain(due)
+            .min()
     }
 
     /// One tick: a frame, and another tick while the drawing moves.
@@ -655,9 +805,9 @@ impl Port for Driver<'_> {
         (self.drawings.spawn)(Box::new(run));
     }
 
-    /// Nothing to place until the dock's geometry reaches the engine. When it does, `scene` must
-    /// place before a current frame and `connected` must clear the stage, as the GPUI shell does.
-    fn place(&mut self) {}
+    fn place(&mut self) {
+        self.restage();
+    }
 
     fn publish_plain_escape(&mut self) {}
 
