@@ -130,11 +130,13 @@ pub enum LinkEvent {
         generation: u64,
         pending: bool,
     },
-    /// Where a Delete everything stands, from the control pipe.
+    /// Where a Delete everything stands, from the control pipe. `maintenance`: this connection
+    /// is a maintenance start's, which only its first frame after tuning can make it.
     ProfileErase {
         generation: u64,
         request: Option<u32>,
         state: EraseState,
+        maintenance: bool,
     },
     KeyStage {
         generation: u64,
@@ -2994,12 +2996,15 @@ fn watch(
                 {
                     shared.erase_owed.settle(generation, request);
                 }
+                // Read again: the first frame may have just made this connection maintenance's.
+                let maintenance = shared.erase_fence.load(Ordering::SeqCst) == generation;
                 // Restarting ends the connection here, whether or not the brain closes it.
                 if events
                     .send_blocking(LinkEvent::ProfileErase {
                         generation,
                         request,
                         state,
+                        maintenance,
                     })
                     .is_err()
                     || state == EraseState::Restarting

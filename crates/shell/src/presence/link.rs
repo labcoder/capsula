@@ -242,8 +242,12 @@ impl Presence {
                     generation,
                     request,
                     state,
+                    maintenance,
                 } => {
-                    if let Some(update) = self.runs.profile_erased(generation, request, state) {
+                    if let Some(update) =
+                        self.runs
+                            .profile_erased(generation, request, state, maintenance)
+                    {
                         tracing::info!(?update, "profile erase");
                     }
                 }
