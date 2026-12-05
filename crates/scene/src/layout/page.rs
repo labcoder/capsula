@@ -13,7 +13,8 @@ impl LayoutState {
     ///
     /// # Errors
     /// `OverLabelPage` at the first label the page can't take, `TextMeasure` for one the
-    /// measure refuses, and `Cancelled` once `cancel` is set.
+    /// measure refuses, and `Cancelled` when `cancel` is set on entry or before a label is
+    /// measured; one set during the last measure is the caller's to see.
     pub fn fit_label_page(
         &self,
         measure: &mut dyn TextMeasure,
