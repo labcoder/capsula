@@ -380,11 +380,11 @@ sequenceDiagram
   isn't written as a new Chat line.
 - **A closed text item behind held text.** While a step's write holds the run's text, a
   `TextClosed` travels behind it on the same queue: it closes the held text of its own
-  attempt, or waits as an empty closed entry, and text after it starts a new entry. The receipt
-  releases the text, then flushes the tail; a stale attempt's close is dropped with its text,
-  and a run without speech ignores the close, so its held text still leaves in one frame. A
-  full queue skips the close, which only leaves the tail waiting as before. This applies only to
-  Anthropic-key and Responses runs, since Claude Code emits no `TextClosed`.
+  attempt, or waits as an empty closed entry even at the queue limit. Text after it starts a
+  new entry. The receipt releases the text with its paragraph breaks and flushes a spoken
+  tail. If Stop or shell loss ends the run first, settlement keeps the accepted text and its
+  paragraph breaks in history without sending late chat, speech or a pending `say`. A stale
+  attempt's close is dropped with its text.
 - **What history keeps of says.** An unreserved say is stored as fallback narration, assistant
   text after its call, so later requests replay it. A reserved say lives only in the call's
   arguments, and a protected (pictured) Anthropic key call is stored with `records: []`, so its
