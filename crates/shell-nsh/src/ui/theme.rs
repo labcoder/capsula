@@ -3,7 +3,7 @@
 //! code reads them as fields of `nsh_base::theme()`.
 
 use nsh_base::{Theme, ThemeError};
-use nsh_core::element::Tokens;
+use nsh_core::element::{Memo, Signal, Tokens, computed};
 use nsh_core::platform::Appearance;
 
 /// The theme file, in shadcn's `cssVars` form: Dusk is its `dark` set and Day its `light` set.
@@ -144,6 +144,33 @@ impl Look {
     }
 }
 
+/// The ground a person picks for the peek and the panel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Backdrop {
+    /// The `glass` tint over the system's blur of what is behind the dock.
+    #[default]
+    Blurred,
+    /// The opaque `background`.
+    Solid,
+}
+
+impl Backdrop {
+    /// What the ground asks for: this choice where the system can draw it (`drawable`), Solid
+    /// where it can draw only Solid or can't tell. A request, not a result: `NativeShell` can
+    /// still fail to make the blur.
+    pub(crate) const fn within(self, drawable: Self) -> Self {
+        match (self, drawable) {
+            (Self::Blurred, Self::Blurred) => Self::Blurred,
+            _ => Self::Solid,
+        }
+    }
+}
+
+/// The ground the peek and the panel draw: `requested` within `drawable`, following both.
+pub(crate) fn backdrop(requested: Signal<Backdrop>, drawable: Signal<Backdrop>) -> Memo<Backdrop> {
+    computed(move || requested.get().within(drawable.get()))
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -268,5 +295,22 @@ mod tests {
         assert_eq!(Look::MatchSystem.appearance(), Appearance::System);
         assert_eq!(Look::Dusk.appearance(), Appearance::Dark);
         assert_eq!(Look::Day.appearance(), Appearance::Light);
+    }
+
+    #[test]
+    fn only_a_system_that_can_blur_is_asked_to() {
+        assert_eq!(Backdrop::default(), Backdrop::Blurred);
+        for (choice, drawable, asked) in [
+            (Backdrop::Blurred, Backdrop::Blurred, Backdrop::Blurred),
+            (Backdrop::Blurred, Backdrop::Solid, Backdrop::Solid),
+            (Backdrop::Solid, Backdrop::Blurred, Backdrop::Solid),
+            (Backdrop::Solid, Backdrop::Solid, Backdrop::Solid),
+        ] {
+            assert_eq!(
+                choice.within(drawable),
+                asked,
+                "{choice:?} within {drawable:?}"
+            );
+        }
     }
 }

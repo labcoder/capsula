@@ -17,6 +17,7 @@ use kumochi_shell_core::presenter::fixture::{commit_frame, header, rect};
 
 use super::*;
 use crate::platform::backstop::Limit;
+use crate::ui::theme::Backdrop;
 
 const A: SceneId = SceneId(1);
 const B: SceneId = SceneId(2);
@@ -666,6 +667,7 @@ fn owed(shell: &mut Shell) -> Vec<String> {
             Owed::Next(Next::Kumo(_)) => "kumo".to_owned(),
             Owed::Next(Next::PeekCopy(_)) => "peek copy".to_owned(),
             Owed::Next(Next::Announce(_)) => "announce".to_owned(),
+            Owed::Next(Next::Drawable(drawable)) => format!("{drawable:?}"),
         })
         .collect()
 }
@@ -860,6 +862,63 @@ fn nothing_is_announced_once_the_quit_begins() {
     assert!(settled.is_closed(), "retired");
     shell.native(NativeEvent::DockPlaced(open), now);
     assert_eq!(said(&mut shell).0, Vec::<String>::new(), "nor once retired");
+}
+
+#[test]
+fn only_a_changed_drawable_backdrop_reaches_the_root_until_the_quit_begins() {
+    let now = Instant::now();
+    let (mut shell, _) = placed(LinkHandle::detached(), now);
+    owed(&mut shell);
+    for drawable in [
+        Backdrop::Solid,
+        Backdrop::Blurred,
+        Backdrop::Blurred,
+        Backdrop::Solid,
+    ] {
+        assert!(shell.native(NativeEvent::Drawable(drawable), now).is_none());
+    }
+    assert_eq!(owed(&mut shell), ["Blurred", "Solid"]);
+    let (told, settled) = async_channel::bounded(1);
+    let retire = shell
+        .native(NativeEvent::Quitting(told), now)
+        .expect("the quit retires the binding at once");
+    owed(&mut shell);
+    shell.native(NativeEvent::Drawable(Backdrop::Blurred), now);
+    assert_eq!(
+        owed(&mut shell),
+        Vec::<String>::new(),
+        "while the binding retires"
+    );
+    assert!(shell.native(answered(&retire), now).is_none());
+    assert!(settled.is_closed(), "retired");
+    shell.native(NativeEvent::Drawable(Backdrop::Blurred), now);
+    assert_eq!(owed(&mut shell), Vec::<String>::new(), "nor once retired");
+}
+
+#[test]
+fn no_drawable_backdrop_reaches_the_root_once_a_quit_is_accepted_before_it_retires() {
+    let now = Instant::now();
+    let (mut tray, _) = placed(LinkHandle::detached(), now);
+    owed(&mut tray);
+    assert!(pick(&mut tray, Pick::Quit, now).is_none());
+    assert_eq!(owed(&mut tray), ["quit"]);
+    tray.native(NativeEvent::Drawable(Backdrop::Blurred), now);
+    assert_eq!(
+        owed(&mut tray),
+        Vec::<String>::new(),
+        "after the tray's Quit"
+    );
+
+    let link = LinkHandle::detached();
+    let (mut closed, _) = placed(link.clone(), now);
+    owed(&mut closed);
+    assert!(link.begin_quit(), "a close press marks Quit on the link");
+    closed.native(NativeEvent::Drawable(Backdrop::Blurred), now);
+    assert_eq!(
+        owed(&mut closed),
+        Vec::<String>::new(),
+        "after a close press"
+    );
 }
 
 fn pick(shell: &mut Shell, pick: Pick, now: Instant) -> Option<Post> {

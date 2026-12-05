@@ -16,7 +16,7 @@ use kumochi_shell_core::strings::Strings;
 
 use super::{Input, Place, Preset, SPREAD, Stage, Words, place, words};
 use crate::platform::shell::{DockGeometry, Told};
-use crate::ui::theme::{Look, Size};
+use crate::ui::theme::{Backdrop, Look, Size};
 
 const STATES: [(&str, Mood); 10] = [
     ("ready", Mood::Ready),
@@ -355,8 +355,8 @@ fn kumo_steps_at_the_cap_for_its_focus_and_on_every_frame_uncapped() {
 
 #[test]
 fn a_preset_names_a_state_and_its_options_and_nothing_else() {
-    let preset =
-        Preset::parse("thinking:48:day:ambient:uncapped:still:plain:bar").expect("every option");
+    let preset = Preset::parse("thinking:48:day:ambient:uncapped:still:plain:bar:solid")
+        .expect("every option");
     assert_eq!(
         (
             preset.told.facts.mood(Instant::now()),
@@ -371,6 +371,10 @@ fn a_preset_names_a_state_and_its_options_and_nothing_else() {
     );
     let plain = Preset::parse("ready").expect("a state alone");
     assert!(preset.bar && !plain.bar);
+    assert_eq!(
+        (preset.backdrop, plain.backdrop),
+        (Some(Backdrop::Solid), None)
+    );
     assert_eq!(
         (plain.width, plain.look, plain.rate, plain.focus),
         (Size::KumoPeek, None, KumoRate::Balanced, Focus::Main)

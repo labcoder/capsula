@@ -15,7 +15,7 @@ use kumochi_shell_core::presence::kumo::{
 
 use crate::platform::shell::{DockGeometry, Told};
 use crate::ui::motion::between;
-use crate::ui::theme::{Look, Size};
+use crate::ui::theme::{Backdrop, Look, Size};
 
 #[cfg(all(test, windows))]
 mod mounted_tests;
@@ -290,11 +290,13 @@ pub(crate) struct Preset {
     pub(crate) plain: bool,
     /// Show the bar without holding the peek open.
     pub(crate) bar: bool,
+    /// As a person who chose the Solid backdrop.
+    pub(crate) backdrop: Option<Backdrop>,
 }
 
 impl Preset {
     /// A state's name, then any of `32`, `48`, `day`, `dusk`, `ambient`, `uncapped`, `still`,
-    /// `plain` and `bar`, joined by colons, the last of a repeated kind winning.
+    /// `plain`, `bar` and `solid`, joined by colons, the last of a repeated kind winning.
     pub(crate) fn parse(value: &str) -> Option<Self> {
         let mut parts = value.split(':');
         let now = nsh_core::time::now();
@@ -337,6 +339,7 @@ impl Preset {
             still: false,
             plain: false,
             bar: false,
+            backdrop: None,
         };
         for part in parts {
             match part {
@@ -349,6 +352,7 @@ impl Preset {
                 "still" => preset.still = true,
                 "plain" => preset.plain = true,
                 "bar" => preset.bar = true,
+                "solid" => preset.backdrop = Some(Backdrop::Solid),
                 _ => return None,
             }
         }

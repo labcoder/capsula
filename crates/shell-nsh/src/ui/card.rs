@@ -1,19 +1,19 @@
-//! The shared Solid surface, its edge light and the peek's full-size, passive text.
+//! The shared ground, its edge light and the peek's full-size, passive text.
 
 use std::sync::{Arc, Weak};
 
 use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
 use kumochi_shell_core::presence::geometry::peek::{RETRY_HEIGHT, RETRY_TOP, RETRY_WIDTH};
 use nsh_base::theme;
-use nsh_core::AccessibilityRole;
 use nsh_core::element::{
-    Accessible, BoxShadow, FontWeight, Memo, ParentElement, Signal, Styled, View, cleanup, color,
-    computed, effect, px, run_on_main_thread, text, view, when,
+    Accessible, BoxShadow, FontWeight, Interactive, Memo, ParentElement, Signal, Styled, View,
+    cleanup, color, computed, effect, px, run_on_main_thread, text, view, when,
 };
+use nsh_core::{AccessibilityRole, WindowsBackdrop};
 
 use crate::platform::shell::{DockGeometry, PeekCopy};
 use crate::ui::motion::Reveal;
-use crate::ui::theme::{Size, Tone};
+use crate::ui::theme::{Backdrop, Size, Tone};
 
 fn surface(layer: View, reveal: Reveal) -> View {
     layer.absolute().style_with(move |s| {
@@ -28,8 +28,25 @@ fn surface(layer: View, reveal: Reveal) -> View {
     })
 }
 
-pub(crate) fn solid(reveal: Reveal) -> View {
-    surface(view().bg(|| theme().background), reveal).opacity(move || {
+/// The peek's and the panel's one ground: the `glass` tint over the system's blur when Blurred is
+/// asked for, the opaque `background` otherwise, both with a hairline. It must stay a plain
+/// sibling: a filter, an offscreen layer or a rounded clip around it would lose or spill the blur.
+pub(crate) fn ground(reveal: Reveal, backdrop: Memo<Backdrop>) -> View {
+    let blurred = move || backdrop.get() == Backdrop::Blurred;
+    // shortcut: Blurred is a request; a window whose blur NativeShell can't make shows the tint
+    // over unblurred content and the app isn't told. Report a gap seen on a real machine upstream.
+    let ground = view()
+        .bg(move || {
+            let t = theme();
+            match t.color(Tone::Glass.token()) {
+                Some(glass) if blurred() => glass,
+                _ => t.background,
+            }
+        })
+        .windows_backdrop(move || blurred().then(WindowsBackdrop::default))
+        .border_1()
+        .border_color(|| theme().border);
+    surface(ground, reveal).opacity(move || {
         if reveal.reduced() {
             reveal.visible()
         } else {
