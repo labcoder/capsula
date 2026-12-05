@@ -10,6 +10,11 @@
 mod announce;
 #[expect(
     unsafe_code,
+    reason = "reads the Windows build with ntdll's RtlGetVersion"
+)]
+mod backdrop;
+#[expect(
+    unsafe_code,
     reason = "makes the marker's window and checks its parent with Win32"
 )]
 mod binding;
@@ -129,6 +134,9 @@ impl Component for EmptyApp {
         let geometry = signal(None);
         let preset = KUMO.get().copied();
         let reveal = crate::ui::motion::Reveal::new(geometry, preset);
+        let requested = signal(preset.and_then(|p| p.backdrop).unwrap_or_default());
+        let drawable = signal(theme::Backdrop::Solid);
+        let backdrop = theme::backdrop(requested, drawable);
         let panel = typing::Panel::new_with_reveal(natives.clone(), root, reveal);
         let owner = Rc::new(Quit::new(backstop.clone(), link.clone()));
         let asker = |owner: &Rc<Quit>| {
@@ -179,6 +187,7 @@ impl Component for EmptyApp {
                     hold_peek(placed, &poster);
                 }
                 Next::Kumo(facts) => kumo.set(facts),
+                Next::Drawable(most) => drawable.set(most),
                 Next::Announce(said) => announce::post(said),
                 Next::PeekCopy(lines) => copy.set(lines),
                 Next::Present(want) => drop(run_on_main_thread(move || dock::present(want))),
@@ -211,7 +220,7 @@ impl Component for EmptyApp {
             .content(move || {
                 current_window().hide();
                 let marker = native(binding::MARKER).element_ref(&marker);
-                dock_view::content(marker, geometry, kumo, preset, mood, copy, reveal)
+                dock_view::content(marker, geometry, kumo, preset, mood, copy, reveal, backdrop)
             })
     }
 }
@@ -227,14 +236,21 @@ fn watch_platform(link: Option<LinkHandle>, route: Sender<NativeEvent>) -> Recei
         let _written = blocking(move || failure.log()).await;
     }));
     // Queued before the pump's first bind or placement makes the dock and its keys.
-    drop(run_on_main_thread(move || {
+    let started = run_on_main_thread(move || {
         binding::watch(route.clone());
         dock::watch_cleanup(reports);
+        let backdrop = backdrop::start(route.clone());
         fullscreen::start();
         if let Some(link) = link {
             keys::watch(link, route);
         }
-    }));
+        backdrop
+    });
+    spawn(async move {
+        if let Ok(Err(unwatched)) = started.await {
+            drop(blocking(move || tracing::warn!("{unwatched}")));
+        }
+    });
     logged
 }
 
@@ -402,6 +418,8 @@ fn ask_quit(
         return;
     };
     panel.end();
+    // Here, not in the retire barrier: a binding that doesn't settle by `ANSWER` skips the barrier.
+    drop(run_on_main_thread(backdrop::stop));
     let asked = Instant::now();
     let (drawn, proved) = async_channel::bounded::<()>(1);
     let told = natives.try_send(NativeEvent::QuitBegun(drawn)).is_ok();

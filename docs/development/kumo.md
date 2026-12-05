@@ -447,7 +447,8 @@ flowchart LR
   open on that state in place of the live facts. The states are `ready`, `listening`,
   `speaking`, `thinking`, `working`, `done`, `needs-you`, `failed`, `offline` and `quiet`;
   the options are `32` and `48` (the width, 64 without), `day` and `dusk`, `ambient`,
-  `uncapped`, `still` (as reduced motion) and `plain` (as a machine whose shaders don't draw);
+  `uncapped`, `still` (as reduced motion), `plain` (as a machine whose shaders don't draw) and
+  `solid` (as a person who chose the Solid backdrop, [shell-nsh.md](shell-nsh.md#the-backdrop));
   the last of a repeated kind wins. A preset normally holds its peek open. Add `bar` to show the
   same state without holding the peek; its hover behavior then stays live.
   Any other build refuses the flag as unknown. It exists for captures and measurements of states,
