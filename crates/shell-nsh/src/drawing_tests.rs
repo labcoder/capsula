@@ -628,27 +628,19 @@ fn a_prepared_drawing_on_the_native_route_prints_none_of_its_content() {
     );
     rig.frame(1, begin(A), 10);
     rig.frame(1, commit_frame(A, 0, step(&text)), 20);
-    let mut printed = Vec::new();
-    loop {
-        let Some(work) = rig.jobs.borrow_mut().pop() else {
-            break;
-        };
-        let event = NativeEvent::Prepared(Box::new(work(&mut Shaper)));
-        printed.push(format!("{event:?}"));
-        let NativeEvent::Prepared(done) = event else {
-            unreachable!("built as a preparation");
-        };
-        rig.driver().prepared(*done);
-    }
-    let printed = printed.join("\n");
+    let printed = loop {
+        let work = rig.jobs.borrow_mut().pop().expect("the step is prepared");
+        let done = work(&mut Shaper);
+        if matches!(done, Completion::Prepared { result: Ok(_), .. }) {
+            break format!("{:?}", NativeEvent::Prepared(Box::new(done)));
+        }
+        rig.driver().prepared(done);
+    };
     let bytes = format!("{:?}", MARK.as_bytes());
     let bytes = bytes.trim_matches(['[', ']']);
-    assert!(
-        printed.contains("Prepared(Prepared {"),
-        "the step's layout was printed: {printed}"
-    );
     assert!(!printed.contains(MARK), "{printed}");
     assert!(!printed.contains(bytes), "{printed}");
+    assert_eq!(printed, "Prepared");
 }
 
 #[test]
