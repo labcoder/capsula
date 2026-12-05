@@ -126,6 +126,14 @@ impl Arrival {
 /// The dock confirmed a newer placement than the one a foreground step was asked for.
 struct Replaced;
 
+/// What installing the current placement's region came to.
+enum Shaped {
+    /// The region of this placement is installed.
+    Installed(Placement),
+    /// The placement or the opening is gone, or the deadline passed.
+    Gone,
+}
+
 /// The panel as the root holds it, on the engine thread.
 pub(super) struct Panel {
     /// The pump, told what the panel reports.
@@ -626,7 +634,7 @@ impl Panel {
         super::ask(
             move || {
                 if arrival.as_ref().is_some_and(|a| !a.live(Instant::now())) {
-                    return Some(None);
+                    return Some(Shaped::Gone);
                 }
                 if let Some(node) = field {
                     let shown_in = node.and_then(nsh_platform_windows::element_bounds)?;
@@ -644,12 +652,12 @@ impl Panel {
                 {
                     return;
                 }
-                match answer.flatten().flatten() {
-                    Some(place) if panel.placement.get() == Some(place) => {
+                match answer.flatten() {
+                    Some(Shaped::Installed(place)) if panel.placement.get() == Some(place) => {
                         panel.shaped(opening, place);
                     }
-                    Some(_) => panel.shape(opening),
-                    None => panel.lost_placement(opening),
+                    Some(Shaped::Installed(_)) => panel.shape(opening),
+                    Some(Shaped::Gone) | None => panel.lost_placement(opening),
                 }
             },
         );
@@ -879,23 +887,26 @@ fn frame(opening: u64, position: Position) -> Option<Result<Placement, WindowErr
 }
 
 /// Installs the region of the placement the dock confirms for `opening` now, once the panel is
-/// shown, passive and moved to it: `Some(Some(placement))` then, `Some(None)` once the placement
-/// or the opening is gone or the deadline passed, `None` to ask again.
-fn ensure_shape(opening: u64, due: Instant) -> Option<Option<Placement>> {
+/// shown, passive and moved to it; `None` to ask again.
+fn ensure_shape(opening: u64, due: Instant) -> Option<Shaped> {
     if Instant::now() >= due || SERVING.get().is_none_or(|s| s.opening != opening) {
-        return Some(None);
+        return Some(Shaped::Gone);
     }
     if dock::busy() {
         return None;
     }
     let Some(place) = Placement::confirmed(opening) else {
-        return Some(None);
+        return Some(Shaped::Gone);
     };
     let window = binding::panel()?;
     if !presence::shown(window) || !shape::fits(window, place.shape) || !shape::passive(window) {
         return None;
     }
-    Some(shape::install(window, place.shape).then_some(place))
+    Some(if shape::install(window, place.shape) {
+        Shaped::Installed(place)
+    } else {
+        Shaped::Gone
+    })
 }
 
 fn confirm_field(opening: u64) -> bool {
