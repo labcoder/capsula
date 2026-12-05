@@ -487,17 +487,18 @@ fn counted_erase(
     left: Option<Category>,
 ) -> (
     Arc<std::sync::atomic::AtomicUsize>,
-    impl Fn(&Arc<SessionLock>) -> Remaining + Clone + Send + 'static,
+    impl Fn(&Arc<SessionLock>) -> Result<u32, Remaining> + Clone + Send + 'static,
 ) {
     let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = Arc::clone(&runs);
     let erase = move |_: &Arc<SessionLock>| {
         counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let Some(category) = left else {
+            return Ok(3);
+        };
         let mut remaining = Remaining::default();
-        if let Some(category) = left {
-            remaining.add(category);
-        }
-        remaining
+        remaining.add(category);
+        Err(remaining)
     };
     (runs, erase)
 }
@@ -527,7 +528,8 @@ async fn a_complete_first_attempt_publishes_no_capability() {
         matches!(
             maintained,
             Ok(Some(EraseState::Complete {
-                remote_confirmed: false
+                remote_confirmed: false,
+                others: 3
             }))
         ),
         "{maintained:?}"
