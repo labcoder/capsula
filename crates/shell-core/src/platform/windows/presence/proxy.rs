@@ -292,6 +292,7 @@ impl Proxy {
 
     /// Hands each cleanup failure to the caller on the proxy's owning thread. A caller that
     /// cannot wait hands the failure off instead of logging here.
+    #[must_use]
     pub fn report_cleanup_with(mut self, reporter: fn(CleanupFailure)) -> Self {
         self.reporter = Some(reporter);
         self
