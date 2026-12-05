@@ -21,6 +21,7 @@ const DISPLAY: ScreenDisplay = ScreenDisplay {
 };
 const PICTURE: [u32; 2] = [1280, 720];
 
+/// Eight pixels a character and ten high, or 400 high for a text that starts `tall`.
 struct Measure;
 impl TextMeasure for Measure {
     fn measure(
@@ -30,7 +31,12 @@ impl TextMeasure for Measure {
         _: Option<f32>,
     ) -> Result<[f32; 2], MeasureError> {
         let chars = u16::try_from(text.chars().count()).expect("fixture text");
-        Ok([f32::from(chars) * 8.0, 10.0])
+        let height = if text.starts_with("tall") {
+            400.0
+        } else {
+            10.0
+        };
+        Ok([f32::from(chars) * 8.0, height])
     }
 }
 
@@ -99,7 +105,11 @@ fn prepared(steps: &[Value]) -> Result<PreparedStep, PrepareError> {
             Arc::new(Theme::default()),
         )
         .map_err(|(error, _)| error)?;
-        let result = prepare(input, &mut Measure, &AtomicBool::new(false))?;
+        let result = prepare(
+            input.reporting_cuts(),
+            &mut Measure,
+            &AtomicBool::new(false),
+        )?;
         layout = result.after.clone();
         last = Some(result);
     }
@@ -587,6 +597,23 @@ fn screen_labels_refuse_a_joined_emoji_before_commit_but_overlays_admit_it() {
     assert!(scene.handle(&id("first")).is_some());
     assert_eq!(scene.handle(&id("later")), None);
     assert_eq!(scene.handle(&id("label")), None);
+}
+
+#[test]
+fn a_cut_callout_laid_out_again_for_a_new_mark_cuts_only_its_own_step() {
+    let callout = json!([{"callout":{"id":"c","target":{"box":[10,10,20,20]},"text":"tall"}}]);
+    let mark = json!([{"highlight":{"id":"h","target":{"box":[100,100,40,20]},"style":"box"}}]);
+    let own = prepared(std::slice::from_ref(&callout)).expect("prepared");
+    let next = prepared(&[callout, mark]).expect("prepared");
+    let laid_out_again = next
+        .display
+        .items
+        .iter()
+        .any(|drawn| next.after.handle(&id("c")) == Some(drawn.handle));
+    assert_eq!(
+        (own.labels_cut, laid_out_again, next.labels_cut),
+        (true, true, false)
+    );
 }
 
 #[test]
