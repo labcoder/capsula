@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 use kumochi_shell_core::platform::presence::{TrayIcon, TrayMenu, TrayPick, WindowError};
 use windows::Win32::Foundation::HWND;
 
-use super::{Claim, SERVING, Serving, binding, focus, presence, transient};
+use super::serving::{Claim, SERVING, Serving};
+use super::{binding, focus, presence, transient};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Handoff {

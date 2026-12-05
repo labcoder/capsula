@@ -2,11 +2,15 @@ use std::cell::Cell;
 use std::future::{pending, ready};
 use std::task::{Context, Poll, Waker};
 
+use kumochi_shell_core::platform::presence::WindowError;
+use kumochi_shell_core::platform::presence::focus::Foreground;
 use kumochi_shell_core::presence::exclusion::machine::Slot;
 use kumochi_shell_core::presence::surface::{Outcome, SurfaceId};
+use windows::Win32::Foundation::HWND;
 
 use super::super::binding::tests::{Window, panel_under};
 use super::super::dock::tests::inside;
+use super::serving::{Claim, SERVING, Serving, location};
 use super::*;
 
 /// A top-level window of the test's thread, 0x0 and shown without activation, as the pin
@@ -159,7 +163,7 @@ fn a_display_change_keeps_an_unfinished_arrival_until_its_placement_is_lost() {
             .window
             .replace(Some(nsh_core::element::desktop::main_window()));
         let first = panel_at(1, [0, 0, 1920, 1040], 1.0);
-        panel.placement.set(Some(first.into()));
+        panel.fit(|f| f.open(first.into()));
         panel.admission.set(stage);
 
         let moved = panel_at(1, [0, 0, 2560, 1400], 1.5);
@@ -176,7 +180,7 @@ fn a_display_change_keeps_an_unfinished_arrival_until_its_placement_is_lost() {
                 .is_some_and(|a| a.opening == 1 && a.due == arrival.due && a.live(now)),
             "the same opening keeps its deadline"
         );
-        assert!(panel.placement.get() == Some(moved.into()));
+        assert!(panel.fit.get().wanted() == Some(moved.into()));
         assert!(panel.admission.get() == stage, "no step is repeated");
 
         panel.placed(None);
@@ -187,7 +191,7 @@ fn a_display_change_keeps_an_unfinished_arrival_until_its_placement_is_lost() {
         assert!(panel.arriving.borrow().is_none() && !arrival.live(now));
         panel.placed(Some(first));
         assert!(reports.is_empty(), "a refusal stays refused");
-        assert!(panel.placement.get() == Some(moved.into()));
+        assert!(panel.fit.get().wanted() == Some(moved.into()));
     }
 }
 
