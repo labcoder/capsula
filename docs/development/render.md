@@ -400,9 +400,11 @@ still poisons; that is a stated limit (below).
   (`Released::Dropped`). Lost without the proof, it forgets and poisons as before.
 - **A new device.** The stage drops a device that is lost at rest with no surface left on it
   (`Gpu::spent`): after the read that found the loss, after the retire's release, or as an
-  `Open` is about to use it. It drops a healthy one too once the last host's release leaves it
-  at rest with no surface, host or geometry (`Gpu::unused`), so a stage with no host holds no
-  device. That `Open`, or the next, makes a new one. Direct3D 12 opens it
+  `Open` is about to use it. Once an open or a retire has settled that no host is held, it
+  drops a healthy one too, at rest with no surface or geometry (`Gpu::unused`), so a stage
+  with no host holds no device; a window not proved gone keeps it. That `Open`, or the next,
+  makes a new one. A refused open whose configure left work unproved keeps its device until
+  the next open uses it or the next retire finds it at rest. Direct3D 12 opens it
   only once nothing in the process holds the removed device; until then an open answers
   `Device`, and each later open tries again.
 - **The stated limit.** A loss with work in flight, from a submission until its marker is read
@@ -1158,23 +1160,25 @@ to the first picture's `Presented` answer.
 
 ## Memory across a host's life
 
-What the stage holds once its last host is gone, from that test on Rez (RTX 3090, 2560 by
+What the process holds once the last host is gone, from that test on Rez (RTX 3090, 2560 by
 1440 at 100%, owner away, two interleaved runs each, 5 December 2026). Committed memory is
 against the shader device with a renderer handle and no stage thread; GPU memory is against the
-shader device alone. The peak is the four views at the cap, shown.
+shader device alone. "Shown" is the settled sample with the four views at the cap on screen. The
+shader device stands in for NativeShell's shader Kumo, so these are not the integrated shell's
+numbers, and the fixture draws no labels, so the label raster and its page are never made.
 
-| Lifetime | Peak committed | Peak GPU dedicated | Committed 10 s after the retire | GPU dedicated then | First present, second open |
+| Lifetime | Committed, shown | GPU dedicated, shown | Committed 10 s after the retire | GPU dedicated, shared then | First present, second open |
 |---|---|---|---|---|---|
-| Device kept, default descriptor heap (before) | +146 MiB | +134 MiB | +86 MiB | +44 MiB | 23 ms |
-| Device kept, 1,024-deep heap | +114 MiB | +102 MiB | +54 MiB | +12 MiB | 14 ms |
-| Device dropped at the last retire (now) | +115 MiB | +102 MiB | +19 to +21 MiB | 0 | 80 to 82 ms |
-| Device dropped and stage thread ended (not shipped) | +114 MiB | +102 MiB | +11 to +13 MiB | 0 | 81 to 82 ms |
+| Device kept, default descriptor heap (before) | +146 MiB | +134 MiB | +86 MiB | +44, +22 MiB | 23 ms |
+| Device kept, 1,024-deep heap | +114 MiB | +102 MiB | +54 MiB | +12, +22 MiB | 14 ms |
+| Device dropped once no host holds it (now) | +115 MiB | +102 MiB | +19 to +21 MiB | +0.1, +2 MiB | 80 to 82 ms |
+| Device dropped and stage thread ended (not shipped) | +114 MiB | +102 MiB | +11 to +13 MiB | +0.1, +2 MiB | 81 to 82 ms |
 
 - GPU memory comes back at the retire itself; committed memory comes back over the next few
   seconds, as the driver releases what it deferred.
-- What stays with a dropped device and a live stage thread is the stage's share of the fixed
-  scratch (`limits::FIXED_BYTES`: the mesh's reserved buffers and lyon's allowance, the two
-  lists, the label sheet and page) and a few MiB of driver state. Ending the thread gives back
-  the scratch; about 6 to 8 MiB stays in the process after the renderer is gone.
+- With the device dropped and the stage thread alive, about 8 MiB more stays than with the
+  thread ended. That is likely the stage's mesh reservation and lists (`limits::FIXED_BYTES`)
+  and per-thread driver state; process totals can't tell them from allocator retention. About 6
+  to 8 MiB stays in the process after the renderer is gone.
 - The first open of a process took 83 to 152 ms to its first present. "First present" is the
   stage's answer, not ink on the display; the first-ink bar is measured outside the process.

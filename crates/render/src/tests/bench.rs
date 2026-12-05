@@ -598,6 +598,12 @@ fn draw(
 #[test]
 #[ignore = "a measurement on the hardware adapter that shows a host, run by cargo xtask bench memory"]
 fn the_drawing_device_across_a_host_s_life() {
+    // The whole measurement, teardown included, ends by this deadline or fails the process.
+    thread::spawn(|| {
+        thread::sleep(Duration::from_secs(300));
+        eprintln!("memory deadline_s=300 passed");
+        std::process::exit(1);
+    });
     let mut budget = GlobalBudget::default();
     let stager = Stager::new();
     let views: Vec<_> = [500, 500, 250, 250]

@@ -738,6 +738,10 @@ fn a_refused_surface_leaves_no_window_and_open_retire_open_then_succeeds() {
     });
     rig.turn();
     let failed = (rig.reports(), probe::hosts(), rig.stage.window().is_none());
+    assert!(
+        rig.stage.device().is_none(),
+        "a refused open leaves no device"
+    );
     rig.stage
         .lend(crate::Gpu::software(GPU_BUDGET).expect("Direct3D 12's software adapter"));
     rig.send(Control::Open {
@@ -833,6 +837,10 @@ fn a_window_not_proved_gone_stays_held_refuses_a_second_and_the_guard_names_it()
     });
     rig.turn();
     let answered = rig.reports();
+    assert!(
+        rig.stage.device().is_some(),
+        "a host not proved gone keeps its device"
+    );
     let Rig { stage, events, .. } = rig;
     drop(stage);
     let stopped = reports(&events);
@@ -1493,6 +1501,30 @@ fn the_last_host_s_retire_drops_its_device_and_the_next_open_draws_on_a_new_one(
         "a stage with no host holds no device, and nothing was forgotten"
     );
     redraws(&mut rig);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_device_removed_with_no_host_is_dropped_at_the_read_and_the_next_host_draws() {
+    super::gpu::surface::in_child_at(
+        concat!(
+            "tests::turn::",
+            "a_device_removed_with_no_host_is_dropped_at_the_read_and_the_next_host_draws"
+        ),
+        || {
+            // Only a device lent before the first open is held with no host.
+            let mut rig = rig();
+            rig.stage.device().expect("the lent device").remove();
+            let woke = unasked(&mut rig);
+            assert_eq!(woke, Some(Woke::Device), "the removal wakes the stage");
+            assert_eq!(
+                (rig.reports(), Gpu::poisoned(), rig.stage.device().is_none()),
+                (Vec::new(), false, true),
+                "no host to end, and the lost device is dropped"
+            );
+            redraws(&mut rig);
+        },
+    );
 }
 
 #[cfg(windows)]

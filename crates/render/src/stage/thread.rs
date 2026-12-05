@@ -335,6 +335,7 @@ impl Stage {
             }),
             None => self.make(host, open),
         };
+        self.reap();
         self.post(Report::Opened {
             request,
             host,
@@ -403,14 +404,21 @@ impl Stage {
     }
 
     /// Gives a surface back through the device, the one way that doesn't poison, then drops a
-    /// device that was lost at rest, or one at rest with no host or geometry left on it, so a
-    /// stage with no host holds no device and the next open makes a new one. A forgotten
-    /// surface needs no report: every open from then on answers `Device`, and its device stays
-    /// pinned. There is one device per stage, so no other device's surface reaches here.
+    /// device that was lost at rest. A forgotten surface needs no report: every open from then
+    /// on answers `Device`. There is one device per stage, so no other device's surface
+    /// reaches here.
     fn release(&mut self, surface: Surface) {
         if let Some(gpu) = &mut self.gpu {
             drop(gpu.release_surface(surface));
         }
+        self.shed();
+    }
+
+    /// Once an open or a retire has settled what holds a host, drops a device no host holds:
+    /// lost at rest, or healthy at rest with no surface or geometry on it, so a stage with no
+    /// host holds no device and the next open makes a new one. A device pinned by a forgotten
+    /// surface, or one whose rest isn't proved, stays.
+    fn reap(&mut self) {
         let unheld = self.live.is_none() && self.slots.iter().all(Option::is_none);
         self.gpu
             .take_if(|gpu| gpu.spent() || (unheld && gpu.unused()));
@@ -489,6 +497,7 @@ impl Stage {
             Some(live) => self.teardown(live),
             None => true,
         };
+        self.reap();
         self.post(Report::Retired {
             request,
             host,

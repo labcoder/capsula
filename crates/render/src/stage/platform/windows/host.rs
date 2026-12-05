@@ -818,13 +818,14 @@ pub(crate) mod probe {
         seen
     }
 
-    /// This process's committed (private) and resident bytes, then its GPU bytes on every
-    /// adapter: local (dedicated) and non-local (shared), as DXGI charges them to the process.
+    /// This process's committed (private) and resident bytes, then its GPU bytes on node 0 of
+    /// every adapter: local (dedicated) and non-local (shared), as DXGI charges them to the
+    /// process.
     pub(crate) fn memory() -> [u64; 4] {
         use windows::{
             Win32::{
                 Graphics::Dxgi::{
-                    CreateDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
+                    CreateDXGIFactory1, DXGI_ERROR_NOT_FOUND, DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
                     DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO,
                     IDXGIAdapter3, IDXGIFactory1,
                 },
@@ -847,11 +848,16 @@ pub(crate) mod probe {
         // SAFETY: takes nothing and makes a factory.
         let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.expect("a DXGI factory");
         let mut gpu = [0; 2];
-        // SAFETY: an index; past the last adapter it answers an error, which ends the walk.
-        for adapter in (0..).map_while(|index| unsafe { factory.EnumAdapters1(index) }.ok()) {
-            let Ok(adapter) = adapter.cast::<IDXGIAdapter3>() else {
-                continue;
+        for index in 0.. {
+            // SAFETY: an index; past the last adapter it answers not found.
+            let adapter = match unsafe { factory.EnumAdapters1(index) } {
+                Ok(adapter) => adapter,
+                Err(error) if error.code() == DXGI_ERROR_NOT_FOUND => break,
+                Err(error) => panic!("adapter {index} unreadable: {error}"),
             };
+            let adapter = adapter
+                .cast::<IDXGIAdapter3>()
+                .expect("every adapter answers its memory budget");
             let groups = [
                 DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
                 DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL,
