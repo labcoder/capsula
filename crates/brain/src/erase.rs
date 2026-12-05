@@ -121,10 +121,13 @@ pub(crate) fn owed(local: &Path) -> Result<Option<Owed>, Untrusted> {
     };
     Ok(Some(Owed {
         models,
-        // The proof's length is the count it found, so a resume never asks the store again.
+        // A proof is one byte longer than the count it found, so a resume never asks the store
+        // again, and an empty one, left by a stop before its length was set, proves nothing: the
+        // authority is deleted only after the length is, so the erase can verify again.
         proved: keep_proved
             .or(remove_proved)
-            .map(|len| u32::try_from(len).unwrap_or(u32::MAX)),
+            .and_then(|len| len.checked_sub(1))
+            .map(|count| u32::try_from(count).unwrap_or(u32::MAX)),
     }))
 }
 
@@ -159,8 +162,8 @@ pub(crate) fn remote_confirmed(local: &Path) -> bool {
 ///
 /// # Errors
 /// What's still on this computer. A complete erase answers how many generation names other
-/// profiles wrote its proof found in the credential store, never touched; the proof's length
-/// keeps that count for a resume, which never asks the store again.
+/// profiles wrote its proof found in the credential store, never touched; the proof's length,
+/// one more than that count, keeps it for a resume, which never asks the store again.
 pub(crate) fn run<S: CredentialStore>(
     lock: &Arc<SessionLock>,
     profile: &Profile,
@@ -201,7 +204,7 @@ pub(crate) fn run<S: CredentialStore>(
         let Erased::Clean { others } = Vault::erase(credentials, service, Arc::clone(lock)) else {
             return None;
         };
-        platform::mark_len(&local.join(owed.models.proved()), u64::from(others))
+        platform::mark_len(&local.join(owed.models.proved()), u64::from(others) + 1)
             .is_ok()
             .then_some(others)
     });

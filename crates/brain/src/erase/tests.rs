@@ -254,7 +254,7 @@ fn a_crash_after_the_proof_finishes_without_judging_other_names() {
     mark(&fixture.local, Models::Remove).expect("owed");
     // The proof was made, counting two other profiles' names, and the authority deleted; then
     // the process ended. The profile's own name is still listed, as one brought back would be.
-    platform::mark_len(&fixture.local.join(REMOVE_PROVED), 2).expect("proof");
+    platform::mark_len(&fixture.local.join(REMOVE_PROVED), 3).expect("proof");
     platform::remove_tree(&fixture.local.join(AUTHORITY_FILE)).expect("authority gone");
     let before = fixture.store.names();
 
@@ -276,6 +276,42 @@ fn a_crash_after_the_proof_finishes_without_judging_other_names() {
         "a proved erase never asks the store again"
     );
     assert_eq!(names(&fixture.local), [CLAUDE_CODE_LOCK, SESSION_LOCK]);
+}
+
+#[test]
+fn an_empty_proof_from_a_stop_before_its_length_proves_nothing() {
+    let fixture = profile_in_use("erase-empty-proof");
+    mark(&fixture.local, Models::Remove).expect("owed");
+    let theirs =
+        kumochi_protocol::constants::generation_target(SERVICE, "github", &"ab".repeat(16), 0);
+    fixture
+        .store
+        .set(
+            &theirs,
+            &kumochi_protocol::Secret::new(zeroize::Zeroizing::new(vec![1])),
+        )
+        .expect("a name another profile wrote");
+    platform::mark(&fixture.local.join(REMOVE_PROVED)).expect("a proof stopped before its length");
+    assert_eq!(
+        owed(&fixture.local),
+        Ok(Some(Owed {
+            models: Models::Remove,
+            proved: None
+        }))
+    );
+
+    assert_eq!(
+        run(
+            &fixture.lock,
+            &fixture.profile,
+            fixture.store.clone(),
+            SERVICE,
+            || Ok(())
+        ),
+        Ok(1),
+        "the erase verified again and counted"
+    );
+    assert_eq!(fixture.store.names(), [theirs]);
 }
 
 #[test]

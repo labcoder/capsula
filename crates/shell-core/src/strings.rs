@@ -886,13 +886,13 @@ mod tests {
         assert_eq!(
             strings.erase_others_left(1),
             format!(
-                "1 other {app} sign-in entry is still in Windows Credential Manager. This profile didn't create it, so it was left alone. It may belong to another copy of {app} or an earlier install."
+                "1 other {app} sign-in entry was left in Windows Credential Manager. This profile didn't create it, so it wasn't touched. It may belong to another copy of {app} or an earlier install."
             )
         );
         assert_eq!(
             strings.erase_others_left(7),
             format!(
-                "7 other {app} sign-in entries are still in Windows Credential Manager. This profile didn't create them, so they were left alone. They may belong to another copy of {app} or an earlier install."
+                "7 other {app} sign-in entries were left in Windows Credential Manager. This profile didn't create them, so they weren't touched. They may belong to another copy of {app} or an earlier install."
             )
         );
     }

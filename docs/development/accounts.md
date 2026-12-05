@@ -1291,12 +1291,14 @@ listed name is classified on its own:
 
 A clean verifying pass also returns how many names it skipped as another file's, counted from
 the same listing it classified, never from a later one, so a name of this profile's that comes
-back afterwards is never counted as someone else's. Maintenance keeps that count as the length of
-the `.proved` marker it makes before deleting the authority, so a resume after a crash reports the
-proof's count without asking the store again (and without judging names it can no longer
-classify). `Complete { remote_confirmed, others }` carries it, and shell-core has the user's words
-for it ready for the Delete everything screen: that many other Kumochi sign-in entries are still
-in Credential Manager, weren't created by this profile and were left alone
+back afterwards is never counted as someone else's. Maintenance keeps that count in the length of
+the `.proved` marker it makes before deleting the authority, one byte more than the count, so a
+resume after a crash reports the proof's count without asking the store again (and without
+judging names it can no longer classify). An empty `.proved`, left by a stop between making the
+name and setting its length, proves nothing: the authority is still there, and the erase verifies
+again. `Complete { remote_confirmed, others }` carries it, and shell-core has the user's words
+for it ready for the Delete everything screen: that many other Kumochi sign-in entries were left
+in Credential Manager, weren't created by this profile and weren't touched
 (`erase-others-left`, `Strings::erase_others_left`).
 
 What this costs: names only a path stamp tied to the profile are no longer erased, and a profile

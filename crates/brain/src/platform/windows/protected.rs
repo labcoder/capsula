@@ -109,8 +109,9 @@ pub(crate) fn mark(path: &Path) -> Result<(), Untrusted> {
     mark_len(path, 0)
 }
 
-/// [`mark`], with a new marker `len` bytes long: a marker's length is read through the handle
-/// [`marker`] opens, which has no access to its bytes. An existing marker can't be lengthened.
+/// [`mark`], then sets the marker's length to `len`, an empty one an earlier stop left included:
+/// a length is read through the handle [`marker`] opens, which has no access to the bytes. The
+/// name exists before the length does, so a reader must give an empty marker no meaning.
 pub(crate) fn mark_len(path: &Path, len: u64) -> Result<(), Untrusted> {
     let options = |create: bool| {
         let mut options = File::options();
