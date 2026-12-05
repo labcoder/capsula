@@ -380,6 +380,28 @@ fn a_link_that_never_relaunches_ends_lost_instead_of_restarting() {
     assert!(matches!(next(&states), LinkEvent::State(LinkState::Failed)));
     assert_eq!(link.refusal(), Some(Refusal::Lost));
     assert!(!link.restarting());
+
+    let (link, states, brains) = scripted(
+        "erase-never-answered",
+        AudioSession::Legacy,
+        Relaunch::Never,
+    );
+    let (control, _data) = brains.recv_timeout(PATIENCE).expect("an attempt");
+    let session = connected(next(&states));
+    assert!(link.send_control(&session, erase(1)));
+    assert_eq!(read(&control), erase(1));
+    report(&control, Some(1), EraseState::Restarting);
+    assert_eq!(
+        erased(next(&states)),
+        (session.generation(), Some(1), EraseState::Restarting)
+    );
+    assert!(
+        !link.restarting(),
+        "an answered Restarting doesn't restart a link that never relaunches"
+    );
+    assert!(matches!(next(&states), LinkEvent::State(LinkState::Failed)));
+    assert_eq!(link.refusal(), Some(Refusal::Lost));
+    assert!(!link.restarting());
 }
 
 #[cfg(debug_assertions)]
