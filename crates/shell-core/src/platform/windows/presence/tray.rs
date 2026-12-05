@@ -33,6 +33,7 @@ const RETRY_COMMAND: usize = 10;
 /// See [`RETRY_COMMAND`].
 const QUIT_COMMAND: usize = 11;
 const OPEN_COMMAND: usize = 12;
+const SETTINGS_COMMAND: usize = 13;
 
 /// Sends one notification-area request and says whether the shell took it.
 type Notify = fn(NOTIFY_ICON_MESSAGE, &NOTIFYICONDATAW) -> bool;
@@ -42,6 +43,8 @@ type Notify = fn(NOTIFY_ICON_MESSAGE, &NOTIFYICONDATAW) -> bool;
 pub struct TrayMenu<'a> {
     /// The Open item, if this shell offers it.
     pub open: Option<&'a str>,
+    /// The Settings item, if this shell offers it.
+    pub settings: Option<&'a str>,
     /// The title of the submenu that holds `positions`.
     pub position_menu: &'a str,
     /// The nine dock positions, in the order [`TrayPick::Position`] indexes.
@@ -60,6 +63,7 @@ pub struct TrayMenu<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayPick {
     Open,
+    Settings,
     /// One of the nine positions, `0..9`.
     Position(usize),
     /// Retry, only while it was enabled.
@@ -412,6 +416,9 @@ fn pick(
     if let Some(open) = labels.open {
         menu.append(MF_STRING, OPEN_COMMAND, open)?;
     }
+    if let Some(settings) = labels.settings {
+        menu.append(MF_STRING, SETTINGS_COMMAND, settings)?;
+    }
     menu.append(
         MF_POPUP,
         positions.0.0.expose_provenance(),
@@ -481,6 +488,7 @@ fn borrowed_foreground(
 fn picked(menu: &TrayMenu<'_>, command: usize) -> Option<TrayPick> {
     match command {
         OPEN_COMMAND if menu.open.is_some() => Some(TrayPick::Open),
+        SETTINGS_COMMAND if menu.settings.is_some() => Some(TrayPick::Settings),
         position @ 1..=9 => Some(TrayPick::Position(position - 1)),
         RETRY_COMMAND if menu.retry_enabled => Some(TrayPick::Retry),
         QUIT_COMMAND => Some(TrayPick::Quit),

@@ -36,11 +36,13 @@ use kumochi_shell_core::presence::wanted::{
     Ending, Event as SurfaceEvent, Front, PeekEvent, Primary,
 };
 use kumochi_shell_core::presenter::{Completion, Naming, Refuser};
+use kumochi_shell_core::runs::Runs;
 use kumochi_shell_core::settings::{Save, Settings, Update};
 
 use super::backstop::{Backstop, Order};
 use super::capture::{Answer, Ask, Capture, Held, Refusal, Reply, Stand};
 use crate::drawing::{Anchor, Drawings, Driver, Events};
+use crate::erase::{Page, Press, Screen};
 use crate::ui::theme::Backdrop;
 
 /// How long a request that asks the UI thread for something new, a bind or a place, waits for its
@@ -69,6 +71,9 @@ pub(crate) enum Act {
     Reconnecting,
     /// The link won't come back, or never started: quit.
     Quit,
+    /// An erase this shell asked for may be recorded: end for the fresh shell the brain starts,
+    /// without Quit.
+    Restart,
     /// The mailbox refused a scene refusal, so the connection is sealed here: end it off the
     /// engine thread, and the link reconnects.
     End(LinkHandle, Session),
@@ -84,6 +89,7 @@ pub(crate) enum Act {
 pub(crate) enum Pick {
     Position(DockPosition),
     Retry(u64),
+    Settings,
     Quit,
 }
 
@@ -93,6 +99,8 @@ pub(crate) use copy::PeekCopy;
 #[path = "shell/announce.rs"]
 mod announce;
 pub(crate) use announce::Announcement;
+#[path = "shell/erase.rs"]
+mod erase;
 #[path = "shell/peek.rs"]
 mod peek;
 pub(crate) use peek::{DockGeometry, DockPicture, Presentation};
@@ -137,6 +145,8 @@ pub(crate) enum NativeEvent {
     Noted(&'static str),
     /// The one explicit request to type: the typing panel opens, if it can.
     OpenTyping,
+    /// A press in the app window.
+    Erase(Press),
     TrayClicked,
     TrayOpen,
     /// The typing panel reported on one of its openings.
@@ -191,6 +201,7 @@ impl fmt::Debug for NativeEvent {
             Self::TrayLost(_) => "TrayLost",
             Self::Noted(_) => "Noted",
             Self::OpenTyping => "OpenTyping",
+            Self::Erase(_) => "Erase",
             Self::TrayClicked => "TrayClicked",
             Self::TrayOpen => "TrayOpen",
             Self::Typing(_) => "Typing",
@@ -334,6 +345,8 @@ pub(crate) enum Next {
     Announce(Announcement),
     /// The richest backdrop the system can draw changed.
     Drawable(Backdrop),
+    /// What the app window shows changed.
+    Screen(Screen),
 }
 
 /// What an event owes the root beyond its one answer, in order.
@@ -432,6 +445,14 @@ pub(crate) struct Shell {
     /// The richest backdrop the system can draw, as the root was last told; it starts at Solid.
     drawable: Backdrop,
     owed: Vec<Owed>,
+    /// Delete everything's admission and status, as shell-core keeps them.
+    runs: Runs,
+    /// The app window's page.
+    page: Page,
+    /// What the root was last told the app window shows.
+    screen: Screen,
+    /// Whether this build takes a confirmation ([`erase::OFFERED`]), and for which opening.
+    consent: erase::Consent,
 }
 
 impl Shell {
@@ -463,6 +484,10 @@ impl Shell {
             watch_failed: false,
             drawable: Backdrop::Solid,
             owed: Vec::new(),
+            runs: Runs::default(),
+            page: Page::Hidden,
+            screen: Screen::default(),
+            consent: erase::Consent::SHIPPED,
         }
     }
 
@@ -577,7 +602,26 @@ impl Shell {
         );
         let mut answered = None;
         let mut opened = false;
+        if self.inert()
+            && matches!(
+                event,
+                NativeEvent::OpenTyping
+                    | NativeEvent::TrayClicked
+                    | NativeEvent::TrayOpen
+                    | NativeEvent::PeekClicked
+                    | NativeEvent::Keys {
+                        effect: KeyEffect::OpenInput | KeyEffect::Recognized(_),
+                        ..
+                    }
+            )
+        {
+            return None;
+        }
         let next = match event {
+            NativeEvent::Erase(press) => {
+                self.erase_pressed(press);
+                None
+            }
             NativeEvent::DockPlaced(geometry) => {
                 if geometry.is_none_or(|g| g.preview.is_none()) {
                     self.placing
@@ -861,6 +905,11 @@ impl Shell {
             return None;
         }
         match pick {
+            Pick::Position(_) if self.inert() => None,
+            Pick::Settings => {
+                self.open_settings();
+                None
+            }
             Pick::Position(position) => {
                 let pair = self.session.as_ref().map(|session| (&self.link, session));
                 self.prefs.apply_save(Save::DockPosition(position), pair);
@@ -959,6 +1008,11 @@ impl Shell {
         };
         if self.quit || self.peek.is_none() {
             return Err(Refusal::Quitting);
+        }
+        // shortcut: the app window isn't one of the exclusion's slots yet, so nothing is captured
+        // while it shows; cover it before screen holds are admitted.
+        if self.page != Page::Hidden {
+            return Err(Refusal::Busy);
         }
         if self.panel_hiding() || self.panel().is_some_and(|panel| !panel.shown) {
             return Err(Refusal::TypingChanging);
@@ -1103,6 +1157,7 @@ impl Shell {
             } => self.capture.finished(*generation, *capture_for),
             _ => {}
         }
+        self.erase_heard(&event);
         if self.quit {
             self.excluding(Instant::now());
             return None;
@@ -1138,6 +1193,7 @@ impl Shell {
                 self.prefs.disconnected();
                 match state {
                     // A placed dock's tray may offer Retry; the shell waits only once it shows.
+                    LinkState::Failed | LinkState::StoreFull if self.offer_on_page() => None,
                     LinkState::Failed | LinkState::StoreFull
                         if matches!(self.placing.shown(), Shown::At(_)) && !self.dock.settled() =>
                     {
@@ -1146,10 +1202,10 @@ impl Shell {
                         self.owed.push(Owed::Next(Next::Offer(Some(self.offers))));
                         None
                     }
-                    LinkState::Failed
-                    | LinkState::StoreFull
-                    | LinkState::OutputUnavailable
-                    | LinkState::Restarting => self.ask_quit(),
+                    LinkState::Failed | LinkState::StoreFull | LinkState::OutputUnavailable => {
+                        self.ask_quit()
+                    }
+                    LinkState::Restarting => self.restart(),
                     LinkState::Reconnecting => Some(Act::Reconnecting),
                     LinkState::Connecting | LinkState::Connected => None,
                 }
@@ -1202,6 +1258,7 @@ impl Shell {
                 {
                     self.want_saved(self.prefs.dock_position_choice());
                 }
+                self.profile_opened(generation);
                 None
             }
             // A refused save on this connection puts the dock back where the brain holds it.
@@ -1254,6 +1311,7 @@ impl Shell {
             // This shell has no Clear command until its Privacy surface is wired.
             | LinkEvent::MainChatCleared { .. }
             | LinkEvent::HistoryCleanupPending { .. }
+            // `erase_heard` took it.
             | LinkEvent::ProfileErase { .. }
             | LinkEvent::ThreadDeleted { .. } => None,
             // A debug brain's fixture-engine notice comes unasked on connect and owes no reply.
@@ -1281,9 +1339,18 @@ impl Shell {
     }
 
     fn ask_quit(&mut self) -> Option<Act> {
+        self.end(Act::Quit)
+    }
+
+    /// The link ended for an erase: the shell ends for a fresh one, once, and nothing quits after.
+    fn restart(&mut self) -> Option<Act> {
+        self.end(Act::Restart)
+    }
+
+    fn end(&mut self, act: Act) -> Option<Act> {
         self.offer = Offer::None;
         self.attention.disconnected();
-        (!std::mem::replace(&mut self.quit, true)).then_some(Act::Quit)
+        (!std::mem::replace(&mut self.quit, true)).then_some(act)
     }
 
     /// One delivered frame: its credit on its own connection, then a refusal of the scene a call
@@ -1501,6 +1568,7 @@ impl<T: Fn(Instant) -> F, F: Future<Output = ()>> Wake<'_, T> {
 
 /// Hands the root what the last event owed, in order.
 fn settle(shell: &mut Shell, act: &mut impl FnMut(Act), post: &mut impl FnMut(Next)) {
+    shell.erase_screen();
     for owed in shell.owed.drain(..) {
         match owed {
             Owed::Act(next) => act(next),
@@ -1681,6 +1749,9 @@ pub(crate) enum Begun {
     Finish(LinkHandle),
     /// Nothing: quit now.
     Now,
+    /// An erase ended the link: no Quit is marked or sent, and the process ends with
+    /// `SHELL_EXIT_RESTART` for the fresh shell the brain starts.
+    Restart,
 }
 
 impl Quit {
@@ -1704,6 +1775,16 @@ impl Quit {
             _ => Begun::Now,
         })
     }
+
+    /// The restart takes the one ask, so no quit follows it, and arms the grace; it never marks
+    /// Quit on the link, which already ended. `None` once anything asked.
+    pub(crate) fn restart(&self) -> Option<Begun> {
+        if self.asked.replace(true) {
+            return None;
+        }
+        self.backstop.tell(Order::Quitting(Instant::now()));
+        Some(Begun::Restart)
+    }
 }
 
 #[cfg(test)]
@@ -1721,3 +1802,7 @@ mod native_tests;
 #[cfg(test)]
 #[path = "shell_drawing_tests.rs"]
 mod drawing_tests;
+
+#[cfg(test)]
+#[path = "shell_erase_tests.rs"]
+mod erase_tests;

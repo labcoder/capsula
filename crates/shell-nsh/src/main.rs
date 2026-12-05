@@ -12,6 +12,11 @@
     )
 )]
 mod drawing;
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "only the Windows shell opens the app window")
+)]
+mod erase;
 mod launch;
 mod platform;
 #[cfg_attr(

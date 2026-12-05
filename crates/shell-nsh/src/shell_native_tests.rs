@@ -57,6 +57,7 @@ fn act_name(act: &Act) -> &'static str {
         Act::Opened => "opened",
         Act::Reconnecting => "reconnecting",
         Act::Quit => "quit",
+        Act::Restart => "restart",
         Act::End(..) => "end",
         Act::Waiting => "waiting",
         Act::Retry(_) => "retry",
@@ -86,6 +87,7 @@ fn next_name(next: &Next) -> &'static str {
         Next::PeekCopy(_) => "peek copy",
         Next::Announce(_) => "announce",
         Next::Drawable(_) => "drawable",
+        Next::Screen(_) => "screen",
     }
 }
 

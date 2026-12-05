@@ -52,6 +52,7 @@ mod typing;
 mod typing_view;
 mod watch;
 
+use std::cell::RefCell;
 use std::future::Future;
 use std::pin::pin;
 use std::process::ExitCode;
@@ -75,18 +76,21 @@ use nsh_core::access::{Capabilities, WindowsGrant};
 use nsh_core::desktop::{
     QuitMode, WindowAttributes, WindowFrameStyle, WindowKind, WindowLevel, WindowPointerEvents,
 };
-use nsh_core::element::desktop::{current_window, on_quit_request, quit, set_quit_mode, window};
+use nsh_core::element::desktop::{
+    WindowRef, current_window, on_quit_request, open_window, quit, set_quit_mode, window,
+};
 use nsh_core::element::{
     Component, Element, ElementRef, IntoElement, NoEvent, Owner, Props, Scope, Signal, blocking,
-    effect, element_ref, native, run_on_main_thread, signal, spawn, timer, timer_until,
+    effect, element_ref, native, px, run_on_main_thread, signal, spawn, timer, timer_until,
 };
 use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, Components, Root, run_app};
 
 use super::backstop::{Backstop, Order};
 use super::capture::{Answer, Ask, Held, Op, Reply};
 use super::shell::{
-    self, ANSWER, Act, Begun, DockGeometry, NativeEvent, Next, Post, Quit, Verdict, before,
+    self, ANSWER, Act, Begun, DockGeometry, NativeEvent, Next, Pick, Post, Quit, Verdict, before,
 };
+use crate::erase::{self as erase_view, Page, Press, Screen};
 use crate::launch::{Launch, LaunchError};
 use crate::ui::kumo::Preset;
 use crate::ui::theme;
@@ -147,6 +151,7 @@ impl Component for EmptyApp {
             move || ask_quit(&owner, root, &natives, &panel, &cleanups)
         };
         let close = asker(&owner);
+        let show = app_shower(natives.clone(), asker(&owner));
         on_quit_request(asker(&owner));
         set_quit_mode(QuitMode::Explicit);
         if let Some(left) = props.quit_after_ms {
@@ -166,6 +171,7 @@ impl Component for EmptyApp {
             Act::Opened => backstop.tell(Order::Connected(Instant::now())),
             Act::Reconnecting => backstop.tell(Order::Reconnecting(Instant::now())),
             Act::Quit => ask_quit(&owner, root, &natives, &quit_panel, &cleanups),
+            Act::Restart => leave(owner.restart(), root, &natives, &quit_panel, &cleanups),
             // Detached: ending waits briefly on the output owner's lock, never on this thread.
             Act::End(link, session) => drop(blocking(move || {
                 link.end(&session);
@@ -187,6 +193,7 @@ impl Component for EmptyApp {
                     hold_peek(placed, &poster);
                 }
                 Next::Kumo(facts) => kumo.set(facts),
+                Next::Screen(next) => show(next),
                 Next::Drawable(most) => drawable.set(most),
                 Next::Announce(said) => announce::post(said),
                 Next::PeekCopy(lines) => copy.set(lines),
@@ -223,6 +230,70 @@ impl Component for EmptyApp {
                 dock_view::content(marker, geometry, kumo, preset, mood, copy, reveal, backdrop)
             })
     }
+}
+
+/// The app window's frame: a normal, resizable window with a taskbar entry, whose close press the
+/// pump decides.
+fn app_window_attributes() -> WindowAttributes {
+    let mut attrs = WindowAttributes::default();
+    attrs.title = Some(constants::DISPLAY_NAME.to_owned());
+    attrs.min_size = Some(Some(nsh_core::element::size(px(520.0), px(480.0))));
+    attrs.close_on_press = Some(false);
+    attrs.taskbar = Some(true);
+    attrs.resizable = Some(true);
+    attrs
+}
+
+/// What the root does with each screen the pump hands it: shows it in the one app window.
+fn app_shower(natives: Sender<NativeEvent>, leave: impl Fn() + Clone + 'static) -> impl Fn(Screen) {
+    let screen = signal(Screen::default());
+    let app = Rc::new(RefCell::new(None::<WindowRef>));
+    move |next: Screen| {
+        let page = next.page;
+        screen.set(next);
+        show_app(page, &app, screen, &natives, leave.clone());
+    }
+}
+
+/// Opens the one app window for `page`, or brings it forward, or closes it for `Hidden`.
+fn show_app(
+    page: Page,
+    app: &Rc<RefCell<Option<WindowRef>>>,
+    screen: Signal<Screen>,
+    natives: &Sender<NativeEvent>,
+    leave: impl Fn() + Clone + 'static,
+) {
+    if page == Page::Hidden {
+        if let Some(window) = app.borrow_mut().take() {
+            window.close();
+        }
+        return;
+    }
+    if let Some(window) = app.borrow().as_ref() {
+        window.focus();
+        return;
+    }
+    let tell = {
+        let natives = natives.clone();
+        move |press: Press| drop(natives.try_send(NativeEvent::Erase(press)))
+    };
+    let retry = {
+        let natives = natives.clone();
+        move |id: u64| drop(natives.try_send(NativeEvent::Picked(Pick::Retry(id))))
+    };
+    let closed = tell.clone();
+    let opened = open_window(
+        window()
+            .id("app")
+            .kind(WindowKind::Normal)
+            .attributes(app_window_attributes())
+            .default_size(nsh_core::element::size(px(640.0), px(600.0)))
+            .on_close_press(move |_| closed(Press::Close))
+            .content(move || {
+                erase_view::content(screen, tell.clone(), leave.clone(), retry.clone())
+            }),
+    );
+    app.replace(opened);
 }
 
 fn watch_platform(link: Option<LinkHandle>, route: Sender<NativeEvent>) -> Receiver<()> {
@@ -414,7 +485,18 @@ fn ask_quit(
     panel: &Rc<typing::Panel>,
     cleanups: &Receiver<()>,
 ) {
-    let Some(begun) = owner.begin() else {
+    leave(owner.begin(), root, natives, panel, cleanups);
+}
+
+/// The one way out, quit or restart, once `begun` is the first ask's.
+fn leave(
+    begun: Option<Begun>,
+    root: Owner,
+    natives: &Sender<NativeEvent>,
+    panel: &Rc<typing::Panel>,
+    cleanups: &Receiver<()>,
+) {
+    let Some(begun) = begun else {
         return;
     };
     panel.end();
@@ -427,6 +509,7 @@ fn ask_quit(
     let cleanups = cleanups.clone();
     root.run(|| {
         spawn(async move {
+            let restart = matches!(begun, Begun::Restart);
             if let Begun::Finish(link) = begun {
                 // Quit goes on however the wait ended.
                 let _ended = blocking(move || link.finish_quit()).await;
@@ -437,6 +520,11 @@ fn ask_quit(
                     before(pin!(proved.recv()), timer_until(asked + RETIRE_DEADLINE)).await;
             }
             retire(&natives, cleanups).await;
+            if restart {
+                // `run_app` ends the process with 0 or 1 on its own, so the restart's code can't
+                // wait for it.
+                std::process::exit(i32::from(constants::SHELL_EXIT_RESTART));
+            }
             quit();
         })
     });
@@ -519,7 +607,7 @@ fn app_capabilities() -> Capabilities {
     let mut windows = WindowsGrant::default();
     windows.overlay = true;
     windows.kinds = vec![WindowKind::Normal, WindowKind::Panel];
-    windows.max = Some(2);
+    windows.max = Some(3);
     let mut capabilities = Capabilities::default();
     capabilities.application = true;
     capabilities.windows = Some(windows);
@@ -627,6 +715,11 @@ mod tests {
         assert_eq!(
             access.check_window(WindowKind::Panel, &WindowAttributes::default(), 1),
             Ok(())
+        );
+        assert_eq!(
+            access.check_window(WindowKind::Normal, &app_window_attributes(), 2),
+            Ok(()),
+            "the app window is the third"
         );
         assert!(access.allows_application(), "the root owns explicit quit");
     }
