@@ -108,12 +108,8 @@ link pump. The retire barrier drops the root's sender, but a dock held by a nest
 keeps its sender through teardown. Ordered quit waits for the single consumer to finish its
 last write within the same deadline. Incomplete construction releases whatever it acquired
 and reports secondary cleanup failures to the same owner.
-The core tray continues to log six lines on the UI thread
-(`crates/shell-core/src/platform/windows/presence/tray.rs`): `the tray icon was
-already gone`, `can't remove the partially initialized tray icon`, `the tray menu didn't get the
-foreground` and `can't restore focus after the tray menu`, fixed text alone, and `can't destroy a
-menu` and `can't nudge the tray menu closed` with the Win32 code. None of them takes the tooltip,
-a label or any other text. The tray's own notes in this crate (`the tray refused the icon`, `the
+The core tray logs fixed diagnostics, with Win32 codes for native cleanup errors. None takes
+the tooltip, a label or any other text. The tray's own notes in this crate (`the tray refused the icon`, `the
 tray icon couldn't be added back` and `the tray menu failed`) go to the pump as fixed text and are
 written on the blocking pool, as is `a retry is already pending`, since the Retry runs there.
 
@@ -239,7 +235,8 @@ rights the measuring session lacked), DWM's CPU, and the allocations above.
 When it mounts, the root starts the scene dropper (`kumochi_scene::deferred`), then shell-core's
 link with `link::prepare` and `LinkStart::spawn`, the same link the GPUI shell runs, on its own
 threads. It uses `AudioSession::Legacy` and never announces an audio output, so the brain makes no
-speech for it, and it gives the empty text profile (`DrawingText::default()`). The event channel is
+speech for it, and it gives the empty text profile (`DrawingText::default()`); the drawing
+owner's profile (below) replaces it when drawings switch on. The event channel is
 unbounded and always drained, since a Legacy admission can poll a full receiver forever. The link
 holds the only event sender, so the channel ends when the link does. If the dropper, `prepare` or
 `spawn` fails, the shell asks the quit and logs `can't start the link` from the blocking pool.
@@ -315,7 +312,8 @@ text measure (its `Completion` comes back as `NativeEvent::Prepared`), the last 
 whether that sample changed since the painter last painted, the painter due already asked about,
 the drawing host's machine (`DrawingHost`, [presence.md](presence.md#the-drawing-host)), the
 dock's anchor and the restack out for it, a refusal a receipt owes, the quit's wait for the host's
-proof, and whether a cut is owed. The painter posts to a
+proof, whether a cut is owed, the dock's last settled geometry, the stage the drawings were last
+given, and the scale the open host shows at. The painter posts to a
 `Sink`: a lock-free queue (`concurrent-queue`) as deep as `SINK_EVENTS`, render's limit on what the
 stage may owe at once, and the pump's `AtomicWaker`. The queue never waits, locks or allocates,
 which async-channel's wake can't promise, and an event it can't take comes back to the stage.
@@ -336,6 +334,9 @@ flowchart LR
   painter -->|requests| stagethread[stage thread]
   stagethread -->|Sink| stage
   driver -->|deadline| timer
+  driver -->|Work| prep[preparation threads, one Measure each]
+  prep -->|Completion| natives
+  dock[dock placement pass] -->|DockPlaced| natives
 ```
 
 - **Intake.** `connected` starts the presenter on the session's generation. `described` passes the
@@ -379,20 +380,52 @@ flowchart LR
   submission, then paints the committed sample once if it changed (`sync` latches that, never
   painting inside an owner sequence) or the painter owes a paint. A picture that fails to record is
   refused through `ack_paint`, which can cut, so the cut is retaken and the paint tried again, at
-  most once per picture. It returns the earliest deadline: the watchdog's or the painter's next
-  due. A due already asked about is left out, so a stuck one never wakes the pump again but can't
+  most once per picture. It returns the earliest deadline: the watchdog's, the painter's next
+  due or the scale wait's. A due already asked about is left out, so a stuck one never wakes the pump again but can't
   hide the watchdog, and a closed painter has none while the watchdog still stands. `due` fires
   the watchdog if its deadline is past and asks after an overdue host if a painter due is.
-- **Not wired yet.** `place` does nothing until the dock's geometry reaches the engine.
-  Narration, the plain escape, line repaints, activity and run changes
-  do nothing: this shell asks for plain narration and has no run state to update. What the next
-  parts inherit:
+- **Placement.** Each `DockPlaced` with a geometry gives the drawings their stage through
+  shell-core's shared policy (`presence::stage::machine::settle`, the GPUI shell's too), then
+  `Presenter::set_stage`, and a changed stage redraws. The dock's footprint is the pill's corridor
+  with the peek's card, Kumo's square above the card, and the docked panel's rectangle while the
+  overlay draws an open panel's glass. A shown drawing keeps its stage while it still fits, so a
+  panel closing doesn't move it. A drag preview moves nothing, and `DockPlaced(None)` keeps the
+  last stage. As in the GPUI shell, a frame of the current session places first, so a new drawing
+  takes the best stage, and `connected` forgets the last stage, so recovered drawings take it too.
+  The GPUI shell also places when onboarding, settings, threads or typing open and on a
+  drawing-only Esc; those come with this shell's owners for them.
+- **Scale.** The stage is in logical pixels of the primary work area at the dock's scale; the host
+  covers the primary monitor and maps logical to physical at its own `Opened.scale`. A display or
+  DPI change reaches both apart: the dock's next pass settles at the new scale, which drops a kept
+  stage, and the stage thread ends the host (`HostEnd::Display`), which reopens after its proof.
+  While the host the machine tracks shows at a scale other than the dock's, `settle` paints
+  nothing and the changed sample stays owed. Losing agreement also cuts the painter, so a frame
+  submitted before in the old units can't count when its receipt comes back. It paints again
+  once either side catches up, in either order. If they still disagree `SCALE_WAIT` (2 s, not
+  yet measured) after agreement was lost, the drawings are refused, and again each wait while
+  they disagree, so a dock that never settles again can't leave a drawing pending.
+- **Preparation and text.** `Drawings::start` is what the switch builds: a presenter on the
+  overlay surface staged by render's `Stager`, a `Painter` that shapes labels in `FAMILY`
+  (Segoe UI) and posts to the route it returns, and the preparation threads
+  (`drawing/prepare.rs`). There is one thread per visible picture on one async-channel queue, so
+  four jobs run at once; the presenter's eight job slots, cancelled jobs included, bound what
+  waits. Each thread
+  makes its own render `Measure` in `FAMILY`, since DirectWrite measures on the thread that made
+  it, and hands each `Completion` to the pump as `NativeEvent::Prepared`. Without the family (off
+  Windows) every label fails at once with the measure's failure. A job is enqueued without waiting;
+  the threads end once the spawn drops. `text_profiles` is the link's per-attempt snapshot for the
+  switch: the shared corpus sampled with `Measure` in `FAMILY` on its own thread, waited for until
+  the attempt's deadline or 250 ms, whichever is first, never joined, one probe out at a time, kept
+  once it has one, and always the family. So the profile, the preparation and the label raster
+  use one text engine and one family.
+- **Not wired yet.** Narration, the plain escape, line repaints, activity and run changes do
+  nothing: this shell asks for plain narration and has no run state to update. Production calls
+  neither `Drawings::start` nor `text_profiles` (each carries `expect(dead_code)` outside tests),
+  so it measures nothing, opens no host and still refuses every drawing. What the next parts
+  inherit:
   - Every frame is a live run's (`RunDisposition::Live`), so a stopped run's late commit is still
     prepared and shown until this shell records stopped runs and maps them through `scene_disposition`.
-  - When `place` becomes real, the intake sites must place or clear too: `scene` places before a
-    current frame and `connected` clears the stage, as the GPUI shell's do.
-  - Nothing measures text or stages with the renderer's `Stager` in production yet, and since
-    production refuses every drawing, no host opens there either; those come with the switch.
+  - The switch puts `Drawings::start` and its route in `serve`, and `text_profiles` on the link.
 
 ## The hidden window's binding
 
@@ -633,6 +666,8 @@ at medium priority.
 The dock's first placement adds the core's tray icon to its proxy (`IDI_APPLICATION`). Primary
 activation toggles the panel; secondary activation opens the menu. Its **Settings…** opens the app window's Settings ([Delete everything](#delete-everything)). Its
 tooltip joins the display name to the localized state word, never a task title or error detail.
+The secondary menu anchors to the registered icon rectangle, including on keyboard activation.
+If Explorer cannot report that rectangle, the menu does not open at an unrelated screen point.
 Explorer re-adds the latest wording on restart. A refused icon leaves the dock without a tray and is told to the pump. The menu's
 labels come from the English catalog once per proxy, its check follows the last placement Windows
 read back, and its Retry is greyed out unless the pump offered it. An available Retry is the
@@ -672,7 +707,7 @@ background fullscreen, and exclusive modes without a matching window are not det
 
 Only the process whose window is being checked supplies location-change events. A foreground
 switch updates that subscription and reads the new window's current bounds. While the tray
-proxy or typing panel holds focus, the subscription stays with the previous app because its
+menu or typing panel holds focus, the subscription stays with the previous app because its
 window can still affect the dock. Foreground, desktop, minimize, visibility, destroy and cloak
 events remain global.
 
@@ -745,11 +780,22 @@ A refusal discards a partial first window but hides a reused
 window without destroying its mounted field. The root keeps committed draft text in memory across both. Enter does
 not send a request, and the draft never enters the pump, logs or storage.
 
-The field handles Escape outside composition directly; the shared keyboard map and its ordering
-with other panel actions are not implemented here. Escape may restore the previous window only
-if the panel still has the foreground and the previous HWND still belongs to its original process.
-A confirmed departure to another app closes without restoring. An activation change within
-Kumochi or an input-method interaction is not by itself evidence of departure.
+### Keyboard and accessibility
+
+Double-tapping the shortcut or choosing Open Kumochi in the notification-area menu opens Chat.
+The overlay and hit proxy are not keyboard surfaces. The peek exposes names and hints for its
+pointer actions without advertising a keyboard stop or a separate Invoke action. The native menu
+offers the same Open and Retry actions with localized names, as well as Position and Quit. Retry
+still requires its live offer. The tray callback receiver does not own the popup: either the
+confirmed Chat handoff or a separate temporary menu window takes foreground for the menu.
+
+Chat's draft field is the only Tab stop. The expanded panel's eventual tree order is header,
+sections, content, then composer; it doesn't add stops for regions that haven't shipped.
+The editor's focused outline uses the theme's primary color, two logical pixels wide with a
+two-pixel gap. Escape outside composition may restore the previous window only if the panel
+still has the foreground and the previous HWND still belongs to its original process. A confirmed
+departure to another app closes without restoring. An activation change within Kumochi or an
+input-method interaction is not by itself evidence of departure.
 
 ## Capture exclusion
 

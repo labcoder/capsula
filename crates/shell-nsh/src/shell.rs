@@ -645,9 +645,10 @@ impl Shell {
                     let event = peek.placed(geometry);
                     self.surface(event, now);
                 }
-                if geometry.is_none() {
-                    self.drive(|driver| driver.anchored(None));
-                }
+                match geometry {
+                    Some(g) => self.drive(|driver| driver.docked(g)),
+                    None => self.drive(|driver| driver.anchored(None)),
+                };
                 None
             }
             NativeEvent::Anchored(anchor) => {

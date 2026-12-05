@@ -4,10 +4,11 @@ use std::sync::{Arc, Weak};
 
 use kumochi_protocol::constants::DEFAULT_ASSISTANT_NAME;
 use kumochi_shell_core::presence::geometry::peek::{RETRY_HEIGHT, RETRY_TOP, RETRY_WIDTH};
+use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::theme;
 use nsh_core::element::{
-    Accessible, BoxShadow, FontWeight, Interactive, Memo, ParentElement, Signal, Styled, View,
-    cleanup, color, computed, effect, px, run_on_main_thread, text, view, when,
+    Accessible, BoxShadow, FontWeight, Interactive, Memo, ParentElement, SharedString, Signal,
+    Styled, View, cleanup, color, computed, effect, px, run_on_main_thread, text, view, when,
 };
 use nsh_core::{AccessibilityRole, WindowsBackdrop};
 
@@ -128,6 +129,11 @@ pub(crate) fn lines(
     reveal: Reveal,
     publish: fn(Weak<u64>),
 ) -> View {
+    let strings = Strings::english();
+    let open = strings.with_app(Text::OpenApp);
+    let open_hint = strings.with_app(Text::PeekKeyboardOpen);
+    let retry_name = SharedString::from(strings.get(Text::Retry));
+    let retry_hint = SharedString::from(strings.get(Text::PeekKeyboardRetry));
     let first = when(
         move || {
             let Some([x, y, width]) = card.get() else {
@@ -162,7 +168,12 @@ pub(crate) fn lines(
                     drop(run_on_main_thread(move || publish(offer)));
                 }
             });
+            let retry_name = retry_name.clone();
+            let retry_hint = retry_hint.clone();
             let second = text(move || copy.with(|c| c.second.clone()))
+                .role(AccessibilityRole::Text)
+                .optional_label(move || retry.get().map(|_| retry_name.clone()))
+                .optional_hint(move || retry.get().map(|_| retry_hint.clone()))
                 .text_center()
                 .truncate()
                 .text_size(|| px(theme().number(Size::TextCaption.token()).unwrap_or(12.0)))
@@ -192,6 +203,9 @@ pub(crate) fn lines(
     );
     let canvas = view()
         .absolute()
+        .role(AccessibilityRole::Group)
+        .label(open)
+        .hint(open_hint)
         .style_with(move |s| {
             let Some([x, y, width]) = card.get() else {
                 return s.hidden();

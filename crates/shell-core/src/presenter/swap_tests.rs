@@ -1,7 +1,13 @@
 use std::time::Instant;
 
 use kumochi_protocol::message::{DataToShell, SceneId};
-use kumochi_scene::{Step, limits::MAX_RESIDENT_BYTES, motion::FrameItem, record::Start};
+use kumochi_scene::{
+    Step,
+    geom::{Rect, Vec2},
+    limits::MAX_RESIDENT_BYTES,
+    motion::FrameItem,
+    record::Start,
+};
 
 use super::super::{Drawn, PaintTicket};
 use super::{
@@ -264,6 +270,35 @@ fn a_survivor_does_not_trigger_handoff_and_an_empty_prefix_can_advance() {
         .collect();
     assert_eq!(shown, [(GENERATION, RUN, NEXT, 1)]);
     assert_eq!(presenter.scenes[&NEXT].view.activated(), 2);
+}
+
+#[test]
+fn a_stage_change_drops_the_frozen_picture_before_its_expiry() {
+    let (mut presenter, now) = fixture(&[SceneId(10), LIVE]);
+    let old = picture(&presenter);
+    replace(&mut presenter, &[LIVE], NEXT, now);
+    begin(&mut presenter, NEXT, now);
+    prepare(
+        &mut presenter,
+        0,
+        step(r#"{"step":{"id":"empty","start":"now"}}"#),
+        now,
+    );
+    presenter
+        .advance(GENERATION, now)
+        .expect("empty activation");
+    assert!(presenter.sample_at(now).expect("a sample").0.visible);
+    assert_eq!(picture(&presenter), old);
+    assert!(presenter.set_stage(Rect {
+        origin: Vec2::new(20.0, 30.0),
+        size: Vec2::new(58.0, 58.0),
+    }));
+    assert_eq!(presenter.frames.borrow().retirement_bytes(), 0);
+    assert_eq!(
+        picture(&presenter).len(),
+        1,
+        "only the survivor paints; the frozen picture is gone"
+    );
 }
 
 #[test]
