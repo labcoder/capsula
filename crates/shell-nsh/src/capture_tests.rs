@@ -444,7 +444,8 @@ fn a_shown_app_window_refuses_a_capture_until_it_closes() {
         Err(Refusal::Busy)
     );
     assert_eq!(ops(&asks(&mut shell)), []);
-    shell.native(NativeEvent::Erase(Press::Close), now);
+    let window = shell.window;
+    shell.native(NativeEvent::Erase(Press::Close { window }), now);
     assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
 }
 

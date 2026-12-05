@@ -101,9 +101,17 @@ impl Shell {
     /// Tray Settings… opens Settings, unless an erase holds the window.
     pub(super) fn open_settings(&mut self) {
         if !self.quit && self.page == Page::Hidden && !self.inert() {
-            self.page = Page::Settings;
+            self.show(Page::Settings);
             self.issue_opening();
         }
+    }
+
+    /// A page shown after `Hidden` is a new app window.
+    fn show(&mut self, page: Page) {
+        if self.page == Page::Hidden && page != Page::Hidden {
+            self.window += 1;
+        }
+        self.page = page;
     }
 
     pub(super) fn erase_pressed(&mut self, press: Press, now: Instant) {
@@ -122,7 +130,7 @@ impl Shell {
                 .is_some_and(|s| link.send_control(s, message))
         };
         match press {
-            Press::Close => {
+            Press::Close { window } if window == self.window => {
                 if self.page == Page::Settings {
                     self.page = Page::Hidden;
                     self.opening = None;
@@ -156,7 +164,7 @@ impl Shell {
             }
             // Nothing shows the page, so nothing could ever answer it: the shell ends on the
             // bounded quit, and the erase stays owed for the next shell.
-            Press::Unshown => match self.page {
+            Press::Unshown { window } if window == self.window => match self.page {
                 Page::Maintenance => {
                     if let Some(act) = self.ask_quit() {
                         self.owed.push(Owed::Act(act));
@@ -168,6 +176,8 @@ impl Shell {
                 }
                 Page::Hidden => {}
             },
+            // About an app window the page has since left.
+            Press::Close { .. } | Press::Unshown { .. } => {}
         }
     }
 
@@ -177,11 +187,11 @@ impl Shell {
             return;
         }
         let status = self.erase_status();
-        self.page = match status {
+        self.show(match status {
             EraseStatus::Maintenance(_) => Page::Maintenance,
             _ if self.page == Page::Maintenance => Page::Hidden,
             _ => self.page,
-        };
+        });
         // A closed window needs nothing until it opens.
         if self.page == Page::Hidden && self.screen.page == Page::Hidden {
             return;
@@ -197,6 +207,7 @@ impl Shell {
             && old.link == self.linked
             && old.retry == retry
             && old.opening == self.opening
+            && old.window == self.window
             && old.assistant == assistant
         {
             return;
@@ -208,6 +219,7 @@ impl Shell {
             retry,
             offered: self.consent == Consent::On,
             opening: self.opening,
+            window: self.window,
             assistant: assistant.to_owned(),
         };
         self.screen = screen.clone();

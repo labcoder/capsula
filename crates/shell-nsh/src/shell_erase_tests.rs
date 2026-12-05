@@ -57,6 +57,18 @@ fn press(shell: &mut Shell, press: Press) {
     shell.erase_screen();
 }
 
+/// The close button of the app window the root was last told about.
+fn close(shell: &mut Shell) {
+    let window = shell.screen.window;
+    press(shell, Press::Close { window });
+}
+
+/// The app window the root was last told about never showed.
+fn unshown(shell: &mut Shell) {
+    let window = shell.screen.window;
+    press(shell, Press::Unshown { window });
+}
+
 fn pick(shell: &mut Shell, pick: Pick) {
     shell.native(NativeEvent::Picked(pick), Instant::now());
     shell.erase_screen();
@@ -133,7 +145,7 @@ fn one_confirmation_per_opening_with_its_choice() {
     sent(&heard);
     press(&mut shell, confirm(1, true));
     assert_eq!(sent(&heard), [], "that opening's press was spent");
-    press(&mut shell, Press::Close);
+    close(&mut shell);
     assert_eq!(shell.screen.page, Page::Hidden);
     pick(&mut shell, Pick::Settings);
     assert_eq!(shell.screen.opening, Some(3));
@@ -358,7 +370,7 @@ fn a_page_no_window_shows_never_waits() {
     let mut shell = Shell::new(link);
     open(&mut shell, 1);
     pick(&mut shell, Pick::Settings);
-    press(&mut shell, Press::Unshown);
+    unshown(&mut shell);
     assert_eq!(shell.screen.page, Page::Hidden);
     assert_eq!(shell.opening, None);
     assert!(!shell.quit);
@@ -368,7 +380,7 @@ fn a_page_no_window_shows_never_waits() {
     maintenance.apply(erased(1, None, EraseState::Erasing));
     maintenance.erase_screen();
     maintenance.owed.clear();
-    press(&mut maintenance, Press::Unshown);
+    unshown(&mut maintenance);
     assert!(
         maintenance
             .owed
@@ -381,6 +393,26 @@ fn a_page_no_window_shows_never_waits() {
         "the erase stays owed"
     );
     assert_eq!(sent(&heard), []);
+}
+
+/// A close or unshown press about an app window the page has since left changes nothing: the
+/// window shown after it stays, and only its own report closes it.
+#[test]
+fn a_press_about_an_earlier_window_changes_nothing() {
+    let mut shell = Shell::new(LinkHandle::detached());
+    open(&mut shell, 1);
+    pick(&mut shell, Pick::Settings);
+    assert_eq!(shell.screen.window, 1);
+    close(&mut shell);
+    pick(&mut shell, Pick::Settings);
+    assert_eq!(shell.screen.window, 2);
+    let opening = shell.screen.opening;
+    press(&mut shell, Press::Unshown { window: 1 });
+    press(&mut shell, Press::Close { window: 1 });
+    assert_eq!(shell.screen.page, Page::Settings);
+    assert_eq!(shell.screen.opening, opening);
+    unshown(&mut shell);
+    assert_eq!(shell.screen.page, Page::Hidden);
 }
 
 /// The window's screen carries the assistant's name, so the pump's carrier prints its length.
@@ -424,7 +456,7 @@ fn maintenance_holds_the_window_until_the_new_profile_opens() {
         None,
         "a maintenance connection's settings place no dock"
     );
-    press(&mut shell, Press::Close);
+    close(&mut shell);
     pick(&mut shell, Pick::Settings);
     assert_eq!(
         shell.screen.page,

@@ -40,6 +40,9 @@ pub(crate) struct Screen {
     /// The opening a confirmation made now is for: the pump issues one per Settings shown on an
     /// open ordinary profile, and a new connection or a spent press ends it.
     pub(crate) opening: Option<u64>,
+    /// The app window this is for: the pump issues one each time the page leaves `Hidden`, and a
+    /// close or unshown press about an earlier one changes nothing.
+    pub(crate) window: u64,
     /// The assistant's name, for the consent's first line.
     pub(crate) assistant: String,
 }
@@ -53,6 +56,7 @@ impl Default for Screen {
             retry: None,
             offered: false,
             opening: None,
+            window: 0,
             assistant: String::new(),
         }
     }
@@ -68,6 +72,7 @@ impl fmt::Debug for Screen {
             .field("retry", &self.retry)
             .field("offered", &self.offered)
             .field("opening", &self.opening)
+            .field("window", &self.window)
             .field("assistant_len", &self.assistant.len())
             .finish()
     }
@@ -80,10 +85,10 @@ pub(crate) enum Press {
     Confirm { opening: u64, remove_models: bool },
     /// Try again on the retry offer the page showed.
     TryAgain { offer: u64 },
-    /// The window's close button.
-    Close,
-    /// The window couldn't open, so nothing the pump asked for shows.
-    Unshown,
+    /// The close button of the app window shown for `window`.
+    Close { window: u64 },
+    /// The app window for `window` couldn't open, so nothing the pump asked for shows.
+    Unshown { window: u64 },
 }
 
 /// The Delete everything row's control and the lines under it.

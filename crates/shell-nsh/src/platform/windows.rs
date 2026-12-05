@@ -248,7 +248,7 @@ fn app_window_attributes() -> WindowAttributes {
 // shortcut: a budget, not a measured bound; a window normally opens within a frame or two.
 const APP_SHOWN_BY: Duration = Duration::from_secs(5);
 
-/// The open app window, under the count of windows opened so far.
+/// The open app window, under the pump's id for it.
 type AppWindow = Rc<RefCell<Option<(u64, WindowRef)>>>;
 
 /// What the root does with each screen the pump hands it: shows it in the one app window.
@@ -259,22 +259,15 @@ fn app_shower(
 ) -> impl Fn(Screen) {
     let screen = signal(Screen::default());
     let app: AppWindow = Rc::default();
-    let opened = Rc::new(std::cell::Cell::new(0_u64));
-    // A window that never opened was reported; none replaces it until the pump answered with
-    // Hidden, so the report can only ever be about the window the pump last asked for.
-    let failed = Rc::new(std::cell::Cell::new(false));
+    let tried = Rc::new(std::cell::Cell::new(0_u64));
     move |next: Screen| {
-        let page = next.page;
+        let (page, id) = (next.page, next.window);
         screen.set(next);
-        if page == Page::Hidden {
-            failed.set(false);
-        } else if failed.get() {
-            return;
-        }
         show_app(
             page,
+            id,
             root,
-            (&app, &opened, &failed),
+            (&app, &tried),
             screen,
             &natives,
             leave.clone(),
@@ -282,28 +275,29 @@ fn app_shower(
     }
 }
 
-/// Opens the one app window for `page`, or brings it forward, or closes it for `Hidden`. A
-/// window that isn't open by [`APP_SHOWN_BY`] is reported `Unshown`, unless another replaced it.
+/// Opens the app window for `page` under the pump's `id`, or brings it forward, or closes it for
+/// `Hidden` or an older id. Each id gets one window: one that isn't open by [`APP_SHOWN_BY`] is
+/// reported `Unshown` under its id and never opened again, so the pump can tell it apart.
 fn show_app(
     page: Page,
+    id: u64,
     root: Owner,
-    (app, opened, failed): (
-        &AppWindow,
-        &Rc<std::cell::Cell<u64>>,
-        &Rc<std::cell::Cell<bool>>,
-    ),
+    (app, tried): (&AppWindow, &Rc<std::cell::Cell<u64>>),
     screen: Signal<Screen>,
     natives: &Sender<NativeEvent>,
     leave: impl Fn() + Clone + 'static,
 ) {
-    if page == Page::Hidden {
-        if let Some((_, window)) = app.borrow_mut().take() {
-            window.close();
+    let shown = app.borrow_mut().take();
+    match shown {
+        Some((current, window)) if current == id && page != Page::Hidden => {
+            window.focus();
+            app.replace(Some((current, window)));
+            return;
         }
-        return;
+        Some((_, window)) => window.close(),
+        None => {}
     }
-    if let Some((_, window)) = app.borrow().as_ref() {
-        window.focus();
+    if page == Page::Hidden || tried.replace(id) == id {
         return;
     }
     let tell = {
@@ -312,38 +306,38 @@ fn show_app(
     };
     let retry = {
         let natives = natives.clone();
-        move |id: u64| drop(natives.try_send(NativeEvent::Picked(Pick::Retry(id))))
+        move |offer: u64| drop(natives.try_send(NativeEvent::Picked(Pick::Retry(offer))))
     };
-    let (closed, unshown) = (tell.clone(), tell.clone());
+    let closed = tell.clone();
+    let unshown = {
+        let tell = tell.clone();
+        move || tell(Press::Unshown { window: id })
+    };
     let declared = window()
         .id("app")
         .kind(WindowKind::Normal)
         .attributes(app_window_attributes())
         .default_size(nsh_core::element::size(px(640.0), px(600.0)))
-        .on_close_press(move |_| closed(Press::Close))
+        .on_close_press(move |_| closed(Press::Close { window: id }))
         .content(move || erase_view::content(screen, tell.clone(), leave.clone(), retry.clone()));
     let Some(window) = open_window(declared) else {
-        failed.set(true);
-        unshown(Press::Unshown);
+        unshown();
         return;
     };
-    let count = opened.get() + 1;
-    opened.set(count);
-    app.replace(Some((count, window)));
-    let (app, failed) = (Rc::clone(app), Rc::clone(failed));
+    app.replace(Some((id, window)));
+    let app = Rc::clone(app);
     root.run(|| {
         spawn(async move {
             timer(APP_SHOWN_BY).await;
             let never_opened = app
                 .borrow()
                 .as_ref()
-                .is_some_and(|(current, window)| *current == count && window.state().is_none());
+                .is_some_and(|(current, window)| *current == id && window.state().is_none());
             // Closed too, so the declaration can't open late as a window nothing answers.
             let late = never_opened.then(|| app.borrow_mut().take()).flatten();
             if let Some((_, window)) = late {
                 window.close();
-                failed.set(true);
-                unshown(Press::Unshown);
+                unshown();
             }
         })
     });
