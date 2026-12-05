@@ -262,9 +262,52 @@ fn a_crash_after_the_proof_finishes_without_judging_other_names() {
     assert_eq!(
         fixture.store.names(),
         before,
-        "a proved erase never asks the store again"
+        "a proved erase deletes nothing more"
     );
     assert_eq!(names(&fixture.local), [CLAUDE_CODE_LOCK, SESSION_LOCK]);
+}
+
+#[test]
+fn a_proved_erase_that_cant_count_whats_left_stays_owed() {
+    let fixture = profile_in_use("erase-uncounted");
+    mark(&fixture.local, Models::Remove).expect("owed");
+    platform::mark(&fixture.local.join(REMOVE_PROVED)).expect("proof");
+    platform::remove_tree(&fixture.local.join(AUTHORITY_FILE)).expect("authority gone");
+    for name in fixture.store.names() {
+        fixture.store.delete(&name).expect("the proof's deletes");
+    }
+    let theirs =
+        kumochi_protocol::constants::generation_target(SERVICE, "github", &"ef".repeat(16), 0);
+    fixture
+        .store
+        .set(
+            &theirs,
+            &kumochi_protocol::Secret::new(zeroize::Zeroizing::new(vec![1])),
+        )
+        .expect("a name another profile wrote");
+    fixture.store.0.lock().expect("fake lock").refuse_listing = true;
+    let counted = || {
+        run(
+            &fixture.lock,
+            &fixture.profile,
+            &fixture.store,
+            SERVICE,
+            || Ok(()),
+        )
+    };
+
+    assert_eq!(counted(), Err(only(&[Category::Connections])));
+    assert_eq!(
+        owed(&fixture.local),
+        Ok(Some(Owed {
+            models: Models::Remove,
+            proved: true
+        })),
+        "a Complete never hides what it couldn't count"
+    );
+    fixture.store.0.lock().expect("fake lock").refuse_listing = false;
+    assert_eq!(counted(), Ok(1));
+    assert_eq!(fixture.store.names(), [theirs]);
 }
 
 #[test]

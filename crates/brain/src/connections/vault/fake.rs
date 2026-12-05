@@ -38,6 +38,8 @@ pub(crate) struct FakeState {
     /// Refuse every mutation while set, as a Credential Manager that keeps failing.
     pub(crate) refusing: bool,
     pub(crate) refuse_deletes: bool,
+    /// Refuse every listing while set.
+    pub(crate) refuse_listing: bool,
     pub(crate) denied_read: Option<String>,
     /// Reads of present names that answer "not found", as Rez's store did under concurrency.
     pub(crate) missed_reads: usize,
@@ -238,6 +240,9 @@ impl CredentialStore for FakeStore {
             state.observations += 1;
             state
         };
+        if state.refuse_listing {
+            return Err(CredentialStoreError::Read(5));
+        }
         Ok(state
             .values
             .keys()
