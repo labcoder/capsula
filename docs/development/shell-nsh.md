@@ -769,7 +769,12 @@ while waiting for the bar's mask. Fullscreen still requests a hidden picture. Th
 from the peek (from the pill on a direct open), while Kumo moves to the header. The same 150 ms
 curves drive Chat growth and withdrawal. Every retarget starts a new path from the last drawn
 picture, so reopening during withdrawal does not snap. A fresh display or scale ends the old motion.
-The field rechecks its dock placement before installing its shape and again before taking foreground.
+The field installs the shape of the placement the dock confirms when that step runs, and takes the
+foreground only while that placement is still current. A display change during arrival keeps the
+same opening and deadline: a step that finds a newer placement reshapes for it instead of refusing,
+and the opening is activated at most once. A field that already holds the foreground goes
+mouse-passive, is reshaped and takes the pointer back without a new activation. Only losing the
+placement, or its deadline, ends the opening.
 Animation does not resize the panel window and typing does not wait for the motion to finish.
 Each field frame clips to its sampled rounded outline in panel-local coordinates. The overlay
 and the field window present independently; a shared sample does not synchronize their scanout.
