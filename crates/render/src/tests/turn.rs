@@ -738,6 +738,10 @@ fn a_refused_surface_leaves_no_window_and_open_retire_open_then_succeeds() {
     });
     rig.turn();
     let failed = (rig.reports(), probe::hosts(), rig.stage.window().is_none());
+    assert!(
+        rig.stage.device().is_none(),
+        "a refused open leaves no device"
+    );
     rig.stage
         .lend(crate::Gpu::software(GPU_BUDGET).expect("Direct3D 12's software adapter"));
     rig.send(Control::Open {
@@ -833,6 +837,10 @@ fn a_window_not_proved_gone_stays_held_refuses_a_second_and_the_guard_names_it()
     });
     rig.turn();
     let answered = rig.reports();
+    assert!(
+        rig.stage.device().is_some(),
+        "a host not proved gone keeps its device"
+    );
     let Rig { stage, events, .. } = rig;
     drop(stage);
     let stopped = reports(&events);
@@ -1374,7 +1382,7 @@ fn settle(rig: &mut Rig) {
             Turn::Idle(due) => due,
             Turn::End => panic!("the stage ended before its device came to rest"),
         };
-        let rested = rig.stage.device().is_some_and(|gpu| gpu.rested());
+        let rested = rig.stage.device().is_none_or(|gpu| gpu.rested());
         let quiet = now + Duration::from_millis(50);
         let until = if rested { quiet } else { end };
         let woke = rig
@@ -1466,36 +1474,71 @@ fn a_device_removed_at_rest_ends_the_host_unasked_and_the_next_host_draws() {
 
 #[cfg(windows)]
 #[test]
-fn a_device_removed_between_hosts_is_dropped_and_the_next_host_draws() {
+fn the_last_host_s_retire_drops_its_device_and_the_next_open_draws_on_a_new_one() {
+    let (mut rig, host, _) = opened();
+    let one = shape(1);
+    rig.list(host, &[(1, &one, None)], Some(rig.batch(&[&one])));
+    settle(&mut rig);
+    let shown = answers(&rig.reports());
+    let retire = RequestId::next();
+    rig.send(Control::Retire {
+        request: retire,
+        host,
+    });
+    rig.turn();
+    assert_eq!(shown, [(earned(&[Outcome::Presented]), Some(1))]);
+    assert_eq!(
+        rig.reports(),
+        [Report::Retired {
+            request: retire,
+            host,
+            gone: true
+        }]
+    );
+    assert_eq!(
+        (rig.stage.device().is_none(), Gpu::poisoned()),
+        (true, false),
+        "a stage with no host holds no device, and nothing was forgotten"
+    );
+    redraws(&mut rig);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_device_no_host_holds_goes_once_its_rest_is_proved_with_nothing_more_asked() {
+    let mut rig = rig();
+    let view = View {
+        origin: [0.0; 2],
+        scale: 1.0,
+    };
+    let gpu = rig.stage.device().expect("the lent device");
+    let target = gpu.target(8, 8).expect("a target");
+    gpu.draw(&target, &FrameBuf::new(), None, &[], view)
+        .expect("a draw hands the device work");
+    assert!(!gpu.rested(), "work handed, rest unproved");
+    settle(&mut rig);
+    assert_eq!(
+        (rig.reports(), rig.stage.device().is_none(), Gpu::poisoned()),
+        (Vec::new(), true, false),
+        "the read that proves rest drops the device no host holds"
+    );
+    drop(target);
+    redraws(&mut rig);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_device_removed_with_no_host_is_dropped_at_the_read_and_the_next_host_draws() {
     super::gpu::surface::in_child_at(
         concat!(
             "tests::turn::",
-            "a_device_removed_between_hosts_is_dropped_and_the_next_host_draws"
+            "a_device_removed_with_no_host_is_dropped_at_the_read_and_the_next_host_draws"
         ),
         || {
-            let (mut rig, host, _) = opened();
-            let one = shape(1);
-            rig.list(host, &[(1, &one, None)], Some(rig.batch(&[&one])));
-            settle(&mut rig);
-            let shown = answers(&rig.reports());
-            let retire = RequestId::next();
-            rig.send(Control::Retire {
-                request: retire,
-                host,
-            });
-            settle(&mut rig);
-            let retired = rig.reports();
-            rig.stage.device().expect("the device is kept").remove();
+            // The rig lends a device before the first open, so one is held with no host.
+            let mut rig = rig();
+            rig.stage.device().expect("the lent device").remove();
             let woke = unasked(&mut rig);
-            assert_eq!(shown, [(earned(&[Outcome::Presented]), Some(1))]);
-            assert_eq!(
-                retired,
-                [Report::Retired {
-                    request: retire,
-                    host,
-                    gone: true
-                }]
-            );
             assert_eq!(woke, Some(Woke::Device), "the removal wakes the stage");
             assert_eq!(
                 (rig.reports(), Gpu::poisoned(), rig.stage.device().is_none()),
@@ -1516,28 +1559,9 @@ fn an_open_that_meets_a_device_removed_at_rest_first_opens_on_a_new_device() {
             "an_open_that_meets_a_device_removed_at_rest_first_opens_on_a_new_device"
         ),
         || {
-            let (mut rig, host, _) = opened();
-            let one = shape(1);
-            rig.list(host, &[(1, &one, None)], Some(rig.batch(&[&one])));
-            settle(&mut rig);
-            let shown = answers(&rig.reports());
-            let retire = RequestId::next();
-            rig.send(Control::Retire {
-                request: retire,
-                host,
-            });
-            settle(&mut rig);
-            let retired = rig.reports();
-            assert_eq!(shown, [(earned(&[Outcome::Presented]), Some(1))]);
-            assert_eq!(
-                retired,
-                [Report::Retired {
-                    request: retire,
-                    host,
-                    gone: true
-                }]
-            );
-            rig.stage.device().expect("the device is kept").remove();
+            // The rig lends a device before the first open, so one is held with no host.
+            let mut rig = rig();
+            rig.stage.device().expect("the lent device").remove();
             // No turn reads the removal before the open is taken.
             redraws(&mut rig);
             assert!(!Gpu::poisoned(), "nothing was forgotten");

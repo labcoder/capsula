@@ -40,7 +40,7 @@ pub const UPLOADED: usize = PICTURES + 1;
 
 /// The bytes each renderer's device may charge [proposal; RB-4c fixes it]: 64 MiB for geometry
 /// and the record buffer, and one surface at 24 bytes a pixel on the largest display accepted,
-/// 7680 by 4320, since one device outlives its hosts.
+/// 7680 by 4320.
 pub const GPU_BUDGET: u64 = 64 * 1024 * 1024 + 24 * 7680 * 4320;
 /// How long an open may go unanswered before its host is uncertain [proposal, unmeasured]: a
 /// release of up to about 2 s, which an open can wait behind, and a second more.

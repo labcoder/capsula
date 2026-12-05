@@ -117,6 +117,8 @@ tasks:
                     direct present, thread-less turn and stage thread, paced at the refresh
   bench painter     the painter's owner-thread measurement in release: recording alone
                     against paint and take with a fake stage, paced at the refresh
+  bench memory      the drawing device's memory in release on the default adapter beside a
+                    shader device: committed, working set and GPU bytes across a host's life
   live account      print only the dev brain's non-secret account state; never signs in
                     or sends a model request; refuses while any product process runs
   live signin       sign the dev brain in to its account: the brain opens the browser,

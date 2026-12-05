@@ -138,6 +138,11 @@ stage side's one Direct3D 12 device. Only the stage side names wgpu.
   anything is drawn. Measured once on the upload workload below, the small blocks left the
   median about level and raised the 99th percentile about 1.7 times (0.73 ms to 1.24 ms); the
   product never uploads that fast, and the frame loop's own measurement decides whether they stay.
+- **Descriptor heap.** The device asks for `max_non_sampler_bindings` of 1,024. Direct3D 12
+  makes a shader-visible heap that many descriptors deep when the device opens, and wgpu's
+  default is a million; the stage binds a few per uploaded geometry. On Rez the default heap
+  cost 31.6 MiB of dedicated GPU memory and as much committed memory, for as long as the device
+  lived ("Memory across a host's life", below).
 - **Loss.** The device-loss callback and the uncaptured-error handler are installed before any
   resource exists, and both set one sticky flag that carries nothing of the error. An upload or
   a draw sets it too when wgpu refuses a write with both error scopes clean: wgpu drops a lost
@@ -395,7 +400,11 @@ still poisons; that is a stated limit (below).
   (`Released::Dropped`). Lost without the proof, it forgets and poisons as before.
 - **A new device.** The stage drops a device that is lost at rest with no surface left on it
   (`Gpu::spent`): after the read that found the loss, after the retire's release, or as an
-  `Open` is about to use it. That `Open`, or the next, makes a new one. Direct3D 12 opens it
+  `Open` is about to use it. Once an open or a retire has settled that no host is held, it
+  drops a healthy one too, at rest with no surface or geometry (`Gpu::unused`), so a stage
+  with no host holds no device; a window not proved gone keeps it. That `Open`, or the next,
+  makes a new one. A refused open whose configure handed work keeps its device only until
+  the idle read that proves its rest, which reaps it too. Direct3D 12 opens it
   only once nothing in the process holds the removed device; until then an open answers
   `Device`, and each later open tries again.
 - **The stated limit.** A loss with work in flight, from a submission until its marker is read
@@ -835,8 +844,8 @@ in.
   barrier still drains the queue and a retire still ends the host.
 - **Controls.** Each control taken gets exactly one report.
   - `Open` makes the window and its visual, opens the `Gpu` if there is none, on
-    `limits::GPU_BUDGET` (64 MiB and a surface on a 7680 by 4320 display, since the device
-    outlives its hosts), makes the surface at the display's size, then attaches and commits,
+    `limits::GPU_BUDGET` (64 MiB and a surface on a 7680 by 4320 display, the largest
+    accepted), makes the surface at the display's size, then attaches and commits,
     then places the window, covers it under the lease if one is given, shows it and reads its
     place again, since a show may move a window in the order. A failure destroys what was made
     and answers whether a window is left, as `Stack` for a place it can't confirm and
@@ -890,8 +899,9 @@ in.
   surface and poisons.
 - **A lost device.** The turn's read finds a removal with nothing sent and ends the host with
   `Ended { Device }`, once. When the device was at rest, the retire's release drops the surface,
-  the stage drops the device, and the next open makes a new one; a device lost between hosts is
-  dropped at the read. When it wasn't, the release forgets the surface and poisons.
+  the stage drops the device, and the next open makes a new one; a healthy device goes the same
+  way at the last host's retire, so none is left between hosts to lose. When it wasn't at rest,
+  the release forgets the surface and poisons, and the device stays pinned.
 - **Geometries go back.** After a barrier, an expiry, a redraw and a frame, every `Built` that
   neither list names is released, so a cut picture holds none of the five slots. A host's end
   and a retire give every one back, empty both lists and drop the unfinished mesh and label
@@ -1134,3 +1144,41 @@ A presents directly with `Gpu::present`, B sends the same frame through a thread
 - It fails when B allocates or frees other than A does, or when the idle stage takes a turn.
 - The device's watch adds one wake of the stage thread for each burst of frames, when the
   burst's marker is reached; at this pace that is one more short turn a frame in C.
+
+The device's memory across a host's life is measured by another ignored test,
+`tests::bench::the_drawing_device_across_a_host_s_life`, which `cargo xtask bench memory` builds
+in release and runs on the default adapter. It shows a click-through host for about two minutes,
+so it runs with the owner away, under the measuring lock. It first opens a second device as
+NativeShell's shader renderer opens its own (Direct3D 12, low power, its limits and memory hint)
+and draws one pipeline once, so the runtime, driver and compiler state the shell already holds
+is in the process before the drawing device. Then, twice, it opens a host through
+`Renderer::new`'s thread, draws one view, then all four at the global object cap, clears them
+with a barrier and retires the host, and finally shuts the renderer down. At each step it prints
+the process's committed (private) bytes, working set, and the GPU bytes DXGI charges it on every
+adapter, dedicated and shared, ten seconds after the step, and each round's time from the open
+to the first picture's `Presented` answer.
+
+## Memory across a host's life
+
+What the process holds once the last host is gone, from that test on Rez (RTX 3090, 2560 by
+1440 at 100%, owner away, two interleaved runs each, 5 December 2026). Committed memory is
+against the shader device with a renderer handle and no stage thread; GPU memory is against the
+shader device alone. "Shown" is the settled sample with the four views at the cap on screen. The
+shader device stands in for NativeShell's shader Kumo, so these are not the integrated shell's
+numbers, and the fixture draws no labels, so the label raster and its page are never made.
+
+| Lifetime | Committed, shown | GPU dedicated, shown | Committed 10 s after the retire | GPU dedicated, shared then | First present, second open |
+|---|---|---|---|---|---|
+| Device kept, default descriptor heap (before) | +146 MiB | +134 MiB | +86 MiB | +44, +22 MiB | 23 ms |
+| Device kept, 1,024-deep heap | +114 MiB | +102 MiB | +54 MiB | +12, +22 MiB | 14 ms |
+| Device dropped once no host holds it (now) | +115 MiB | +102 MiB | +19 to +21 MiB | +0.1, +2 MiB | 80 to 82 ms |
+| Device dropped and stage thread ended (not shipped) | +114 MiB | +102 MiB | +11 to +13 MiB | +0.1, +2 MiB | 81 to 82 ms |
+
+- GPU memory comes back at the retire itself; committed memory comes back over the next few
+  seconds, as the driver releases what it deferred.
+- With the device dropped and the stage thread alive, about 8 MiB more stays than with the
+  thread ended. That is likely the stage's mesh reservation and lists (`limits::FIXED_BYTES`)
+  and per-thread driver state; process totals can't tell them from allocator retention. About 6
+  to 8 MiB stays in the process after the renderer is gone.
+- The first open of a process took 83 to 152 ms to its first present. "First present" is the
+  stage's answer, not ink on the display; the first-ink bar is measured outside the process.

@@ -54,10 +54,15 @@ impl Gpu {
         self.rest == Rest::Proved
     }
 
-    /// Whether the device is lost at rest with no surface configured on it: dropping it then is
-    /// the teardown measured safe, and frees its adapter for the next device.
+    /// Whether the device is at rest with no surface configured on it, and not pinned by a
+    /// forgotten one: dropping it then is the teardown measured safe.
+    pub(crate) fn unused(&self) -> bool {
+        !surface::poisoned() && self.surfaces == 0 && self.rested()
+    }
+
+    /// Whether the device is lost while unused: dropping it frees its adapter for the next device.
     pub(crate) fn spent(&self) -> bool {
-        !surface::poisoned() && self.surfaces == 0 && self.rested() && self.gone()
+        self.unused() && self.gone()
     }
 
     /// The wake the stage thread's wait takes beside its own.

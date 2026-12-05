@@ -54,9 +54,9 @@ test-support = []
 # The presenter fixtures the painter's tests drive.
 kumochi-shell-core = { workspace = true, features = ["test-support"] }
 
-# The measurement test reads thread cycles; nothing shipped calls it.
+# The measurement tests read thread cycles and process memory; nothing shipped calls them.
 [target.'cfg(windows)'.dev-dependencies]
-windows = { version = "0.62", features = ["Win32_System_WindowsProgramming"] }
+windows = { version = "0.62", features = ["Win32_System_ProcessStatus", "Win32_System_WindowsProgramming"] }
 
 [[bench]]
 name = "render-workloads"

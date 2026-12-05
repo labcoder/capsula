@@ -178,6 +178,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     for (form, test) in [
         ("render", "the_hand_over_against_a_direct_present"),
         ("painter", "the_painter_against_recording_alone"),
+        ("memory", "the_drawing_device_across_a_host_s_life"),
     ] {
         if args.next_if_eq(form).is_some() {
             ensure!(args.next().is_none(), "use bench {form}");

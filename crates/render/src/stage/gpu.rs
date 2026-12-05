@@ -14,6 +14,8 @@
 mod draw;
 mod label;
 mod rest;
+#[cfg(all(test, windows))]
+mod shader;
 mod surface;
 
 use std::{
@@ -30,6 +32,8 @@ use std::{
 
 pub use draw::{Drawn, View};
 pub use label::Page;
+#[cfg(all(test, windows))]
+pub(crate) use shader::shader_device;
 pub use surface::{Released, Surface};
 
 use super::{
@@ -174,6 +178,12 @@ impl Gpu {
         // shortcut: small blocks raised a cap-sized upload's p99 about 1.7x in a loop the product
         // never runs, go back to the default if the frame loop's measurement shows it in a frame.
         let descriptor = wgpu::DeviceDescriptor {
+            // Direct3D 12 makes a shader-visible heap this many descriptors deep when the device
+            // opens (default: a million); the stage binds a few per uploaded geometry.
+            required_limits: wgpu::Limits {
+                max_non_sampler_bindings: 1_024,
+                ..wgpu::Limits::default()
+            },
             memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..wgpu::DeviceDescriptor::default()
         };
