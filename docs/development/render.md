@@ -403,7 +403,10 @@ still poisons; that is a stated limit (below).
   `Open` is about to use it. Once an open or a retire has settled that no host is held, it
   drops a healthy one too, at rest with no surface or geometry (`Gpu::unused`), so a stage
   with no host holds no device; a window not proved gone keeps it. That `Open`, or the next,
-  makes a new one. A refused open whose configure handed work keeps its device only until
+  makes a new one. With no host held, the mesh's reservations and lyon's working memory go
+  too, and so does a made label raster (a refused one stays refused): an open reserves the
+  mesh at its cap again before it makes the window, and the next build with labels makes the
+  raster. A refused open whose configure handed work keeps its device only until
   the idle read that proves its rest, which reaps it too. Direct3D 12 opens it
   only once nothing in the process holds the removed device; until then an open answers
   `Device`, and each later open tries again.
@@ -1171,14 +1174,18 @@ numbers, and the fixture draws no labels, so the label raster and its page are n
 |---|---|---|---|---|---|
 | Device kept, default descriptor heap (before) | +146 MiB | +134 MiB | +86 MiB | +44, +22 MiB | 23 ms |
 | Device kept, 1,024-deep heap | +114 MiB | +102 MiB | +54 MiB | +12, +22 MiB | 14 ms |
-| Device dropped once no host holds it (now) | +115 MiB | +102 MiB | +19 to +21 MiB | +0.1, +2 MiB | 80 to 82 ms |
+| Device dropped once no host holds it | +115 MiB | +102 MiB | +19 to +21 MiB | +0.1, +2 MiB | 80 to 82 ms |
+| Device dropped, mesh and label raster given back (now) | +112 to +113 MiB | +102 MiB | +12.6 to +12.7 MiB | +0.1, +2 MiB | 79 to 81 ms |
 | Device dropped and stage thread ended (not shipped) | +114 MiB | +102 MiB | +11 to +13 MiB | +0.1, +2 MiB | 81 to 82 ms |
 
 - GPU memory comes back at the retire itself; committed memory comes back over the next few
   seconds, as the driver releases what it deferred.
-- With the device dropped and the stage thread alive, about 8 MiB more stays than with the
-  thread ended. That is likely the stage's mesh reservation and lists (`limits::FIXED_BYTES`)
-  and per-thread driver state; process totals can't tell them from allocator retention. About 6
-  to 8 MiB stays in the process after the renderer is gone.
+- Nothing more comes back between 10 and 30 seconds after the first retire: 30 seconds on it
+  is +12.6 to +12.7 MiB, against 10 MiB for 1.0. After a second open and retire it is +9.1 to
+  +9.2 MiB. A variant of the test that shut the whole renderer down at each retire, interleaved
+  with these runs, read +11.7 to +12.3 MiB 30 seconds after the first retire: ending the stage
+  thread takes back under 1 MiB more there, so what stays is not the stage's. After the second
+  retire and the shutdown, +5.4 to +5.8 MiB stays. Process totals can't tell the driver's
+  deferred releases from allocator retention.
 - The first open of a process took 83 to 152 ms to its first present. "First present" is the
   stage's answer, not ink on the display; the first-ink bar is measured outside the process.

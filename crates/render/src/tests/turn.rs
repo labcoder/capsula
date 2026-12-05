@@ -38,7 +38,7 @@ use crate::{
 };
 #[cfg(windows)]
 use crate::{
-    BuildInput, Drawn, Failure, FrameBuf, Gpu, HostEnd, Sheet, Swap, View,
+    BuildInput, Drawn, Failure, FrameBuf, Gpu, HostEnd, Mesh, Sheet, Swap, View,
     limits::{GPU_BUDGET, MAX_IN_FLIGHT, UPLOADED},
     stage::{Raster, Step, TRACE, Woke, dispatch, probe},
 };
@@ -1505,6 +1505,53 @@ fn the_last_host_s_retire_drops_its_device_and_the_next_open_draws_on_a_new_one(
 
 #[cfg(windows)]
 #[test]
+fn the_last_host_s_retire_gives_back_the_mesh_and_the_label_raster_and_the_next_open_remakes_them()
+{
+    let holds = |rig: &Rig| {
+        (
+            rig.stage.mesh_reserved(),
+            rig.stage.label_page().1.is_some(),
+        )
+    };
+    let presented = vec![(earned(&[Outcome::Presented]), Some(1))];
+    let (mut rig, host, _) = opened();
+    let labelled = super::cache(3, 1, &[super::label("a")]);
+    rig.list(host, &[(3, &labelled, None)], Some(rig.batch(&[&labelled])));
+    settle(&mut rig);
+    let held = (Mesh::BYTES, true);
+    assert_eq!(
+        (answers(&rig.reports()), holds(&rig)),
+        (presented.clone(), held),
+        "a drawing host holds the mesh at its cap and a made raster"
+    );
+    let retire = RequestId::next();
+    rig.send(Control::Retire {
+        request: retire,
+        host,
+    });
+    rig.turn();
+    let retired = Report::Retired {
+        request: retire,
+        host,
+        gone: true,
+    };
+    assert_eq!(
+        (rig.reports(), holds(&rig)),
+        (vec![retired], (size_of::<Mesh>(), false)),
+        "a stage with no host holds neither"
+    );
+    let (next, _) = open(&mut rig);
+    rig.list(next, &[(3, &labelled, None)], Some(rig.batch(&[&labelled])));
+    settle(&mut rig);
+    assert_eq!(
+        (answers(&rig.reports()), holds(&rig)),
+        (presented, held),
+        "the next host draws its labels on a mesh reserved at its cap again"
+    );
+}
+
+#[cfg(windows)]
+#[test]
 fn a_device_no_host_holds_goes_once_its_rest_is_proved_with_nothing_more_asked() {
     let mut rig = rig();
     let view = View {
@@ -1852,14 +1899,30 @@ fn a_missing_family_fails_every_label_and_the_raster_is_tried_once() {
         super::cache(2, 1, &[super::label("b")]),
     );
     trace();
-    for (scene, view) in [(1, &one), (2, &two)] {
-        rig.list(host, &[(scene, view, None)], Some(rig.batch(&[view])));
-        rig.turn();
-    }
+    rig.list(host, &[(1, &one, None)], Some(rig.batch(&[&one])));
+    rig.turn();
+    let first = answers(&rig.reports());
+    rig.send(Control::Retire {
+        request: RequestId::next(),
+        host,
+    });
+    rig.turn();
+    let retired = rig.reports();
+    assert!(
+        matches!(retired[..], [Report::Retired { gone: true, .. }]),
+        "{retired:?}"
+    );
+    let (next, _) = open(&mut rig);
+    rig.list(next, &[(2, &two, None)], Some(rig.batch(&[&two])));
+    rig.turn();
     let made = traced().into_iter().filter(|step| *step == Step::Raster);
-    assert_eq!(made.count(), 1, "a refused raster is remembered");
     assert_eq!(
-        answers(&rig.reports()),
+        made.count(),
+        1,
+        "a refused raster is remembered, past the last host's retire too"
+    );
+    assert_eq!(
+        [first, answers(&rig.reports())].concat(),
         [(earned(&[Outcome::Failed(Failure::Label)]), Some(0)); 2]
     );
 }
