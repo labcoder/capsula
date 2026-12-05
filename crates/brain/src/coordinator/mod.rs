@@ -1840,6 +1840,7 @@ impl Coordinator {
         notify: Notify,
         effects: &mut Vec<Effect>,
     ) {
+        run.retain_drawing_reply(&self.drawing);
         if let RunEnd::Failed(failure) = outcome
             && failure != Failure::Store
         {

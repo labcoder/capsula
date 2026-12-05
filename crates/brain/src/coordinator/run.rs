@@ -368,8 +368,7 @@ impl Coordinator {
         delta: &'a str,
         effects: &mut Vec<Effect>,
     ) -> Cow<'a, str> {
-        let paragraph = current.progress.paragraph.before(delta);
-        current.unstored.release(paragraph, delta.len());
+        let paragraph = current.order_reply_text(delta);
         let shown = if paragraph.is_empty() {
             Cow::Borrowed(delta)
         } else {
@@ -623,6 +622,29 @@ impl Coordinator {
 }
 
 impl Run {
+    /// Orders accepted text with the displayed or retained reply.
+    fn order_reply_text(&mut self, delta: &str) -> &'static str {
+        let paragraph = self.progress.paragraph.before(delta);
+        self.unstored.release(paragraph, delta.len());
+        paragraph
+    }
+
+    /// An ending run keeps accepted text and its paragraph boundaries, not pending narration.
+    pub(super) fn retain_drawing_reply(&mut self, drawing: &crate::drawing::Drawing) {
+        if let Some(build) = self.build.as_ref().filter(|build| build.admitted()) {
+            for (text, end) in drawing.held_reply_text(build.key()) {
+                self.order_reply_text(text);
+                if end == TextEnd::Closed {
+                    self.progress.paragraph.close();
+                }
+            }
+        }
+        // A delta that could not enter a full queue was still accepted before the session broke.
+        let delayed = self.unstored.delayed();
+        let paragraph = self.progress.paragraph.before(delayed);
+        self.unstored.release(paragraph, delayed.len());
+    }
+
     pub(super) fn wrote_reply(&mut self, text: Option<&ReplyText>) {
         self.progress.wrote_reply |= text.is_some_and(ReplyText::has_reply);
     }
