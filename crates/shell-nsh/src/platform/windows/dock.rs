@@ -4,6 +4,8 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use kumochi_protocol::geometry::WindowRef;
+
 use kumochi_shell_core::platform::presence::{self, Proxy, WindowError};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
@@ -18,6 +20,7 @@ use super::binding;
 use super::keys::KeysUi;
 use super::tray::TrayState;
 use super::watch::Display;
+use crate::drawing::Anchor;
 use crate::platform::shell::{DockGeometry, DockPicture, NativeEvent, Presentation};
 
 /// The dock's native half for one bound surface, made at its first placement.
@@ -30,6 +33,9 @@ struct DockUi {
     pointer: Rc<Pointer>,
     picture: DockPicture,
     confirmed: Option<DockGeometry>,
+    /// A pass placed the window, which another topmost window may since have come between, so the
+    /// drawing host goes behind it again.
+    placed: bool,
     wanted: Option<Position>,
     /// Set once the proxy's window is destroyed.
     destroyed: Rc<Cell<bool>>,
@@ -113,6 +119,7 @@ impl DockUi {
             pointer,
             picture: DockPicture::default(),
             confirmed: None,
+            placed: false,
             wanted: None,
             destroyed,
             tray,
@@ -192,6 +199,7 @@ impl DockUi {
                 && binding::bounds(self.proxy.hwnd()) == Some(g.proxy)
             {
                 self.confirmed = Some(g);
+                self.placed = true;
                 self.pointer.set(Some(g));
                 self.tray.position.set(g.position.standard_index());
                 return Outcome::Done;
@@ -451,8 +459,18 @@ fn with_dock(
             ui.display.ensure_placed();
             Some(geometry)
         });
+        let placed = held
+            .as_mut()
+            .is_some_and(|ui| std::mem::take(&mut ui.placed));
         if after != before {
             binding::tell(NativeEvent::DockPlaced(after));
+        }
+        if placed
+            && after.is_some()
+            && let Some(window) = binding::window(surface)
+            && let Ok(id) = u64::try_from(window.0.addr())
+        {
+            binding::tell(NativeEvent::Anchored(Anchor(WindowRef(id))));
         }
         DOCK.set(held);
     } else {
@@ -1279,5 +1297,15 @@ pub(super) mod tests {
             Outcome::Done
         );
         geometry
+    }
+
+    /// One more turn that placed the hidden dock where it already was, as a pass whose
+    /// `DockUi::place` confirmed does, without showing it.
+    pub(in crate::platform::windows) fn placed_again(surface: SurfaceId, window: HWND) {
+        let placed = with_dock(surface, window, |held| {
+            held.as_mut().expect("made dock").placed = true;
+            Outcome::Done
+        });
+        assert_eq!(placed, Outcome::Done);
     }
 }

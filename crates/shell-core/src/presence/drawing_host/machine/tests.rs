@@ -247,6 +247,11 @@ impl Rig {
         (done, self.calls())
     }
 
+    fn quit(&mut self) {
+        let frames = self.frames();
+        self.machine.quit(&mut self.fake, &frames, self.terms);
+    }
+
     fn overdue(&mut self, host: u8) -> (bool, Vec<Call>) {
         let frames = self.frames();
         let done = self
@@ -317,10 +322,8 @@ fn a_late_retire_shows_nothing_until_its_proof_then_a_fresh_host() {
     assert_eq!(rig.overdue(1), (false, vec![]), "and only once");
     assert_eq!(rig.sync(true), (OK, vec![]), "no open before the proof");
     assert!(!rig.shown());
-    assert_eq!(
-        rig.retired(1, true),
-        (OK, vec![Gone(1), Open(2, None, false)])
-    );
+    assert_eq!(rig.retired(1, true), (OK, vec![Gone(1)]));
+    assert_eq!(rig.sync(true), (OK, vec![Open(2, None, false)]));
     assert_eq!(rig.opened(2, Opened::Shown(None)), (OK, vec![Shown(2)]));
     assert!(rig.shown());
 }
@@ -352,10 +355,8 @@ fn an_unconfirmed_open_never_counts_and_is_retired_not_reused() {
     );
     assert!(!rig.shown());
     assert_eq!(rig.sync(true), (OK, vec![]));
-    assert_eq!(
-        rig.retired(1, true),
-        (OK, vec![Gone(1), Open(2, None, false)])
-    );
+    assert_eq!(rig.retired(1, true), (OK, vec![Gone(1)]));
+    assert_eq!(rig.sync(true), (OK, vec![Open(2, None, false)]));
     assert_eq!(rig.opened(2, Opened::Shown(None)), (OK, vec![Shown(2)]));
     assert!(rig.shown());
 }
@@ -466,9 +467,10 @@ fn the_open_binds_the_drawing_slot_only_under_a_lease_until_proved_gone() {
     );
     rig.terms.lease = lease(2, true);
     assert_eq!(rig.sync(true), (OK, vec![]));
+    assert_eq!(rig.retired(1, true), (OK, vec![Gone(1)]));
     assert_eq!(
-        rig.retired(1, true),
-        (OK, vec![Gone(1), Open(2, Some(2), false), Bind(2, 2)])
+        rig.sync(true),
+        (OK, vec![Open(2, Some(2), false), Bind(2, 2)])
     );
     assert_eq!(
         rig.opened(2, Opened::Shown(Some(LeaseGeneration(2)))),
@@ -489,10 +491,8 @@ fn an_ended_host_is_retired_before_the_next_opens() {
     assert_eq!(rig.ended(1), (OK, vec![Hidden(1), Retire(1, false)]));
     assert!(!rig.shown());
     assert_eq!(rig.sync(true), (OK, vec![]), "one window at a time");
-    assert_eq!(
-        rig.retired(1, true),
-        (OK, vec![Gone(1), Open(2, None, false)])
-    );
+    assert_eq!(rig.retired(1, true), (OK, vec![Gone(1)]));
+    assert_eq!(rig.sync(true), (OK, vec![Open(2, None, false)]));
 }
 
 #[test]
@@ -677,9 +677,10 @@ fn a_failed_open_while_retiring_stays_retiring() {
         }
     );
     assert_eq!(rig.sync(true), (OK, vec![]), "the retire is still out");
+    assert_eq!(rig.retired(1, true), (OK, vec![Gone(1)]));
     assert_eq!(
-        rig.retired(1, true),
-        (OK, vec![Gone(1), Open(2, Some(3), false), Bind(2, 3)])
+        rig.sync(true),
+        (OK, vec![Open(2, Some(3), false), Bind(2, 3)])
     );
 }
 
@@ -690,9 +691,10 @@ fn a_reopen_takes_the_terms_of_that_moment() {
     rig.terms.behind = Some(WindowRef(7));
     rig.terms.lease = lease(6, true);
     assert_eq!(rig.sync(true), (OK, vec![]));
+    assert_eq!(rig.retired(1, true), (OK, vec![Gone(1)]));
     assert_eq!(
-        rig.retired(1, true),
-        (OK, vec![Gone(1), Open(2, Some(6), true), Bind(2, 6)])
+        rig.sync(true),
+        (OK, vec![Open(2, Some(6), true), Bind(2, 6)])
     );
 }
 
@@ -737,19 +739,113 @@ fn stale_receipts_for_an_earlier_host_are_ignored_while_opening_or_retiring() {
 }
 
 #[test]
-fn one_reopen_per_ended_until_rb4c() {
+fn a_second_end_before_a_paint_counts_is_the_last_retire_and_refuses_every_later_scene() {
     let mut rig = Rig::showing();
     assert_eq!(rig.ended(1), (OK, vec![Hidden(1), Retire(1, false)]));
-    assert_eq!(
-        rig.retired(1, true),
-        (OK, vec![Gone(1), Open(2, None, false)])
-    );
+    assert_eq!(rig.retired(1, true), (OK, vec![Gone(1)]));
+    assert_eq!(rig.sync(true), (OK, vec![Open(2, None, false)]));
     assert_eq!(rig.opened(2, Opened::Shown(None)), (OK, vec![Shown(2)]));
-    assert_eq!(rig.ended(2), (OK, vec![Hidden(2), Retire(2, false)]));
     assert_eq!(
-        rig.retired(2, true),
-        (OK, vec![Gone(2), Open(3, None, false)]),
-        "RB-4c replaces this reopen with a refusal"
+        rig.ended(2),
+        (LOST, vec![Hidden(2), Retire(2, false)]),
+        "the second end before a counted paint"
+    );
+    assert_eq!(
+        rig.sync(true),
+        (LOST, vec![]),
+        "refused before the proof, with no second retire"
+    );
+    assert_eq!(rig.retired(2, true), (OK, vec![Gone(2)]));
+    assert_eq!(rig.state(), State::Lost { host: None });
+    assert_eq!(
+        rig.sync(true),
+        (LOST, vec![]),
+        "a fresh scene after the proof"
+    );
+}
+
+#[test]
+fn a_counted_paint_between_two_ends_reopens_after_each() {
+    let mut rig = Rig::showing();
+    assert_eq!(rig.ended(1), (OK, vec![Hidden(1), Retire(1, false)]));
+    assert_eq!(rig.retired(1, true), (OK, vec![Gone(1)]));
+    assert_eq!(rig.sync(true), (OK, vec![Open(2, None, false)]));
+    assert_eq!(rig.opened(2, Opened::Shown(None)), (OK, vec![Shown(2)]));
+    rig.machine.painted();
+    assert_eq!(rig.ended(2), (OK, vec![Hidden(2), Retire(2, false)]));
+    assert_eq!(rig.retired(2, true), (OK, vec![Gone(2)]));
+    assert_eq!(rig.sync(true), (OK, vec![Open(3, None, false)]));
+}
+
+#[test]
+fn an_end_repeated_or_for_another_host_spends_nothing() {
+    let mut rig = Rig::showing();
+    assert_eq!(rig.ended(1), (OK, vec![Hidden(1), Retire(1, false)]));
+    assert_eq!(rig.ended(1), (OK, vec![]), "the same end again");
+    assert_eq!(rig.ended(7), (OK, vec![]), "another host's end");
+    assert_eq!(
+        rig.sync(true),
+        (OK, vec![]),
+        "still a reopen after the proof, not the last retire"
+    );
+    assert_eq!(rig.retired(1, true), (OK, vec![Gone(1)]));
+    assert_eq!(rig.sync(true), (OK, vec![Open(2, None, false)]));
+}
+
+#[test]
+fn an_opening_host_ended_with_its_retire_refused_is_lost_and_drops_its_lease() {
+    let mut rig = Rig::new();
+    rig.terms.lease = lease(3, true);
+    assert_eq!(
+        rig.sync(true),
+        (OK, vec![Open(1, Some(3), false), Bind(1, 3)])
+    );
+    rig.fake.refuse_retire = true;
+    assert_eq!(rig.ended(1), (LOST, vec![Retire(1, false)]));
+    assert_eq!(rig.state(), State::Lost { host: Some(1) });
+    assert_eq!(
+        rig.opened(1, Opened::Failed { gone: false }),
+        (OK, vec![]),
+        "a later failed open revokes nothing"
+    );
+}
+
+#[test]
+fn quit_opens_nothing_again_from_any_state() {
+    let mut rig = Rig::new();
+    rig.quit();
+    assert_eq!(
+        (rig.state(), rig.calls()),
+        (State::Lost { host: None }, vec![])
+    );
+    assert_eq!(rig.sync(true), (LOST, vec![]));
+
+    let mut rig = Rig::new();
+    assert_eq!(rig.sync(true), (OK, vec![Open(1, None, false)]));
+    rig.quit();
+    assert_eq!(rig.calls(), [Retire(1, false)], "an opening host");
+    assert_eq!(rig.sync(true), (LOST, vec![]));
+
+    let mut rig = Rig::showing();
+    rig.quit();
+    assert_eq!(rig.calls(), [Hidden(1), Retire(1, false)], "an open host");
+    assert!(rig.machine.awaiting());
+    assert_eq!(rig.retired(1, true), (OK, vec![Gone(1)]));
+    assert_eq!(
+        (rig.state(), rig.machine.awaiting()),
+        (State::Lost { host: None }, false)
+    );
+
+    let mut rig = Rig::showing();
+    assert_eq!(rig.sync(false), (OK, vec![Hidden(1), Retire(1, false)]));
+    rig.quit();
+    assert_eq!(rig.calls(), [], "a retire already out is not sent again");
+    assert_eq!(rig.overdue(1), (true, vec![]));
+    assert_eq!(rig.retired(1, true), (OK, vec![Gone(1)]));
+    assert_eq!(
+        rig.state(),
+        State::Lost { host: None },
+        "and it was the last"
     );
 }
 
@@ -778,10 +874,11 @@ fn a_failed_open_that_leaves_a_window_while_retiring_still_takes_the_retires_pro
         (OK, vec![Revoke(3)]),
         "the retire behind it decides"
     );
+    assert_eq!(rig.retired(1, true), (OK, vec![Gone(1)]), "proved gone");
     assert_eq!(
-        rig.retired(1, true),
-        (LOST, vec![Gone(1), Open(0, Some(3), false)]),
-        "proved gone, then the stuck renderer refuses the next open"
+        rig.sync(true),
+        (LOST, vec![Open(0, Some(3), false)]),
+        "then the stuck renderer refuses the next open"
     );
     assert_eq!(rig.state(), State::Lost { host: None });
 }
@@ -818,7 +915,11 @@ type Outcome = (State<u8>, Vec<Call>, (Result<(), HostError>, bool));
 fn run(state: State<u8>, want: bool, lease: Option<Lease>, input: Input, host: u8) -> Outcome {
     let mut rig = Rig::new();
     rig.terms.lease = lease;
-    rig.machine = DrawingHost { state, want };
+    rig.machine = DrawingHost {
+        state,
+        want,
+        ..DrawingHost::default()
+    };
     let fake = &mut rig.fake;
     match state {
         State::Closed => {}
@@ -957,7 +1058,7 @@ fn every_variant_meets_the_table() {
         (retiring(Some(3), false), true, None, Excluded(3, true), retiring(Some(3), false), &[], ok),
         (retiring(Some(3), false), true, live, Input::Lease, retiring(Some(3), false), &[], ok),
         (retiring(None, false), false, None, Retired(true), Closed, &[Gone(1)], ok),
-        (retiring(None, false), true, None, Retired(true), State::Opening { host: 2, asked: None }, &[Gone(1), Open(2, None, false)], ok),
+        (retiring(None, false), true, None, Retired(true), Closed, &[Gone(1)], ok),
         (retiring(None, false), true, None, Retired(false), Lost { host: Some(1) }, &[], (LOST, false)),
         (retiring(None, false), false, None, Retired(false), Lost { host: Some(1) }, &[], ok),
         (retiring(None, false), true, None, Ended, retiring(None, false), &[], ok),

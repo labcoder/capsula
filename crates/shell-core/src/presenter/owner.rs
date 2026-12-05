@@ -264,9 +264,14 @@ pub fn stop_run<P: Port>(p: &mut P, message: ControlToBrain) {
 /// changes nothing. Asked on a tick and at the painter's next deadline, never per frame.
 pub fn overdue<P: Port>(p: &mut P, now: Instant) {
     if p.host_overdue(now) {
-        let effects = p.presenter().refuse_all(now);
-        scene_effects(p, effects);
+        refuse(p, now);
     }
+}
+
+/// Refuses every drawing as a failure: no host can show them.
+pub fn refuse<P: Port>(p: &mut P, now: Instant) {
+    let effects = p.presenter().refuse_all(now);
+    scene_effects(p, effects);
 }
 
 /// Arms the drawing's frames, unless they're armed already. A failed arm leaves the loop idle.

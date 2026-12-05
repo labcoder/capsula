@@ -713,7 +713,11 @@ fn every_lease_is_home_or_in_flight_and_a_lost_one_closes_the_painter() {
     assert_eq!(lost.is_err(), cfg!(debug_assertions), "debug builds assert");
     assert!(losing.closed(), "release builds fail closed");
     assert_eq!(losing.paint(&frames.borrow(), now), Pass::default());
-    assert!(inbox.frame().is_err());
+    assert_eq!(
+        inbox.frame().err(),
+        Some(std::sync::mpsc::TryRecvError::Disconnected),
+        "the stage finds its queues closed, so it ends and posts its stop"
+    );
 }
 
 #[test]
