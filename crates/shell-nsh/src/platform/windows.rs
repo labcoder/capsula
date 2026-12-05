@@ -260,10 +260,25 @@ fn app_shower(
     let screen = signal(Screen::default());
     let app: AppWindow = Rc::default();
     let opened = Rc::new(std::cell::Cell::new(0_u64));
+    // A window that never opened was reported; none replaces it until the pump answered with
+    // Hidden, so the report can only ever be about the window the pump last asked for.
+    let failed = Rc::new(std::cell::Cell::new(false));
     move |next: Screen| {
         let page = next.page;
         screen.set(next);
-        show_app(page, root, (&app, &opened), screen, &natives, leave.clone());
+        if page == Page::Hidden {
+            failed.set(false);
+        } else if failed.get() {
+            return;
+        }
+        show_app(
+            page,
+            root,
+            (&app, &opened, &failed),
+            screen,
+            &natives,
+            leave.clone(),
+        );
     }
 }
 
@@ -272,7 +287,11 @@ fn app_shower(
 fn show_app(
     page: Page,
     root: Owner,
-    (app, opened): (&AppWindow, &Rc<std::cell::Cell<u64>>),
+    (app, opened, failed): (
+        &AppWindow,
+        &Rc<std::cell::Cell<u64>>,
+        &Rc<std::cell::Cell<bool>>,
+    ),
     screen: Signal<Screen>,
     natives: &Sender<NativeEvent>,
     leave: impl Fn() + Clone + 'static,
@@ -304,13 +323,14 @@ fn show_app(
         .on_close_press(move |_| closed(Press::Close))
         .content(move || erase_view::content(screen, tell.clone(), leave.clone(), retry.clone()));
     let Some(window) = open_window(declared) else {
+        failed.set(true);
         unshown(Press::Unshown);
         return;
     };
     let count = opened.get() + 1;
     opened.set(count);
     app.replace(Some((count, window)));
-    let app = Rc::clone(app);
+    let (app, failed) = (Rc::clone(app), Rc::clone(failed));
     root.run(|| {
         spawn(async move {
             timer(APP_SHOWN_BY).await;
@@ -322,6 +342,7 @@ fn show_app(
             let late = never_opened.then(|| app.borrow_mut().take()).flatten();
             if let Some((_, window)) = late {
                 window.close();
+                failed.set(true);
                 unshown(Press::Unshown);
             }
         })
