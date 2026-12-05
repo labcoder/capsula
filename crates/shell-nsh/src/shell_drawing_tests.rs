@@ -158,20 +158,7 @@ fn rigged(host: Host, admitted_at: Option<Instant>) -> (Rig, impl Future<Output 
     let controls = link.record_controls();
     let mut shell = Shell::drawing(link.clone(), drawings);
     if let Some(at) = admitted_at {
-        let (_, open) = connected(1);
-        for event in open {
-            let _opened = shell.apply(event);
-        }
-        shell.drive(|driver| {
-            for frame in [begin(A), commit_frame(A, 0, rect("a"))] {
-                let effects = arrive(driver.presenter(), frame, at);
-                owner::scene_effects_at(driver, effects, at);
-            }
-            assert!(
-                driver.armed().is_some(),
-                "the unfinished admission arms a watchdog"
-            );
-        });
+        seed_admission(&mut shell, at);
     }
     let acts = Rc::new(RefCell::new(Vec::new()));
     let timers = Rc::new(Timers::default());
@@ -228,6 +215,23 @@ fn rigged(host: Host, admitted_at: Option<Instant>) -> (Rig, impl Future<Output 
         timers,
     };
     (rig, running)
+}
+
+fn seed_admission(shell: &mut Shell, at: Instant) {
+    let (_, open) = connected(1);
+    for event in open {
+        let _opened = shell.apply(event);
+    }
+    shell.drive(|driver| {
+        for frame in [begin(A), commit_frame(A, 0, rect("a"))] {
+            let effects = arrive(driver.presenter(), frame, at);
+            owner::scene_effects_at(driver, effects, at);
+        }
+        assert!(
+            driver.armed().is_some(),
+            "the unfinished admission arms a watchdog"
+        );
+    });
 }
 
 /// The opens the stage was asked for, other requests dropped.

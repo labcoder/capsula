@@ -631,7 +631,7 @@ fn a_prepared_drawing_on_the_native_route_prints_none_of_its_content() {
     let printed = loop {
         let work = rig.jobs.borrow_mut().pop().expect("the step is prepared");
         let done = work(&mut Shaper);
-        if matches!(done, Completion::Prepared { result: Ok(_), .. }) {
+        if matches!(&done, Completion::Prepared { result, .. } if result.is_ok()) {
             break format!("{:?}", NativeEvent::Prepared(Box::new(done)));
         }
         rig.driver().prepared(done);
