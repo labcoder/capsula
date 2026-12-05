@@ -42,7 +42,7 @@ use kumochi_shell_core::settings::{Save, Settings, Update};
 use super::backstop::{Backstop, Order};
 use super::capture::{Answer, Ask, Capture, Held, Refusal, Reply, Stand};
 use crate::drawing::{Anchor, Drawings, Driver, Events};
-use crate::erase::{Page, Press, Screen};
+use crate::platform::erase::{Page, Press, Screen};
 use crate::ui::theme::Backdrop;
 
 /// How long a request that asks the UI thread for something new, a bind or a place, waits for its

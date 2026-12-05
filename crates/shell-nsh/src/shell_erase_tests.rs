@@ -13,8 +13,8 @@ use kumochi_shell_core::runs::{EraseStatus, Maintenance};
 use super::erase::Consent;
 use super::tests::settings_at;
 use super::{Act, Begun, NativeEvent, Owed, Pick, Quit, Shell};
-use crate::erase::{Page, Press};
 use crate::platform::backstop::{Backstop, Limit};
+use crate::platform::erase::{Page, Press};
 
 fn recording() -> (LinkHandle, Receiver<ControlToBrain>) {
     let mut link = LinkHandle::detached();

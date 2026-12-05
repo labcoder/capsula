@@ -90,8 +90,8 @@ use super::capture::{Answer, Ask, Held, Op, Reply};
 use super::shell::{
     self, ANSWER, Act, Begun, DockGeometry, NativeEvent, Next, Pick, Post, Quit, Verdict, before,
 };
-use crate::erase::{self as erase_view, Page, Press, Screen};
 use crate::launch::{Launch, LaunchError};
+use crate::platform::erase::{self as erase_view, Page, Press, Screen};
 use crate::ui::kumo::Preset;
 use crate::ui::theme;
 use kumochi_shell_core::presence::exclusion::machine::Slot;

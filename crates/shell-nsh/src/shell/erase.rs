@@ -7,7 +7,7 @@ use kumochi_shell_core::runs::EraseStatus;
 use kumochi_shell_core::settings::Field;
 
 use super::{Act, Next, Offer, Owed, Shell};
-use crate::erase::{Page, Press, Screen};
+use crate::platform::erase::{Page, Press, Screen};
 
 /// Delete everything stays off until the native complete-erase run passes (OSC-917): while this
 /// is false no build sends a confirmation, though the row and its dialog show. Activation changes

@@ -25,6 +25,12 @@ pub(crate) mod capture;
 pub(crate) mod counting;
 #[cfg_attr(
     not(windows),
+    expect(dead_code, reason = "only the Windows app opens the app window")
+)]
+#[path = "../erase.rs"]
+pub(crate) mod erase;
+#[cfg_attr(
+    not(windows),
     expect(dead_code, reason = "only the Windows app follows the link yet")
 )]
 #[path = "../shell.rs"]
