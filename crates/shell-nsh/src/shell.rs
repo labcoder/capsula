@@ -201,6 +201,7 @@ impl fmt::Debug for NativeEvent {
             Self::WatchStarted { .. } => "WatchStarted",
             Self::ScreenWoke => "ScreenWoke",
             Self::Tick => "Tick",
+            Self::Drawable(_) => "Drawable",
             Self::Prepared(_) => "Prepared",
         })
     }
