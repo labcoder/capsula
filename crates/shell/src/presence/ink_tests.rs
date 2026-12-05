@@ -172,7 +172,7 @@ fn the_line_is_the_recorder_s_points_and_then_the_pointer_as_pixel_centres() {
         !sampler.sample(PhysicalPoint([10, 0]), start),
         "inside the dead zone"
     );
-    assert!(sampler.line().is_empty());
+    assert_eq!(sampler.line().len(), 0);
     // One time constant on, the eased line has gone 63.2% of the way: 19 of 30 and 25 of 40.
     assert!(
         sampler.sample(PhysicalPoint([30, 40]), after(12)),

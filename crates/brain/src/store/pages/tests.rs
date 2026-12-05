@@ -1051,7 +1051,7 @@ fn an_impossible_title_is_shortened_without_stalling_pagination() {
             panic!("list")
         };
         assert_eq!(ids(&threads), vec![2]);
-        assert!(!threads[0].title.is_empty());
+        assert_ne!(threads[0].title.len(), 0);
         assert!(title.starts_with(&threads[0].title));
         assert_eq!(next.map(|key| key.id), Some(threads[0].id));
         let DataToShell::ThreadList { threads, next, .. } = list(&store, search, next) else {

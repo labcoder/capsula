@@ -659,7 +659,7 @@ pub fn host_stale_begin(presenter: &mut Presenter, connected: bool) {
         )
         .expect("one late cleared-scene begin");
     assert_eq!(credit(&effects), if connected { FRAME } else { 0 });
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert!(jobs(effects).is_empty());
     assert!(!presenter.scenes.contains_key(&LIVE));
 }

@@ -28,7 +28,7 @@ async fn wire_cancel_retires_interactive_verification_and_rejects_its_late_ident
             shell.control().await,
             Some(ControlToShell::GitHub(GitHubView::Requesting))
         );
-        assert!(shell.scenes().await.is_empty());
+        assert_eq!(shell.scenes().await.len(), 0);
         shell
             .send(&ControlToBrain::GitHub(GitHubOp::CancelConnect))
             .await;
@@ -107,7 +107,7 @@ async fn wire_cancel_compensates_a_held_save_while_the_shell_remains_connected()
             shell.control().await,
             Some(ControlToShell::GitHub(GitHubView::Requesting))
         );
-        assert!(shell.scenes().await.is_empty());
+        assert_eq!(shell.scenes().await.len(), 0);
         shell
             .send(&ControlToBrain::GitHub(GitHubOp::CancelConnect))
             .await;
@@ -207,7 +207,7 @@ async fn an_unobserved_connected_save_is_terminal_for_both_wire_cancel_and_eof()
                     shell.control().await,
                     Some(ControlToShell::GitHub(snapshot.clone()))
                 );
-                assert!(shell.scenes().await.is_empty());
+                assert_eq!(shell.scenes().await.len(), 0);
                 assert_eq!(
                     shell.control().await,
                     Some(ControlToShell::GitHub(snapshot.clone()))
@@ -235,7 +235,7 @@ async fn an_unobserved_connected_save_is_terminal_for_both_wire_cancel_and_eof()
                 replacement.control().await,
                 Some(ControlToShell::GitHub(snapshot.clone()))
             );
-            assert!(replacement.scenes().await.is_empty());
+            assert_eq!(replacement.scenes().await.len(), 0);
             replacement.control_out.shutdown().await.unwrap();
             assert_eq!(replacement.control().await, None);
         };

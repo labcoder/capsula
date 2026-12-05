@@ -1521,8 +1521,8 @@ fn search_debounce_invalidates_old_replies_without_sending_a_replacement_early()
     let old = state.defer_search("old");
     let current = state.defer_search("current");
     state.apply(reply(first, &[9], None));
-    assert!(state.rows.is_empty());
-    assert!(state.requests().is_empty());
+    assert_eq!(state.rows.len(), 0);
+    assert_eq!(state.requests().len(), 0);
     state.finish_search(old);
     assert!(
         state.requests().is_empty(),
@@ -1767,7 +1767,7 @@ fn superseded_search_replies_are_dropped_without_releasing_another_slot() {
                 reply(first, &[3], None)
             };
             state.apply(old_reply.clone());
-            assert!(state.rows.is_empty());
+            assert_eq!(state.rows.len(), 0);
             assert!(!state.failed);
             let requests = state.requests();
             let [
@@ -1787,7 +1787,7 @@ fn superseded_search_replies_are_dropped_without_releasing_another_slot() {
             assert_ne!(*request, first);
 
             state.apply(old_reply);
-            assert!(state.rows.is_empty());
+            assert_eq!(state.rows.len(), 0);
             assert!(!state.failed);
             assert_eq!(
                 state.requests(),
@@ -1818,11 +1818,11 @@ fn loading_more_sends_each_cursor_only_once_until_answered() {
         }
     );
     state.more_threads();
-    assert!(state.requests().is_empty());
+    assert_eq!(state.requests().len(), 0);
     state.apply(reply(2, &[1], None));
     assert_eq!(state.rows, vec![row(3), row(2), row(1)]);
     state.more_threads();
-    assert!(state.requests().is_empty());
+    assert_eq!(state.requests().len(), 0);
 }
 
 #[test]
@@ -1832,7 +1832,7 @@ fn reconnect_rereads_both_first_pages_with_new_request_ids() {
     let old = request_id(&state.requests()[0]);
     state.disconnected();
     assert!(!state.listing() && !state.reading());
-    assert!(state.requests().is_empty());
+    assert_eq!(state.requests().len(), 0);
     state.connected();
     let requests = state.requests();
     assert_eq!(requests.len(), 2);
@@ -1862,7 +1862,7 @@ fn reconnect_rereads_both_first_pages_with_new_request_ids() {
         events: vec![event(1)],
         next: None,
     });
-    assert!(state.events.is_empty());
+    assert_eq!(state.events.len(), 0);
 }
 
 #[test]
@@ -1934,7 +1934,7 @@ fn empty_list_and_empty_search_finish_loading_and_have_no_more_pages() {
     state.apply(reply(next, &[], None));
     assert!(state.listed && state.rows.is_empty() && state.searching());
     state.more_threads();
-    assert!(state.requests().is_empty());
+    assert_eq!(state.requests().len(), 0);
 }
 
 #[test]
@@ -1981,7 +1981,7 @@ fn an_unlisted_run_repairs_after_a_pending_older_page_but_search_is_not_repaired
     state.more_threads();
     let more = request_id(&state.requests()[0]);
     state.run_state(ThreadId(9));
-    assert!(state.requests().is_empty());
+    assert_eq!(state.requests().len(), 0);
     state.apply(reply(more, &[1], None));
     let repair = request_id(&state.requests()[0]);
     state.apply(reply(repair, &[9, 3], Some(3)));
@@ -1990,7 +1990,7 @@ fn an_unlisted_run_repairs_after_a_pending_older_page_but_search_is_not_repaired
     let search = request_id(&state.requests()[0]);
     state.apply(reply(search, &[2], None));
     state.run_state(ThreadId(3));
-    assert!(state.requests().is_empty());
+    assert_eq!(state.requests().len(), 0);
 }
 
 #[test]
@@ -2006,7 +2006,7 @@ fn runs_on_either_side_of_a_repair_s_snapshot_both_reach_the_list() {
     let followup = request_id(&state.requests()[0]);
     state.apply(reply(followup, &[5, 4, 3], Some(3)));
     assert_eq!(state.rows, vec![row(5), row(4), row(3), row(2)]);
-    assert!(state.requests().is_empty());
+    assert_eq!(state.requests().len(), 0);
 }
 
 #[test]
@@ -2127,14 +2127,14 @@ fn switching_or_closing_threads_drops_old_events_and_never_sends_two_event_reads
     state.select(Some(ThreadId(3)));
     let first = request_id(&state.requests()[0]);
     state.select(Some(ThreadId(2)));
-    assert!(state.requests().is_empty());
+    assert_eq!(state.requests().len(), 0);
     state.apply(DataToShell::Page {
         request: first,
         thread: ThreadId(3),
         events: vec![event(5)],
         next: None,
     });
-    assert!(state.events.is_empty());
+    assert_eq!(state.events.len(), 0);
     let next = request_id(&state.requests()[0]);
     state.select(None);
     state.apply(DataToShell::Page {
@@ -2143,8 +2143,8 @@ fn switching_or_closing_threads_drops_old_events_and_never_sends_two_event_reads
         events: vec![event(4)],
         next: None,
     });
-    assert!(state.events.is_empty());
-    assert!(state.requests().is_empty());
+    assert_eq!(state.events.len(), 0);
+    assert_eq!(state.requests().len(), 0);
     assert_eq!(state.open, None);
 }
 
@@ -2172,7 +2172,7 @@ fn older_events_continue_once_and_an_empty_first_page_marks_the_thread_gone() {
         }
     );
     state.older_events();
-    assert!(state.requests().is_empty());
+    assert_eq!(state.requests().len(), 0);
     state.apply(DataToShell::Page {
         request: first + 1,
         thread: ThreadId(3),

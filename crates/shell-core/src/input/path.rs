@@ -299,7 +299,7 @@ mod tests {
             assert!(!path.sample(ORIGIN));
             assert!(!path.sample(at(-23, 0)));
         }
-        assert!(path.points().is_empty());
+        assert_eq!(path.points().len(), 0);
         assert_eq!(path.finish(at(-23, 0)), PointerPath(Vec::new()));
     }
 
@@ -583,7 +583,7 @@ mod tests {
         ] {
             assert!(!path.sample(PhysicalPoint(off)), "{off:?}");
         }
-        assert!(path.points().is_empty());
+        assert_eq!(path.points().len(), 0);
         let corners = [[left, top], [right - 1, bottom - 1]].map(PhysicalPoint);
         for corner in corners {
             assert!(path.sample(corner), "{corner:?}");

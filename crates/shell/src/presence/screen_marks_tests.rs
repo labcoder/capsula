@@ -1521,7 +1521,7 @@ fn terminal_microphone_receipt_does_not_take_the_drawing_s_deferred_clear(cx: &m
                 })]
             );
             owner.read_with(cx, |owner, _| {
-                assert!(scene_ids(&owner.presenter).is_empty());
+                assert_eq!(scene_ids(&owner.presenter).len(), 0);
             });
         }
         assert!(token.retired());
@@ -1863,7 +1863,7 @@ fn a_deferred_plain_esc_clears_its_unchanged_idle_drawing(cx: &mut TestAppContex
     cx.update(|_| {
         deliver(Event::Escape, after(Instant::now(), 0));
     });
-    assert!(told(&watching).is_empty());
+    assert_eq!(told(&watching).len(), 0);
     cx.run_until_parked();
     assert_eq!(
         told(&watching),
@@ -1872,7 +1872,7 @@ fn a_deferred_plain_esc_clears_its_unchanged_idle_drawing(cx: &mut TestAppContex
         })]
     );
     watching.ready.owner.read_with(cx, |owner, _| {
-        assert!(scene_ids(&owner.presenter).is_empty());
+        assert_eq!(scene_ids(&owner.presenter).len(), 0);
     });
 }
 
@@ -1984,7 +1984,7 @@ fn a_fresh_deferred_plain_esc_clears_the_drawing_after_entering_rename(cx: &mut 
     cx.update(|_| {
         deliver(Event::Escape, after(Instant::now(), 0));
     });
-    assert!(told(&watching).is_empty());
+    assert_eq!(told(&watching).len(), 0);
     cx.run_until_parked();
     assert_eq!(
         told(&watching),
@@ -1994,7 +1994,7 @@ fn a_fresh_deferred_plain_esc_clears_the_drawing_after_entering_rename(cx: &mut 
     );
     owner.read_with(cx, |owner, cx| {
         assert!(owner.thread_panel.as_ref().unwrap().view.read(cx).editing());
-        assert!(scene_ids(&owner.presenter).is_empty());
+        assert_eq!(scene_ids(&owner.presenter).len(), 0);
     });
 
     let resume = super::super::gesture::pause_plain_escape(cx, || {
@@ -2055,7 +2055,7 @@ fn a_deferred_plain_esc_cannot_stop_a_successor_while_activity_stays_working(
         cx,
     );
     cx.run_until_parked();
-    assert!(told(&watching).is_empty());
+    assert_eq!(told(&watching).len(), 0);
     owner.read_with(cx, |owner, _| {
         assert_eq!(owner.runs.stoppable(), Some(RunId(5)));
         assert_eq!(scene_ids(&owner.presenter), [DRAWN]);
@@ -2081,7 +2081,7 @@ fn deferred_plain_esc_keeps_selection_and_focused_text_priority(cx: &mut TestApp
         deliver(Event::Escape, after(Instant::now(), 0));
     });
     cx.run_until_parked();
-    assert!(told(&watching).is_empty());
+    assert_eq!(told(&watching).len(), 0);
     owner.read_with(cx, |owner, _| {
         assert_eq!(owner.presenter.input.selection(), None);
         assert_eq!(owner.runs.stoppable(), Some(RunId(RUN)));

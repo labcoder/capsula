@@ -303,7 +303,7 @@ impl SettingsView {
         let strings = cx.global::<Strings>();
         let state = self.model.read(cx);
         let view = state.view();
-        let cap = view.map(|view| view.max_frame_rate).unwrap_or_default();
+        let cap = view.map_or_default(|view| view.max_frame_rate);
         let selected = state.frame_rate_index();
         let label = strings.get(Text::MaxFrameRate);
         let owner = self.owner.clone();

@@ -143,7 +143,7 @@ fn mark_frame(run: RunId, scene: SceneId) -> DataToShell {
 /// A screen scene begins and its first mark arrives, from `run`.
 fn marked(presenter: &mut Presenter, run: RunId, scene: SceneId, now: Instant) -> Vec<Effect> {
     let effects = data(presenter, begin_frame(scene), now).expect("a screen scene");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     let effects = commit_as(presenter, run, scene, 0, mark(), now).expect("a first mark");
     assert_eq!(credit(&effects), FRAME);
     effects
@@ -155,7 +155,7 @@ fn shown() -> (Presenter, Instant, Rc<RefCell<Log>>, Vec<Effect>) {
     assert!(release(&mut presenter, AFTER, now).is_empty());
     presenter.screen_run(RUN, now);
     let effects = marked(&mut presenter, RUN, MARKS, now);
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(scene_ids(&presenter), [MARKS]);
     (presenter, now, log, effects)
 }
@@ -217,7 +217,7 @@ fn a_change_before_the_first_mark_skips_the_scene_and_names_its_run() {
     assert_eq!(presenter.marks_skipped(), None);
     assert_eq!(counts(&log), (2, 1));
     let effects = marked(&mut presenter, OTHER, SceneId(32), now);
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(scene_ids(&presenter), [SceneId(32)]);
 
     let (mut presenter, now, log) = watched();
@@ -242,7 +242,10 @@ fn a_change_before_the_first_mark_skips_the_scene_and_names_its_run() {
     release(&mut presenter, RUN, now);
     presenter.screen_run(OTHER, now);
     assert_eq!(presenter.marks_skipped(), None);
-    assert!(controls(&marked(&mut presenter, OTHER, SceneId(32), now)).is_empty());
+    assert_eq!(
+        controls(&marked(&mut presenter, OTHER, SceneId(32), now)).len(),
+        0
+    );
     assert_eq!(scene_ids(&presenter), [SceneId(32)]);
 }
 
@@ -270,7 +273,7 @@ fn a_first_mark_is_judged_as_it_arrives_while_its_frames_are_held() {
     assert_eq!(controls(&effects), [&skipped(MARKS)]);
     assert_eq!(presenter.marks_skipped(), Some(RUN));
     let effects = presenter.completed(admission.run(), now).expect("admitted");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(credit(&effects), 3 * FRAME);
     assert_eq!(scene_ids(&presenter), [LIVE]);
 }
@@ -305,7 +308,7 @@ fn a_change_clears_a_shown_scene_whose_frames_are_still_held() {
     assert_eq!(counts(&log), (1, 1));
     assert_eq!(presenter.marks_skipped(), None);
     let effects = presenter.completed(admission.run(), now).expect("admitted");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(scene_ids(&presenter), [LIVE]);
 }
 
@@ -356,7 +359,7 @@ fn the_marks_go_sixty_seconds_after_their_run_ends() {
     let effects = presenter
         .completed(only_job(effects).run(&mut Shaper), now)
         .expect("prepared");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     presenter.run_ended(OTHER, now);
     assert_eq!(presenter.deadline(), None);
     presenter.run_ended(RUN, now);
@@ -446,7 +449,7 @@ fn a_release_clears_the_marks_of_the_hold_before_it() {
     presenter.screen_run(OTHER, now);
     assert_eq!(counts(&log), (3, 2));
     let effects = marked(&mut presenter, OTHER, SECOND, now);
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(scene_ids(&presenter), [SECOND]);
 }
 
@@ -492,7 +495,7 @@ fn any_other_clear_of_the_shown_scene_stops_the_sources() {
         scenes: vec![MARKS],
     };
     let effects = data(&mut presenter, frame, now).expect("the brain's removal");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(scene_ids(&presenter), []);
     assert_eq!(counts(&log), (1, 1));
 }
@@ -535,7 +538,7 @@ fn recovery_forgets_a_screen_scene_and_restores_the_rest() {
     let now = Instant::now();
     assert!(described(&mut presenter, &[LIVE, MARKS], now).is_empty());
     let effects = data(&mut presenter, snapshot(LIVE, rect("a")), now).expect("a chunk");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     let effects = data(&mut presenter, screen_snapshot(MARKS), now).expect("a chunk");
     assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
     let job = recovery(effects);
@@ -567,7 +570,7 @@ fn a_replaced_screen_scene_leaves_no_picture_for_the_bridge() {
         successor: SECOND,
     };
     let effects = data(&mut presenter, frame, now).expect("replacement marker");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(presenter.frames.borrow().retirement_bytes(), 0);
     assert!(
         !presenter
@@ -662,7 +665,7 @@ fn a_clear_cancels_the_marks_own_admission_and_drops_its_late_answer() {
             .expect("a late answer");
         assert!(late.is_empty());
         let effects = presenter.completed(live.run(), now).expect("admitted");
-        assert!(controls(&effects).is_empty());
+        assert_eq!(controls(&effects).len(), 0);
         assert_eq!(credit(&effects), FRAME);
         assert_eq!(only_job(effects).scene(), LIVE);
         assert_eq!(scene_ids(&presenter), [LIVE]);
@@ -709,11 +712,11 @@ fn the_brain_s_replacement_passes_the_watch_to_the_run_s_next_screen_scene() {
     data(&mut presenter, unrelated, now).expect("unrelated marker");
     assert_eq!(scene_ids(&presenter), [MARKS]);
     let effects = data(&mut presenter, replaced_by(SECOND), now).expect("the marker");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(scene_ids(&presenter), []);
     assert_eq!(counts(&log), (1, 0), "the run's watch goes on");
     let effects = marked(&mut presenter, RUN, SECOND, now);
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(only_job(effects).scene(), SECOND);
     assert_eq!(scene_ids(&presenter), [SECOND]);
     assert_eq!(presenter.frames.borrow().retirement_bytes(), 0);
@@ -748,7 +751,7 @@ fn a_replacement_held_behind_the_marks_own_admission_still_passes_the_watch() {
         .expect("a late answer");
     assert!(late.is_empty());
     let effects = presenter.completed(successor.run(), now).expect("admitted");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(credit(&effects), FRAME);
     assert_eq!(only_job(effects).scene(), SECOND);
     assert_eq!(presenter.frames.borrow().retirement_bytes(), 0);
@@ -848,7 +851,7 @@ fn a_first_mark_or_a_name_at_the_unnamed_limit_is_late_before_the_watchdog_runs(
             .is_empty()
     );
     let effects = marked(&mut presenter, RUN, MARKS, far_after_release);
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(counts(&log), (1, 0));
 }
 
@@ -873,7 +876,7 @@ fn a_first_mark_before_the_run_is_named_is_skipped_and_the_named_run_s_still_sho
     );
     presenter.screen_run(OTHER, now);
     let effects = marked(&mut presenter, OTHER, SECOND, now);
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(scene_ids(&presenter), [SECOND]);
     assert_eq!(presenter.marks_skipped(), Some(RUN));
     assert_eq!(counts(&log), (1, 0));
@@ -884,7 +887,7 @@ fn a_frame_at_the_time_limit_clears_the_marks_before_the_watchdog_runs() {
     let (mut presenter, now, log, _) = shown();
     presenter.run_ended(RUN, now);
     let effects = data(&mut presenter, begin_frame(SECOND), ms(now, 59_999)).expect("a begin");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(scene_ids(&presenter), [MARKS, SECOND]);
     // The run's next first mark comes at the limit: the shown marks go and it isn't shown.
     let effects =
@@ -929,7 +932,7 @@ fn a_wake_queued_before_a_release_changes_nothing_after_it() {
     assert_eq!(controls(&effects), [&cleared(&[MARKS])]);
     assert!(presenter.source_woke(now).expect("the old wake").is_empty());
     let effects = marked(&mut presenter, OTHER, SECOND, now);
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(scene_ids(&presenter), [SECOND]);
 
     // A frame consumed the bit before its wake was handled; then the next hold was released.
@@ -941,7 +944,7 @@ fn a_wake_queued_before_a_release_changes_nothing_after_it() {
     presenter.screen_run(RunId(7), now);
     assert!(presenter.source_woke(now).expect("the old wake").is_empty());
     let effects = marked(&mut presenter, RunId(7), SceneId(32), now);
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(scene_ids(&presenter), [SceneId(32)]);
 
     assert!(old.set(), "the retired listener can still fire");
@@ -1193,7 +1196,7 @@ fn a_queued_answer_cannot_publish_marks_a_pending_wake_or_a_due_limit_takes() {
     let live = only_admission(effects);
     assert_eq!(scene_ids(&presenter), [LIVE]);
     let effects = presenter.completed(live.run(), now).expect("admitted");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(only_job(effects).scene(), LIVE);
 }
 
@@ -1212,7 +1215,7 @@ fn a_newer_run_that_is_not_the_hold_s_ending_before_the_name_leaves_the_watch_to
     // The hold's run is named before the release's limit, and its mark shows.
     presenter.screen_run(OTHER, later);
     let effects = marked(&mut presenter, OTHER, SECOND, later);
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(scene_ids(&presenter), [SECOND]);
     assert_eq!(counts(&log), (1, 0));
 }
@@ -1222,7 +1225,7 @@ fn a_begun_screen_scene_with_no_mark_shows_nothing() {
     let (mut presenter, now, _) = watched();
     release(&mut presenter, AFTER, now);
     let effects = data(&mut presenter, begin_frame(MARKS), now).expect("a screen scene");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(scene_ids(&presenter), [MARKS]);
     assert!(
         presenter
@@ -1320,7 +1323,7 @@ fn a_first_mark_whose_view_cannot_be_placed_is_skipped_once_and_shows_nothing() 
     assert_eq!(presenter.marks_skipped(), Some(RUN));
     assert_eq!(counts(&log), (1, 1));
     let effects = presenter.completed(admission.run(), now).expect("admitted");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(scene_ids(&presenter), [LIVE]);
 }
 
@@ -1329,7 +1332,7 @@ fn an_unplaceable_first_mark_is_skipped_while_the_marks_that_were_up_are_cleared
     // The older scene is up; the next one's picture is of the display beside the overlay's.
     let (mut presenter, now, log, _) = shown();
     let effects = data(&mut presenter, begin_elsewhere(SECOND), now).expect("a screen scene");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     let mut effects = Vec::new();
     let lines = logged(|| {
         effects = commit_as(&mut presenter, RUN, SECOND, 0, mark(), now).expect("a first mark");
@@ -1372,7 +1375,7 @@ fn an_unplaceable_first_mark_is_skipped_while_the_marks_that_were_up_are_cleared
     assert_eq!(controls(&effects), [&skipped(SECOND), &cleared(&[MARKS])]);
     assert_eq!(counts(&log), (1, 1));
     let effects = presenter.completed(admission.run(), now).expect("admitted");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(scene_ids(&presenter), [LIVE]);
 }
 
@@ -1429,7 +1432,7 @@ fn a_display_known_after_the_begin_places_the_scene_before_its_first_mark() {
                 .expect("a display");
         }
         let effects = commit_as(&mut presenter, RUN, MARKS, 0, mark(), now).expect("a first mark");
-        assert!(controls(&effects).is_empty());
+        assert_eq!(controls(&effects).len(), 0);
         presenter
             .completed(only_job(effects).run(&mut Shaper), now)
             .expect("prepared");

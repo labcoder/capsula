@@ -227,7 +227,7 @@ fn an_unfit_replaced_token_is_marked_unknown_before_the_commit() {
     h.callback("client-saved");
     h.store.arm(usize::MAX, Fault::Refuse);
     h.reply(received(Some("refresh-new"), "subject-1", PLAN));
-    assert!(h.revocations().is_empty());
+    assert_eq!(h.revocations().len(), 0);
     assert_eq!(h.marker(), marker(&["outcome_unknown"]));
     assert_eq!(h.refresh_token().as_deref(), Some("refresh-new"));
     h.op(AccountOp::SignOut);
@@ -257,7 +257,7 @@ fn a_refused_unknown_write_keeps_the_old_account_until_retry() {
     h.op(AccountOp::Retry);
     assert_eq!(h.marker(), marker(&["outcome_unknown"]));
     assert_eq!(h.refresh_token().as_deref(), Some("refresh-new"));
-    assert!(h.revocations().is_empty());
+    assert_eq!(h.revocations().len(), 0);
 }
 
 /// A restart between listing the replaced token and the account's commit: the next sign-in finds

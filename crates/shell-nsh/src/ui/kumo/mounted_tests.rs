@@ -129,7 +129,7 @@ fn mount_placed(
     core.mount_root(&Root::new::<Peek>(move || PeekProps {
         preset: preset.clone(),
     }));
-    let items = core.commit().map(|batch| batch.items).unwrap_or_default();
+    let items = core.commit().map_or_default(|batch| batch.items);
     let at = clock.now();
     let mounted = Mounted {
         core,
@@ -150,10 +150,7 @@ impl Mounted {
             self.core.run_frame(self.at);
         }
         self.core.run_component_tasks();
-        self.core
-            .commit()
-            .map(|batch| batch.items)
-            .unwrap_or_default()
+        self.core.commit().map_or_default(|batch| batch.items)
     }
 }
 

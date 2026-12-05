@@ -104,7 +104,7 @@ fn the_tail_is_flushed_once_and_whitespace_alone_is_never_spoken() {
     );
     assert_eq!(texts(&["Hi.  ", "", "\n"]), ["Hi."]);
     assert_eq!(texts(&["One.", "", " Two."]), ["One.", " Two."]);
-    assert!(texts(&[""]).is_empty());
+    assert_eq!(texts(&[""]).len(), 0);
 }
 
 #[test]

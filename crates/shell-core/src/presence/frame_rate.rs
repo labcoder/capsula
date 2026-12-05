@@ -187,7 +187,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::float_cmp, reason = "the rates are exact quotients")]
     fn the_effective_rate_divides_the_refresh_evenly() {
         let auto = MaxFrameRate::AUTOMATIC;
         assert_eq!(effective(auto, Some(hz(144.0))), 72.0);
@@ -207,7 +206,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::float_cmp, reason = "the rates are exact quotients")]
     fn with_no_refresh_the_cap_is_the_rate_and_the_whole_interval_the_gap() {
         assert_eq!(effective(MaxFrameRate::AUTOMATIC, None), 60.0);
         assert_eq!(effective(cap(144), None), 144.0);
@@ -303,10 +301,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::float_cmp,
-        reason = "the steps are rounded to whole microseconds"
-    )]
     fn a_frame_steps_its_whole_interval_and_a_stall_at_most_two() {
         let start = Instant::now();
         let mut pacer = Pacer::default();

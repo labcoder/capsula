@@ -530,7 +530,7 @@ fn authenticated_narration(case: NarratedCase) {
             "Stop removed the queued announcement; one RunEnd settled the tail"
         );
         assert_eq!(producer.speech_decision(), None);
-        assert!(producer.received_retirements(stopped).is_empty());
+        assert_eq!(producer.received_retirements(stopped).len(), 0);
         assert_eq!(producer.heard(), 0);
         assert!(pipe.playback.try_recv().is_err());
         assert!(session.open());

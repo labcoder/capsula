@@ -105,7 +105,7 @@ mod tests {
                 "summary sent=1"
             ]
         );
-        assert!(kept("").is_empty());
+        assert_eq!(kept("").len(), 0);
     }
 
     #[test]

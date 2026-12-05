@@ -1163,7 +1163,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::float_cmp, reason = "small exact distances")]
     fn a_capsule_distance_is_exact_on_and_off_its_axis() {
         let (a, b) = (v2(0.0, 0.0), v2(10.0, 0.0));
         assert_eq!(tapered(v2(5.0, 0.0), a, b, 2.0, 2.0), -2.0);

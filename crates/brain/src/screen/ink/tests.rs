@@ -274,5 +274,5 @@ fn a_path_with_no_point_on_the_image_names_no_place() {
     let (mut rgb, region) = blank([100, 100]);
     let path = points(&[[-10, 10], [110, 10], [110, 90], [-10, 90]]);
     assert_eq!(paint(&mut rgb, [100, 100], region, &path), None);
-    assert!(!coloured(&rgb, 100, PINK).is_empty());
+    assert_ne!(coloured(&rgb, 100, PINK).len(), 0);
 }

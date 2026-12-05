@@ -202,7 +202,7 @@ async fn opened(shell: &mut Shell<tokio::io::DuplexStream>) {
         match shell.control().await {
             Some(ControlToShell::Voice(_)) => {}
             Some(ControlToShell::Scenes { scenes }) => {
-                assert!(scenes.is_empty());
+                assert_eq!(scenes.len(), 0);
                 return;
             }
             other => panic!("expected initial scenes, got {other:?}"),
@@ -761,7 +761,7 @@ async fn quiet_screen_holds_retire_pending_frames_and_discard_ready_images() {
         .unwrap();
         assert_eq!(brain.coordinator.current_run(), None);
         brain.close().await;
-        assert!(users(&scratch).is_empty());
+        assert_eq!(users(&scratch).len(), 0);
     }
 }
 

@@ -220,8 +220,7 @@ fn check_user_only(sddl: &str, user: &str) -> io::Result<()> {
     let fields: Vec<&str> = aces
         .strip_prefix('(')
         .and_then(|a| a.strip_suffix(')'))
-        .map(|a| a.split(';').collect())
-        .unwrap_or_default();
+        .map_or_default(|a| a.split(';').collect());
     let only_user = matches!(fields.as_slice(), ["A", _, rights, _, _, sid] if !rights.is_empty() && *sid == user);
     if flags.contains('P') && only_user && aces.get(1..).is_some_and(|rest| !rest.contains('(')) {
         Ok(())

@@ -324,8 +324,7 @@ impl Presence {
             .settings
             .read(cx)
             .view()
-            .map(|view| view.max_frame_rate)
-            .unwrap_or_default();
+            .map_or_default(|view| view.max_frame_rate);
         let wanted = match self
             .kumo_frames
             .frame(Instant::now(), cap, window.refresh_interval(cx))

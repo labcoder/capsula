@@ -97,7 +97,7 @@ async fn live_refusals_and_offline_controls_never_start_work_or_change_approval(
     let mut tap = Tap::from_env();
     let ((control, data), mut shell) = duplex();
     let client = async {
-        assert!(shell.scenes().await.is_empty());
+        assert_eq!(shell.scenes().await.len(), 0);
         shell.send(&issue).await;
         assert_eq!(
             shell.control().await,
@@ -134,7 +134,7 @@ async fn live_refusals_and_offline_controls_never_start_work_or_change_approval(
     brain.control_offline(issue, 1, &mut tap);
     let ((control, data), mut replacement) = duplex();
     let client = async {
-        assert!(replacement.scenes().await.is_empty());
+        assert_eq!(replacement.scenes().await.len(), 0);
         replacement.control_out.shutdown().await.unwrap();
         assert_eq!(replacement.control().await, None);
     };
@@ -350,7 +350,7 @@ async fn eof_and_close_preserve_an_already_connected_credential_and_only_publish
                 shell.control().await,
                 Some(ControlToShell::GitHub(snapshot.clone()))
             );
-            assert!(shell.scenes().await.is_empty());
+            assert_eq!(shell.scenes().await.len(), 0);
             shell.control_out.shutdown().await.unwrap();
             assert_eq!(shell.control().await, None);
         };
@@ -399,7 +399,7 @@ async fn eof_queues_compensation_and_close_waits_for_the_held_save_and_worker_re
             shell.control().await,
             Some(ControlToShell::GitHub(GitHubView::Requesting))
         );
-        assert!(shell.scenes().await.is_empty());
+        assert_eq!(shell.scenes().await.len(), 0);
         shell.control_out.shutdown().await.unwrap();
         assert_eq!(shell.control().await, None);
     };
@@ -513,7 +513,7 @@ async fn a_loaded_user_request_survives_eof_and_settles_through_idle_before_repl
             shell.control().await,
             Some(ControlToShell::GitHub(GitHubView::Requesting))
         );
-        assert!(shell.scenes().await.is_empty());
+        assert_eq!(shell.scenes().await.len(), 0);
         shell.control_out.shutdown().await.unwrap();
         assert_eq!(shell.control().await, None);
     };
@@ -543,7 +543,7 @@ async fn a_loaded_user_request_survives_eof_and_settles_through_idle_before_repl
                 listing: false,
             }))
         );
-        assert!(replacement.scenes().await.is_empty());
+        assert_eq!(replacement.scenes().await.len(), 0);
         replacement.control_out.shutdown().await.unwrap();
         assert_eq!(replacement.control().await, None);
     };
@@ -580,7 +580,7 @@ async fn an_old_load_origin_error_is_suppressed_after_the_replacement_is_already
             shell.control().await,
             Some(ControlToShell::GitHub(GitHubView::Requesting))
         );
-        assert!(shell.scenes().await.is_empty());
+        assert_eq!(shell.scenes().await.len(), 0);
         shell.control_out.shutdown().await.unwrap();
         assert_eq!(shell.control().await, None);
     };
@@ -596,7 +596,7 @@ async fn an_old_load_origin_error_is_suppressed_after_the_replacement_is_already
             replacement.control().await,
             Some(ControlToShell::GitHub(GitHubView::Requesting))
         );
-        assert!(replacement.scenes().await.is_empty());
+        assert_eq!(replacement.scenes().await.len(), 0);
         release.send(()).unwrap();
         assert_eq!(
             replacement.control().await,

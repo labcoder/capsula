@@ -174,11 +174,12 @@ run: there's no list of versions.
   it's offered. Versions before 2.1.280 ignore it and cut a description at 4096 characters, which
   keeps `draw`'s screen marking and first example and loses the rest. Kumochi still runs them. `SystemRoot`,
   `SystemDrive` and `PATH` come from the OS (`platform::system_env`): `PATH` is the system folder
-  then the Windows folder, never the brain's own `PATH`, and there's no `PATHEXT`. `auth login`
-  gets the same environment, and Kumochi sets no `BROWSER`. Claude Code's opener runs as a child
-  of the launch, so it inherits this environment and the brain's jobs, and on Windows no browser
-  came up, either with its own `rundll32 url,OpenURL` or with `BROWSER` set to explorer.exe. The
-  cause is unconfirmed (OSC-244).
+  then the Windows folder, never the brain's own `PATH`, and there's no `PATHEXT`. The Windows
+  test sets a known parent `PATH` in an isolated test process rather than relying on Cargo's
+  test-executable layout. `auth login` gets the same environment, and Kumochi sets no `BROWSER`.
+  Claude Code's opener runs as a child of the launch, so it inherits this environment and the
+  brain's jobs. On Windows no browser came up, either with its own `rundll32 url,OpenURL` or with
+  `BROWSER` set to explorer.exe. The cause is unconfirmed (OSC-244).
 - **Ownership.** C3 returns owned `LaunchData`; C2 and C5a keep it alive and borrow it into
   `platform::Launch` with the exe, the `work` folder, the stdio and the jobs. C3 starts nothing.
 

@@ -852,7 +852,7 @@ fn a_refused_save_of_the_settling_set_holds_the_sign_out() {
                 &[Action::Retry]
             ))
         );
-        assert!(h.revoking.is_empty());
+        assert_eq!(h.revoking.len(), 0);
         assert_eq!(h.marker(), pending("Keep", "Revoking", true, false, true));
         h.store.0.lock().expect("fake lock").refusing = false;
         let mut h = if restart {
@@ -1062,7 +1062,7 @@ fn a_refused_marker_read_at_startup_waits_for_the_real_marker() {
         match phase {
             "absent" => {
                 assert_eq!(h.view(), &signed_in(PlanState::Enabled, None));
-                assert!(h.revoking.is_empty());
+                assert_eq!(h.revoking.len(), 0);
                 assert_eq!(names(&h), names_before);
                 assert_eq!(h.marker(), None);
             }
@@ -1147,7 +1147,7 @@ fn a_refused_finish_keeps_the_decided_notice_across_a_restart() {
             h.views,
             [signing_out(Cleanup::Running, true), signed_out_with(true)]
         );
-        assert!(h.revoking.is_empty());
+        assert_eq!(h.revoking.len(), 0);
         assert_eq!(h.marker(), Some(NOTICE_ONLY.to_owned()));
         assert_eq!(names(&h), left(true));
     }

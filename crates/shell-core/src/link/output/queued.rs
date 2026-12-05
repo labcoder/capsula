@@ -794,7 +794,7 @@ impl OutputOwner {
             move |report| offer_queued_report(&reporter, &proof, session, run, &out, report),
             move |quiet| {
                 let bit = if quiet { LOCAL_QUIET } else { TAIL_UNAVAILABLE };
-                let _updated = tail.fetch_update(Ordering::AcqRel, Ordering::Acquire, |flags| {
+                let _updated = tail.try_update(Ordering::AcqRel, Ordering::Acquire, |flags| {
                     (flags & REPORT_REFUSED != 0 && flags & TAIL_UNAVAILABLE == 0)
                         .then_some(flags | bit)
                 });

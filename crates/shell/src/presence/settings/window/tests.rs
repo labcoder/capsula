@@ -156,7 +156,7 @@ fn settings_close_after_reconnect_waits_for_each_sign_in_snapshot(cx: &mut TestA
         })
         .expect("the Settings window is still open");
     assert!(owner.read_with(cx, |owner, _| owner.settings_open()));
-    assert!(drain(&controls).is_empty());
+    assert_eq!(drain(&controls).len(), 0);
 
     owner.update(cx, |owner, _| owner.link.set_recorded_generation(7));
     account_views(
@@ -176,7 +176,7 @@ fn settings_close_after_reconnect_waits_for_each_sign_in_snapshot(cx: &mut TestA
             [SignInMark::CancelOwed { generation: 6 }; 2]
         );
     });
-    assert!(drain(&controls).is_empty());
+    assert_eq!(drain(&controls).len(), 0);
 
     account_views(
         &owner,
@@ -206,7 +206,7 @@ fn settings_close_after_reconnect_waits_for_each_sign_in_snapshot(cx: &mut TestA
         ],
         cx,
     );
-    assert!(drain(&controls).is_empty());
+    assert_eq!(drain(&controls).len(), 0);
     window
         .update(cx, |_, window, _| window.remove_window())
         .expect("remove the detached Settings window");
@@ -1628,7 +1628,7 @@ fn forget_sends_only_the_confirmed_revision(cx: &mut TestAppContext) {
     assert!(dialog(cx), "an unrelated update keeps the dialog");
     account_views(&owner, vec![chatgpt(unavailable(5))], cx);
     assert!(!dialog(cx), "a changed offer closes it");
-    assert!(drain(&controls).is_empty());
+    assert_eq!(drain(&controls).len(), 0);
 
     click_github(window, "account-forget", cx);
     click_github(window, "confirmation-danger", cx);

@@ -105,7 +105,7 @@ fn the_sized_writer_refuses_a_message_over_the_cap_and_writes_nothing() {
             max: 4_194_304,
         })
     ));
-    assert!(bytes.is_empty());
+    assert_eq!(bytes.len(), 0);
 }
 
 #[test]

@@ -313,7 +313,7 @@ fn data_writer_scrubs_serialized_text_after_encode_failure() {
         result,
         Err(frame::FrameError::TooLarge { max: 262_144, .. })
     ));
-    assert!(bytes.is_empty());
+    assert_eq!(bytes.len(), 0);
     assert!(
         encoded.is_empty(),
         "private bytes survived an encoding refusal"

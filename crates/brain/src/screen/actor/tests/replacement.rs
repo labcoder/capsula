@@ -169,7 +169,7 @@ impl Replacement {
         rig.old_allocation = rig.allocations.recv_timeout(PATIENCE).unwrap();
         assert_eq!(rig.old_allocation.1, 256);
         for bytes in rig.scrubbed.try_iter() {
-            assert!(bytes.is_empty());
+            assert_eq!(bytes.len(), 0);
         }
         *rig.clock.lock().unwrap() += elapsed;
         rig.context(next, NEW);

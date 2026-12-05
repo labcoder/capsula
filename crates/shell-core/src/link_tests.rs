@@ -1832,7 +1832,7 @@ fn the_brain_s_first_frames_with_the_account_view_keep_the_connection() {
     let LinkEvent::Scenes(scenes) = next(&events) else {
         panic!("scenes after the account view");
     };
-    assert!(scenes.is_empty());
+    assert_eq!(scenes.len(), 0);
     let error = kumochi_protocol::message::UserError::from(
         kumochi_protocol::message::ErrorKey::SignInTimedOut,
     );
@@ -3406,7 +3406,7 @@ fn authenticated_queued_hold_cancels_or_transfers_only_the_released_gesture() {
         1,
         "only the released gesture's PCM crossed the actual data pipe"
     );
-    assert!(probe.received_retirements(expected_run).is_empty());
+    assert_eq!(probe.received_retirements(expected_run).len(), 0);
     assert!(handle.admits_text(Some(&session)));
     handle.end(&session);
     assert!(!handle.send_control(&session, recognized(GestureId(19))));
@@ -3503,7 +3503,7 @@ fn authenticated_queued_text_replies_with_talk_back_off() {
             }
         }
         assert_eq!(answer, "A written reply.");
-        assert!(probe.received_retirements(id).is_empty());
+        assert_eq!(probe.received_retirements(id).len(), 0);
     }
     assert!(session.open());
     pipe.handle.end(&session);
@@ -5553,7 +5553,7 @@ fn a_queued_keyup_publishes_its_release_only_when_it_is_sent() {
         let published = &link.handle.shared.output.hold_released;
         if refused {
             fill_queued_control_mailbox(&link, &session);
-            assert!(!link.handle.send_control(&session, released.clone()));
+            assert!(!link.handle.send_control(&session, released));
             assert!(
                 !published.load(Ordering::Acquire),
                 "a refused KeyUp withdraws its release"
@@ -5658,7 +5658,7 @@ fn narrated_absence_survives_delayed_delivery_and_reclaims_retired_scenes() {
     let settle = |presenter: &mut Presenter, effects, bytes| {
         let effects = fixture::settle(presenter, effects, now).unwrap();
         assert_eq!(fixture::credit(&effects), bytes);
-        assert!(fixture::controls(&effects).is_empty());
+        assert_eq!(fixture::controls(&effects).len(), 0);
         session.grant(bytes);
         credit(bytes);
         for job in fixture::jobs(effects) {
@@ -5720,7 +5720,7 @@ fn narrated_absence_survives_delayed_delivery_and_reclaims_retired_scenes() {
             assert_eq!(fixture::credit(&admitting), 0);
             assert_eq!(fixture::scene_ids(&presenter), [scene]);
             settle(&mut presenter, admitting, commit_bytes + removal_bytes);
-            assert!(fixture::scene_ids(&presenter).is_empty());
+            assert_eq!(fixture::scene_ids(&presenter).len(), 0);
             continue;
         }
         let replace = || {
@@ -5733,7 +5733,7 @@ fn narrated_absence_survives_delayed_delivery_and_reclaims_retired_scenes() {
         apply(&mut presenter, absent);
         activate(&mut presenter, scene);
         apply(&mut presenter, queued_replacement.unwrap_or_else(replace));
-        assert!(fixture::scene_ids(&presenter).is_empty());
+        assert_eq!(fixture::scene_ids(&presenter).len(), 0);
     }
 
     let scene = SceneId(258);

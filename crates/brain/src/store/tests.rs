@@ -625,7 +625,7 @@ fn a_deletion_that_fails_again_at_start_stays_hidden_and_is_reported() {
     let (rows, _) = store.pages().thread_page(None, 50).expect("threads");
     let listed: Vec<_> = rows.iter().map(|row| row.kind).collect();
     assert_eq!(listed, [ThreadKind::Main], "only the main thread is listed");
-    assert!(store.pages().search_ids(MARKER).expect("search").is_empty());
+    assert_eq!(store.pages().search_ids(MARKER).expect("search").len(), 0);
 }
 
 /// The deleted rows are zeroed in every file. At this scale no page splits and no FTS segment
@@ -667,7 +667,7 @@ fn a_deleted_threads_rows_are_zeroed_in_the_files() {
     assert!(!contains_marker(&scratch.db()), "found after close");
 
     let mut store = Store::open(&scratch.db()).expect("reopen");
-    assert!(store.pages().search_ids(MARKER).expect("search").is_empty());
+    assert_eq!(store.pages().search_ids(MARKER).expect("search").len(), 0);
     assert_eq!(
         store.pages().search_ids("unrelated").expect("search"),
         vec![kept]
@@ -1492,7 +1492,7 @@ fn deleted_threads_leave_nothing_in_the_files_or_the_index_at_scale() {
 
     // Each half of the purge is needed: the keys survive until a rebuild, and on a copy of the
     // file a cell in a page gap survives the rebuild.
-    assert!(!index_remnants(&store.conn, &deleted).is_empty());
+    assert_ne!(index_remnants(&store.conn, &deleted).len(), 0);
     assert!(
         checkpoint_now(&store.conn).expect("checkpoint"),
         "the copy needs the whole file"
@@ -1514,7 +1514,7 @@ fn deleted_threads_leave_nothing_in_the_files_or_the_index_at_scale() {
     assert_eq!(store.swap(&copied).expect("swap"), Swap::Done);
     // Until it's removed, the old store keeps the deleted text, and only it does.
     let left = raw_remnants(&scratch.db(), &deleted);
-    assert!(!left.is_empty());
+    assert_ne!(left.len(), 0);
     assert!(
         left.iter()
             .all(|found| found.contains(" in store.db.purge-old ")),

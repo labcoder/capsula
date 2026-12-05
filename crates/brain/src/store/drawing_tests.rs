@@ -742,7 +742,7 @@ fn a_bad_scene_is_left_out_while_the_other_three_recover() {
         store.conn.execute(copy, []).expect("copy");
     }
     let full = store.drawing_scenes().expect("full log");
-    assert!(full.skipped.is_empty());
+    assert_eq!(full.skipped.len(), 0);
     assert_eq!(full.scenes[1].log.len(), MAX_SCENE_LOG_ENTRIES);
     store.conn.execute(copy, []).expect("copy past the bound");
     assert_eq!(

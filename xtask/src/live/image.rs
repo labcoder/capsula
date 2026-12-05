@@ -77,7 +77,7 @@ mod tests {
             request_lines("noise\nrequest=1 image=small\r\n request=2\nrequest=3 x\n"),
             ["request=1 image=small", "request=3 x"]
         );
-        assert!(request_lines("").is_empty());
+        assert_eq!(request_lines("").len(), 0);
     }
 
     #[test]

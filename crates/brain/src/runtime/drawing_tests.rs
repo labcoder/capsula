@@ -278,7 +278,7 @@ async fn a_corrupt_scene_is_cleared_without_losing_the_other_three_or_stopping_t
     brain.close().await;
     let store = Store::open(&scratch.db()).expect("restart");
     let recovery = store.drawing_scenes().expect("recovery after clear");
-    assert!(recovery.skipped.is_empty());
+    assert_eq!(recovery.skipped.len(), 0);
     assert_eq!(
         recovery
             .scenes
@@ -919,12 +919,13 @@ async fn quit_drains_a_held_typed_cut_then_confirms_its_clear_before_success() {
     let (quit, ()) = tokio::join!(quit, released);
     assert_eq!(quit.quit, Some(super::super::Quit::Complete));
     let store = Store::open(&scratch.db()).expect("restart");
-    assert!(
+    assert_eq!(
         store
             .drawing_scenes()
             .expect("no resurrected typed scene")
             .scenes
-            .is_empty()
+            .len(),
+        0
     );
 }
 
@@ -970,7 +971,7 @@ async fn a_refused_snapshot_scene_is_durably_cleared_before_the_other_scene_is_d
     let (last_thread, last_run) = store.high_water().expect("high water");
     *brain.coordinator =
         crate::coordinator::Coordinator::ready_for_tests(main, last_thread, last_run, Vec::new());
-    assert!(brain.coordinator.restore_drawings(Ok(recovery)).is_empty());
+    assert_eq!(brain.coordinator.restore_drawings(Ok(recovery)).len(), 0);
     drop(store);
     let (out, mut controls) = mpsc::channel(4);
     let queue = RefCell::new(DataQueue::new(window()));
@@ -1099,12 +1100,13 @@ async fn quit_supersedes_failed_typed_cut_debt_and_durably_clears_the_scene() {
         Some(super::super::Quit::Complete)
     );
     let store = Store::open(&scratch.db()).expect("restart");
-    assert!(
+    assert_eq!(
         store
             .drawing_scenes()
             .expect("clear superseded debt")
             .scenes
-            .is_empty()
+            .len(),
+        0
     );
 }
 
