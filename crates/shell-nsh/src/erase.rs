@@ -294,7 +294,7 @@ fn choice(checked: Signal<bool>, label: String, help: String) -> impl IntoElemen
                         .justify_center()
                         .rounded(px(4.0))
                         .border_2()
-                        .border_color(|| theme().border)
+                        .border_color(|| theme().input)
                         .checked(|s| s.bg(|| theme().primary).border_color(|| theme().primary))
                 })
                 .indicator(
