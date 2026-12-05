@@ -250,10 +250,10 @@ A spoken run has two pure parts. Neither does any I/O; the coordinator's `speech
 - A mark at the end of a delta waits for the next character, so `3.` then `5` stays `3.5`.
 - A step's `say` first ends the text before it, so speech keeps the answer's order.
 - A closed text item ends the text before it too: the engine's `TextClosed` flushes the tail,
-  so "I'll draw it." is spoken before a silent first step, not at the run's end. A tool start
-  ends nothing, because text can still stream into a block that stays open beside the call.
-  Only the Anthropic-key and Responses mappers emit `TextClosed`; Claude Code emits none, so
-  its preamble still waits for a say, more text or the run's end.
+  even without sentence punctuation. Anthropic key, Claude Code and Responses emit
+  `TextClosed`, so a preamble and a reply after a silent tool call are separate segments.
+  A tool start alone ends nothing, because text can still stream into a block that stays open
+  beside the call.
 - The producer's close flushes the tail once. Whitespace on its own is never spoken.
 
 **`voice::reply`** holds one run's speech: its segments, the one TTS is making, the audio the shell holds unplayed, and finality.
