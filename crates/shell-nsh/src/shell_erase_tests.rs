@@ -257,25 +257,42 @@ fn an_erase_request_withdraws_the_profile_s_surfaces() {
     ordinary.native(NativeEvent::Pointer(PeekEvent::HoverEntered), now);
     assert!(presents(&ordinary), "the fixture's hover opens the peek");
 
+    for shown in [true, false] {
+        let (mut shell, heard) = placed_with_settings(now);
+        shell.native(NativeEvent::OpenTyping, now);
+        if shown {
+            shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
+            shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
+        }
+        assert!(shell.panel().is_some(), "the panel is asked or shown");
+        shell.owed.clear();
+        let opening = shell.screen.opening.expect("Settings shows an opening");
+        press(&mut shell, confirm(opening, false));
+        let erases: Vec<_> = sent(&heard)
+            .into_iter()
+            .filter(|message| matches!(message, ControlToBrain::EraseProfile { .. }))
+            .collect();
+        assert_eq!(erases, [erase(1, false)]);
+        assert!(
+            shell
+                .owed
+                .iter()
+                .any(|owed| matches!(owed, Owed::Next(Next::Typing(TypingAsk::Hide { .. })))),
+            "the panel is withdrawn, shown or not"
+        );
+        shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
+        assert!(shell.panel().is_none(), "a late Shown brings nothing back");
+    }
+
     let (mut shell, heard) = placed_with_settings(now);
-    shell.native(NativeEvent::OpenTyping, now);
-    shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
-    shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
-    assert!(shell.panel().is_some(), "the panel opened");
-    shell.owed.clear();
     let opening = shell.screen.opening.expect("Settings shows an opening");
     press(&mut shell, confirm(opening, false));
-    let erases: Vec<_> = sent(&heard)
-        .into_iter()
-        .filter(|message| matches!(message, ControlToBrain::EraseProfile { .. }))
-        .collect();
-    assert_eq!(erases, [erase(1, false)]);
-    assert!(
-        shell
-            .owed
-            .iter()
-            .any(|owed| matches!(owed, Owed::Next(Next::Typing(TypingAsk::Hide { .. })))),
-        "the panel is dismissed"
+    assert_eq!(
+        sent(&heard)
+            .into_iter()
+            .filter(|message| matches!(message, ControlToBrain::EraseProfile { .. }))
+            .count(),
+        1
     );
     shell.owed.clear();
     shell.native(NativeEvent::Pointer(PeekEvent::HoverEntered), now);

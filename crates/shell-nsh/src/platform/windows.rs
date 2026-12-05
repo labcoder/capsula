@@ -318,8 +318,10 @@ fn show_app(
                 .borrow()
                 .as_ref()
                 .is_some_and(|(current, window)| *current == count && window.state().is_none());
-            if never_opened {
-                app.borrow_mut().take();
+            // Closed too, so the declaration can't open late as a window nothing answers.
+            let late = never_opened.then(|| app.borrow_mut().take()).flatten();
+            if let Some((_, window)) = late {
+                window.close();
                 unshown(Press::Unshown);
             }
         })

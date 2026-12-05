@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use kumochi_shell_core::key_paste::KeyPaste;
 use kumochi_shell_core::link::LinkEvent;
-use kumochi_shell_core::presence::wanted::{Event as SurfaceEvent, PanelReport};
+use kumochi_shell_core::presence::wanted::{Event as SurfaceEvent, PanelReport, PeekEvent};
 use kumochi_shell_core::runs::EraseStatus;
 use kumochi_shell_core::settings::Field;
 
@@ -138,12 +138,16 @@ impl Shell {
                     // A refusal is the status the row reads next, never a log line.
                     let _refused = runs.confirm_erase(remove_models, &KeyPaste::default(), send);
                     self.issue_opening();
-                    // The profile is the erase's now: an open typing panel goes, as a dismiss.
-                    if let Some(panel) = self.panel().filter(|_| self.inert()) {
-                        self.surface(
-                            SurfaceEvent::Panel(panel.opening, PanelReport::Dismissed),
-                            now,
-                        );
+                    // The profile is the erase's now: a typing panel shown or asked is refused, and
+                    // a hovered peek is left.
+                    if self.inert() {
+                        if let Some(panel) = self.panel() {
+                            self.surface(
+                                SurfaceEvent::Panel(panel.opening, PanelReport::Refused),
+                                now,
+                            );
+                        }
+                        self.surface(SurfaceEvent::Peek(PeekEvent::HoverLeft), now);
                     }
                 }
             }
