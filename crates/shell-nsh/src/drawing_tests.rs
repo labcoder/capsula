@@ -143,8 +143,15 @@ impl Rig {
 
     /// Opens the host, settles its receipt and confirms its show, as the host's receipts will.
     fn show(&mut self) {
-        let (host, request) = self.drawings.show();
-        assert_eq!(self.stage().controls(), [Asked::Open { host, request }]);
+        self.drawings.open();
+        let opens = self.stage().controls().into_iter();
+        let mut opens = opens.filter_map(|asked| match asked {
+            Asked::Open { host, request } => Some((host, request)),
+            _ => None,
+        });
+        let (Some((host, request)), None) = (opens.next(), opens.next()) else {
+            panic!("one open is sent");
+        };
         let opened = self.stage().opened(host, request);
         self.driver().stage(opened);
     }
@@ -243,9 +250,8 @@ fn a_scene_arrives_prepares_and_shows_through_the_presenter() {
     let ran = rig.work();
     let synced = rig.drawings.sample.map(|sample| sample.visible);
     let ready = rig.heard();
-    rig.drawings.host_shown(true);
+    rig.show();
     let frames = rig.drawings.presenter.frames();
-    frames.borrow_mut().shown = true;
     assert!(!frames.borrow().paint(|_, _| Ok::<_, ()>(())));
     let Ok(()) = owner::ack_paint(&mut rig.driver(), false);
     let step = (RUN, A, 0);
@@ -495,7 +501,11 @@ fn two_cuts_in_one_event_send_one_barrier() {
     owner::scene_effects_at(&mut rig.driver(), Ok(failed), Instant::now());
     rig.driver().ended();
     rig.driver().settle();
-    let [Asked::Barrier { request }] = rig.stage().controls()[..] else {
+    let mut barriers = rig.stage().controls().into_iter().filter_map(|asked| match asked {
+        Asked::Barrier { request } => Some(request),
+        _ => None,
+    });
+    let (Some(request), None) = (barriers.next(), barriers.next()) else {
         panic!("one barrier");
     };
     let cleared = rig.stage().cleared(request);
@@ -585,6 +595,9 @@ fn an_old_connections_late_answer_owes_no_paint_with_no_cut_pending() {
     rig.session = Some(Session::detached(2, Incarnation(2)));
     rig.driver().connected();
     rig.driver().described(2, &Bounded::default());
+    rig.frame(2, begin(B), 10);
+    rig.frame(2, commit_frame(B, 0, rect("b")), 20);
+    rig.work();
     rig.driver().settle();
     rig.heard();
     let late = rig
@@ -596,7 +609,7 @@ fn an_old_connections_late_answer_owes_no_paint_with_no_cut_pending() {
     let painted = rig.answer(Outcome::Presented);
     assert_eq!(
         (rig.heard(), painted),
-        (Vec::new(), 1),
+        (vec![shown(B, 0)], 1),
         "only the new connection's own frame"
     );
 }

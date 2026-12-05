@@ -4,6 +4,8 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use kumochi_protocol::geometry::WindowRef;
+
 use kumochi_shell_core::platform::presence::{self, Proxy, WindowError};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
@@ -18,6 +20,7 @@ use super::binding;
 use super::keys::KeysUi;
 use super::tray::TrayState;
 use super::watch::Display;
+use crate::drawing::Anchor;
 use crate::platform::shell::{DockGeometry, DockPicture, NativeEvent, Presentation};
 
 /// The dock's native half for one bound surface, made at its first placement.
@@ -453,6 +456,13 @@ fn with_dock(
         });
         if after != before {
             binding::tell(NativeEvent::DockPlaced(after));
+            // A new placement sends the drawing host behind the dock again.
+            if after.is_some()
+                && let Some(window) = binding::window(surface)
+                && let Ok(id) = u64::try_from(window.0.addr())
+            {
+                binding::tell(NativeEvent::Anchored(Anchor(WindowRef(id))));
+            }
         }
         DOCK.set(held);
     } else {

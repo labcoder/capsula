@@ -10,7 +10,7 @@ use std::task::{Wake, Waker};
 use kumochi_protocol::message::{DataToShell, Incarnation, SceneId};
 use kumochi_render::fixture::{self, Asked};
 use kumochi_render::limits::SINK_EVENTS;
-use kumochi_render::{EventSink, Outcome};
+use kumochi_render::{EventSink, HostId, Outcome, RequestId};
 use kumochi_shell_core::link::Session;
 use kumochi_shell_core::presenter::fixture::{RUN, Shaper, commit_frame, header, rect};
 
@@ -106,6 +106,16 @@ fn opened(prepare: Prepare) -> (Rig, impl Future<Output = ()>) {
 
 /// The same with the open's receipt held in `opened`, not yet posted.
 fn unopened(prepare: Prepare) -> (Rig, impl Future<Output = ()>) {
+    rigged(prepare, true)
+}
+
+/// A pump whose host opens only when the first visible sample asks, as in production.
+fn closed() -> (Rig, impl Future<Output = ()>) {
+    rigged(Prepare::Inline, false)
+}
+
+/// The pump, its host opened ahead with the receipt held in `opened` when `open`.
+fn rigged(prepare: Prepare, open: bool) -> (Rig, impl Future<Output = ()>) {
     let (links, link_events) = async_channel::unbounded();
     let (natives, native_events) = async_channel::unbounded();
     let (sink, stage_events) = route();
@@ -126,9 +136,15 @@ fn unopened(prepare: Prepare) -> (Rig, impl Future<Output = ()>) {
             .expect("the native route is open");
     });
     let mut drawings = Drawings::new(staged(), painter, spawn);
-    let (host, request) = drawings.show();
-    assert_eq!(stage.controls(), [Asked::Open { host, request }]);
-    let opened = stage.opened(host, request);
+    let opened = if open {
+        drawings.open();
+        let [(host, request)] = opens(&stage)[..] else {
+            panic!("one open is sent");
+        };
+        stage.opened(host, request)
+    } else {
+        stage.tick(None)
+    };
     let mut link = LinkHandle::detached();
     let controls = link.record_controls();
     let shell = Shell::drawing(link.clone(), drawings);
@@ -178,6 +194,16 @@ fn unopened(prepare: Prepare) -> (Rig, impl Future<Output = ()>) {
         timers,
     };
     (rig, running)
+}
+
+/// The opens the stage was asked for, other requests dropped.
+fn opens(stage: &fixture::Stage) -> Vec<(HostId, RequestId)> {
+    let asked = stage.controls().into_iter();
+    let opens = asked.filter_map(|asked| match asked {
+        Asked::Open { host, request } => Some((host, request)),
+        _ => None,
+    });
+    opens.collect()
 }
 
 fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
@@ -286,7 +312,7 @@ fn every_frame_earns_its_bytes_once_on_its_own_connection_only() {
 
 #[test]
 fn a_drawing_through_the_pump_is_shown_once_and_cut_when_the_link_leaves() {
-    let (rig, running) = pump();
+    let (rig, running) = closed();
     let mut running = pin!(running);
     let (_session, open) = connected(1);
     rig.send(open);
@@ -294,6 +320,11 @@ fn a_drawing_through_the_pump_is_shown_once_and_cut_when_the_link_leaves() {
         scene(1, begin(A), 10),
         scene(1, commit_frame(A, 0, rect("a")), 20),
     ]);
+    drain(running.as_mut());
+    let [(host, request)] = opens(rig.stage())[..] else {
+        panic!("the visible sample opens the host once");
+    };
+    assert!(rig.sink.post(rig.stage().opened(host, request)).is_ok());
     drain(running.as_mut());
     let mut answered = 0;
     while answered < 16

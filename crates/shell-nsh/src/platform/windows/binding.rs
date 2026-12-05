@@ -878,6 +878,11 @@ pub(super) mod tests {
             let Ok(NativeEvent::DockPlaced(geometry)) = told.try_recv() else {
                 panic!("expected confirmed placement")
             };
+            if geometry.is_some() {
+                let Ok(NativeEvent::Anchored(_)) = told.try_recv() else {
+                    panic!("expected the placement's anchor")
+                };
+            }
             geometry
         };
         let expect_peek = |visibility| {

@@ -4,24 +4,30 @@
 //! switched on, so production still refuses every drawing (docs/development/shell-nsh.md).
 
 use std::convert::Infallible;
+use std::fmt;
 use std::time::{Duration, Instant};
 
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use async_channel::{RecvError, TryRecvError};
+use async_channel::{RecvError, Sender, TryRecvError};
 use atomic_waker::AtomicWaker;
 use concurrent_queue::{ConcurrentQueue, PopError, PushError};
+use kumochi_protocol::geometry::WindowRef;
 use kumochi_protocol::message::{
-    ControlToBrain, DataToShell, MAX_VISIBLE_SCENES, MaxFrameRate, SceneDescriptorV1,
+    ControlToBrain, DataToShell, LeaseGeneration, MAX_VISIBLE_SCENES, MaxFrameRate,
+    SceneDescriptorV1,
 };
 use kumochi_render::limits::{PICTURES, SINK_EVENTS};
-use kumochi_render::{Event, EventSink, Painter, Report};
+use kumochi_render::{Event, EventSink, HostId, Open, Painter, Report, RequestId, Stack};
 use kumochi_scene::deferred::Deferred;
 use kumochi_scene::display::TextMeasure;
 use kumochi_scene::text::Bounded;
 use kumochi_shell_core::link::policy::Sent;
 use kumochi_shell_core::link::{LinkHandle, Session};
+use kumochi_shell_core::presence::drawing_host::machine::{
+    DrawingHost, HostError, HostPort, Opened, Terms,
+};
 use kumochi_shell_core::presence::frame_rate::FrameLoop;
 use kumochi_shell_core::presenter::owner::{self, Port};
 use kumochi_shell_core::presenter::{Completion, Presenter, Sample};
@@ -128,6 +134,27 @@ pub(crate) fn route() -> (Sink, Events) {
     (Sink(Arc::clone(&route)), Events(route))
 }
 
+/// The window the drawing host sits directly behind: the dock's, as its last confirmed placement
+/// pass read it. Only whether there is one prints.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Anchor(pub(crate) WindowRef);
+
+impl fmt::Debug for Anchor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Anchor").field("anchored", &true).finish()
+    }
+}
+
+/// The restack for the current anchor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Restack {
+    None,
+    /// Sent: its receipt answers for the anchor.
+    Sent(RequestId),
+    /// Waiting behind the one out; its id comes when the painter sends it.
+    Waiting,
+}
+
 /// The drawing owner's state beside the shell's link: the presenter, the painter, and what the
 /// pump owes them.
 pub(crate) struct Drawings {
@@ -142,8 +169,17 @@ pub(crate) struct Drawings {
     dirty: bool,
     /// The painter's due `overdue` was asked at and that still stands, so it isn't woken for again.
     asked: Option<Instant>,
-    /// The host is confirmed shown by its receipts; paints count only then.
-    shown: bool,
+    /// The renderer's host, driven by its receipts; paints count only while it counts them.
+    host: DrawingHost<HostId>,
+    /// The window the host sits behind, from the dock's last confirmed placement pass.
+    anchor: Option<WindowRef>,
+    /// The restack for the current anchor, whose receipt can retire the host.
+    restack: Restack,
+    /// A receipt left the host unable to show the drawing: refused at the next settle, in place of
+    /// its first sync.
+    refuse: bool,
+    /// The quit's wait for the host's proof: dropped once no retire is out.
+    proved: Option<Sender<()>>,
     /// A cut is owed to the painter. Owing one twice owes one.
     cut: bool,
     /// What the root must do: a sealed session's end.
@@ -162,7 +198,11 @@ impl Drawings {
             sample: None,
             dirty: false,
             asked: None,
-            shown: false,
+            host: DrawingHost::default(),
+            anchor: None,
+            restack: Restack::None,
+            refuse: false,
+            proved: None,
             cut: false,
             acts: Vec::new(),
         }
@@ -182,15 +222,6 @@ impl Drawings {
         self.watchdog
     }
 
-    /// Whether the host's receipts say it is shown.
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "whether the host is shown, as its receipts report it"
-    )]
-    pub(crate) fn host_shown(&mut self, shown: bool) {
-        self.shown = shown;
-    }
-
     /// Closes the route, so a later post comes back to the stage, then settles the events it
     /// still holds without applying them, so their leases are home.
     pub(crate) fn drain(&mut self, events: &Events) {
@@ -201,15 +232,70 @@ impl Drawings {
         }
     }
 
-    /// Opens the host and confirms its show, as the host's receipts will: the open's ids.
+    /// Opens the host for a visible sample, as a settle would, and keeps that sample until the
+    /// owner syncs another; the open's receipt shows it.
     #[cfg(test)]
-    pub(crate) fn show(&mut self) -> (kumochi_render::HostId, kumochi_render::RequestId) {
-        let (host, request) = self.painter.open(Instant::now()).expect("an open is sent");
-        self.painter.shown(host);
-        self.presenter.frames().borrow_mut().shown = true;
-        self.shown = true;
-        (host, request)
+    pub(crate) fn open(&mut self) {
+        let sample = Sample {
+            visible: true,
+            changed: false,
+        };
+        self.sample = Some(sample);
+        let terms = self.terms(Instant::now());
+        let frames = self.presenter.frames();
+        let opened = self
+            .host
+            .sync(&mut HostDriver(&mut self.painter), &frames, sample, terms);
+        assert_eq!(opened, Ok(()), "the open is sent");
     }
+
+    /// What the host machine is called with now: no lease, until the drawing slot is bound to the
+    /// host (OSC-1378).
+    fn terms(&self, now: Instant) -> Terms {
+        Terms {
+            now,
+            behind: self.anchor,
+            lease: None,
+        }
+    }
+}
+
+/// The host machine's port onto the renderer's painter.
+struct HostDriver<'a>(&'a mut Painter);
+
+impl HostPort for HostDriver<'_> {
+    type Host = HostId;
+
+    fn open(
+        &mut self,
+        now: Instant,
+        behind: Option<WindowRef>,
+        lease: Option<LeaseGeneration>,
+    ) -> Option<HostId> {
+        self.0
+            .open_with(now, Open { behind, lease })
+            .map(|(host, _)| host)
+    }
+
+    fn retire(&mut self, now: Instant, host: HostId) -> bool {
+        self.0.retire(host, now).is_some()
+    }
+
+    fn shown(&mut self, host: HostId) {
+        self.0.shown(host);
+    }
+
+    fn hidden(&mut self, host: HostId) {
+        self.0.hidden(host);
+    }
+
+    // shortcut: no lease is passed, so bind and revoke never run, and gone has no slot to free;
+    // binding the drawing slot to the host under a lease is OSC-1378, before drawings switch on.
+    fn bind(&mut self, _host: HostId, _lease: LeaseGeneration) {}
+
+    fn revoke(&mut self, _lease: LeaseGeneration) {}
+
+    fn gone(&mut self, _now: Instant, _host: HostId) {}
 }
 
 /// shell-core's `owner::Port` over this shell: the link, its session and settings, and the drawing
@@ -278,6 +364,17 @@ impl Driver<'_> {
         let frames = self.drawings.presenter.frames();
         let taken = self.drawings.painter.take(event, &frames.borrow(), now);
         drop(frames);
+        if taken.counted {
+            self.drawings.host.painted();
+        }
+        if let Some(sent) = taken.restacked
+            && self.drawings.restack == Restack::Waiting
+        {
+            self.drawings.restack = Restack::Sent(sent);
+        }
+        if let Some(report) = taken.report {
+            self.receipt(report, now);
+        }
         if taken.failed || taken.counted {
             let Ok(()) = owner::ack_paint(self, taken.failed);
         }
@@ -315,6 +412,7 @@ impl Driver<'_> {
     /// owes one, again after each picture that failed to record, whose refusal can cut; then the
     /// earliest deadline to wake for, the watchdog's or the painter's, none at rest.
     pub(crate) fn settle(&mut self) -> Option<Instant> {
+        self.host_turn();
         let mut failures = 0;
         loop {
             let now = Instant::now();
@@ -335,7 +433,118 @@ impl Driver<'_> {
             failures += 1;
             let Ok(()) = owner::ack_paint(self, true);
         }
+        if !self.drawings.host.awaiting() {
+            self.drawings.proved = None;
+        }
         self.deadline()
+    }
+
+    /// The host's turn before the paint: a refusal a receipt owes, in place of the first sync, or
+    /// a sync that refuses when the host can't show the sample; after a refusal, one sync of what
+    /// it left. One refusal per settle: a sample still refused is owed to the next.
+    fn host_turn(&mut self) {
+        let refused = std::mem::take(&mut self.drawings.refuse) || self.sync_host().is_err();
+        if refused {
+            owner::refuse(self, Instant::now());
+            self.drawings.refuse = self.sync_host().is_err();
+        }
+    }
+
+    /// Opens the host for the latest sample if it has something to paint, and retires it if not.
+    fn sync_host(&mut self) -> Result<(), HostError> {
+        let Some(sample) = self.drawings.sample else {
+            return Ok(());
+        };
+        let drawings = &mut *self.drawings;
+        let terms = drawings.terms(Instant::now());
+        let frames = drawings.presenter.frames();
+        let port = &mut HostDriver(&mut drawings.painter);
+        drawings.host.sync(port, &frames, sample, terms)
+    }
+
+    /// One of the stage's reports for the host: its receipts go to the host machine, and one that
+    /// leaves the drawing unshowable owes a refusal.
+    fn receipt(&mut self, report: Report, now: Instant) {
+        let drawings = &mut *self.drawings;
+        let terms = drawings.terms(now);
+        let frames = drawings.presenter.frames();
+        let host = &mut drawings.host;
+        let port = &mut HostDriver(&mut drawings.painter);
+        let done = match report {
+            Report::Opened {
+                host: opened,
+                result,
+                ..
+            } => {
+                let opened_as = result.map_or_else(
+                    |failure| Opened::Failed { gone: failure.gone },
+                    |opened| Opened::Shown(opened.excluded),
+                );
+                host.opened(port, &frames, opened, opened_as, terms)
+            }
+            Report::Retired {
+                host: retired,
+                gone,
+                ..
+            } => host.retired(port, retired, gone, terms),
+            Report::Ended { host: ended, .. } => host.ended(port, &frames, ended, terms),
+            Report::Restacked {
+                request,
+                host: placed,
+                stack,
+            } if drawings.restack == Restack::Sent(request) => {
+                drawings.restack = Restack::None;
+                if stack == Stack::Wrong {
+                    host.ended(port, &frames, placed, terms)
+                } else {
+                    Ok(())
+                }
+            }
+            Report::Stopped {
+                host: stopped,
+                gone,
+            } => {
+                host.stopped(port, &frames, stopped, gone, terms);
+                Ok(())
+            }
+            _ => Ok(()),
+        };
+        drawings.refuse |= done.is_err();
+    }
+
+    /// The stage's route ended: the renderer opens no host again. After a `Stopped` this changes
+    /// nothing more.
+    pub(crate) fn stage_ended(&mut self) {
+        let drawings = &mut *self.drawings;
+        let terms = drawings.terms(Instant::now());
+        let frames = drawings.presenter.frames();
+        let port = &mut HostDriver(&mut drawings.painter);
+        drawings.host.stopped(port, &frames, None, false, terms);
+    }
+
+    /// The dock's last confirmed placement pass named `anchor`, or none is confirmed: a host opening
+    /// or open is placed behind the new anchor, and an older restack's receipt no longer counts.
+    pub(crate) fn anchored(&mut self, anchor: Option<Anchor>) {
+        let drawings = &mut *self.drawings;
+        drawings.anchor = anchor.map(|anchor| anchor.0);
+        drawings.restack = Restack::None;
+        if let (Some(behind), Some(host)) = (drawings.anchor, drawings.host.tracked()) {
+            drawings.restack = drawings
+                .painter
+                .restack(host, behind)
+                .map_or(Restack::Waiting, Restack::Sent);
+        }
+    }
+
+    /// The quit began: the host is retired for the last time, and `proved` is held until its
+    /// proof, so the quit can wait for it.
+    pub(crate) fn quit(&mut self, proved: Sender<()>) {
+        let drawings = &mut *self.drawings;
+        let terms = drawings.terms(Instant::now());
+        let frames = drawings.presenter.frames();
+        let port = &mut HostDriver(&mut drawings.painter);
+        drawings.host.quit(port, &frames, terms);
+        drawings.proved = drawings.host.awaiting().then_some(proved);
     }
 
     /// The watchdog's deadline or the painter's next due, whichever is first. A due already asked
@@ -386,7 +595,7 @@ impl Port for Driver<'_> {
     }
 
     fn counted(&self) -> bool {
-        self.drawings.shown
+        self.drawings.host.counted()
     }
 
     fn armed(&self) -> Option<Instant> {
@@ -450,9 +659,8 @@ impl Port for Driver<'_> {
 
     fn follow_drawn(&mut self) {}
 
-    /// Records the sample for the pump's next settle, which paints it: never inside an owner
-    /// sequence. A drawing no host can show is refused through `host_overdue` instead, which
-    /// keeps the trait's default until the host lands.
+    /// Records the sample for the pump's next settle, which syncs the host and paints it: never
+    /// inside an owner sequence. A drawing no host can show is refused there.
     fn sync(&mut self, sample: Sample) -> Result<(), Infallible> {
         self.drawings.dirty |= sample.changed;
         self.drawings.sample = Some(sample);
@@ -501,6 +709,19 @@ impl Port for Driver<'_> {
 
     fn cut(&mut self) {
         self.drawings.cut = true;
+    }
+
+    /// The host the painter names past a deadline is retired, or a late retire named once; the
+    /// owner then refuses its drawings.
+    fn host_overdue(&mut self, now: Instant) -> bool {
+        let drawings = &mut *self.drawings;
+        let Some(late) = drawings.painter.overdue(now) else {
+            return false;
+        };
+        let terms = drawings.terms(now);
+        let frames = drawings.presenter.frames();
+        let port = &mut HostDriver(&mut drawings.painter);
+        drawings.host.overdue(port, &frames, late, terms)
     }
 }
 
