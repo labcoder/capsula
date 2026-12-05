@@ -462,7 +462,7 @@ fn ready<T>(future: impl Future<Output = T>) -> T {
     }
 }
 
-/// A second device in the process, opened as NativeShell's shader renderer opens its own at the
+/// A second device in the process, opened as `NativeShell`'s shader renderer opens its own at the
 /// pinned revision (Direct3D 12, low power, its limits and memory hint), with one pipeline drawn
 /// once, so the runtime, driver and compiler state the shell's shader Kumo loads is already here.
 fn shader_device() -> (wgpu::Device, wgpu::Queue) {
@@ -553,7 +553,9 @@ fn shader_device() -> (wgpu::Device, wgpu::Queue) {
         submission_index: None,
         timeout: Some(Duration::from_secs(10)),
     };
-    device.poll(wait).expect("the shader device's frame finishes");
+    device
+        .poll(wait)
+        .expect("the shader device's frame finishes");
     (device, queue)
 }
 
@@ -623,7 +625,14 @@ fn the_drawing_device_across_a_host_s_life() {
             matches!(report, Report::Opened { result: Ok(_), .. }),
             "{report:?}"
         );
-        draw(&mut renderer, &through, host, (&frames, &mut caches), 1, 0..1);
+        draw(
+            &mut renderer,
+            &through,
+            host,
+            (&frames, &mut caches),
+            1,
+            0..1,
+        );
         let first = started.elapsed();
         eprintln!(
             "memory round={round} open_ms={:.1} first_present_ms={:.1}",
@@ -632,10 +641,19 @@ fn the_drawing_device_across_a_host_s_life() {
         );
         thread::sleep(SETTLE);
         sample(&format!("{round}-one"));
-        draw(&mut renderer, &through, host, (&frames, &mut caches), 4, 1..4);
+        draw(
+            &mut renderer,
+            &through,
+            host,
+            (&frames, &mut caches),
+            4,
+            1..4,
+        );
         thread::sleep(SETTLE);
         sample(&format!("{round}-four"));
-        renderer.barrier([None; PICTURES], None).expect("the barrier is sent");
+        renderer
+            .barrier([None; PICTURES], None)
+            .expect("the barrier is sent");
         let report = answer(&mut renderer, &through);
         assert!(
             matches!(report, Report::Barrier { cleared: true, .. }),

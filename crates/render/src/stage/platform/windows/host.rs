@@ -825,8 +825,8 @@ pub(crate) mod probe {
             Win32::{
                 Graphics::Dxgi::{
                     CreateDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
-                    DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3,
-                    IDXGIFactory1,
+                    DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO,
+                    IDXGIAdapter3, IDXGIFactory1,
                 },
                 System::{
                     ProcessStatus::{
@@ -852,7 +852,10 @@ pub(crate) mod probe {
             let Ok(adapter) = adapter.cast::<IDXGIAdapter3>() else {
                 continue;
             };
-            let groups = [DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL];
+            let groups = [
+                DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
+                DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL,
+            ];
             for (sum, group) in gpu.iter_mut().zip(groups) {
                 let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
                 // SAFETY: node 0, which every adapter has, and a writable answer.
