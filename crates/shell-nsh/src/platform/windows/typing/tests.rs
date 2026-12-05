@@ -11,7 +11,7 @@ use windows::Win32::Foundation::HWND;
 
 use super::super::binding::tests::{Window, panel_under};
 use super::super::dock::tests::inside;
-use super::menu::Menu;
+use super::menu::{Handoff, Menu};
 use super::serving::{Claim, SERVING, Serving, location};
 use super::*;
 
