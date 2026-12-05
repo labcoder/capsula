@@ -857,12 +857,17 @@ pub(super) mod tests {
 
     #[test]
     fn peek_changes_preserve_the_display_and_hide_discards_stale_peeks() {
+        super::super::dock::tests::on_private_desktop(check_peek_changes);
+    }
+
+    fn check_peek_changes() {
+        use std::num::NonZeroU64;
+
         use kumochi_shell_core::presence::geometry::peek::Visibility;
 
         use super::super::dock::{admit_panel, panel_geometry, present, tests};
         use crate::platform::shell::{DockGeometry, Presentation};
 
-        let _turn = tests::turn();
         let (notices, told) = async_channel::unbounded();
         watch(notices);
         // Anchors ride along with placements; only the re-top below asks after one.
@@ -878,6 +883,8 @@ pub(super) mod tests {
         assert_eq!(outcome(bind), Outcome::Done);
         let proxy = made(bind.surface);
         let rest = tests::confirm_hidden(bind.surface, parent.0);
+        presence::place(parent.0, rest.envelope).expect("shown test overlay");
+        presence::place(proxy, rest.proxy).expect("shown test proxy");
         let Ok(NativeEvent::Display(display)) = next() else {
             panic!("expected the placement's display witness")
         };
@@ -888,7 +895,16 @@ pub(super) mod tests {
             geometry
         };
         let expect_peek = |visibility| {
-            assert_eq!(placed(), Some(DockGeometry { visibility, ..rest }));
+            assert_eq!(
+                placed(),
+                Some(DockGeometry {
+                    visibility,
+                    peek_opening: (visibility == Some(Visibility::Open))
+                        .then(|| NonZeroU64::new(1))
+                        .flatten(),
+                    ..rest
+                })
+            );
         };
         let peek = |peek| present(Presentation { panel: None, peek });
         expect_peek(None);
@@ -909,7 +925,7 @@ pub(super) mod tests {
         expect_peek(Some(Visibility::Open));
         assert!(!display.is_set());
         assert_eq!(next().err(), Some(TryRecvError::Empty));
-        assert!(!presence::shown(proxy) && !presence::shown(parent.0));
+        assert!(presence::shown(proxy) && presence::shown(parent.0));
 
         present(Presentation {
             panel: Some(7),

@@ -37,6 +37,7 @@ use kumochi_shell_core::presence::wanted::{
 };
 use kumochi_shell_core::presenter::{Completion, Naming, Refuser};
 use kumochi_shell_core::settings::{Save, Settings, Update};
+use kumochi_shell_core::strings::Text;
 
 use super::backstop::{Backstop, Order};
 use super::capture::{Answer, Ask, Capture, Held, Refusal, Reply, Stand};
@@ -605,6 +606,7 @@ impl Shell {
                 None
             }
             NativeEvent::QuitBegun(proved) => {
+                self.voice.quit();
                 self.drive(|driver| driver.quit(proved));
                 None
             }
@@ -839,13 +841,35 @@ impl Shell {
         let key = copy::Key::project(
             view.facts.mood(now),
             view.notice.map(|row| row.title.as_str()),
-            view.failure,
+            view.failure.and_then(|(_, cause)| cause),
             glance,
             self.linked,
             self.keys,
             self.offer,
         );
-        let spoken = self.voice.observe(&key);
+        let event = match (key.status_word(), view.facts.run) {
+            (Text::KumoDone, Run::Done(_)) => self
+                .session
+                .as_ref()
+                .zip(view.notice.and_then(|row| row.task?.latest_run))
+                .map(|(session, completed)| {
+                    announce::StatusEvent::Completion(session.generation(), completed.id)
+                }),
+            (Text::PeekShortcutFailed, _) => Some(announce::StatusEvent::ShortcutFailed),
+            (word @ (Text::Failed | Text::PeekStoreFull), _) => {
+                Some(announce::StatusEvent::LinkFailure(word))
+            }
+            (_, Run::Failed(_)) if key.is_failure() => {
+                self.session
+                    .as_ref()
+                    .zip(view.failure)
+                    .map(|(session, (run, _))| {
+                        announce::StatusEvent::Failure(session.generation(), run)
+                    })
+            }
+            _ => None,
+        };
+        let spoken = self.voice.observe(&key, event);
         if let Some(lines) = key.changed(&mut self.copy) {
             self.owed.push(Owed::Next(Next::PeekCopy(lines)));
         }

@@ -623,15 +623,17 @@ an animation frame.
 The peek never takes focus, so a screen reader hears it only through an announcement. The
 shared contract is `shell::Announcement` and its rule, `PeekVoice`: each time the confirmed
 geometry opens the peek (no Chat panel or drag preview), the pump owes one `Next::Announce`.
-While it stays open, a changed status speaks on entry into Done, Needs you, or a failure.
-Other statuses update the comparison without interrupting. A refresh, repeated status, or
-change to the task title, model, or Retry offer doesn't speak. Speech follows the newly
-projected copy, including at a completion hop's end. It carries the localized status alone,
-never the task title that the peek shows beside it, and its `Debug` prints a length.
+While it stays open, a newly displayed completion or failure speaks. Completions and run
+failures use the connection and run identity, so two runs can both say “Done” or the same
+failure. A refresh, a change to the task title, model or Retry offer, or the return to an
+existing Needs you notice after a completion doesn't speak. The alert carries only the
+localized status, never the task title, and its `Debug` prints a length.
 
-Before raising the alert, the adapter checks the UI thread's confirmed opening and the pump's
-live witness. Closing, replacing the peek with Chat or a drag preview, losing the dock, or
-quitting invalidates a queued alert. This does not cancel speech Windows already accepted.
+The adapter delivers in pump order and defers an alert during a nested native placement.
+Before raising it, the UI thread checks the opening read back as shown, the pump's live
+witness, and the link's accepted quit. Closing, replacing the peek with Chat or a drag preview,
+losing the dock, or quitting invalidates a queued alert. This does not cancel speech Windows
+already accepted.
 An announcement is polite where the platform has a polite level for a window without focus.
 There is no live region on the status sentence, where it would speak the title unasked. Chat
 takes focus as it opens, so Narrator reads its composer, whose accessible name is its placeholder.

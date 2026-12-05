@@ -231,8 +231,8 @@ impl<'a> Key<'a> {
         self.first
     }
 
-    pub(super) fn noteworthy(&self) -> bool {
-        self.destructive || matches!(self.first, Text::KumoDone | Text::KumoNeedsYou)
+    pub(super) fn is_failure(&self) -> bool {
+        self.destructive
     }
 
     /// The status alone, without the task it may name: what a screen reader hears unasked.

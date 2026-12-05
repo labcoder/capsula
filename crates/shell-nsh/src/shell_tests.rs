@@ -925,6 +925,12 @@ fn an_open_peek_announces_completion_and_distinct_failures_without_the_task() {
             (vec![spoken.to_owned()], Some(spoken.to_owned()))
         );
     }
+    shell.apply(run(1, 11, Phase::Failed, Some(ErrorKey::AnthropicCredit)));
+    assert_eq!(
+        said(&mut shell).0,
+        ["Your Anthropic account is out of credit."],
+        "a distinct failed run need not show Working first"
+    );
 }
 
 #[test]
@@ -978,11 +984,31 @@ fn nothing_is_announced_once_the_quit_begins() {
     let now = Instant::now();
     let (mut shell, _) = placed(LinkHandle::detached(), now);
     shell.apply(LinkEvent::Connected(session(1)));
+    let open = Some(peek_at(1.0).1);
+    shell.native(NativeEvent::DockPlaced(open), now);
+    let queued = shell
+        .owed
+        .drain(..)
+        .find_map(|effect| match effect {
+            Owed::Next(Next::Announce(said)) => Some(said),
+            _ => None,
+        })
+        .expect("opening alert");
+    let (proved, _proof) = async_channel::bounded(1);
+    shell.native(NativeEvent::QuitBegun(proved), now);
+    assert!(!queued.is_current(open.and_then(|g| g.peek_opening)));
+    shell.native(NativeEvent::DockPlaced(None), now);
+    shell.native(NativeEvent::DockPlaced(open), now);
+    assert_eq!(
+        said(&mut shell).0,
+        Vec::<String>::new(),
+        "before native teardown"
+    );
+
     let (told, settled) = async_channel::bounded(1);
     let retire = shell
         .native(NativeEvent::Quitting(told), now)
         .expect("the quit retires the binding at once");
-    let open = Some(peek_at(1.0).1);
     shell.native(NativeEvent::DockPlaced(open), now);
     assert_eq!(
         said(&mut shell).0,

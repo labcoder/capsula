@@ -5,6 +5,7 @@ use std::fmt;
 use std::num::NonZeroU64;
 use std::sync::{Arc, Weak};
 
+use kumochi_protocol::message::RunId;
 use kumochi_shell_core::strings::Text;
 
 use super::{DockGeometry, copy};
@@ -18,6 +19,15 @@ pub(crate) struct Announcement {
 }
 
 impl Announcement {
+    #[cfg(all(test, windows))]
+    pub(crate) fn fixture(opening: NonZeroU64, live: &Arc<()>) -> Self {
+        Self {
+            text: "Ready".to_owned(),
+            opening,
+            live: Arc::downgrade(live),
+        }
+    }
+
     pub(crate) fn text(&self) -> &str {
         &self.text
     }
@@ -35,7 +45,47 @@ impl fmt::Debug for Announcement {
     }
 }
 
-/// Remembers the last observed status only within a confirmed opening.
+#[derive(Clone, Copy)]
+pub(super) enum StatusEvent {
+    Completion(u64, RunId),
+    Failure(u64, RunId),
+    LinkFailure(Text),
+    ShortcutFailed,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Spoken {
+    opening: bool,
+    completion: Option<(u64, RunId)>,
+    failure: Option<(u64, RunId)>,
+    link_failure: Option<Text>,
+    shortcut_failed: bool,
+}
+
+impl Spoken {
+    fn hears(&mut self, event: Option<StatusEvent>) -> bool {
+        let previous = self.link_failure.take();
+        let fresh = match event {
+            Some(StatusEvent::Completion(generation, run)) => {
+                self.completion.replace((generation, run)) != Some((generation, run))
+            }
+            Some(StatusEvent::Failure(generation, run)) => {
+                self.failure.replace((generation, run)) != Some((generation, run))
+            }
+            Some(StatusEvent::LinkFailure(word)) => {
+                self.link_failure = Some(word);
+                previous != self.link_failure
+            }
+            Some(StatusEvent::ShortcutFailed) => {
+                !std::mem::replace(&mut self.shortcut_failed, true)
+            }
+            None => false,
+        };
+        !std::mem::replace(&mut self.opening, true) || fresh
+    }
+}
+
+/// Remembers which events have spoken only within a confirmed opening.
 #[derive(Debug, Default)]
 pub(super) enum PeekVoice {
     #[default]
@@ -43,7 +93,7 @@ pub(super) enum PeekVoice {
     Open {
         opening: NonZeroU64,
         live: Arc<()>,
-        last: Option<Text>,
+        spoken: Spoken,
     },
     Quit,
 }
@@ -62,25 +112,27 @@ impl PeekVoice {
                 *self = Self::Open {
                     opening,
                     live: Arc::new(()),
-                    last: None,
+                    spoken: Spoken::default(),
                 };
             }
             None => *self = Self::Closed,
         }
     }
 
-    pub(super) fn observe(&mut self, key: &copy::Key<'_>) -> Option<Announcement> {
+    pub(super) fn observe(
+        &mut self,
+        key: &copy::Key<'_>,
+        event: Option<StatusEvent>,
+    ) -> Option<Announcement> {
         let Self::Open {
             opening,
             live,
-            last,
+            spoken,
         } = self
         else {
             return None;
         };
-        let word = key.status_word();
-        let previous = last.replace(word);
-        (previous.is_none() || (previous != Some(word) && key.noteworthy())).then(|| Announcement {
+        spoken.hears(event).then(|| Announcement {
             text: key.status(),
             opening: *opening,
             live: Arc::downgrade(live),
@@ -131,7 +183,7 @@ mod tests {
         };
         let observe = |voice: &mut PeekVoice, cause| {
             voice
-                .observe(&failure(cause))
+                .observe(&failure(cause), Some(StatusEvent::Failure(1, RunId(4))))
                 .map(|said| said.text().to_owned())
         };
         assert_eq!(
@@ -160,7 +212,7 @@ mod tests {
             );
             assert_eq!(
                 voice
-                    .observe(&key)
+                    .observe(&key, None)
                     .map(|said| said.text().to_owned())
                     .as_deref(),
                 spoken
@@ -168,6 +220,52 @@ mod tests {
             assert_eq!(
                 key.changed(&mut shown).map(|lines| lines.first).as_deref(),
                 Some(visible)
+            );
+        }
+    }
+
+    #[test]
+    fn a_completion_hop_ending_does_not_repeat_the_standing_notice() {
+        let mut voice = open_voice();
+        let staged = |mood, title| {
+            copy::Key::project(
+                mood,
+                Some(title),
+                None,
+                copy::Glance::default(),
+                LinkState::Connected,
+                KeysRole::default(),
+                Offer::None,
+            )
+        };
+        for (mood, title, event, expected) in [
+            (Mood::NeedsYou, "standing task", None, Some("Needs you")),
+            (
+                Mood::Done,
+                "completed task",
+                Some(StatusEvent::Completion(1, RunId(4))),
+                Some("Done"),
+            ),
+            (
+                Mood::Done,
+                "edited title",
+                Some(StatusEvent::Completion(1, RunId(4))),
+                None,
+            ),
+            (
+                Mood::Done,
+                "other task",
+                Some(StatusEvent::Completion(1, RunId(5))),
+                Some("Done"),
+            ),
+            (Mood::NeedsYou, "standing task", None, None),
+        ] {
+            assert_eq!(
+                voice
+                    .observe(&staged(mood, title), event)
+                    .map(|said| said.text().to_owned())
+                    .as_deref(),
+                expected
             );
         }
     }

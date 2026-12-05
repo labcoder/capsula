@@ -26,8 +26,8 @@ pub struct Projection<'a> {
     pub facts: Facts,
     /// The displayed task, if any.
     pub notice: Option<&'a ThreadRow>,
-    /// The cause reported for the displayed chat failure. Never a recovery grant.
-    pub failure: Option<ErrorKey>,
+    /// The displayed chat failure's run and cause. Never a recovery grant.
+    pub failure: Option<(RunId, Option<ErrorKey>)>,
     /// When an active completion hop stops naming its task.
     pub hop_ends: Option<Instant>,
 }
@@ -306,11 +306,12 @@ impl Attention {
             view.facts.run = Run::Working;
         } else if let Some(Announcement {
             completion: Completion::ChatFailed(at, cause),
+            run,
             ..
         }) = self.last_run.as_ref()
         {
             view.facts.run = Run::Failed(*at);
-            view.failure = *cause;
+            view.failure = Some((*run, *cause));
         } else if let Some(last) = &self.last_run
             && let Completion::Hop { row, started } = &last.completion
             && let Some(end) = started.checked_add(DONE).filter(|end| now < *end)
