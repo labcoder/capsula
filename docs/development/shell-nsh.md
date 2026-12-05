@@ -177,9 +177,11 @@ panel in place.
 - It sends `NativeEvent::Drawable` down the shell's native channel. `Shell::native` hands
   `Next::Drawable` to the root only on a change, and never once a quit is accepted (the tray's
   Quit, or the link marked quitting by a close press).
-- Anything it can't read leaves the dock Solid; a setting it can't read or follow logs one fixed
-  line. An accepted quit drops the subscription at once, before the binding's retire, whose
-  barrier a timeout skips.
+- A watch that can't start (no `UISettings`, or the subscription refused) leaves the dock Solid
+  and hands the UI thread's failure back for the engine to log as one fixed line. A read that
+  fails later sends Solid.
+- An accepted quit queues the unsubscribe on the UI thread at once, before the binding's retire,
+  whose barrier a timeout skips.
 
 ```mermaid
 flowchart LR

@@ -226,14 +226,20 @@ fn watch_platform(link: Option<LinkHandle>, route: Sender<NativeEvent>) {
     if link.is_none() {
         drop(blocking(|| tracing::error!("can't start the link")));
     }
-    drop(run_on_main_thread(move || {
+    let started = run_on_main_thread(move || {
         binding::watch(route.clone());
-        backdrop::start(route.clone());
+        let backdrop = backdrop::start(route.clone());
         fullscreen::start();
         if let Some(link) = link {
             keys::watch(link, route);
         }
-    }));
+        backdrop
+    });
+    spawn(async move {
+        if let Ok(Err(unwatched)) = started.await {
+            drop(blocking(move || tracing::warn!("{unwatched}")));
+        }
+    });
 }
 
 /// Runs `task` on the UI thread after the batches before it, and again behind a dock turn it finds
@@ -383,7 +389,7 @@ fn ask_quit(owner: &Quit, root: Owner, natives: &Sender<NativeEvent>, panel: &Rc
     };
     panel.end();
     // Here, not in the retire barrier: a binding that doesn't settle by `ANSWER` skips the barrier.
-    backdrop::stop();
+    drop(run_on_main_thread(backdrop::stop));
     let natives = natives.clone();
     root.run(|| {
         spawn(async move {

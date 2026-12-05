@@ -6,7 +6,6 @@ use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
 use async_channel::Sender;
-use nsh_core::element::blocking;
 use windows::Foundation::TypedEventHandler;
 use windows::UI::ViewManagement::UISettings;
 use windows::Wdk::System::SystemServices::RtlGetVersion;
@@ -40,18 +39,23 @@ impl Drop for Watch {
     }
 }
 
+/// Why a system that has the brush isn't watched; the dock stays Solid.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum Unwatched {
+    #[error("can't read the transparency setting; the dock stays Solid")]
+    Read,
+    #[error("can't follow the transparency setting; the dock stays Solid")]
+    Follow,
+}
+
 /// Tells `natives` the richest backdrop the system can draw, now and at each change. It subscribes before the
-/// first read, so no change can fall between the two.
-pub(super) fn start(natives: Sender<NativeEvent>) {
+/// first read, so no change can fall between the two. Runs on the UI thread, which can't log, so
+/// a failure goes back to the caller.
+pub(super) fn start(natives: Sender<NativeEvent>) -> Result<(), Unwatched> {
     if os_build() < FIRST_BUILD {
-        return;
+        return Ok(());
     }
-    let Ok(settings) = UISettings::new() else {
-        drop(blocking(|| {
-            tracing::warn!("can't read the transparency setting; the dock stays Solid");
-        }));
-        return;
-    };
+    let settings = UISettings::new().map_err(|_| Unwatched::Read)?;
     let gate = Arc::new(Mutex::new(natives));
     let heard = Arc::clone(&gate);
     let handler = TypedEventHandler::new(
@@ -62,17 +66,15 @@ pub(super) fn start(natives: Sender<NativeEvent>) {
             Ok(())
         },
     );
-    let Ok(token) = settings.AdvancedEffectsEnabledChanged(&handler) else {
-        drop(blocking(|| {
-            tracing::warn!("can't follow the transparency setting; the dock stays Solid");
-        }));
-        return;
-    };
+    let token = settings
+        .AdvancedEffectsEnabledChanged(&handler)
+        .map_err(|_| Unwatched::Follow)?;
     // A change being told holds the gate, and its read is at least as new as this one would be.
     if let Ok(natives) = gate.try_lock() {
         tell(&natives, &settings);
     }
     WATCH.with(|watch| *watch.borrow_mut() = Some(Watch { settings, token }));
+    Ok(())
 }
 
 /// Ends the subscription.
