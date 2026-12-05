@@ -45,6 +45,11 @@ pub trait TextMeasure {
         style: TextStyle,
         max_width: Option<f32>,
     ) -> Result<[f32; 2], MeasureError>;
+    /// Whether it shapes labels as a renderer that rasters each picture's labels onto one label
+    /// page, so preparation must check they all fit there (`LayoutState::fit_label_page`).
+    fn label_page(&self) -> bool {
+        false
+    }
 }
 /// Content-free text-shaping failure; host diagnostics must not contain drawing text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

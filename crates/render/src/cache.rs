@@ -58,11 +58,6 @@ impl Stage for Stager {
     fn fixed_bytes(&self) -> usize {
         FIXED_BYTES
     }
-
-    /// The stage rasters each geometry's labels onto `limits::PAGE`.
-    fn label_page(&self) -> bool {
-        true
-    }
 }
 
 /// What one committed view's pictures are built and recorded from, bound to its generation.

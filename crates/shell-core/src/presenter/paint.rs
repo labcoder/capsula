@@ -29,9 +29,6 @@ pub trait SceneCache: Any + Send {
 pub trait Stage {
     fn stage(&self, view: &SceneView) -> Box<dyn SceneCache>;
     fn fixed_bytes(&self) -> usize;
-    /// Whether it rasters each picture's labels onto one label page, so preparation refuses a
-    /// picture whose labels don't all fit there.
-    fn label_page(&self) -> bool;
 }
 
 pub(super) struct Slot {

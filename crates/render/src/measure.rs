@@ -64,6 +64,11 @@ impl TextMeasure for Measure {
             .filter(|size| size.iter().all(|value| (0.0..=MAX_COORD).contains(value)))
             .ok_or(MeasureError)
     }
+
+    /// It is the stage's shaper, and the stage rasters a geometry's labels onto `limits::PAGE`.
+    fn label_page(&self) -> bool {
+        true
+    }
 }
 
 /// The text profile's shaper: the measure itself, in the family it was made on, missing a glyph

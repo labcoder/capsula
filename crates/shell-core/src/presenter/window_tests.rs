@@ -42,10 +42,6 @@ impl super::super::Stage for Seeded {
     fn fixed_bytes(&self) -> usize {
         self.fixed
     }
-
-    fn label_page(&self) -> bool {
-        false
-    }
 }
 
 fn answer(presenter: &mut Presenter, job: PrepareJob, at: Instant) -> Vec<Effect> {

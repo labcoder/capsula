@@ -989,10 +989,6 @@ impl Stage for Twin {
         0
     }
 
-    fn label_page(&self) -> bool {
-        false
-    }
-
     fn stage(&self, view: &SceneView) -> Box<dyn SceneCache> {
         let twin = SceneView::new(view.layout(), view.activated());
         self.0.borrow_mut().push(Arc::clone(twin.generation()));

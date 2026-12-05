@@ -968,9 +968,9 @@ takes a number too, and a continued part keeps counting) and never answers `Orde
 `Sheet::finish` follows `Mesh::finish` and can't fail.
 
 Cells pack in rows, left to right, by the scene crate's `display::Shelf`, with each cell from
-`display::label_cell`. `Stager::label_page` is true, so preparation admits a picture by the
-same two, and a step whose labels don't fit is refused before it activates (scene.md, "The
-label page"). A cell that doesn't fit
+`display::label_cell`. `Measure::label_page` is true, so a preparation worker measuring with
+it admits a picture by the same two, and a step whose labels don't fit is refused before it
+activates (scene.md, "The label page"). A cell that doesn't fit
 its row starts the next one, below that row's tallest cell. A cell wider or taller than the page, one past the bottom, or a label
 past `limits::MAX_LABELS` (4,096) answers `Failure::Label`, and nothing is placed. 4,096 is
 the list's reservation, not the usual capacity: the page fills first. A 14 px label takes a

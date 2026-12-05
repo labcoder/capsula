@@ -1315,14 +1315,15 @@ cell doesn't fit its row. The renderer's sheet and preparation use these two, so
 disagree on how a page fills.
 
 `LayoutState::fit_label_page` measures every label of the picture a layout shows and places its
-cell in the renderer's order: objects by handle, then primitives in order. When the presenter's
-`Stage` says it has a label page (`Stage::label_page`, true for the renderer's `Stager`), the
-shell's worker calls it after each step's preparation, with the same measure, and refuses the
-step with `OverLabelPage` at the first label the page can't take. A worker measuring with
-`render::Measure` in the stage's family shapes labels as the stage does, so its answer is the
+cell in the renderer's order: objects by handle, then primitives in order. When the worker's
+measure shapes for a renderer with a label page (`TextMeasure::label_page`, true only for
+`render::Measure`, the stage's own shaper), the shell's worker calls it after each step's
+preparation, with that measure, and refuses the step with `OverLabelPage` at the first label the
+page can't take. In the stage's family it shapes labels as the stage does, so the answer is the
 stage's own, and the refusal comes while preparing, before `StepReady`, not as a blank picture.
-The GPUI shell paints each label on its own and has no page, so its stage says no and it
-admits no differently; its measure doesn't cut a tall label as DirectWrite does, so packing its
+The fit is exact only with that measure, which is why the measure, not the presenter, carries
+the flag. The GPUI shell paints each label on its own and has no page, so its measure says no
+and it admits as before; it also doesn't cut a tall label as DirectWrite does, so packing its
 sizes would refuse labels the renderer keeps.
 
 ```mermaid
@@ -2056,8 +2057,8 @@ At most eight jobs or undelivered answers retain worker slots; dropping an unspa
 releases its slot too. Recovered layouts, ready deltas and returned consumption owners
 share the unchanged 64 MiB allowance. An over-cap answer fails with `Residency` rather than
 waiting indefinitely for bytes; one whose paint work, with the other scenes', passes
-`PaintWork::LIMITS` fails with `PaintWork`. With a stage that has a label page, a step whose
-picture's labels don't fit it fails with `LabelPage` ("The label page"). Clearing, removal and disconnect release the presenter's
+`PaintWork::LIMITS` fails with `PaintWork`. With the renderer's measure, a step whose picture's
+labels don't fit its label page fails with `LabelPage` ("The label page"). Clearing, removal and disconnect release the presenter's
 ownership but cannot release a result still held by its caller. Each mirrored scene also
 reserves a resting view and a frame inside this allowance: the view's cloned layout index,
 node/paint/track storage and generation, plus both frame buffers, and the frame's paint cache
