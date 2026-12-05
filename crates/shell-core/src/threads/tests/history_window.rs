@@ -364,5 +364,5 @@ fn a_legacy_view_keeps_all_older_pages_and_never_requests_a_newer_one() {
         (1..=250).map(EventId).collect::<Vec<_>>()
     );
     assert!(!state.history_scrolled(HistoryEdge::Newer));
-    assert!(state.requests().is_empty());
+    assert_eq!(state.requests().len(), 0);
 }

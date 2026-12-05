@@ -88,19 +88,17 @@ fn erase(fixture: &Fixture) -> Remaining {
 }
 
 fn names(dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(dir)
-        .map(|entries| {
-            entries
-                .map(|entry| {
-                    entry
-                        .expect("entry")
-                        .file_name()
-                        .into_string()
-                        .expect("name")
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut names: Vec<String> = fs::read_dir(dir).map_or_default(|entries| {
+        entries
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .into_string()
+                    .expect("name")
+            })
+            .collect()
+    });
     names.sort();
     names
 }
@@ -538,7 +536,7 @@ fn no_pass_starts_once_the_settle_deadline_has_passed() {
         }
     });
 
-    assert!(!starts.is_empty());
+    assert_ne!(starts.len(), 0);
     assert!(starts.iter().all(|start| *start < deadline));
 }
 

@@ -183,15 +183,11 @@ pub fn action_allowed(op: &IssueOp, window: &Window, model: &Threads) -> bool {
     let Some(card) = current(model, draft) else {
         return false;
     };
-    if !matches!(
+    matches!(
         card.state,
         ActionState::Draft | ActionState::Failed(_) | ActionState::Unknown { .. }
-    ) || (matches!(op, IssueOp::CheckAgain { .. })
-        && !matches!(card.state, ActionState::Unknown { .. }))
-    {
-        return false;
-    }
-    true
+    ) && (!matches!(op, IssueOp::CheckAgain { .. })
+        || matches!(card.state, ActionState::Unknown { .. }))
 }
 
 impl Opening {

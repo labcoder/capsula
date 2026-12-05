@@ -394,9 +394,10 @@ fn unavailable_drawing_returns_a_fixed_durable_refusal_without_failing_the_run()
     let scratch = Scratch::new("draw-unavailable");
     let mut store = store(&scratch);
     let mut core = offered(vec![T]);
-    assert!(
+    assert_eq!(
         core.restore_drawings(Err(crate::store::StoreError::Closed))
-            .is_empty()
+            .len(),
+        0
     );
     let (dispatch, effects) = call(&mut core, "unavailable", &args(None));
     assert_eq!(dispatch, Dispatch::Committing);
@@ -1292,7 +1293,7 @@ fn sixty_six_records_complete_and_the_sixty_seventh_keeps_the_durable_prefix() {
             }
         ));
         assert_eq!(result.output, expected);
-        assert!(core.current.as_ref().expect("run").answered.is_empty());
+        assert_eq!(core.current.as_ref().expect("run").answered.len(), 0);
         let outcome = store.commit_call(result).expect("durable result");
         assert_eq!(outcome, Committed::Done);
         core.handle(Input::CallCommitted {
@@ -1356,7 +1357,7 @@ fn an_inline_begin_is_refused_before_scene_writes_on_model_and_mcp_routes() {
         assert_eq!(dispatch, Dispatch::Committing);
         assert_eq!(effects, Vec::new());
         assert!(pending(&effects).is_none());
-        assert!(store.drawing_scenes().expect("no scene").scenes.is_empty());
+        assert_eq!(store.drawing_scenes().expect("no scene").scenes.len(), 0);
         assert!(core.drawing.snapshot().scenes.is_empty());
         assert_eq!(
             core.current.as_ref().expect("run").answered,

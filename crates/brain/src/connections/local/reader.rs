@@ -106,11 +106,7 @@ fn event(
     if chunk.get("error").is_some() {
         return Err(Failure::Provider);
     }
-    let [choice] = chunk["choices"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default()
-    else {
+    let [choice] = chunk["choices"].as_array().map_or_default(Vec::as_slice) else {
         return Err(Failure::Protocol);
     };
     let delta = choice["delta"].as_object().ok_or(Failure::Protocol)?;

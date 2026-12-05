@@ -43,8 +43,7 @@ impl Presence {
             .settings
             .read(cx)
             .view()
-            .map(|view| view.max_frame_rate)
-            .unwrap_or_default();
+            .map_or_default(|view| view.max_frame_rate);
         let paced = self
             .pull_dock
             .frames

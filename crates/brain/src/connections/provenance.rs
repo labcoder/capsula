@@ -257,7 +257,7 @@ impl<H: Http> Http for Counted<H> {
             }
             Endpoint::GitHub(_) => return Err(HttpError::Request),
         };
-        sent.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+        sent.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
             (n < cap).then_some(n + 1)
         })
         .map_err(|_| HttpError::Request)?;

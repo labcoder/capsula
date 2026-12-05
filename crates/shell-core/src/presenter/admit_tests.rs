@@ -188,7 +188,7 @@ fn two_owned_tags_survive_raw_retirement_and_recovery_before_fifo_admission() {
         .completed(only_admission(effects).run(), now)
         .expect("unowned admission");
     assert_eq!(credit(&effects), FRAME);
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     let job = only_job(effects);
     presenter
         .completed(job.run(&mut Shaper), now)
@@ -249,7 +249,7 @@ fn owned_stop_keeps_semantic_admission_and_unowned_work_but_rejects_consumption(
         .completed(admission.run(), now)
         .expect("still semantically admitted");
     assert_eq!(credit(&effects), FRAME);
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert!(jobs(effects).is_empty());
     assert_eq!(presenter.scenes[&OTHER].state.view().revision(), 2);
     assert_eq!(presenter.scenes[&OTHER].state.view().usage().objects, 2);
@@ -330,7 +330,7 @@ fn stopped_commit_from_open_or_applied_mirrors_then_requests_one_exact_cut() {
             .completed(only_admission(effects).run(), now)
             .expect("outstanding mirror");
         assert_eq!(credit(&effects), FRAME);
-        assert!(controls(&effects).is_empty());
+        assert_eq!(controls(&effects).len(), 0);
         assert!(jobs(effects).is_empty());
         assert_eq!(presenter.scenes[&LIVE].state.view().revision(), 3);
         assert_eq!(
@@ -392,13 +392,13 @@ fn stop_drains_a_pending_consumption_without_a_worker_and_keeps_later_commits_un
         .completed(admission.run(), now)
         .expect("fenced admission");
     assert_eq!(credit(&effects), FRAME);
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert!(
         jobs(effects).is_empty(),
         "the drained commit never prepares"
     );
     let effects = commit(&mut presenter, LIVE, 3, rect("d"), now).expect("post-Stop commit");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert!(
         jobs(effects).is_empty(),
         "the post-Stop commit never prepares"
@@ -418,7 +418,7 @@ fn stop_drains_a_pending_consumption_without_a_worker_and_keeps_later_commits_un
     );
     let effects =
         acknowledge(&mut presenter, LIVE, 4, zero_cut(), now).expect("cut acknowledgement");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert!(jobs(effects).is_empty());
     assert!(!presenter.holds_scenes());
     assert!(
@@ -645,7 +645,7 @@ fn a_stop_before_or_during_admission_installs_the_step_unprepared_and_its_cut_ap
             .completed(admission.run(), ms(now, 3))
             .expect("the admission");
         assert_eq!(credit(&effects), FRAME);
-        assert!(controls(&effects).is_empty());
+        assert_eq!(controls(&effects).len(), 0);
         assert!(jobs(effects).is_empty(), "a fenced step is never prepared");
         assert_eq!(presenter.scenes[&LIVE].state.view().revision(), 1);
         let effects =
@@ -696,7 +696,7 @@ fn a_scene_begun_behind_the_lane_at_stop_is_cut_once_by_the_brain() {
         .completed(admission.run(), ms(now, 2))
         .expect("the admission");
     assert_eq!(credit(&effects), 2 * FRAME, "the commit and the held begin");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     let admission = only_admission(effects);
     let effects = presenter
         .completed(admission.run(), ms(now, 3))
@@ -718,11 +718,11 @@ fn a_scene_begun_behind_the_lane_at_stop_is_cut_once_by_the_brain() {
     assert!(!presenter.holds_scenes());
     let late = acknowledge(&mut presenter, OTHER, 1, zero_cut(), ms(now, 5)).expect("a stale ack");
     assert_eq!(credit(&late), FRAME);
-    assert!(controls(&late).is_empty());
+    assert_eq!(controls(&late).len(), 0);
     let later = RunId(RUN.0 + 1);
     let late = commit_as(&mut presenter, later, OTHER, 1, rect("p"), ms(now, 5)).expect("cleared");
     assert_eq!(credit(&late), FRAME);
-    assert!(controls(&late).is_empty());
+    assert_eq!(controls(&late).len(), 0);
     assert!(jobs(late).is_empty());
     let fresh = SceneId(22);
     begin(&mut presenter, fresh, ms(now, 6));
@@ -808,7 +808,7 @@ fn older_held_scenes_settle_under_the_newest_stop_without_losing_a_later_run() {
         .completed(admission.run(), ms(now, 2))
         .expect("fenced A");
     assert_eq!(credit(&effects), 2 * FRAME);
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     let admission = only_admission(effects);
     let effects = presenter
         .completed(admission.run(), ms(now, 3))
@@ -876,7 +876,7 @@ fn older_held_scenes_settle_under_the_newest_stop_without_losing_a_later_run() {
         let effects = acknowledge(&mut presenter, scene, 1, zero_cut(), ms(now, 6))
             .expect("FIFO cut settlement");
         assert_eq!(credit(&effects), FRAME);
-        assert!(controls(&effects).is_empty());
+        assert_eq!(controls(&effects).len(), 0);
     }
     assert_eq!(
         presenter.scenes.keys().copied().collect::<Vec<_>>(),
@@ -896,7 +896,7 @@ fn older_held_scenes_settle_under_the_newest_stop_without_losing_a_later_run() {
     assert_eq!(presenter.scenes[&fresh].ready.len(), 1);
     let late = acknowledge(&mut presenter, OTHER, 1, zero_cut(), ms(now, 7))
         .expect("duplicate old acknowledgement");
-    assert!(controls(&late).is_empty());
+    assert_eq!(controls(&late).len(), 0);
     assert_eq!(presenter.scenes[&fresh].ready.len(), 1);
     let effects = presenter.clear(ms(now, 8)).expect("clear later scene");
     assert_eq!(controls(&effects), [&clear_drawing(vec![fresh])]);
@@ -941,7 +941,7 @@ fn second_clear_cancels_a_held_scenes_admission_and_late_cut_cannot_restore_it()
     let effects = presenter
         .completed(admission.run(), ms(now, 3))
         .expect("older B");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(presenter.scenes[&OTHER].cut, Cut::Outstanding);
     let late = only_admission(effects);
     assert_eq!(presenter.workers(), 1);
@@ -961,14 +961,14 @@ fn second_clear_cancels_a_held_scenes_admission_and_late_cut_cannot_restore_it()
         .completed(late.run(), ms(now, 5))
         .expect("late canceled admission");
     assert_eq!(credit(&effects), 0);
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert!(jobs(effects).is_empty());
     assert_eq!(presenter.workers(), 0);
     for scene in [LIVE, OTHER, third] {
         let effects =
             acknowledge(&mut presenter, scene, 1, zero_cut(), ms(now, 6)).expect("late cut");
         assert_eq!(credit(&effects), FRAME);
-        assert!(controls(&effects).is_empty());
+        assert_eq!(controls(&effects).len(), 0);
     }
     assert!(!presenter.holds_scenes());
     assert_eq!(presenter.global.usage(), Usage::default());
@@ -1024,7 +1024,7 @@ fn stop_projects_held_removals_and_replacements_within_the_four_scene_bound() {
         .completed(admission.run(), ms(now, 2))
         .expect("admitted before removal");
     assert_eq!(credit(&effects), 3 * FRAME);
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert!(jobs(effects).is_empty());
     assert!(!presenter.scenes.contains_key(&OTHER));
     assert_eq!(
@@ -1241,7 +1241,7 @@ fn a_late_admission_on_a_recovered_scene_releases_its_rest_and_resends_its_clear
     let effects = presenter
         .completed(job.run(&mut Shaper), ms(now, 20))
         .expect("the batch");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     let rest = presenter.scenes[&LIVE].retained;
     assert!(rest > 0, "the recovered rest is charged");
     let kept = presenter.scenes[&OTHER].residency();
@@ -1310,7 +1310,7 @@ fn a_step_ready_at_200_admitted_at_240_and_started_at_260_is_timed_from_200() {
     assert_eq!(only_job(started).scene(), LIVE);
     assert_eq!(presenter.deadline(), Some(ms(now, 450)));
     let early = presenter.tick(ms(now, 449)).expect("a tick");
-    assert!(controls(&early).is_empty());
+    assert_eq!(controls(&early).len(), 0);
     let effects = presenter.tick(ms(now, 450)).expect("a tick");
     assert_eq!(
         controls(&effects),
@@ -1331,7 +1331,10 @@ fn a_step_ready_at_200_admitted_at_240_and_started_at_260_is_timed_from_200() {
         .expect("the admission");
     assert_eq!(only_job(effects).scene(), LIVE);
     assert_eq!(presenter.deadline(), Some(ms(now, 450)));
-    assert!(controls(&presenter.tick(ms(now, 449)).expect("early tick")).is_empty());
+    assert_eq!(
+        controls(&presenter.tick(ms(now, 449)).expect("early tick")).len(),
+        0
+    );
     let effects = presenter.tick(ms(now, 450)).expect("deadline");
     assert_eq!(
         controls(&effects),
@@ -1417,7 +1420,7 @@ fn a_step_that_times_out_while_its_consumption_waits_drains_the_commit_held_behi
     assert_eq!(presenter.deadline(), Some(ms(now, 250)));
 
     let early = presenter.tick(ms(now, 249)).expect("a tick");
-    assert!(controls(&early).is_empty());
+    assert_eq!(controls(&early).len(), 0);
     assert_eq!(presenter.held_bytes, FRAME);
     let mut effects = presenter.tick(ms(now, 250)).expect("a tick");
     assert_eq!(

@@ -58,7 +58,7 @@ struct FilingServer {
 
 impl Http for Arc<FilingServer> {
     async fn execute(&self, request: Request) -> Result<Response, HttpError> {
-        assert!(request.fields.is_empty());
+        assert_eq!(request.fields.len(), 0);
         let destination = request.endpoint.url().unwrap().into_owned();
         let (date, body) = match request.endpoint {
             Endpoint::GitHub(GitHubEndpoint::User { .. }) => {
@@ -321,7 +321,7 @@ async fn open_filing(shell: &mut Shell<DuplexStream>) {
             default: None,
         }))
     );
-    assert!(shell.scenes().await.is_empty());
+    assert_eq!(shell.scenes().await.len(), 0);
 }
 
 #[tokio::test]

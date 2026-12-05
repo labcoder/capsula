@@ -770,7 +770,7 @@ fn pages_are_never_held_for_a_run_state() {
         next: None,
     };
     assert_eq!(runs.apply_data(page, BYTES), BYTES);
-    assert!(runs.held.is_empty());
+    assert_eq!(runs.held.len(), 0);
     assert!(runs.shown().is_none());
 }
 
@@ -1187,7 +1187,7 @@ fn a_fenced_run_s_messages_are_dropped_when_applied() {
     state(&mut runs, 5, Phase::Answering, None);
     assert!(!runs.working());
     assert_eq!(runs.shown().expect("shown").text, "kept ");
-    assert!(indices(&runs).is_empty());
+    assert_eq!(indices(&runs).len(), 0);
 }
 
 #[test]

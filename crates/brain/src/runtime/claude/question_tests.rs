@@ -311,8 +311,7 @@ impl Rig {
 
     fn stdin(&self) -> Vec<String> {
         fs::read_to_string(self.base.0.join("stdin.log"))
-            .map(|log| log.lines().map(str::to_owned).collect())
-            .unwrap_or_default()
+            .map_or_default(|log| log.lines().map(str::to_owned).collect())
     }
 
     /// The Nth question's argv, as the fake recorded it.

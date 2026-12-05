@@ -179,10 +179,6 @@ mod tests {
     use super::{smax, smin, smoothstep, v3};
 
     #[test]
-    #[expect(
-        clippy::float_cmp,
-        reason = "past the fillet the result is exactly one input"
-    )]
     fn smooth_min_and_max_are_exact_once_apart_by_the_fillet() {
         assert_eq!(
             smin(0.0, 1.0, 0.5),
@@ -208,7 +204,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::float_cmp, reason = "the step clamps to exactly 0 and 1")]
     fn smoothstep_clamps_and_centres() {
         for (input, expected) in [
             (1.0, 0.0),

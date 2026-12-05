@@ -277,7 +277,7 @@ fn the_head_s_full_layout_becomes_the_rest_under_its_running_successor() {
     assert_eq!(scene.rest.resident_bytes(), full_after);
     assert_eq!(presenter.returned.load(Ordering::Relaxed), owner_bytes);
     let effects = answer(&mut presenter, second, ms(now, 10));
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(presenter.scenes[&LIVE].ready.len(), 1);
     drop(done);
     assert_eq!(presenter.returned.load(Ordering::Relaxed), 0);
@@ -379,7 +379,10 @@ fn the_watchdog_and_a_late_answer_fail_a_step_once_in_either_order() {
     }
 
     let (mut presenter, now, job) = super::preparing();
-    assert!(controls(&answer(&mut presenter, job, ms(now, 249))).is_empty());
+    assert_eq!(
+        controls(&answer(&mut presenter, job, ms(now, 249))).len(),
+        0
+    );
     assert_eq!(
         controls(&presenter.take_ready()),
         [&ControlToBrain::StepReady {
@@ -498,14 +501,14 @@ fn a_new_empty_rest_also_respects_returned_owners_at_the_cap() {
                 assert!(presenter.scenes.is_empty());
                 assert_eq!(presenter.residency(), returned + fixed);
             } else {
-                assert!(controls(&effects).is_empty());
+                assert_eq!(controls(&effects).len(), 0);
                 assert_eq!(presenter.scenes.len(), 1);
                 assert_eq!(presenter.scenes[&LIVE].cache_bytes, CACHE);
                 assert_eq!(presenter.residency(), empty + fixed + returned);
             }
             presenter.returned.store(0, Ordering::Relaxed);
             if over == Some(1) {
-                assert!(controls(&begin(&mut presenter, LIVE, now)).is_empty());
+                assert_eq!(controls(&begin(&mut presenter, LIVE, now)).len(), 0);
                 assert!(
                     presenter.scenes.is_empty(),
                     "a later valid begin cannot undo failure"
@@ -539,7 +542,7 @@ fn recovery_checks_its_view_and_frame_at_the_cap() {
             presenter.returned.store(returned, Ordering::Relaxed);
             let effects = presenter.completed(done, now).expect("recovery adoption");
             if over == 0 {
-                assert!(controls(&effects).is_empty());
+                assert_eq!(controls(&effects).len(), 0);
                 assert_eq!(presenter.scenes.len(), 1);
                 assert_eq!(presenter.scenes[&LIVE].cache_bytes, CACHE);
                 assert_eq!(presenter.residency(), MAX_RESIDENT_BYTES);
@@ -555,7 +558,7 @@ fn recovery_checks_its_view_and_frame_at_the_cap() {
             }
             presenter.returned.store(0, Ordering::Relaxed);
             if over == 1 {
-                assert!(controls(&begin(&mut presenter, LIVE, now)).is_empty());
+                assert_eq!(controls(&begin(&mut presenter, LIVE, now)).len(), 0);
                 assert!(
                     presenter.scenes.is_empty(),
                     "a later valid begin cannot undo failure"
@@ -613,14 +616,14 @@ fn a_kept_cut_checks_its_replacement_view_at_the_cap() {
                 assert!(presenter.scenes.is_empty());
                 assert_eq!(presenter.residency(), returned + fixed);
             } else {
-                assert!(controls(&effects).is_empty());
+                assert_eq!(controls(&effects).len(), 0);
                 assert_eq!(presenter.scenes.len(), 1);
                 assert_eq!(presenter.scenes[&LIVE].cache_bytes, NEXT_CACHE);
                 assert_eq!(presenter.residency(), picture + fixed + returned);
             }
             presenter.returned.store(0, Ordering::Relaxed);
             if over == Some(1) {
-                assert!(controls(&begin(&mut presenter, LIVE, now)).is_empty());
+                assert_eq!(controls(&begin(&mut presenter, LIVE, now)).len(), 0);
                 assert!(
                     presenter.scenes.is_empty(),
                     "a later valid begin cannot undo failure"
@@ -809,7 +812,7 @@ fn eviction_releases_waiting_positions_but_not_a_returned_owner() {
         now,
     )
     .expect("eviction");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert!(jobs(effects).is_empty());
     assert!(presenter.scenes.is_empty());
     assert_eq!(presenter.global.usage().objects, 0);
@@ -1232,7 +1235,7 @@ fn recovery_evicts_by_scene_id_after_adopting_and_evicted_scenes_never_paint() {
             .filter(|id| !presenter.scenes.contains_key(id))
             .collect();
         for id in evicted {
-            assert!(controls(&begin(&mut presenter, id, now)).is_empty());
+            assert_eq!(controls(&begin(&mut presenter, id, now)).len(), 0);
         }
         assert_eq!(
             presenter.scenes.len(),

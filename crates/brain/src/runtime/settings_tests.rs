@@ -155,7 +155,7 @@ async fn the_view_comes_before_scenes_and_each_change_is_answered_in_order() {
             shell.settled().await.assistant_name.as_str(),
             DEFAULT_ASSISTANT_NAME
         );
-        assert!(shell.scenes().await.is_empty());
+        assert_eq!(shell.scenes().await.len(), 0);
         shell.send(&rename("Nimbus")).await;
         shell
             .send(&op(SettingsOp::SetUserName(Some(
@@ -204,7 +204,7 @@ async fn shortcut_save_and_reset_are_answered_in_order_after_persistence() {
     let chord = ShortcutChord::new(1, Some(12)).expect("left Ctrl and F12");
     let client = async {
         assert_eq!(shell.settled().await.shortcut, ShortcutView::Default);
-        assert!(shell.scenes().await.is_empty());
+        assert_eq!(shell.scenes().await.len(), 0);
         shell.send(&op(SettingsOp::SetShortcut(Some(chord)))).await;
         assert_eq!(shell.answer().await.shortcut, ShortcutView::Custom(chord));
         assert_eq!(

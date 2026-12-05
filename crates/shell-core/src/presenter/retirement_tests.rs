@@ -35,7 +35,7 @@ fn preparation_attribution_tracks_its_source_and_tip_not_the_whole_scene() {
         + size_of::<std::collections::BTreeMap<usize, usize>>();
     let queued = commit(&mut presenter, LIVE, 1, source, now).expect("queued step");
     assert_eq!(credit(&queued), FRAME);
-    assert!(controls(&queued).is_empty());
+    assert_eq!(controls(&queued).len(), 0);
     assert!(jobs(queued).is_empty());
     let scene = &presenter.scenes[&LIVE];
     assert!(scene.state.view().attributed_bytes() > ticket_bytes);

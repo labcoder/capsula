@@ -593,8 +593,7 @@ impl Accounts {
                             .catalog
                             .listing
                             .as_ref()
-                            .map(|listing| listing.images.clone())
-                            .unwrap_or_default(),
+                            .map_or_default(|listing| listing.images.clone()),
                     });
                 }
                 Some((_, Some(Proof::Unproved))) | None => {

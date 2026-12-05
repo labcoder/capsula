@@ -40,8 +40,7 @@ impl Port for Driver<'_, '_> {
             .settings
             .read(self.cx)
             .view()
-            .map(|view| view.max_frame_rate)
-            .unwrap_or_default()
+            .map_or_default(|view| view.max_frame_rate)
     }
 
     fn generation(&self) -> Option<u64> {

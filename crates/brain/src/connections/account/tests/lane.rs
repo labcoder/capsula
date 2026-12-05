@@ -35,7 +35,7 @@ fn a_sign_in_during_a_dispatched_save_waits_and_the_save_is_published_first() {
         &signed_in(PlanState::Enabled, None),
         "memory agrees"
     );
-    assert!(h.revocations().is_empty());
+    assert_eq!(h.revocations().len(), 0);
 }
 
 #[test]
@@ -298,7 +298,7 @@ fn a_full_revocation_list_refuses_sign_in_and_drops_nothing() {
     let mut h = Harness::seeded("account-backlog", full_list(MAX_EXCHANGES));
     h.op(AccountOp::SignIn);
     h.op(AccountOp::EnablePlan);
-    assert!(h.listening.is_empty());
+    assert_eq!(h.listening.len(), 0);
     assert_eq!(
         h.errors,
         [

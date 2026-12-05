@@ -30,11 +30,12 @@ fn early_speech_decision_waits_for_the_producer_window() {
     let mut reply = Reply::new(RunId(7), RATE, OutputGeneration(1), ReportMode::Queued);
     run(&mut reply, |r, out| r.text("Plain. ", out));
     run(&mut reply, |r, out| r.say(step(8, 1), "Speech.", out));
-    assert!(
+    assert_eq!(
         run(&mut reply, |r, out| r
             .decide(dispatch(1), SpeechDecision::Allow, out)
             .unwrap())
-        .is_empty()
+        .len(),
+        0
     );
     assert_eq!(
         run(&mut reply, |r, out| r.done(seg(0), out)),
@@ -73,7 +74,7 @@ fn two_speech_steps_decide_in_order_and_discard_owes_one_final() {
             Err(Refused::OutOfOrder)
         );
     });
-    assert!(later.is_empty());
+    assert_eq!(later.len(), 0);
     assert_eq!(
         run(&mut reply, |r, out| r
             .decide(dispatch(0), SpeechDecision::Allow, out)
@@ -84,11 +85,12 @@ fn two_speech_steps_decide_in_order_and_discard_owes_one_final() {
             Speech::Credit(WINDOW)
         ]
     );
-    assert!(
+    assert_eq!(
         run(&mut reply, |r, out| r
             .decide(dispatch(1), SpeechDecision::Discard, out)
             .unwrap())
-        .is_empty()
+        .len(),
+        0
     );
     assert_eq!(
         run(&mut reply, |r, out| r.done(seg(0), out)),
@@ -140,7 +142,10 @@ fn speech_fences_around_allow_reject_late_source() {
                 .unwrap()),
             [Speech::DecisionTaken(dispatch(0))]
         );
-        assert!(run(&mut reply, |r, out| r.pcm(seg(0), vec![5; 8], out)).is_empty());
+        assert_eq!(
+            run(&mut reply, |r, out| r.pcm(seg(0), vec![5; 8], out)).len(),
+            0
+        );
     }
 }
 
@@ -149,11 +154,12 @@ fn a_cut_releases_a_latched_allow_without_overtaking_the_earlier_final() {
     let mut reply = Reply::new(RunId(7), RATE, OutputGeneration(1), ReportMode::Queued);
     run(&mut reply, |r, out| r.text("Plain. ", out));
     run(&mut reply, |r, out| r.say(step(8, 0), "Speech.", out));
-    assert!(
+    assert_eq!(
         run(&mut reply, |r, out| {
             r.decide(dispatch(1), SpeechDecision::Allow, out).unwrap();
         })
-        .is_empty()
+        .len(),
+        0
     );
     assert_eq!(
         run(&mut reply, |r, out| r.step_failed(SceneId(8), out)),
@@ -333,7 +339,10 @@ fn retirement_replenishes_a_full_window_without_hearing_through_a_gap() {
         run(&mut reply, |r, out| r.retired(partial, out).unwrap()),
         [Speech::Credit(6_000)]
     );
-    assert!(run(&mut reply, |r, out| r.retired(partial, out).unwrap()).is_empty());
+    assert_eq!(
+        run(&mut reply, |r, out| r.retired(partial, out).unwrap()).len(),
+        0
+    );
     assert_eq!(reply.unplayed, WINDOW - 6_000);
     run(&mut reply, |r, out| {
         r.done(seg(1), out);
@@ -614,7 +623,7 @@ fn a_reservation_promises_only_an_announced_segment_even_if_synthesis_stopped() 
             .reserve_say("Look here.", &mut out)
             .expect("reserved while open");
         assert_eq!(reserved, seg(1));
-        assert!(out.is_empty());
+        assert_eq!(out.len(), 0);
         if revoked {
             run(&mut reply, |r, out| r.revoke(Revoker::Brain, out));
         } else {

@@ -519,7 +519,7 @@ impl Http for UnauthorizedPost {
     async fn execute(&self, request: Request) -> Result<Response, HttpError> {
         if let Endpoint::GitHub(GitHubEndpoint::CreateIssue { repo, body, .. }) = &request.endpoint
         {
-            assert!(request.fields.is_empty());
+            assert_eq!(request.fields.len(), 0);
             assert_eq!(
                 request.endpoint.url().unwrap().into_owned(),
                 "https://api.github.com/repos/owner/repo/issues"

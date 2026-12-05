@@ -397,7 +397,7 @@ fn explicit_cancel_matches_epoch_and_preserves_the_typed_counter() {
         .unwrap();
     assert_eq!(core.cancel_hold(HoldKey { epoch: 8, ..KEY }), Vec::new());
     assert_eq!(core.current_run(), Some(R));
-    assert!(!core.cancel_hold(KEY).is_empty());
+    assert_ne!(core.cancel_hold(KEY).len(), 0);
     assert_eq!(core.current_run(), None);
     assert_eq!(core.turns_read, 0);
     assert_eq!(core.cancel_hold(KEY), Vec::new());

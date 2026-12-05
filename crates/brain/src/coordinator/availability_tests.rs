@@ -738,7 +738,7 @@ async fn discovery_release_admits_a_real_store_read_after_the_original_run_deadl
         })
         .unwrap();
         assert_eq!(build.control.check(), Err(crate::recall::Error::Ended));
-        assert!(core.handle(claude_ready(6)).unwrap().is_empty());
+        assert_eq!(core.handle(claude_ready(6)).unwrap().len(), 0);
     }
 }
 

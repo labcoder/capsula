@@ -271,7 +271,7 @@ fn retained_wrapper(path: DropPath) {
     let mut parked = receiver.try_recv().unwrap();
     assert!(!parked.acknowledged());
     assert!(Permit::claim(busy).is_none());
-    assert!(parked.submit.blocks[0].samples.is_empty());
+    assert_eq!(parked.submit.blocks[0].samples.len(), 0);
     assert_eq!(parked.submit.blocks[1].samples.len(), 4);
 
     let mut late = [99.0; 6];
@@ -293,7 +293,7 @@ fn retained_wrapper(path: DropPath) {
     );
     assert!(!parked.acknowledged());
     let ((), late_scrub) = allocation::requests(64, || assert!(!parked.poll_retirement()));
-    assert!(parked.submit.blocks[1].samples.is_empty());
+    assert_eq!(parked.submit.blocks[1].samples.len(), 0);
     assert!(Permit::claim(busy).is_none());
     drop(notices);
     assert!(parked.acknowledged());

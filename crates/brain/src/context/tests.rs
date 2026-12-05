@@ -1353,7 +1353,7 @@ fn compaction_waits_for_the_backlog_and_keeps_the_newest_eight_runs_raw() {
             message(Role::Developer, WRITE_NOW),
         ]
     );
-    assert!(found.built.request.tools.is_empty());
+    assert_eq!(found.built.request.tools.len(), 0);
     assert!(found.built.request.instructions.contains("Kumo"));
     assert!(found.built.request.instructions.contains("Oscar"));
     assert!(!found.built.request.instructions.contains('{'));

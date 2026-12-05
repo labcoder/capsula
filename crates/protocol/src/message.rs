@@ -1620,7 +1620,7 @@ mod tests {
                 frame::read(&mut reader, pipe).expect("reads one frame"),
                 Some(message)
             );
-            assert!(reader.is_empty());
+            assert_eq!(reader.len(), 0);
         }
 
         let thread = ThreadId(u64::MAX);

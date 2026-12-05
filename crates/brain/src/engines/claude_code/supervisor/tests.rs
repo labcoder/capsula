@@ -271,7 +271,7 @@ fn tree(base: &Base) -> Vec<(PathBuf, u64)> {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            let size = entry.metadata().map(|meta| meta.len()).unwrap_or_default();
+            let size = entry.metadata().map_or_default(|meta| meta.len());
             found.push((path.clone(), size));
             walk(&path, found);
         }
@@ -285,14 +285,12 @@ fn tree(base: &Base) -> Vec<(PathBuf, u64)> {
 /// The launch folders under the engine folder.
 #[cfg(windows)]
 pub(crate) fn launch_dirs(base: &Base) -> Vec<String> {
-    fs::read_dir(engine_dir(base))
-        .map(|entries| {
-            entries
-                .flatten()
-                .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default()
+    fs::read_dir(engine_dir(base)).map_or_default(|entries| {
+        entries
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect()
+    })
 }
 
 #[cfg(windows)]
@@ -306,13 +304,11 @@ pub(crate) fn questions(base: &Base) -> usize {
 /// The lengths the echo fake read, in order.
 #[cfg(windows)]
 pub(crate) fn echoed(base: &Base) -> Vec<usize> {
-    fs::read_to_string(base.0.join("echo.log"))
-        .map(|log| {
-            log.lines()
-                .map(|line| line.parse().expect("a length"))
-                .collect()
-        })
-        .unwrap_or_default()
+    fs::read_to_string(base.0.join("echo.log")).map_or_default(|log| {
+        log.lines()
+            .map(|line| line.parse().expect("a length"))
+            .collect()
+    })
 }
 
 /// Waits until `check` holds.
@@ -763,7 +759,7 @@ async fn a_paused_admitted_write_is_in_flight_and_settles_before_cleanup() {
             "claude-code-stdout"
         ]
     );
-    assert!(launch_dirs(&base).is_empty());
+    assert_eq!(launch_dirs(&base).len(), 0);
 }
 
 /// S16 (ii): a write held past the pipe grace leaves the launch stuck, with its folder.
@@ -1110,7 +1106,7 @@ async fn closing_ends_the_live_launch() {
         assert_eq!(end(launch).await, Teardown::Done);
         assert!(control.is_ended(), "its control is ended");
     }
-    assert!(launch_dirs(&base).is_empty());
+    assert_eq!(launch_dirs(&base).len(), 0);
     assert_eq!(questions(&base), 1);
 }
 
@@ -1237,7 +1233,7 @@ async fn a_restarted_lane_sweeps_leftover_launches() {
     assert!(file_again.exists(), "a locked leftover stays");
     drop(held);
     assert!(matches!(version(&mut lane).await, Ok(Outcome::Version(_))));
-    assert!(launch_dirs(&base).is_empty());
+    assert_eq!(launch_dirs(&base).len(), 0);
     assert!(
         !file_again.exists(),
         "the next sweep retried the locked picture"
@@ -1369,7 +1365,7 @@ async fn a_locked_file_leaves_the_folder_for_the_sweep() {
     assert_eq!(launch_dirs(&base), [id.hex()]);
     drop(held);
     assert!(matches!(version(&mut lane).await, Ok(Outcome::Version(_))));
-    assert!(launch_dirs(&base).is_empty());
+    assert_eq!(launch_dirs(&base).len(), 0);
 }
 
 /// S19.
@@ -1383,7 +1379,7 @@ async fn the_subtree_handles_are_released_before_deletion() {
     let _pipes = pipes(&mut launch).await;
     assert_eq!(launch_dirs(&base).len(), 1);
     assert_eq!(end(launch).await, Teardown::Done);
-    assert!(launch_dirs(&base).is_empty());
+    assert_eq!(launch_dirs(&base).len(), 0);
 }
 
 /// S20: a start that fails after the listener and the job exist stops them in order.
@@ -1402,7 +1398,7 @@ async fn a_partial_start_stops_in_order() {
     assert_eq!(end(launch).await, Teardown::Done);
     let id = id.recv_timeout(WAIT).expect("the id");
     assert!(Listener::create(id).is_ok(), "the listener was ended");
-    assert!(launch_dirs(&base).is_empty());
+    assert_eq!(launch_dirs(&base).len(), 0);
     assert_eq!(questions(&base), 0);
 }
 
@@ -1471,7 +1467,7 @@ async fn a_second_lane_never_sweeps_a_live_launch() {
     assert!(lane.close(soon()).await);
     assert!(matches!(version(&mut other).await, Ok(Outcome::Version(_))));
     assert!(!sibling.exists(), "swept once the lock moved");
-    assert!(launch_dirs(&base).is_empty());
+    assert_eq!(launch_dirs(&base).len(), 0);
 }
 
 /// Throughput and resources of the stream pumps: 64 MiB from fake `flood` to a round that

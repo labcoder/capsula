@@ -217,7 +217,7 @@ async fn a_zero_slice_refuses_both_endpoints_before_any_connect() {
     assert!(matches!(sent, Err(Failure::Spent)));
     let script = peer.0.lock().expect("peer");
     assert_eq!(script.starts, 0);
-    assert!(script.requests.is_empty());
+    assert_eq!(script.requests.len(), 0);
 }
 
 #[tokio::test]

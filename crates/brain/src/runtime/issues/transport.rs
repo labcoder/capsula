@@ -159,7 +159,7 @@ impl Http for BoundedHttp {
         }
         self.control
             .requests
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 (count < self.control.tuning.filing_requests).then_some(count + 1)
             })
             .map_err(|_| HttpError::Request)?;

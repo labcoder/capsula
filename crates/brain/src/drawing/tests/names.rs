@@ -97,9 +97,9 @@ fn pending_names_join_only_the_same_surfaces_first_write() {
         assert!(sent(&same).is_none(), "one store request at a time");
         merge(&mut first, same);
         let begins = store.settle(&mut drawing, first);
-        assert!(begins.calls.is_empty());
+        assert_eq!(begins.calls.len(), 0);
         let other_begin = store.run(&mut drawing, streamed("other", 0, &named("shared", other)));
-        assert!(other_begin.calls.is_empty());
+        assert_eq!(other_begin.calls.len(), 0);
         let record = |surface, id| {
             step(&if surface == Surface::Screen {
                 mark(id)
@@ -114,7 +114,7 @@ fn pending_names_join_only_the_same_surfaces_first_write() {
         let queued = drawing
             .handle(streamed("other", 1, &record(other, "b")))
             .expect("other step while the first is held");
-        assert!(queued.effects.is_empty());
+        assert_eq!(queued.effects.len(), 0);
         let out = store.settle(&mut drawing, first);
         assert!(
             out.calls.is_empty(),

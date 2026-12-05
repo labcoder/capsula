@@ -227,7 +227,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(clippy::float_cmp, reason = "the width's ends are exact")]
     fn past_the_snap_the_neck_breaks_and_the_free_body_stays_in_the_overlay() {
         let mut pull = grab(Motion::Full);
         pull.aim(v2(400.0, 900.0));

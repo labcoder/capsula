@@ -135,7 +135,7 @@ fn a_refused_or_truncated_call_prints_no_model_text() {
     ] {
         let reply = Reply {
             calls: 1,
-            draw: Some(Ok(arguments.clone())),
+            draw: Some(Ok(arguments)),
         };
         let (text, drawn) = line(1, "water-cycle", 10, Ok(()), &reply, 5);
         assert!(!drawn, "{text}");
