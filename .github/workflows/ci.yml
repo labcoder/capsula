@@ -43,41 +43,40 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           full=true
           deny=true
           gpui=false
           nsh=false
           if [[ "$EVENT" == pull_request || "$EVENT" == push ]]; then
-            if [[ "$EVENT" == push ]]; then
-              BASE=$(git merge-base origin/main "$HEAD")
-            fi
-            if [[ -z "$BASE" || -z "$HEAD" ]]; then
-              echo '::error::Missing CI comparison base or head'
-              exit 1
-            fi
-            changes=$(git diff --no-renames --name-only "$BASE...$HEAD" -- \
-              Cargo.lock Cargo.toml '**/Cargo.toml' rust-toolchain.toml deny.toml .cargo .github/workflows)
-            if [[ -z "$changes" ]]; then
-              deny=false
-              if [[ "$EVENT" == pull_request ]]; then
-                paths=$(mktemp)
-                trap 'rm -f -- "$paths"' EXIT
-                # A rename counts on both sides, even across ownership boundaries.
-                git diff --no-renames --name-only -z "$BASE...$HEAD" -- > "$paths"
-                full=false
-                while IFS= read -r -d '' path; do
-                  case "$path" in
-                    crates/shell/src/*|crates/shell/tests/*) gpui=true ;;
-                    crates/shell-nsh/src/*|crates/shell-nsh/tests/*|crates/shell-nsh/theme.json) nsh=true ;;
-                    *) full=true; break ;;
-                  esac
-                done < "$paths"
-                if [[ "$gpui" == false && "$nsh" == false ]]; then
-                  full=true
-                fi
+            paths=$(mktemp)
+            trap 'rm -f -- "$paths"' EXIT
+            if [[ "$EVENT" == pull_request ]]; then
+              if [[ -z "$BASE" || -z "$PR_HEAD" || "$(git rev-parse --verify HEAD^2)" != "$PR_HEAD" ]]; then
+                echo '::error::Missing comparison base or expected PR merge'
+                exit 1
               fi
+              # Count both sides of a rename, and paths that the merge redirected.
+              git diff --no-renames --name-only -z "$BASE...$PR_HEAD" -- > "$paths"
+              git diff --no-renames --name-only -z 'HEAD^1..HEAD' -- >> "$paths"
+              full=false
+            else
+              BASE=$(git merge-base origin/main HEAD)
+              git diff --no-renames --name-only -z "$BASE..HEAD" -- > "$paths"
+            fi
+            deny=false
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                Cargo.lock|Cargo.toml|*/Cargo.toml|rust-toolchain.toml|deny.toml|.cargo|.cargo/*|.github/workflows|.github/workflows/*)
+                  full=true; deny=true ;;
+                crates/shell/src/*|crates/shell/tests/*) gpui=true ;;
+                crates/shell-nsh/src/*|crates/shell-nsh/tests/*|crates/shell-nsh/theme.json) nsh=true ;;
+                *) full=true ;;
+              esac
+            done < "$paths"
+            if [[ "$gpui" == false && "$nsh" == false ]]; then
+              full=true
             fi
           fi
           if [[ "$full" == true ]]; then
