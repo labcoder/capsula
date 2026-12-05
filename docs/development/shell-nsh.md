@@ -295,8 +295,8 @@ flowchart LR
   submission, then paints the committed sample once if it changed (`sync` latches that, never
   painting inside an owner sequence) or the painter owes a paint. A picture that fails to record is
   refused through `ack_paint`, which can cut, so the cut is retaken and the paint tried again, at
-  most once per picture. It returns the earliest deadline: the watchdog's or the painter's next
-  due. A due already asked about is left out, so a stuck one never wakes the pump again but can't
+  most once per picture. It returns the earliest deadline: the watchdog's, the painter's next
+  due or the scale wait's. A due already asked about is left out, so a stuck one never wakes the pump again but can't
   hide the watchdog, and a closed painter has none while the watchdog still stands. `due` fires
   the watchdog if its deadline is past and asks after an overdue host if a painter due is.
 - **Placement.** Each `DockPlaced` with a geometry gives the drawings their stage through

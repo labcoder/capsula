@@ -269,11 +269,12 @@ impl Drawings {
         self.placed.map(|placed| placed.stage())
     }
 
-    /// Whether a frame drawn now lands in the units it was placed in: false while the host the
-    /// machine tracks shows at another scale than the dock settled at.
+    /// Whether a frame drawn now lands in the units it was placed in: false while the host whose
+    /// paints count shows at another scale than the dock settled at. A host that can't paint
+    /// (opening, uncounted, retiring or lost) disagrees with nothing, so it keeps no scale wait.
     fn scales_agree(&self) -> bool {
-        let tracked = self.host.tracked();
-        let host = self.host_scale.filter(|(host, _)| Some(*host) == tracked);
+        let counted = self.host.tracked().filter(|_| self.host.counted());
+        let host = self.host_scale.filter(|(host, _)| Some(*host) == counted);
         let dock = self.dock.map(|g| g.scale);
         host.zip(dock)
             .is_none_or(|((_, host), dock)| host.to_bits() == dock.to_bits())

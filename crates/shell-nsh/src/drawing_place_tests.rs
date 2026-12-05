@@ -155,18 +155,54 @@ fn a_display_change_fences_the_old_receipt_and_the_reopened_host_counts_once() {
 fn a_mismatch_past_its_wait_refuses_the_drawing_and_agreement_brings_nothing_back() {
     let mut rig = Rig::new();
     rig.docked(dock(Position::BottomCenter, 1.0));
+    let started = Instant::now();
     rig.show_at(1.5);
     rig.commit();
     rig.clear();
     let asked = Instant::now();
     let wait = rig.driver().settle().expect("the scale wait is armed");
+    rig.driver().due(wait - Duration::from_millis(1));
+    rig.driver().settle();
+    let early = failures(&rig.heard());
     rig.driver().due(wait);
     rig.driver().settle();
     let refused = failures(&rig.heard());
     rig.docked(dock(Position::BottomCenter, 1.5));
     let painted = rig.answer(Outcome::Presented);
-    assert!(wait <= asked + SCALE_WAIT, "{wait:?} after {asked:?}");
-    assert_eq!((refused, painted, failures(&rig.heard())), (1, 0, 0));
+    assert!(
+        started + SCALE_WAIT <= wait && wait <= asked + SCALE_WAIT,
+        "{wait:?} between {started:?} and {asked:?}"
+    );
+    assert_eq!(
+        (early, refused, painted, failures(&rig.heard())),
+        (0, 1, 0, 0)
+    );
+}
+
+#[test]
+fn a_host_lost_unproved_while_the_scales_disagree_keeps_no_scale_wait() {
+    let mut rig = Rig::new();
+    rig.docked(dock(Position::BottomCenter, 1.0));
+    rig.show_at(1.5);
+    rig.commit();
+    rig.clear();
+    let armed = rig.drawings.mismatch.is_some();
+    let host = rig.drawings.host.tracked().expect("the host is open");
+    let stopped = rig.stage().report(Report::Stopped {
+        host: Some(host),
+        gone: false,
+    });
+    rig.driver().stage(stopped);
+    let deadline = rig.driver().settle();
+    assert_eq!(
+        (
+            armed,
+            failures(&rig.heard()),
+            rig.drawings.host.tracked(),
+            deadline,
+        ),
+        (true, 1, Some(host), None)
+    );
 }
 
 #[test]
@@ -183,17 +219,18 @@ fn a_host_at_another_scale_paints_once_the_dock_settles_at_its_scale() {
 }
 
 #[test]
-fn a_dock_moved_at_the_same_scale_draws_the_drawing_again_on_its_new_stage() {
+fn a_stage_change_at_the_same_scale_draws_the_drawing_again() {
     let mut rig = Rig::new();
     rig.docked(dock(Position::BottomCenter, 1.0));
     rig.show();
     rig.commit();
     let painted = rig.answer(Outcome::Presented);
-    let before = rig.drawings.stage();
-    rig.docked(dock(Position::TopCenter, 1.0));
+    rig.docked(with_panel());
     let moved = rig.answer(Outcome::Presented);
-    assert_ne!(rig.drawings.stage(), before);
-    assert_eq!((painted, moved), (1, 1));
+    assert_eq!(
+        (painted, rig.drawings.stage(), moved),
+        (1, Some(ABOVE_PANEL), 1)
+    );
 }
 
 #[test]
