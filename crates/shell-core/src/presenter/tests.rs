@@ -451,7 +451,7 @@ fn a_picture_whose_labels_pass_the_label_page_is_refused_while_preparing() {
     let effects = presenter
         .completed(job.run(&mut Wide), ms(now, 5))
         .expect("an answer");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects), [] as [&ControlToBrain; 0]);
     assert_eq!(controls(&presenter.take_ready()), [&ready]);
 
     let (mut presenter, now) = live();
