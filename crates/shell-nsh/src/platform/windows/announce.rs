@@ -21,7 +21,7 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::core::{BSTR, GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, Result};
 
-use super::binding;
+use super::{binding, dock};
 use crate::platform::shell::Announcement;
 
 /// Says `said` on the UI thread, which owns the dock's window; a failure is logged back here.
@@ -42,6 +42,9 @@ fn say(said: &Announcement) -> Result<()> {
     let Some(window) = binding::bound() else {
         return Ok(());
     };
+    if !said.is_current(dock::peek_opening()) {
+        return Ok(());
+    }
     // SAFETY: a plain query with no arguments.
     if !unsafe { UiaClientsAreListening() }.as_bool() {
         return Ok(());

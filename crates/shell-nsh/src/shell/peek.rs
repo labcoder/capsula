@@ -1,3 +1,4 @@
+use std::num::NonZeroU64;
 use std::time::Instant;
 
 use kumochi_shell_core::presence::dock::Shown;
@@ -68,6 +69,8 @@ pub(crate) struct DockGeometry {
     /// The opening whose glass this confirmed overlay can draw.
     pub panel: Option<u64>,
     pub visibility: Option<Visibility>,
+    /// A native-confirmed peek opening, held across refreshes but not a close.
+    pub peek_opening: Option<NonZeroU64>,
 }
 
 impl DockGeometry {
@@ -89,6 +92,7 @@ impl DockGeometry {
             proxy,
             panel: None,
             visibility,
+            peek_opening: None,
         })
     }
 

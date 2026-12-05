@@ -227,6 +227,14 @@ impl<'a> Key<'a> {
         Some(copy)
     }
 
+    pub(super) fn status_word(&self) -> Text {
+        self.first
+    }
+
+    pub(super) fn noteworthy(&self) -> bool {
+        self.destructive || matches!(self.first, Text::KumoDone | Text::KumoNeedsYou)
+    }
+
     /// The status alone, without the task it may name: what a screen reader hears unasked.
     pub(super) fn status(&self) -> String {
         WORDS.with(|words| self.status_in(words))

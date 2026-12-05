@@ -576,7 +576,6 @@ impl Shell {
             NativeEvent::Quitting(_) | NativeEvent::QuitBegun(_) | NativeEvent::Anchored(_)
         );
         let mut answered = None;
-        let mut opened = false;
         let next = match event {
             NativeEvent::DockPlaced(geometry) => {
                 if geometry.is_none_or(|g| g.preview.is_none()) {
@@ -589,7 +588,7 @@ impl Shell {
                 });
                 if geometry.is_none() || (paintable && !self.quit && !self.dock.settled()) {
                     self.owed.push(Owed::Next(Next::DockPlaced(geometry)));
-                    opened = self.voice.placed(geometry.as_ref());
+                    self.voice.placed(geometry.as_ref());
                 }
                 if let Some(peek) = &mut self.peek {
                     let event = peek.placed(geometry);
@@ -630,6 +629,7 @@ impl Shell {
                 let settled = self.dock.destroyed(surface);
                 if settled {
                     self.placing.stop();
+                    self.voice.placed(None);
                 }
                 self.ended |= settled && out.is_none();
                 self.lose_offer();
@@ -799,11 +799,6 @@ impl Shell {
         let post = next.map(|request| self.post(request));
         self.excluding(now);
         self.tell_kumo(now);
-        // Said from the copy just projected at `now`, which an opening at a hop's end changes.
-        if opened {
-            let said = Announcement::new(self.copy.status());
-            self.owed.push(Owed::Next(Next::Announce(said)));
-        }
         post
     }
 
@@ -850,8 +845,12 @@ impl Shell {
             self.keys,
             self.offer,
         );
+        let spoken = self.voice.observe(&key);
         if let Some(lines) = key.changed(&mut self.copy) {
             self.owed.push(Owed::Next(Next::PeekCopy(lines)));
+        }
+        if let Some(spoken) = spoken {
+            self.owed.push(Owed::Next(Next::Announce(spoken)));
         }
     }
 
@@ -1282,6 +1281,7 @@ impl Shell {
     }
 
     fn ask_quit(&mut self) -> Option<Act> {
+        self.voice.quit();
         self.offer = Offer::None;
         self.attention.disconnected();
         (!std::mem::replace(&mut self.quit, true)).then_some(Act::Quit)

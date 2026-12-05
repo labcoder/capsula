@@ -2,6 +2,7 @@
 //! `NativeShell` can pump posted work inside `WM_SIZE`; the placement turn owns nested display changes.
 
 use std::cell::{Cell, RefCell};
+use std::num::NonZeroU64;
 use std::rc::Rc;
 
 use async_channel::Sender;
@@ -70,6 +71,7 @@ thread_local! {
     static DISPLAY_CHANGED: Cell<bool> = const { Cell::new(false) };
     static PENDING_PREVIEW: Cell<Option<Change>> = const { Cell::new(None) };
     static PENDING_PRESENTATION: Cell<Option<Presentation>> = const { Cell::new(None) };
+    static LAST_PEEK_OPENING: Cell<u64> = const { Cell::new(0) };
     static CLEANUPS: RefCell<Option<Sender<CleanupFailure>>> = const { RefCell::new(None) };
     /// The proxy's window and destruction witness while its dock lives, for capture receipts,
     /// which a dock turn doesn't hold up.
@@ -163,6 +165,20 @@ impl Drop for DockUi {
 }
 
 impl DockUi {
+    fn confirm(&mut self, mut g: DockGeometry) {
+        g.peek_opening = if g.peek_open() {
+            self.confirmed.and_then(|old| old.peek_opening).or_else(|| {
+                let next = LAST_PEEK_OPENING.get().checked_add(1)?;
+                LAST_PEEK_OPENING.set(next);
+                NonZeroU64::new(next)
+            })
+        } else {
+            None
+        };
+        self.confirmed = Some(g);
+        self.pointer.set(Some(g));
+    }
+
     fn upload(&mut self, g: DockGeometry) -> Result<(), WindowError> {
         let spans = |y| {
             g.visibility
@@ -215,9 +231,8 @@ impl DockUi {
                 && binding::bounds(window) == Some(g.envelope)
                 && binding::bounds(self.proxy.hwnd()) == Some(g.proxy)
             {
-                self.confirmed = Some(g);
                 self.placed = true;
-                self.pointer.set(Some(g));
+                self.confirm(g);
                 self.tray.position.set(g.position.standard_index());
                 return Outcome::Done;
             }
@@ -298,6 +313,17 @@ pub(super) fn panel_geometry(ticket: u64) -> Option<DockGeometry> {
     geometry.filter(|g| g.panel == Some(ticket) && g.preview.is_none())
 }
 
+pub(super) fn peek_opening() -> Option<NonZeroU64> {
+    let held = DOCK.take();
+    let opening = held
+        .as_ref()
+        .filter(|ui| !ui.destroyed.get())
+        .and_then(|ui| ui.confirmed)
+        .and_then(|g| g.peek_opening);
+    DOCK.set(held);
+    opening
+}
+
 pub(super) fn preview(settle: Option<u64>) {
     if busy() {
         let stamp = match PENDING_PREVIEW.get() {
@@ -369,7 +395,8 @@ fn apply(held: &mut Option<DockUi>, window: HWND, change: Change) -> Outcome {
             };
             g.position = position;
             g.preview = preview;
-            let g = ui.picture.current().place(g);
+            let mut g = ui.picture.current().place(g);
+            g.peek_opening = old.peek_opening.filter(|_| g.peek_open());
             if old == g && !matches!(change, Change::Present(_)) {
                 return Outcome::Done;
             }
@@ -377,8 +404,7 @@ fn apply(held: &mut Option<DockUi>, window: HWND, change: Change) -> Outcome {
                 && binding::bounds(ui.proxy.hwnd()) == Some(g.proxy)
                 && ui.upload(g).is_ok()
             {
-                ui.confirmed = Some(g);
-                ui.pointer.set(Some(g));
+                ui.confirm(g);
                 return Outcome::Done;
             }
             return ui.place(window, g);
@@ -650,6 +676,32 @@ pub(super) mod tests {
     fn shown(window: HWND) -> bool {
         // SAFETY: a plain query.
         unsafe { IsWindowVisible(window) }.as_bool()
+    }
+
+    #[test]
+    fn the_confirmed_peek_ticket_survives_refresh_but_not_a_drag_or_reopen() {
+        let mut ui = DockUi::new(DOCK_SURFACE, [58, 21]).expect("a hidden proxy");
+        let open = DockGeometry::new(
+            Position::TopCenter,
+            [0, 0, 1920, 1080],
+            1.0,
+            Some(Visibility::Open),
+        )
+        .expect("a placed peek");
+        ui.confirm(open);
+        let first = ui.confirmed.unwrap().peek_opening.expect("first opening");
+        ui.confirm(open);
+        assert_eq!(ui.confirmed.unwrap().peek_opening, Some(first));
+        ui.confirm(DockGeometry {
+            preview: Some(Position::Center),
+            ..open
+        });
+        assert_eq!(ui.confirmed.unwrap().peek_opening, None);
+        ui.confirm(open);
+        assert_eq!(
+            ui.confirmed.unwrap().peek_opening.map(NonZeroU64::get),
+            Some(first.get() + 1)
+        );
     }
 
     #[test]
