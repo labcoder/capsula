@@ -95,17 +95,42 @@ impl Mesh {
 
     /// Reserves every buffer at its cap.
     pub fn new() -> Self {
+        let mut mesh = Self::released();
+        mesh.reserve();
+        mesh
+    }
+
+    /// A mesh holding nothing, not even its reservations or lyon's working memory.
+    fn released() -> Self {
         Self {
-            vertices: Vec::with_capacity(MESH_VERTICES),
-            indices: Vec::with_capacity(MESH_INDICES),
-            pieces: Vec::with_capacity(MESH_PIECES),
-            starts: Vec::with_capacity(INPUT_PRIMS + 1),
-            objects: Vec::with_capacity(INPUT_OBJECTS),
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            pieces: Vec::new(),
+            starts: Vec::new(),
+            objects: Vec::new(),
             building: None,
             built: None,
             fill: FillTessellator::new(),
             stroke: StrokeTessellator::new(),
         }
+    }
+
+    /// Reserves every buffer at its cap again after [`Mesh::release`]; a reserved mesh is left
+    /// as it is.
+    pub fn reserve(&mut self) {
+        fn at_cap<T>(buffer: &mut Vec<T>, cap: usize) {
+            buffer.reserve_exact(cap.saturating_sub(buffer.len()));
+        }
+        at_cap(&mut self.vertices, MESH_VERTICES);
+        at_cap(&mut self.indices, MESH_INDICES);
+        at_cap(&mut self.pieces, MESH_PIECES);
+        at_cap(&mut self.starts, INPUT_PRIMS + 1);
+        at_cap(&mut self.objects, INPUT_OBJECTS);
+    }
+
+    /// Gives back every buffer, its build and lyon's working memory, for a stage with no host.
+    pub fn release(&mut self) {
+        *self = Self::released();
     }
 
     /// Starts building the geometry `id` in place of whatever this mesh held.

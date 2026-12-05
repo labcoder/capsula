@@ -38,7 +38,7 @@ use crate::{
 };
 #[cfg(windows)]
 use crate::{
-    BuildInput, Drawn, Failure, FrameBuf, Gpu, HostEnd, Sheet, Swap, View,
+    BuildInput, Drawn, Failure, FrameBuf, Gpu, HostEnd, Mesh, Sheet, Swap, View,
     limits::{GPU_BUDGET, MAX_IN_FLIGHT, UPLOADED},
     stage::{Raster, Step, TRACE, Woke, dispatch, probe},
 };
@@ -1501,6 +1501,53 @@ fn the_last_host_s_retire_drops_its_device_and_the_next_open_draws_on_a_new_one(
         "a stage with no host holds no device, and nothing was forgotten"
     );
     redraws(&mut rig);
+}
+
+#[cfg(windows)]
+#[test]
+fn the_last_host_s_retire_gives_back_the_mesh_and_the_label_raster_and_the_next_open_remakes_them()
+{
+    let holds = |rig: &Rig| {
+        (
+            rig.stage.mesh_reserved(),
+            rig.stage.label_page().1.is_some(),
+        )
+    };
+    let presented = vec![(earned(&[Outcome::Presented]), Some(1))];
+    let (mut rig, host, _) = opened();
+    let labelled = super::cache(3, 1, &[super::label("a")]);
+    rig.list(host, &[(3, &labelled, None)], Some(rig.batch(&[&labelled])));
+    settle(&mut rig);
+    let held = (Mesh::new().reserved(), true);
+    assert_eq!(
+        (answers(&rig.reports()), holds(&rig)),
+        (presented.clone(), held),
+        "a drawing host holds the mesh at its cap and a made raster"
+    );
+    let retire = RequestId::next();
+    rig.send(Control::Retire {
+        request: retire,
+        host,
+    });
+    rig.turn();
+    let retired = Report::Retired {
+        request: retire,
+        host,
+        gone: true,
+    };
+    assert_eq!(
+        (rig.reports(), holds(&rig)),
+        (vec![retired], (size_of::<Mesh>(), false)),
+        "a stage with no host holds neither"
+    );
+    let (next, _) = open(&mut rig);
+    rig.list(next, &[(3, &labelled, None)], Some(rig.batch(&[&labelled])));
+    settle(&mut rig);
+    assert_eq!(
+        (answers(&rig.reports()), holds(&rig)),
+        (presented, held),
+        "the next host draws its labels on a mesh reserved at its cap again"
+    );
 }
 
 #[cfg(windows)]

@@ -575,6 +575,8 @@ fn the_drawing_device_across_a_host_s_life() {
         sample(&format!("{round}-retired"));
         thread::sleep(SETTLE);
         sample(&format!("{round}-retired+10s"));
+        thread::sleep(SETTLE * 2);
+        sample(&format!("{round}-retired+30s"));
     }
     assert_eq!(renderer.shutdown().wait(), Exit::Ended);
     thread::sleep(SETTLE);
