@@ -36,6 +36,7 @@ fn status(runs: &Runs) -> EraseStatus {
 }
 
 /// What a confirmation sends now.
+#[expect(clippy::fn_params_excessive_bools, reason = "the wire's one models bit")]
 fn sent(runs: &mut Runs, remove_models: bool) -> Vec<ControlToBrain> {
     let mut sent = Vec::new();
     let _sent = runs.confirm_erase(remove_models, &KeyPaste::default(), |message| {
@@ -45,14 +46,33 @@ fn sent(runs: &mut Runs, remove_models: bool) -> Vec<ControlToBrain> {
     sent
 }
 
-/// What a Try again sends now.
+/// What a Try again on the offer the page shows sends now; with none shown, a press for an
+/// offer that never stood.
 fn retried(runs: &mut Runs) -> Vec<ControlToBrain> {
+    let offer = match status(runs) {
+        EraseStatus::Maintenance(Maintenance::Incomplete {
+            retry: Some(offer), ..
+        }) => offer,
+        _ => 0,
+    };
+    retried_on(runs, offer)
+}
+
+fn retried_on(runs: &mut Runs, offer: u64) -> Vec<ControlToBrain> {
     let mut sent = Vec::new();
-    let _sent = runs.try_again(|message| {
+    let _sent = runs.try_again(offer, |message| {
         sent.push(message);
         true
     });
     sent
+}
+
+/// A Try again's message: the brain keeps the models choice it recorded.
+fn retry(request: u32) -> ControlToBrain {
+    ControlToBrain::EraseProfile {
+        request,
+        remove_models: false,
+    }
 }
 
 fn erase(request: u32) -> ControlToBrain {
@@ -321,16 +341,10 @@ fn a_maintenance_start_retries_after_incomplete_until_complete() {
                 } else {
                     left(Category::Logs)
                 },
-                retry: true
+                retry: Some(u64::from(request))
             })
         );
-        assert_eq!(
-            retried(&mut runs),
-            [ControlToBrain::EraseProfile {
-                request,
-                remove_models: false
-            }]
-        );
+        assert_eq!(retried(&mut runs), [retry(request)]);
         assert_eq!(
             status(&runs),
             EraseStatus::Maintenance(Maintenance::Retrying)
@@ -390,16 +404,56 @@ fn an_identical_incomplete_offers_a_new_retry() {
         remaining
     };
     let mut runs = maintenance(4, EraseState::Incomplete { remaining: both });
-    assert_eq!(retried(&mut runs).len(), 1);
+    assert_eq!(retried(&mut runs), [retry(1)]);
     runs.profile_erased(4, Some(1), EraseState::Incomplete { remaining: both }, true);
     assert_eq!(
         status(&runs),
         EraseStatus::Maintenance(Maintenance::Incomplete {
             remaining: both,
-            retry: true
+            retry: Some(2)
         })
     );
-    assert_eq!(retried(&mut runs).len(), 1);
+    assert_eq!(
+        retried_on(&mut runs, 1),
+        [],
+        "a second press made for the first offer spends nothing"
+    );
+    assert_eq!(retried_on(&mut runs, 2), [retry(2)]);
+}
+
+/// While a Try again is owed, an unasked frame neither answers it nor offers another; its own
+/// answer still lands.
+#[test]
+fn an_unasked_frame_never_answers_a_pending_retry() {
+    let logs = left(Category::Logs);
+    let mut runs = maintenance(4, EraseState::Incomplete { remaining: logs });
+    assert_eq!(retried(&mut runs), [retry(1)]);
+    for state in [
+        EraseState::Incomplete { remaining: logs },
+        EraseState::Erasing,
+        EraseState::Complete {
+            remote_confirmed: true,
+            others: 0,
+        },
+    ] {
+        assert_eq!(runs.profile_erased(4, None, state, true), None);
+    }
+    assert_eq!(
+        status(&runs),
+        EraseStatus::Maintenance(Maintenance::Retrying)
+    );
+    assert_eq!(retried(&mut runs), []);
+    assert_eq!(
+        runs.profile_erased(4, Some(1), EraseState::Incomplete { remaining: logs }, true),
+        Some(EraseUpdate::Incomplete(logs))
+    );
+    assert_eq!(
+        status(&runs),
+        EraseStatus::Maintenance(Maintenance::Incomplete {
+            remaining: logs,
+            retry: Some(2)
+        })
+    );
 }
 
 /// A refused or unsent Try again spends the press: the erase stays owed and nothing retries
@@ -408,18 +462,18 @@ fn an_identical_incomplete_offers_a_new_retry() {
 fn a_refused_retry_keeps_maintenance_without_an_offer() {
     let logs = left(Category::Logs);
     let mut runs = maintenance(4, EraseState::Incomplete { remaining: logs });
-    assert_eq!(runs.try_again(|_| false), Err(Refused::Offline));
+    assert_eq!(runs.try_again(1, |_| false), Err(Refused::Offline));
     assert_eq!(
         status(&runs),
         EraseStatus::Maintenance(Maintenance::Incomplete {
             remaining: logs,
-            retry: false
+            retry: None
         })
     );
-    assert_eq!(retried(&mut runs), []);
+    assert_eq!(retried_on(&mut runs, 1), []);
 
     let mut busy = maintenance(4, EraseState::Incomplete { remaining: logs });
-    assert_eq!(retried(&mut busy).len(), 1);
+    assert_eq!(retried(&mut busy), [retry(1)]);
     assert_eq!(
         busy.profile_erased(4, Some(1), EraseState::Busy, true),
         Some(EraseUpdate::Busy)
