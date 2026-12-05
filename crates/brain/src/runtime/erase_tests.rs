@@ -508,6 +508,7 @@ async fn a_finished_erase_is_the_next_connections_first_frame_once() {
     let scratch = Scratch::trusted("erase-receipt");
     let complete = EraseState::Complete {
         remote_confirmed: true,
+        others: 0,
     };
     let mut brain = patient_brain(&scratch, "");
     brain.owe_erase_receipt(complete);

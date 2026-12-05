@@ -3293,8 +3293,9 @@ fn persistent_stop_configuration_refusal_retires_motion_with_an_actionable_notic
             Source::Account,
         );
         this.runs_changed(cx).expect("semantic conversation update");
-        assert!(
-            !crate::presenter::tests::select(&mut this.presenter.input, GestureId(41)).is_empty()
+        assert_ne!(
+            crate::presenter::tests::select(&mut this.presenter.input, GestureId(41)).len(),
+            0
         );
         assert!(matches!(
             this.presenter.input.configure(&mut this.input_windows),

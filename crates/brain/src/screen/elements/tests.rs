@@ -229,8 +229,8 @@ fn depth_16_is_read_and_17_is_skipped_without_losing_siblings() {
     for (count, cut) in [(17, None), (18, Some(Cut::Depth))] {
         let mut source = FakeSource::flat(count + 1);
         source.nodes[0].children = vec![1, count];
-        for index in 1..count - 1 {
-            source.nodes[index].children = vec![index + 1];
+        for (index, node) in source.nodes[..count - 1].iter_mut().enumerate().skip(1) {
+            node.children = vec![index + 1];
         }
         let tree = run(&mut source, &limits);
         assert_eq!(tree.elements.len(), 18);
@@ -240,8 +240,8 @@ fn depth_16_is_read_and_17_is_skipped_without_losing_siblings() {
     }
     let mut source = FakeSource::flat(20);
     source.nodes[0].children = vec![1, 19];
-    for index in 1..18 {
-        source.nodes[index].children = vec![index + 1];
+    for (index, node) in source.nodes[..18].iter_mut().enumerate().skip(1) {
+        node.children = vec![index + 1];
     }
     source.fail_at = Some(19);
     let tree = run(&mut source, &limits);
@@ -585,15 +585,15 @@ fn page_tree(pages: &[(usize, usize)]) -> FakeSource {
     for &(inside, named) in pages {
         let host = next;
         source.nodes[host].children = (host + 1..host + 1 + inside).collect();
-        for node in host + 1..host + 1 + named {
-            source.nodes[node].name = "named".into();
+        for node in &mut source.nodes[host + 1..host + 1 + named] {
+            node.name = "named".into();
         }
         source.pages.push(host);
         roots.push(host);
         next = host + 1 + inside;
     }
-    for node in next..total {
-        source.nodes[node].name = "named".into();
+    for node in &mut source.nodes[next..total] {
+        node.name = "named".into();
     }
     source.nodes[0].children = roots.into_iter().chain(next..total).collect();
     source

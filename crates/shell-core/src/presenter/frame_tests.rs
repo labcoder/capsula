@@ -49,7 +49,7 @@ fn a_resting_drawing_changes_once_and_never_asks_to_repaint_again() {
 #[test]
 fn an_empty_scene_is_not_visible_and_its_removal_changes_the_sample_once() {
     let (mut presenter, now) = live();
-    assert!(controls(&begin(&mut presenter, LIVE, now)).is_empty());
+    assert_eq!(controls(&begin(&mut presenter, LIVE, now)).len(), 0);
     let empty = Sample {
         visible: false,
         changed: true,
@@ -174,7 +174,7 @@ fn a_cut_that_changes_nothing_keeps_the_rest_view_and_paint_observation() {
     let effects = presenter
         .completed(job.run(&mut Shaper), now)
         .expect("prepared on the kept rest");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(presenter.scenes[&LIVE].ready.len(), 1);
 }
 
@@ -237,7 +237,7 @@ fn a_frame_its_view_refuses_clears_its_scene_and_stays_cleared() {
     );
     assert!(presenter.scenes.is_empty());
     assert_eq!(presenter.frames.borrow().ids(), [None; 4]);
-    assert!(controls(&begin(&mut presenter, LIVE, now)).is_empty());
+    assert_eq!(controls(&begin(&mut presenter, LIVE, now)).len(), 0);
     assert!(presenter.scenes.is_empty(), "a later begin can't undo it");
 }
 
@@ -293,7 +293,7 @@ fn a_frame_that_fails_to_paint_paints_no_more_and_clears_its_scene_once() {
         assert!(presenter.scenes.is_empty());
         assert_eq!(presenter.frames.borrow().ids(), [None; 4]);
         assert!(presenter.paint_failed().is_empty(), "cleared once");
-        assert!(controls(&begin(&mut presenter, LIVE, now)).is_empty());
+        assert_eq!(controls(&begin(&mut presenter, LIVE, now)).len(), 0);
         assert!(presenter.scenes.is_empty(), "a later begin can't undo it");
     }
 }
@@ -408,7 +408,7 @@ fn a_late_answer_from_an_older_epoch_changes_nothing() {
         let revision = presenter.scenes[&LIVE].state.view().revision();
         let effects =
             acknowledge(presenter, LIVE, revision, kept(LIVE).cut, now).expect("a replacing cut");
-        assert!(controls(&effects).is_empty());
+        assert_eq!(controls(&effects).len(), 0);
     };
     let hide = |presenter: &mut Presenter, _: Instant| presenter.frames.borrow_mut().hide();
     let cases: [(&str, Event); 3] = [

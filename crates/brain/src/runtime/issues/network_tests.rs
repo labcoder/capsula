@@ -39,7 +39,7 @@ struct Script {
 impl Http for Arc<Script> {
     fn execute(&self, request: Request) -> impl Future<Output = Result<Response, HttpError>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        assert!(request.fields.is_empty());
+        assert_eq!(request.fields.len(), 0);
         let step = {
             let mut steps = self.steps.lock().unwrap();
             let at = steps

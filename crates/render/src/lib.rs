@@ -5,6 +5,8 @@
 //! all that cross (docs/development/render.md).
 
 mod cache;
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixture;
 mod handle;
 mod input;
 pub mod limits;

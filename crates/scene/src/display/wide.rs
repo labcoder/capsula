@@ -252,10 +252,6 @@ fn advance(ch: char, profile: Option<&TextMetricsV1>) -> f32 {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::float_cmp,
-    reason = "the helper rounds results to a thousandth of a pixel"
-)]
 mod tests {
     use super::*;
 

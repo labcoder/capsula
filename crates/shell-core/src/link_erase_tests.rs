@@ -177,6 +177,7 @@ fn a_maintenance_start_stays_connected_without_settings_and_takes_try_again() {
     assert_eq!(read(&link.control), erase(2));
     let complete = EraseState::Complete {
         remote_confirmed: true,
+        others: 0,
     };
     report(&link.control, Some(2), complete);
     assert_eq!(erased(next(&events)), (generation, Some(2), complete));

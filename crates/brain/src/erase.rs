@@ -69,8 +69,9 @@ impl Models {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Owed {
     pub(crate) models: Models,
-    /// The credentials are proved gone; only their authority's files may be left.
-    proved: bool,
+    /// The credentials are proved gone, and this many generation names other profiles wrote were
+    /// left; only their authority's files may be left.
+    proved: Option<u32>,
 }
 
 /// The folders an erase empties besides the local product folder, which is the profile lock's.
@@ -101,12 +102,18 @@ pub(crate) fn owed(local: &Path) -> Result<Option<Owed>, Untrusted> {
         Err(Untrusted::Missing) => return Ok(None),
         held => held?,
     };
-    let mut found = [false; MARKERS.len()];
+    let mut found = [None; MARKERS.len()];
     for (found, name) in found.iter_mut().zip(MARKERS) {
-        *found = platform::marker(&local.join(name))?.is_some();
+        *found = platform::marker(&local.join(name))?
+            .map(|marker| marker.metadata().map(|metadata| metadata.len()))
+            .transpose()
+            .map_err(|_| Untrusted::Io)?;
     }
     let [keep, remove, keep_proved, remove_proved] = found;
-    let models = match (keep || keep_proved, remove || remove_proved) {
+    let models = match (
+        keep.or(keep_proved).is_some(),
+        remove.or(remove_proved).is_some(),
+    ) {
         (true, true) => return Err(Untrusted::Unsafe),
         (true, false) => Models::Keep,
         (false, true) => Models::Remove,
@@ -114,7 +121,13 @@ pub(crate) fn owed(local: &Path) -> Result<Option<Owed>, Untrusted> {
     };
     Ok(Some(Owed {
         models,
-        proved: keep_proved || remove_proved,
+        // A proof is one byte longer than the count it found, so a resume never asks the store
+        // again, and an empty one, left by a stop before its length was set, proves nothing: the
+        // authority is deleted only after the length is, so the erase can verify again.
+        proved: keep_proved
+            .or(remove_proved)
+            .and_then(|len| len.checked_sub(1))
+            .map(|count| u32::try_from(count).unwrap_or(u32::MAX)),
     }))
 }
 
@@ -146,24 +159,29 @@ pub(crate) fn remote_confirmed(local: &Path) -> bool {
 /// Erases the profile `lock` holds, which must owe an erase, and removes its markers once
 /// nothing is left. It blocks; it runs at start, before logging, the store or the vault open.
 /// `forget_container` deletes the voice worker's container, which is outside these folders.
+///
+/// # Errors
+/// What's still on this computer. A complete erase answers how many generation names other
+/// profiles wrote its proof found in the credential store, never touched; the proof's length,
+/// one more than that count, keeps it for a resume, which never asks the store again.
 pub(crate) fn run<S: CredentialStore>(
     lock: &Arc<SessionLock>,
     profile: &Profile,
     credentials: S,
     service: &str,
     forget_container: impl FnOnce() -> std::io::Result<()>,
-) -> Remaining {
+) -> Result<u32, Remaining> {
     let mut refused = Remaining::default();
     refused.add(Category::Other);
     let local = lock.data_dir();
     let Ok(_held) = platform::hold_chain(local) else {
-        return refused;
+        return Err(refused);
     };
     let Ok(Some(owed)) = owed(local) else {
-        return refused;
+        return Err(refused);
     };
     if !profile.fits(local) {
-        return refused;
+        return Err(refused);
     }
     let mut remaining = Remaining::default();
     // Written over the old settings before anything goes, so a retry after a crash still knows
@@ -182,11 +200,20 @@ pub(crate) fn run<S: CredentialStore>(
     if kept.is_none() {
         remaining.add(Category::Models);
     }
-    let proved = owed.proved
-        || (matches!(
-            Vault::erase(credentials, service, Arc::clone(lock)),
-            Erased::Clean
-        ) && platform::mark(&local.join(owed.models.proved())).is_ok());
+    // A resumed proof is flushed again too: its length may be visible before it's durable, and
+    // the authority goes only once the proof is.
+    let others = owed
+        .proved
+        .or_else(
+            || match Vault::erase(credentials, service, Arc::clone(lock)) {
+                Erased::Clean { others } => Some(others),
+                Erased::Remains => None,
+            },
+        )
+        .filter(|&others| {
+            platform::mark_len(&local.join(owed.models.proved()), u64::from(others) + 1).is_ok()
+        });
+    let proved = others.is_some();
     if !proved {
         remaining.add(Category::Connections);
     }
@@ -236,7 +263,7 @@ pub(crate) fn run<S: CredentialStore>(
             remaining.add(Category::Other);
         }
     }
-    remaining
+    others.filter(|_| remaining.is_empty()).ok_or(remaining)
 }
 
 /// Sweeps until a pass finds nothing to delete, starting no pass once `deadline` has passed,

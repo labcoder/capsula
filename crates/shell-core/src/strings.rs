@@ -328,6 +328,7 @@ texts! {
 
     // Delete everything
     EraseTooOld => "erase-too-old",
+    EraseOthersLeft => "erase-others-left",
 
     // Onboarding
     OnboardingClose => "onboarding-close",
@@ -576,6 +577,15 @@ impl Strings {
         let mut args = FluentArgs::new();
         args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
         self.format(text.id(), Some(&args))
+    }
+
+    /// A complete erase's note that `count` credentials other profiles wrote are still in the
+    /// credential store.
+    pub fn erase_others_left(&self, count: u32) -> String {
+        let mut args = FluentArgs::new();
+        args.set("app", kumochi_protocol::constants::DISPLAY_NAME);
+        args.set("count", count);
+        self.format(Text::EraseOthersLeft.id(), Some(&args))
     }
 
     /// Loads the English catalog compiled into the binary.
@@ -865,6 +875,24 @@ mod tests {
             Strings::english().with_app(Text::EraseTooOld),
             format!(
                 "This profile was made by an older version of {app} and can't be erased, so nothing was deleted. Start a fresh profile instead."
+            )
+        );
+    }
+
+    #[test]
+    fn a_complete_erase_counts_the_other_profiles_sign_ins_it_left() {
+        let app = kumochi_protocol::constants::DISPLAY_NAME;
+        let strings = Strings::english();
+        assert_eq!(
+            strings.erase_others_left(1),
+            format!(
+                "1 other {app} sign-in entry was left in Windows Credential Manager. This profile didn't create it, so it wasn't touched. It may belong to another copy of {app} or an earlier install."
+            )
+        );
+        assert_eq!(
+            strings.erase_others_left(7),
+            format!(
+                "7 other {app} sign-in entries were left in Windows Credential Manager. This profile didn't create them, so they weren't touched. They may belong to another copy of {app} or an earlier install."
             )
         );
     }

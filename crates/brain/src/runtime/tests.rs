@@ -1022,13 +1022,7 @@ async fn a_step_finished_after_stop_never_reaches_the_shell_or_the_store() {
     assert_eq!(ended, Ended::Lost);
     brain.close().await;
     let store = Store::open(&scratch.db()).expect("reopen");
-    assert!(
-        store
-            .pages()
-            .search_ids("closed")
-            .expect("search")
-            .is_empty()
-    );
+    assert_eq!(store.pages().search_ids("closed").expect("search").len(), 0);
     // The replacement run may or may not commit its own step before the shell hangs up.
     assert!(
         store

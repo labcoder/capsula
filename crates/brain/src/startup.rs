@@ -236,7 +236,7 @@ impl Lifecycle {
     async fn maintain(
         &mut self,
         profile: &Arc<SessionLock>,
-        erase: impl Fn(&Arc<SessionLock>) -> Remaining + Clone + Send + 'static,
+        erase: impl Fn(&Arc<SessionLock>) -> Result<u32, Remaining> + Clone + Send + 'static,
         store: impl FnOnce(u32, &Capability) -> Result<(), credential::CredentialError>,
         delete: impl FnOnce(u32) -> Result<(), credential::CredentialError>,
     ) -> Result<Option<EraseState>, BrainError> {
@@ -250,7 +250,7 @@ impl Lifecycle {
     async fn serve_erase(
         &mut self,
         profile: &Arc<SessionLock>,
-        erase_profile: impl Fn(&Arc<SessionLock>) -> Remaining + Clone + Send + 'static,
+        erase_profile: impl Fn(&Arc<SessionLock>) -> Result<u32, Remaining> + Clone + Send + 'static,
         store: impl FnOnce(u32, &Capability) -> Result<(), credential::CredentialError>,
     ) -> Result<Option<EraseState>, BrainError> {
         let remote_confirmed = erase::remote_confirmed(profile.data_dir());
@@ -258,13 +258,12 @@ impl Lifecycle {
         let erase = move || {
             let lock = Arc::clone(&lock);
             let erase_profile = erase_profile.clone();
-            tokio::task::spawn_blocking(move || {
-                let remaining = erase_profile(&lock);
-                if remaining.is_empty() {
-                    EraseState::Complete { remote_confirmed }
-                } else {
-                    EraseState::Incomplete { remaining }
-                }
+            tokio::task::spawn_blocking(move || match erase_profile(&lock) {
+                Ok(others) => EraseState::Complete {
+                    remote_confirmed,
+                    others,
+                },
+                Err(remaining) => EraseState::Incomplete { remaining },
             })
         };
         let first = ipc::attempt(erase()).await;
@@ -278,8 +277,10 @@ impl Lifecycle {
             .pipes
             .maintain(&identity, || epochs.reserve(incarnation), first, erase)
             .await?;
-        Ok((maintained == Maintained::Complete)
-            .then_some(EraseState::Complete { remote_confirmed }))
+        Ok(match maintained {
+            Maintained::Complete(complete) => Some(complete),
+            Maintained::Quit => None,
+        })
     }
 
     /// The restart barrier after an erase that may be recorded (design v4, amendment 3): the shell
@@ -495,7 +496,7 @@ enum Checkpoint {
 }
 
 /// Erases the profile `lock` holds, with the platform's credential store, folders and container.
-fn erase_profile(lock: &Arc<SessionLock>) -> Remaining {
+fn erase_profile(lock: &Arc<SessionLock>) -> Result<u32, Remaining> {
     let credentials = platform::credential::admitted_store();
     match (erase_roots(lock.data_dir()), credentials) {
         (Ok(profile), Ok(credentials)) => {
@@ -511,7 +512,7 @@ fn erase_profile(lock: &Arc<SessionLock>) -> Remaining {
             if credentials.is_err() {
                 remaining.add(Category::Connections);
             }
-            remaining
+            Err(remaining)
         }
     }
 }

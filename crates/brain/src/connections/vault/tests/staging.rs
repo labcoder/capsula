@@ -557,7 +557,7 @@ fn a_rejected_paste_is_deleted_only_in_the_staging_store() {
         vault.adopt_anthropic_paste(plan.generation),
         Err(PasteError::Key(KeyError::Rejected(_)))
     ));
-    assert!(staging.names().is_empty());
+    assert_eq!(staging.names().len(), 0);
     let names = private.names();
     assert!(decoys.iter().all(|name| names.contains(name)));
     assert_eq!(loaded(&mut vault).as_deref(), Some(OLD));

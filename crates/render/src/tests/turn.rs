@@ -38,7 +38,7 @@ use crate::{
 };
 #[cfg(windows)]
 use crate::{
-    BuildInput, Drawn, Failure, FrameBuf, Gpu, HostEnd, Sheet, Swap, View,
+    BuildInput, Drawn, Failure, FrameBuf, Gpu, HostEnd, Mesh, Sheet, Swap, View,
     limits::{GPU_BUDGET, MAX_IN_FLIGHT, UPLOADED},
     stage::{Raster, Step, TRACE, Woke, dispatch, probe},
 };
@@ -738,6 +738,10 @@ fn a_refused_surface_leaves_no_window_and_open_retire_open_then_succeeds() {
     });
     rig.turn();
     let failed = (rig.reports(), probe::hosts(), rig.stage.window().is_none());
+    assert!(
+        rig.stage.device().is_none(),
+        "a refused open leaves no device"
+    );
     rig.stage
         .lend(crate::Gpu::software(GPU_BUDGET).expect("Direct3D 12's software adapter"));
     rig.send(Control::Open {
@@ -833,6 +837,10 @@ fn a_window_not_proved_gone_stays_held_refuses_a_second_and_the_guard_names_it()
     });
     rig.turn();
     let answered = rig.reports();
+    assert!(
+        rig.stage.device().is_some(),
+        "a host not proved gone keeps its device"
+    );
     let Rig { stage, events, .. } = rig;
     drop(stage);
     let stopped = reports(&events);
@@ -1374,7 +1382,7 @@ fn settle(rig: &mut Rig) {
             Turn::Idle(due) => due,
             Turn::End => panic!("the stage ended before its device came to rest"),
         };
-        let rested = rig.stage.device().is_some_and(|gpu| gpu.rested());
+        let rested = rig.stage.device().is_none_or(|gpu| gpu.rested());
         let quiet = now + Duration::from_millis(50);
         let until = if rested { quiet } else { end };
         let woke = rig
@@ -1466,36 +1474,118 @@ fn a_device_removed_at_rest_ends_the_host_unasked_and_the_next_host_draws() {
 
 #[cfg(windows)]
 #[test]
-fn a_device_removed_between_hosts_is_dropped_and_the_next_host_draws() {
+fn the_last_host_s_retire_drops_its_device_and_the_next_open_draws_on_a_new_one() {
+    let (mut rig, host, _) = opened();
+    let one = shape(1);
+    rig.list(host, &[(1, &one, None)], Some(rig.batch(&[&one])));
+    settle(&mut rig);
+    let shown = answers(&rig.reports());
+    let retire = RequestId::next();
+    rig.send(Control::Retire {
+        request: retire,
+        host,
+    });
+    rig.turn();
+    assert_eq!(shown, [(earned(&[Outcome::Presented]), Some(1))]);
+    assert_eq!(
+        rig.reports(),
+        [Report::Retired {
+            request: retire,
+            host,
+            gone: true
+        }]
+    );
+    assert_eq!(
+        (rig.stage.device().is_none(), Gpu::poisoned()),
+        (true, false),
+        "a stage with no host holds no device, and nothing was forgotten"
+    );
+    redraws(&mut rig);
+}
+
+#[cfg(windows)]
+#[test]
+fn the_last_host_s_retire_gives_back_the_mesh_and_the_label_raster_and_the_next_open_remakes_them()
+{
+    let holds = |rig: &Rig| {
+        (
+            rig.stage.mesh_reserved(),
+            rig.stage.label_page().1.is_some(),
+        )
+    };
+    let presented = vec![(earned(&[Outcome::Presented]), Some(1))];
+    let (mut rig, host, _) = opened();
+    let labelled = super::cache(3, 1, &[super::label("a")]);
+    rig.list(host, &[(3, &labelled, None)], Some(rig.batch(&[&labelled])));
+    settle(&mut rig);
+    let held = (Mesh::BYTES, true);
+    assert_eq!(
+        (answers(&rig.reports()), holds(&rig)),
+        (presented.clone(), held),
+        "a drawing host holds the mesh at its cap and a made raster"
+    );
+    let retire = RequestId::next();
+    rig.send(Control::Retire {
+        request: retire,
+        host,
+    });
+    rig.turn();
+    let retired = Report::Retired {
+        request: retire,
+        host,
+        gone: true,
+    };
+    assert_eq!(
+        (rig.reports(), holds(&rig)),
+        (vec![retired], (size_of::<Mesh>(), false)),
+        "a stage with no host holds neither"
+    );
+    let (next, _) = open(&mut rig);
+    rig.list(next, &[(3, &labelled, None)], Some(rig.batch(&[&labelled])));
+    settle(&mut rig);
+    assert_eq!(
+        (answers(&rig.reports()), holds(&rig)),
+        (presented, held),
+        "the next host draws its labels on a mesh reserved at its cap again"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_device_no_host_holds_goes_once_its_rest_is_proved_with_nothing_more_asked() {
+    let mut rig = rig();
+    let view = View {
+        origin: [0.0; 2],
+        scale: 1.0,
+    };
+    let gpu = rig.stage.device().expect("the lent device");
+    let target = gpu.target(8, 8).expect("a target");
+    gpu.draw(&target, &FrameBuf::new(), None, &[], view)
+        .expect("a draw hands the device work");
+    assert!(!gpu.rested(), "work handed, rest unproved");
+    settle(&mut rig);
+    assert_eq!(
+        (rig.reports(), rig.stage.device().is_none(), Gpu::poisoned()),
+        (Vec::new(), true, false),
+        "the read that proves rest drops the device no host holds"
+    );
+    drop(target);
+    redraws(&mut rig);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_device_removed_with_no_host_is_dropped_at_the_read_and_the_next_host_draws() {
     super::gpu::surface::in_child_at(
         concat!(
             "tests::turn::",
-            "a_device_removed_between_hosts_is_dropped_and_the_next_host_draws"
+            "a_device_removed_with_no_host_is_dropped_at_the_read_and_the_next_host_draws"
         ),
         || {
-            let (mut rig, host, _) = opened();
-            let one = shape(1);
-            rig.list(host, &[(1, &one, None)], Some(rig.batch(&[&one])));
-            settle(&mut rig);
-            let shown = answers(&rig.reports());
-            let retire = RequestId::next();
-            rig.send(Control::Retire {
-                request: retire,
-                host,
-            });
-            settle(&mut rig);
-            let retired = rig.reports();
-            rig.stage.device().expect("the device is kept").remove();
+            // The rig lends a device before the first open, so one is held with no host.
+            let mut rig = rig();
+            rig.stage.device().expect("the lent device").remove();
             let woke = unasked(&mut rig);
-            assert_eq!(shown, [(earned(&[Outcome::Presented]), Some(1))]);
-            assert_eq!(
-                retired,
-                [Report::Retired {
-                    request: retire,
-                    host,
-                    gone: true
-                }]
-            );
             assert_eq!(woke, Some(Woke::Device), "the removal wakes the stage");
             assert_eq!(
                 (rig.reports(), Gpu::poisoned(), rig.stage.device().is_none()),
@@ -1516,28 +1606,9 @@ fn an_open_that_meets_a_device_removed_at_rest_first_opens_on_a_new_device() {
             "an_open_that_meets_a_device_removed_at_rest_first_opens_on_a_new_device"
         ),
         || {
-            let (mut rig, host, _) = opened();
-            let one = shape(1);
-            rig.list(host, &[(1, &one, None)], Some(rig.batch(&[&one])));
-            settle(&mut rig);
-            let shown = answers(&rig.reports());
-            let retire = RequestId::next();
-            rig.send(Control::Retire {
-                request: retire,
-                host,
-            });
-            settle(&mut rig);
-            let retired = rig.reports();
-            assert_eq!(shown, [(earned(&[Outcome::Presented]), Some(1))]);
-            assert_eq!(
-                retired,
-                [Report::Retired {
-                    request: retire,
-                    host,
-                    gone: true
-                }]
-            );
-            rig.stage.device().expect("the device is kept").remove();
+            // The rig lends a device before the first open, so one is held with no host.
+            let mut rig = rig();
+            rig.stage.device().expect("the lent device").remove();
             // No turn reads the removal before the open is taken.
             redraws(&mut rig);
             assert!(!Gpu::poisoned(), "nothing was forgotten");
@@ -1828,14 +1899,30 @@ fn a_missing_family_fails_every_label_and_the_raster_is_tried_once() {
         super::cache(2, 1, &[super::label("b")]),
     );
     trace();
-    for (scene, view) in [(1, &one), (2, &two)] {
-        rig.list(host, &[(scene, view, None)], Some(rig.batch(&[view])));
-        rig.turn();
-    }
+    rig.list(host, &[(1, &one, None)], Some(rig.batch(&[&one])));
+    rig.turn();
+    let first = answers(&rig.reports());
+    rig.send(Control::Retire {
+        request: RequestId::next(),
+        host,
+    });
+    rig.turn();
+    let retired = rig.reports();
+    assert!(
+        matches!(retired[..], [Report::Retired { gone: true, .. }]),
+        "{retired:?}"
+    );
+    let (next, _) = open(&mut rig);
+    rig.list(next, &[(2, &two, None)], Some(rig.batch(&[&two])));
+    rig.turn();
     let made = traced().into_iter().filter(|step| *step == Step::Raster);
-    assert_eq!(made.count(), 1, "a refused raster is remembered");
     assert_eq!(
-        answers(&rig.reports()),
+        made.count(),
+        1,
+        "a refused raster is remembered, past the last host's retire too"
+    );
+    assert_eq!(
+        [first, answers(&rig.reports())].concat(),
         [(earned(&[Outcome::Failed(Failure::Label)]), Some(0)); 2]
     );
 }

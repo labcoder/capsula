@@ -203,7 +203,7 @@ fn measure_motion_heavy_prepared_tip_admission_and_clear() {
             let effects = mirror.clear(now).expect("clear full histories");
             drop(effects);
             let cleared = start.elapsed().as_nanos();
-            assert!(super::scene_ids(&mirror).is_empty());
+            assert_eq!(super::scene_ids(&mirror).len(), 0);
             if iteration >= 5 {
                 admissions.extend_from_slice(&elapsed);
                 clears.push(cleared);
@@ -484,7 +484,7 @@ fn native_maximal_content_is_refused_as_paint_work() {
                     let index = u32::try_from(index).expect("64 steps");
                     let effects = commit(&mut presenter, id, index, source, now)
                         .expect("legal maximal content");
-                    assert!(controls(&effects).is_empty());
+                    assert_eq!(controls(&effects).len(), 0);
                     running.extend(super::jobs(effects));
                 }
                 let mut refusals = Vec::new();

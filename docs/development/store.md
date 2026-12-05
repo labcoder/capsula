@@ -622,8 +622,10 @@ Each category goes through the code that already owns its deletion: the store's 
 (`kumochi.db` and its side files, the purge's copies) and Claude Code's folder through the
 checked delete, logs and models through the model storage's unlink (a file another process still
 has open loses its name at once), credentials through `Vault::erase`. Once the credentials are
-proved gone, `erase-<choice>.proved` is made before their authority is deleted; a resume that
-finds it never asks the credential store again. Claude Code's own lock, opened or made without following a
+proved gone, `erase-<choice>.proved` is made before their authority is deleted, one byte longer
+than the count of other profiles' credentials the proof found; a resume that finds it reports that
+count, flushes it again before the authority goes and never asks the credential store again. An empty one, from a stop before its length was
+set, proves nothing, and the erase verifies again while the authority is still there. Claude Code's own lock, opened or made without following a
 link, is held while its folder goes, so no lane or other brain starts inside it. An empty lock
 file holds no data, so it stays, like the profile lock, and is never reported; one with anything
 in it is Claude Code's data and is reported until it's gone. The voice worker's container is outside these folders and is

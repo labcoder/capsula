@@ -105,7 +105,7 @@ fn unavailable_saved_sign_in_explains_each_reason_and_only_offers_the_local_chec
             },
         ));
         if reason == SavedSignInFailure::Changed {
-            assert!(allowed(&accounts).is_empty());
+            assert_eq!(allowed(&accounts).len(), 0);
         } else {
             assert_eq!(allowed(&accounts), [AccountOp::CheckSavedSignIn]);
         }

@@ -3,15 +3,17 @@
 //! thread.
 
 use std::cell::Cell;
-use std::future::{Future, poll_fn};
+use std::future::{Future, Pending, poll_fn};
 use std::pin::{Pin, pin};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime};
 
-use async_channel::{Receiver, RecvError, Sender};
+use async_channel::{Receiver, RecvError, Sender, TryRecvError};
 use kumochi_protocol::message::{
     AudioSession, CaptureFor, ControlToBrain, DockPosition, GestureId, LeaseGeneration, Narration,
 };
+use kumochi_render::Event as StageEvent;
+use kumochi_scene::text::Bounded;
 use kumochi_shell_core::chat_notice::Source;
 use kumochi_shell_core::input::TalkHeld;
 use kumochi_shell_core::link::{
@@ -32,11 +34,12 @@ use kumochi_shell_core::presence::surface::{
 use kumochi_shell_core::presence::wanted::{
     Ending, Event as SurfaceEvent, Front, PeekEvent, Primary,
 };
-use kumochi_shell_core::presenter::{Naming, Refuser};
+use kumochi_shell_core::presenter::{Completion, Naming, Refuser};
 use kumochi_shell_core::settings::{Save, Settings, Update};
 
 use super::backstop::{Backstop, Order};
 use super::capture::{Answer, Ask, Capture, Held, Refusal, Reply, Stand};
+use crate::drawing::{Drawings, Driver, Events};
 use crate::ui::theme::Backdrop;
 
 /// How long a request that asks the UI thread for something new, a bind or a place, waits for its
@@ -47,44 +50,13 @@ use crate::ui::theme::Backdrop;
 // session measures the bind's before anything relies on this number.
 pub(crate) const ANSWER: Duration = Duration::from_secs(1);
 
-/// Kumo's facts as the pump tells the root: what holds now, and what takes a completion's hop's
-/// place at its end, which no event marks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Told {
-    pub(crate) facts: Facts,
-    pub(crate) then: Option<(Instant, Facts)>,
-}
-
-impl Told {
-    /// Before the link has connected, which is where the pump and the root both start.
-    pub(crate) const UNLINKED: Self = Self::only(Facts {
-        link: LinkState::Connecting,
-        ..Facts::READY
-    });
-
-    /// Facts nothing is known to follow.
-    pub(crate) const fn only(facts: Facts) -> Self {
-        Self { facts, then: None }
-    }
-
-    /// As told, until what follows has taken the hop's place.
-    fn settled(self, now: Instant) -> Self {
-        match self.then {
-            Some((end, next)) if now >= end => Self::only(next),
-            _ => self,
-        }
-    }
-
-    /// The facts at `now`.
-    pub(crate) fn at(self, now: Instant) -> Facts {
-        self.settled(now).facts
-    }
-}
+/// Kumo's facts as the pump tells the root.
+pub(crate) use kumochi_shell_core::presence::kumo::Told;
 
 /// The turns the pump takes in one poll before it returns once, already woken, so the engine polls
-/// its other tasks (an answer's waiter, a close press, the quit) before more of a backlog: two, one
-/// for each route, so a poll takes at most two of the link's 256-event batches, or one and a
-/// native event.
+/// its other tasks (an answer's waiter, a close press, the quit) before more of a backlog: one for
+/// each route, so with two routes a poll takes at most two of the link's 256-event batches, or one
+/// and a native event; the drawing's stage route makes it three.
 const TURNS: usize = 2;
 
 /// What the root does after an event.
@@ -184,6 +156,15 @@ pub(crate) enum NativeEvent {
     /// The richest backdrop the system can draw now: Blurred on Windows 11 with transparency
     /// effects on.
     Drawable(Backdrop),
+    /// A drawing's preparation finished off the engine thread.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "nothing builds the drawing owner until the switch"
+        )
+    )]
+    Prepared(Box<Completion>),
 }
 
 /// What the dock's keys tell the pump: no key, layout or content.
@@ -342,13 +323,38 @@ pub(crate) struct Verdict {
     pub(crate) ms: u64,
 }
 
+/// What the shell does with scene traffic.
+enum Scenes {
+    /// No drawing surface: each frame's credit, and a refusal of the scene a call draws on.
+    Refused(Refuser),
+    /// The drawing owner, which only tests build until drawings are switched on.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "nothing builds the drawing owner until the switch"
+        )
+    )]
+    Drawn(Box<Drawings>),
+}
+
+/// The refuser's state, or only that the drawing owner is in place.
+impl std::fmt::Debug for Scenes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(refuser) => f.debug_tuple("Refused").field(refuser).finish(),
+            Self::Drawn(_) => f.write_str("Drawn"),
+        }
+    }
+}
+
 /// The link and the shell's windows as this shell follows them, owned by the root's pump alone.
 #[derive(Debug)]
 pub(crate) struct Shell {
     link: LinkHandle,
     /// The open connection; every grant and refusal goes through it.
     session: Option<Session>,
-    scenes: Refuser,
+    scenes: Scenes,
     /// Asked to quit: final.
     quit: bool,
     /// The hidden main window, bound as the dock's surface.
@@ -393,7 +399,7 @@ impl Shell {
         Self {
             link,
             session: None,
-            scenes: Refuser::default(),
+            scenes: Scenes::Refused(Refuser::default()),
             quit: false,
             dock: Binding::new(Slot::Dock),
             placing: Dock::new(ANSWER),
@@ -417,6 +423,75 @@ impl Shell {
             watch_failed: false,
             drawable: Backdrop::Solid,
             owed: Vec::new(),
+        }
+    }
+
+    /// The same shell with the drawing owner in place of the refuser.
+    #[cfg(test)]
+    pub(crate) fn drawing(link: LinkHandle, drawings: Drawings) -> Self {
+        Self {
+            scenes: Scenes::Drawn(Box::new(drawings)),
+            ..Self::new(link)
+        }
+    }
+
+    /// Runs `then` on the drawing owner's port, if this shell has one, and hands the root what it
+    /// asked; a sealed session's end forgets attention, as the refuser's seal does.
+    fn drive<R>(&mut self, then: impl FnOnce(&mut Driver<'_>) -> R) -> Option<R> {
+        let Scenes::Drawn(drawings) = &mut self.scenes else {
+            return None;
+        };
+        let out = then(&mut Driver {
+            link: &self.link,
+            session: &mut self.session,
+            prefs: &self.prefs,
+            drawings,
+        });
+        for act in drawings.take_acts() {
+            if matches!(act, Act::End(..)) {
+                self.attention.disconnected();
+            }
+            self.owed.push(Owed::Act(act));
+        }
+        Some(out)
+    }
+
+    /// The session is gone: nothing more is credited, refused or drawn for it.
+    fn forget_scenes(&mut self) {
+        if let Scenes::Refused(refuser) = &mut self.scenes {
+            refuser.disconnected();
+        }
+        #[expect(
+            clippy::redundant_closure_for_method_calls,
+            reason = "the method's path fixes the driver's lifetime before the borrow names it"
+        )]
+        self.drive(|driver| driver.ended());
+    }
+
+    /// One of the drawing stage's events.
+    pub(crate) fn stage(&mut self, event: StageEvent) {
+        self.drive(|driver| driver.stage(event));
+    }
+
+    /// The drawing's deadline came.
+    pub(crate) fn due(&mut self, now: Instant) {
+        self.drive(|driver| driver.due(now));
+    }
+
+    /// What the drawing is owed after an event; the deadline to wake it at.
+    pub(crate) fn drawn(&mut self) -> Option<Instant> {
+        #[expect(
+            clippy::redundant_closure_for_method_calls,
+            reason = "the method's path fixes the driver's lifetime before the borrow names it"
+        )]
+        let at = self.drive(|driver| driver.settle());
+        at.flatten()
+    }
+
+    /// Settles the stage's events the pump took but won't apply.
+    fn drain(&mut self, events: &Events) {
+        if let Scenes::Drawn(drawings) = &mut self.scenes {
+            drawings.drain(events);
         }
     }
 
@@ -632,6 +707,10 @@ impl Shell {
             NativeEvent::Tick => {
                 self.capture.tick(now);
                 self.surface(SurfaceEvent::Tick, now);
+                None
+            }
+            NativeEvent::Prepared(done) => {
+                self.drive(|driver| driver.prepared(*done));
                 None
             }
         };
@@ -919,7 +998,7 @@ impl Shell {
         // As a scene's refusal: a lapse the brain can't hear ends its connection.
         if let Some(session) = self.session.take() {
             session.close();
-            self.scenes.disconnected();
+            self.forget_scenes();
             self.attention.disconnected();
             self.owed
                 .push(Owed::Act(Act::End(self.link.clone(), session)));
@@ -977,14 +1056,21 @@ impl Shell {
         }
         let act = match event {
             LinkEvent::Connected(session) => {
-                self.scenes.connected(session.generation());
+                if let Scenes::Refused(refuser) = &mut self.scenes {
+                    refuser.connected(session.generation());
+                }
                 let open = session.open();
                 self.session = Some(session);
+                #[expect(
+                    clippy::redundant_closure_for_method_calls,
+                    reason = "the method's path fixes the driver's lifetime before the borrow names it"
+                )]
+                self.drive(|driver| driver.connected());
                 open.then_some(Act::Opened)
             }
             LinkEvent::State(state) => {
                 self.session = None;
-                self.scenes.disconnected();
+                self.forget_scenes();
                 self.prefs.disconnected();
                 match state {
                     // A placed dock's tray may offer Retry; the shell waits only once it shows.
@@ -1008,12 +1094,33 @@ impl Shell {
                 generation,
                 message,
                 bytes,
-            } => self.frame(generation, scene_naming(&message), bytes),
+            } => match self.drive(|driver| driver.data(generation, bytes)) {
+                Some(()) => None,
+                None => self.frame(generation, scene_naming(&message), bytes),
+            },
             LinkEvent::SceneData {
                 generation,
                 frame,
                 bytes,
-            } => self.frame(generation, scene_naming(&frame), bytes),
+            } => {
+                if matches!(self.scenes, Scenes::Drawn(_)) {
+                    self.drive(|driver| driver.scene(generation, frame, bytes));
+                    None
+                } else {
+                    self.frame(generation, scene_naming(&frame), bytes)
+                }
+            }
+            // Control lists owe no credit; the drawing owner learns the connection's scenes.
+            LinkEvent::ScenesV1 { generation, scenes } => {
+                self.drive(|driver| driver.described(generation, &scenes));
+                None
+            }
+            LinkEvent::Scenes(_) => {
+                if let Some(generation) = self.session.as_ref().map(Session::generation) {
+                    self.drive(|driver| driver.described(generation, &Bounded::default()));
+                }
+                None
+            }
             LinkEvent::Settings {
                 generation,
                 view,
@@ -1057,9 +1164,6 @@ impl Shell {
             | LinkEvent::CaptureFailed { .. }
             // Stale: an error from another connection, or with none open, has no save to undo.
             | LinkEvent::Error { .. }
-            // Control lists owe no credit.
-            | LinkEvent::Scenes(_)
-            | LinkEvent::ScenesV1 { .. }
             // State the brain pushes unasked, on connect or on change, owes no reply.
             | LinkEvent::Account { .. }
             | LinkEvent::Connections { .. }
@@ -1121,9 +1225,10 @@ impl Shell {
     /// One delivered frame: its credit on its own connection, then a refusal of the scene a call
     /// draws on. A refusal the mailbox won't take seals the connection, as in the GPUI shell.
     fn frame(&mut self, generation: u64, naming: Option<Naming<'_>>, bytes: u32) -> Option<Act> {
-        let disposal = self
-            .scenes
-            .data(generation, naming.unwrap_or(Naming::Other), bytes)?;
+        let Scenes::Refused(refuser) = &mut self.scenes else {
+            return None;
+        };
+        let disposal = refuser.data(generation, naming.unwrap_or(Naming::Other), bytes)?;
         let session = self.session.as_ref()?;
         session.grant(disposal.credit);
         let scene = disposal.refuse?;
@@ -1135,7 +1240,7 @@ impl Shell {
         }
         let session = self.session.take()?;
         session.close();
-        self.scenes.disconnected();
+        self.forget_scenes();
         self.attention.disconnected();
         Some(Act::End(self.link.clone(), session))
     }
@@ -1164,6 +1269,16 @@ pub(crate) async fn pump(
     serve(link, events, natives, Report::wired(&[]), act, |_| {}).await;
 }
 
+/// The drawing's own route into the pump: the stage thread's events, and the one timer the
+/// pump keeps for the drawing's earliest deadline, made by `timer` and dropped when replaced.
+pub(crate) struct Stage<T> {
+    pub(crate) events: Events,
+    pub(crate) timer: T,
+}
+
+/// The production pump has no stage route, and so no drawing timer.
+type NoStage = Stage<fn(Instant) -> Pending<()>>;
+
 /// Drains the link's events in order for as long as it sends them, telling `act` what each asks,
 /// and the native events beside them, telling `post` what to ask the UI thread and how the bind
 /// ended; when both routes have one, each takes its turn, and after `TURNS` it lets the engine run
@@ -1176,27 +1291,71 @@ pub(crate) async fn serve(
     natives: Receiver<NativeEvent>,
     report: Report,
     mut act: impl FnMut(Act),
-    mut post: impl FnMut(Next),
+    post: impl FnMut(Next),
 ) {
     let Some(link) = link else {
         act(Act::Quit);
         return;
     };
-    let mut shell = Shell::new(link);
+    run(
+        Shell::new(link),
+        links,
+        natives,
+        None::<NoStage>,
+        report,
+        act,
+        post,
+    )
+    .await;
+}
+
+/// [`serve`] on `shell`, with the drawing's stage route as a third route when it has one:
+/// then each of the three takes its turn, a turn more per poll, and after every event the pump
+/// settles the drawing (its cut, its paint and its one deadline) before the next. When the link
+/// ends, the stage's queued events are settled, so their leases are home, and not applied.
+pub(crate) async fn run<F: Future<Output = ()>>(
+    mut shell: Shell,
+    links: Receiver<LinkEvent>,
+    natives: Receiver<NativeEvent>,
+    stage: Option<Stage<impl Fn(Instant) -> F>>,
+    report: Report,
+    mut act: impl FnMut(Act),
+    mut post: impl FnMut(Next),
+) {
     if let Some(next) = shell.start(report, Instant::now()) {
         post(Next::Post(next));
     }
+    let turns = if stage.is_some() { TURNS + 1 } else { TURNS };
+    let (mut events, timer) = stage.map_or((None, None), |stage| {
+        (Some(stage.events), Some(stage.timer))
+    });
+    let mut wake = Wake {
+        at: None,
+        timer: timer.as_ref(),
+    };
+    let mut due = pin!(None::<F>);
+    wake.settle(&mut shell, due.as_mut());
+    settle(&mut shell, &mut act, &mut post);
     let mut natives = Some(natives);
     let mut turn = Route::Link;
     let mut ready = 0;
     loop {
-        match heard(&links, natives.as_ref(), turn, &mut ready).await {
+        let heard = heard(
+            &links,
+            natives.as_ref(),
+            events.as_ref(),
+            due.as_mut(),
+            turn,
+            (&mut ready, turns),
+        );
+        match heard.await {
             Heard::Link(Ok(first)) => {
                 let mut ready = batch(first, &links);
                 for event in ready.drain(..) {
                     if let Some(next) = shell.apply(event) {
                         act(next);
                     }
+                    wake.settle(&mut shell, due.as_mut());
                     settle(&mut shell, &mut act, &mut post);
                 }
                 ready.attribute(ready.capacity() * size_of::<LinkEvent>());
@@ -1213,11 +1372,29 @@ pub(crate) async fn serve(
                 if std::mem::take(&mut shell.ended) {
                     post(Next::Destroyed);
                 }
+                wake.settle(&mut shell, due.as_mut());
+                settle(&mut shell, &mut act, &mut post);
+                turn = Route::Stage;
+            }
+            Heard::Native(Err(RecvError)) => natives = None,
+            Heard::Stage(Ok(event)) => {
+                shell.stage(event);
+                wake.settle(&mut shell, due.as_mut());
                 settle(&mut shell, &mut act, &mut post);
                 turn = Route::Link;
             }
-            Heard::Native(Err(RecvError)) => natives = None,
+            Heard::Stage(Err(RecvError)) => events = None,
+            Heard::Due => {
+                wake.at = None;
+                due.set(None);
+                shell.due(Instant::now());
+                wake.settle(&mut shell, due.as_mut());
+                settle(&mut shell, &mut act, &mut post);
+            }
         }
+    }
+    if let Some(events) = &events {
+        shell.drain(events);
     }
     if let Some(hide) = shell.close_panel() {
         post(hide);
@@ -1234,6 +1411,25 @@ pub(crate) async fn serve(
     }
 }
 
+/// The drawing's one timer: the deadline it is set for, and how to make one.
+struct Wake<'a, T> {
+    at: Option<Instant>,
+    timer: Option<&'a T>,
+}
+
+impl<T: Fn(Instant) -> F, F: Future<Output = ()>> Wake<'_, T> {
+    /// Settles the drawing after an event, and sets the timer again only if its deadline moved,
+    /// dropping the one it replaces.
+    fn settle(&mut self, shell: &mut Shell, mut due: Pin<&mut Option<F>>) {
+        let at = shell.drawn();
+        let Some(timer) = self.timer.filter(|_| at != self.at) else {
+            return;
+        };
+        self.at = at;
+        due.set(at.map(timer));
+    }
+}
+
 /// Hands the root what the last event owed, in order.
 fn settle(shell: &mut Shell, act: &mut impl FnMut(Act), post: &mut impl FnMut(Next)) {
     for owed in shell.owed.drain(..) {
@@ -1244,47 +1440,98 @@ fn settle(shell: &mut Shell, act: &mut impl FnMut(Act), post: &mut impl FnMut(Ne
     }
 }
 
+/// A route's queued event or its end, as a waiter would hear them; none while it is empty.
+fn taken<T>(tried: Result<T, TryRecvError>) -> Option<Result<T, RecvError>> {
+    match tried {
+        Ok(event) => Some(Ok(event)),
+        Err(TryRecvError::Closed) => Some(Err(RecvError)),
+        Err(TryRecvError::Empty) => None,
+    }
+}
+
 enum Heard {
     Link(Result<LinkEvent, RecvError>),
     Native(Result<NativeEvent, RecvError>),
+    Stage(Result<StageEvent, RecvError>),
+    /// The drawing's timer fired.
+    Due,
 }
 
-/// Which route goes first when both have an event.
+/// Which route goes first when more than one has an event; the others follow in this order.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Route {
     Link,
     Native,
+    Stage,
 }
 
-/// The next event of either route, `first`'s polled first, each once a wake; `natives` is `None`
-/// once its route has ended. `ready` counts the turns taken since the pump last waited: at
-/// `TURNS` this returns once, already woken, before it polls either route.
-async fn heard(
+impl Route {
+    /// This route, then the ones after it in turn.
+    fn order(self) -> [Self; 3] {
+        match self {
+            Self::Link => [Self::Link, Self::Native, Self::Stage],
+            Self::Native => [Self::Native, Self::Stage, Self::Link],
+            Self::Stage => [Self::Stage, Self::Link, Self::Native],
+        }
+    }
+}
+
+/// The next event of any route, `first`'s polled first and the rest in turn, each once a wake, after
+/// the drawing's timer; `natives` and `stage` are `None` once their route has ended or when there is
+/// none. `ready` counts the turns taken since the pump last waited: at `turns` this returns once,
+/// already woken, before it polls anything.
+async fn heard<F: Future<Output = ()>>(
     links: &Receiver<LinkEvent>,
     natives: Option<&Receiver<NativeEvent>>,
+    stage: Option<&Events>,
+    mut due: Pin<&mut Option<F>>,
     first: Route,
-    ready: &mut usize,
+    (ready, turns): (&mut usize, usize),
 ) -> Heard {
     let mut link = pin!(links.recv());
     let mut native = pin!(natives.map(Receiver::recv));
     let mut next = |cx: &mut Context<'_>| {
-        if first == Route::Link
-            && let Poll::Ready(event) = link.as_mut().poll(cx)
+        if let Some(timer) = due.as_mut().as_pin_mut()
+            && timer.poll(cx).is_ready()
         {
-            return Poll::Ready(Heard::Link(event));
+            return Poll::Ready(Heard::Due);
         }
-        if let Some(native) = native.as_mut().as_pin_mut()
-            && let Poll::Ready(event) = native.poll(cx)
-        {
-            return Poll::Ready(Heard::Native(event));
+        // A queued event is taken without a waiter, so a backlog on one route registers none on
+        // the idle others.
+        for route in first.order() {
+            let queued = match route {
+                Route::Link => taken(links.try_recv()).map(Heard::Link),
+                Route::Native => natives
+                    .and_then(|natives| taken(natives.try_recv()))
+                    .map(Heard::Native),
+                Route::Stage => stage
+                    .and_then(|stage| taken(stage.try_recv()))
+                    .map(Heard::Stage),
+            };
+            if let Some(heard) = queued {
+                return Poll::Ready(heard);
+            }
         }
-        if first == Route::Link {
-            return Poll::Pending;
+        for route in first.order() {
+            let heard = match route {
+                Route::Link => link.as_mut().poll(cx).map(Heard::Link),
+                Route::Native => match native.as_mut().as_pin_mut() {
+                    Some(native) => native.poll(cx).map(Heard::Native),
+                    None => Poll::Pending,
+                },
+                Route::Stage => match stage {
+                    Some(stage) => stage.poll_recv(cx).map(Heard::Stage),
+                    None => Poll::Pending,
+                },
+            };
+            if heard.is_ready() {
+                return heard;
+            }
         }
-        link.as_mut().poll(cx).map(Heard::Link)
+        Poll::Pending
     };
     poll_fn(|cx| {
-        if *ready == TURNS {
+        if *ready == turns {
             *ready = 0;
             cx.waker().wake_by_ref();
             return Poll::Pending;
@@ -1292,7 +1539,9 @@ async fn heard(
         let heard = next(cx);
         match &heard {
             Poll::Pending => *ready = 0,
-            Poll::Ready(Heard::Link(Ok(_)) | Heard::Native(Ok(_))) => *ready += 1,
+            Poll::Ready(
+                Heard::Link(Ok(_)) | Heard::Native(Ok(_)) | Heard::Stage(Ok(_)) | Heard::Due,
+            ) => *ready += 1,
             Poll::Ready(_) => {}
         }
         heard
@@ -1399,3 +1648,7 @@ mod capture_tests;
 #[cfg(test)]
 #[path = "shell_native_tests.rs"]
 mod native_tests;
+
+#[cfg(test)]
+#[path = "shell_drawing_tests.rs"]
+mod drawing_tests;

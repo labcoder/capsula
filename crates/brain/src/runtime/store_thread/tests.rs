@@ -954,7 +954,7 @@ fn copies_made_stale_back_off_until_one_finishes() {
     };
     assert_eq!(result, Attempt::Done);
     assert!(!store.purge_pending());
-    assert!(purge_files(&scratch).is_empty());
+    assert_eq!(purge_files(&scratch).len(), 0);
     assert_eq!(
         purger.timeout(),
         None,
@@ -1020,7 +1020,7 @@ fn main_clear_reports_its_commit_before_a_blocked_purge_and_completion_after_ret
     }
     assert_eq!(next(&attempts), Attempt::Done);
     assert!(!store.purge_pending());
-    assert!(purge_files(&scratch).is_empty());
+    assert_eq!(purge_files(&scratch).len(), 0);
     assert_eq!(
         replies.try_recv().unwrap(),
         Input::MainChatPurged { key, thread }

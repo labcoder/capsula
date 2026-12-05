@@ -150,7 +150,7 @@ fn a_watch_denial_is_final_for_screen_release_but_leaves_the_dock_placed() {
         Err(Refusal::NoWatch)
     );
     assert_eq!(shell.placing.shown(), Shown::At(Position::Center));
-    assert!(sent(&heard).is_empty());
+    assert_eq!(sent(&heard).len(), 0);
 }
 
 #[test]
@@ -202,7 +202,7 @@ fn a_revoked_start_cannot_acknowledge_a_later_lease() {
         !shell.ready_to_release(new, now),
         "even before the disconnect"
     );
-    assert!(sent(&heard).is_empty());
+    assert_eq!(sent(&heard).len(), 0);
 }
 
 #[test]
@@ -227,7 +227,7 @@ fn a_screen_or_display_change_during_start_refuses_even_before_its_wake() {
         assert!(!shell.ready_to_release(lease, now));
         assert_eq!(shell.capture.stand(), Stand::Restoring);
         assert_eq!(ops(&asks(&mut shell)), each(Op::Restore, &COVERED));
-        assert!(sent(&heard).is_empty());
+        assert_eq!(sent(&heard).len(), 0);
     }
 }
 
@@ -251,7 +251,7 @@ fn a_new_display_stops_a_listening_watch_before_restoring_its_surfaces() {
         Some(Owed::Next(Next::Watch(WatchAsk::Stop)))
     ));
     assert_eq!(ops(&asks(&mut shell)), each(Op::Restore, &COVERED));
-    assert!(sent(&heard).is_empty());
+    assert_eq!(sent(&heard).len(), 0);
 }
 
 /// What the shell sent; a `ScreenRelease` among it fails the test.
@@ -290,7 +290,7 @@ fn a_hold_s_end_is_refused_without_admission_and_asks_nothing() {
         Err(Refusal::NoAdmission)
     );
     assert_eq!(shell.capture.stand(), Stand::Idle);
-    assert!(sent(&heard).is_empty());
+    assert_eq!(sent(&heard).len(), 0);
 }
 
 #[test]
@@ -312,7 +312,7 @@ fn an_exclude_unanswered_at_the_bound_restores_and_grants_nothing() {
         .expect("the instant before the bound");
     tick(&mut shell, before);
     assert_eq!(shell.capture.stand(), Stand::Acquiring);
-    assert!(asks(&mut shell).is_empty());
+    assert_eq!(asks(&mut shell).len(), 0);
     tick(&mut shell, now + BOUND);
     assert_eq!(shell.capture.stand(), Stand::Restoring);
     let restores = asks(&mut shell);
@@ -321,7 +321,7 @@ fn an_exclude_unanswered_at_the_bound_restores_and_grants_nothing() {
     assert_eq!(shell.capture.stand(), Stand::Restoring, "too late to cover");
     land(&mut shell, restores, now + BOUND);
     assert_eq!(shell.capture.stand(), Stand::Idle);
-    assert!(sent(&heard).is_empty());
+    assert_eq!(sent(&heard).len(), 0);
 }
 
 #[test]
@@ -339,7 +339,7 @@ fn one_failed_exclude_restores_every_receipt_and_a_late_success_grants_nothing()
     assert_eq!(shell.capture.stand(), Stand::Restoring);
     land(&mut shell, restores, now);
     assert_eq!(shell.capture.stand(), Stand::Idle);
-    assert!(sent(&heard).is_empty());
+    assert_eq!(sent(&heard).len(), 0);
 }
 
 #[test]
@@ -382,7 +382,7 @@ fn stale_captures_asks_and_receipts_move_nothing() {
         Stand::Granted,
         "its own receipt's destruction does"
     );
-    assert!(sent(&heard).is_empty());
+    assert_eq!(sent(&heard).len(), 0);
 }
 
 #[test]
@@ -403,7 +403,7 @@ fn a_window_that_opens_under_a_lease_revokes_it_first() {
     let place = pick_position(&mut shell, now);
     assert!(matches!(place.request.op, super::Op::Place(_)));
     assert_eq!(shell.capture.stand(), Stand::Restoring, "a placement");
-    assert!(sent(&heard).is_empty());
+    assert_eq!(sent(&heard).len(), 0);
 }
 
 fn pick_position(shell: &mut Shell, now: Instant) -> Post {
@@ -456,7 +456,7 @@ fn a_failed_restore_is_debt_until_a_late_one_lands() {
         shell.request_capture(HOLD, ADMITTED, now + LIFETIME),
         Ok(())
     );
-    assert!(sent(&heard).is_empty());
+    assert_eq!(sent(&heard).len(), 0);
 }
 
 #[test]
@@ -475,8 +475,8 @@ fn a_lost_route_revokes_and_refuses_every_later_request() {
         shell.request_capture(HOLD, ADMITTED, now),
         Err(Refusal::RouteLost)
     );
-    assert!(asks(&mut shell).is_empty());
-    assert!(sent(&heard).is_empty());
+    assert_eq!(asks(&mut shell).len(), 0);
+    assert_eq!(sent(&heard).len(), 0);
 }
 
 #[test]
@@ -489,7 +489,7 @@ fn a_typing_open_only_asked_refuses_and_a_shown_panel_is_covered_first() {
         shell.request_capture(HOLD, ADMITTED, now),
         Err(Refusal::TypingChanging)
     );
-    assert!(asks(&mut shell).is_empty());
+    assert_eq!(asks(&mut shell).len(), 0);
     assert!(
         shell
             .native(NativeEvent::Typing(TypingEvent::Shown(1)), now)
@@ -505,7 +505,7 @@ fn a_typing_open_only_asked_refuses_and_a_shown_panel_is_covered_first() {
     );
     reply(&mut shell, text, Reply::Done, now);
     assert_eq!(shell.capture.stand(), Stand::Granted);
-    assert!(sent(&heard).is_empty());
+    assert_eq!(sent(&heard).len(), 0);
 }
 
 #[test]
@@ -538,7 +538,7 @@ fn a_published_lease_tells_its_lapse_once_and_its_capture_s_end_tells_nothing() 
             .is_some()
     );
     assert_eq!(shell.capture.stand(), Stand::Restoring, "a lost connection");
-    assert!(sent(&heard).is_empty());
+    assert_eq!(sent(&heard).len(), 0);
 }
 
 #[test]
@@ -570,8 +570,8 @@ fn the_pump_wakes_once_at_the_bound_then_at_the_deadline_and_again_after_an_earl
     assert_eq!(shell.capture.stand(), Stand::Restoring);
     let (restores, wakes) = owed(&mut shell);
     assert_eq!(ops(&restores), each(Op::Restore, &COVERED));
-    assert!(wakes.is_empty());
-    assert!(sent(&heard).is_empty());
+    assert_eq!(wakes.len(), 0);
+    assert_eq!(sent(&heard).len(), 0);
 }
 
 #[test]
@@ -594,7 +594,7 @@ fn a_quit_revokes_an_acquire_or_a_grant_and_refuses_every_later_request() {
             shell.request_capture(HOLD, ADMITTED, now),
             Err(Refusal::Quitting)
         );
-        assert!(sent(&heard).is_empty());
+        assert_eq!(sent(&heard).len(), 0);
     }
 }
 
@@ -618,7 +618,7 @@ fn a_failed_snapshot_or_a_shown_panel_s_missing_window_grants_nothing() {
         assert!(asks(&mut shell).is_empty(), "no exclude");
         assert_eq!(shell.capture.stand(), Stand::Idle);
     }
-    assert!(sent(&heard).is_empty());
+    assert_eq!(sent(&heard).len(), 0);
 }
 
 #[test]
@@ -639,7 +639,7 @@ fn a_lost_answer_to_a_stale_ask_revokes_a_granted_lease_once() {
         asks(&mut shell).is_empty(),
         "a lost restore isn't asked again"
     );
-    assert!(sent(&heard).is_empty());
+    assert_eq!(sent(&heard).len(), 0);
 }
 
 #[test]
@@ -657,5 +657,5 @@ fn a_lapse_the_link_won_t_take_ends_the_connection() {
             .iter()
             .any(|owed| matches!(owed, Owed::Act(Act::End(..))))
     );
-    assert!(sent(&heard).is_empty());
+    assert_eq!(sent(&heard).len(), 0);
 }

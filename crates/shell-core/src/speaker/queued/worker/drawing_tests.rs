@@ -360,7 +360,7 @@ fn a_reserved_empty_final_retires_credit_without_opening_an_idle_route() {
         requests.try_recv().is_err(),
         "reserved empty final must not open the idle route"
     );
-    assert!(io.0.lock().unwrap().ordered.is_empty());
+    assert_eq!(io.0.lock().unwrap().ordered.len(), 0);
     assert_eq!(io.latest(), None);
 }
 
@@ -734,7 +734,7 @@ fn failed_backend_start_and_idle_exit_notify_without_an_ingress_packet() {
         assert_eq!(io.exits(), [OwnerExit::Closed]);
         assert_eq!(io.writes(), 0);
         if fail {
-            assert!(reports.is_empty());
+            assert_eq!(reports.len(), 0);
         } else {
             assert_eq!(
                 reports,

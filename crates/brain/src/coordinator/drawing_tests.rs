@@ -13,7 +13,7 @@ use crate::coordinator::Synthesized;
 use crate::{
     drawing::{self, Write},
     engines::{CallId, Finish, TurnEvent},
-    store::{RunEnd, Store},
+    store::{Interruption, RunEnd, Store},
     test_support::Scratch,
 };
 
@@ -494,24 +494,48 @@ fn text_after_a_closed_item_starts_a_new_paragraph_in_chat_and_speech() {
 }
 
 #[test]
-fn a_stop_drops_a_held_text_close() {
-    let scratch = Scratch::new("drawing-close-stop");
-    let mut store = open(&scratch);
-    let mut core = super::spoken();
-    say(&mut core, "I'll draw it.");
-    let step_write = silent_step_pending(&mut core, &mut store);
-    sent(&mut core, TurnEvent::TextClosed);
-    let mut after = core
-        .handle(Input::Stop {
-            run: R,
-            revealed: vec![],
-        })
-        .expect("the current run");
-    after.extend(commit(&mut core, &mut store, &step_write));
-    assert!(!after.iter().any(|effect| matches!(
-        effect,
-        Effect::Data(DataToShell::SegmentQueued { .. }) | Effect::Speak { .. }
-    )));
+fn an_interrupted_drawing_stores_held_paragraphs_without_chat_or_speech() {
+    for (input, how) in [
+        (
+            Input::Stop {
+                run: R,
+                revealed: vec![],
+            },
+            Interruption::Stop,
+        ),
+        (Input::ShellLost, Interruption::ShellLost),
+    ] {
+        let scratch = Scratch::new("drawing-close-interrupted");
+        let mut store = open(&scratch);
+        let mut core = super::spoken();
+        say(&mut core, "First");
+        let step_write = step_pending(
+            &mut core,
+            &mut store,
+            &json!({"id":"s1","say":"Not committed yet","put":[{"shape":{"id":"a","kind":"rect","box":[0,0,10,10]}}]}),
+        );
+        for event in [
+            TurnEvent::TextClosed,
+            TurnEvent::TextDelta("Second".into()),
+            TurnEvent::TextClosed,
+            TurnEvent::TextDelta("Third".into()),
+        ] {
+            sent(&mut core, event);
+        }
+        let mut after = core.handle(input).expect("the current run");
+        after.extend(commit(&mut core, &mut store, &step_write));
+        assert_eq!(voiced(&after), Vec::<String>::new(), "{how:?}");
+        let stored = after.iter().find_map(|effect| match effect {
+            Effect::Store(StoreOp::EndRun {
+                run: R,
+                text,
+                end: RunEnd::Interrupted(interruption),
+                ..
+            }) if *interruption == how => text.as_deref(),
+            _ => None,
+        });
+        assert_eq!(stored, Some("First\n\nSecond\n\nThird"), "{how:?}");
+    }
 }
 
 fn speech_crossing(effects: Vec<Effect>) -> Vec<Effect> {
@@ -1078,12 +1102,13 @@ fn stop_before_a_scene_id_arrives_drains_then_durably_cuts_the_first_step() {
             ..
         })
     )));
-    assert!(
+    assert_eq!(
         store
             .drawing_scenes()
             .expect("cut persists even before the clear write")
             .scenes
-            .is_empty()
+            .len(),
+        0
     );
     for effect in cut_stored {
         if let Effect::Store(StoreOp::ClearScenes { scenes }) = effect {
@@ -1105,11 +1130,7 @@ fn real_store_recovery_produces_decodable_descriptors_and_chunks() {
     let second = commit(&mut core, &mut store, &first);
     commit(&mut core, &mut store, &second);
     let mut recovered = Coordinator::ready_for_tests(ThreadId(1), T, R, Vec::new());
-    assert!(
-        recovered
-            .restore_drawings(store.drawing_scenes())
-            .is_empty()
-    );
+    assert_eq!(recovered.restore_drawings(store.drawing_scenes()).len(), 0);
     let snapshot = recovered.drawing_snapshot().expect("producer validates");
     assert_eq!(snapshot.scenes.len(), 1);
     assert_eq!(snapshot.scenes[0].revision, 2);
@@ -1348,7 +1369,7 @@ fn deletion_held_data_end_does_not_hold_the_outcome_or_send_lease() {
             .count(),
         1
     );
-    assert!(core.held_deletes().is_empty());
+    assert_eq!(core.held_deletes().len(), 0);
     let answered = core
         .handle(Input::Deleted {
             thread: T,
@@ -1483,7 +1504,7 @@ fn a_hidden_thread_never_releases_late_drawing_frames() {
                 .count(),
             1
         );
-        assert!(core.drawing_held.is_empty());
+        assert_eq!(core.drawing_held.len(), 0);
         assert_eq!(
             core.handle(Input::Deleted {
                 thread: T,
@@ -1589,14 +1610,9 @@ fn preparation_delete(outcome: kumochi_protocol::message::Deleted, notify: Notif
             .scenes
             .is_empty()
     );
-    assert!(
-        store
-            .drawing_scenes()
-            .expect("no scene was committed")
-            .scenes
-            .is_empty()
-    );
-    assert!(core.drawing_held.is_empty());
+    let stored = store.drawing_scenes().expect("no scene was committed");
+    assert_eq!(stored.scenes.len(), 0);
+    assert_eq!(core.drawing_held.len(), 0);
     assert!(!effects.iter().any(|effect| matches!(
         effect,
         Effect::Data(
@@ -1933,7 +1949,7 @@ fn revoking_deletion_held_payload_keeps_its_owed_data_end() {
                     | DataToShell::SceneEnd { .. }
             )
         )));
-        assert!(core.drawing_held.is_empty());
+        assert_eq!(core.drawing_held.len(), 0);
         assert!(
             core.drawing_snapshot()
                 .expect("cleared scene")
@@ -2010,7 +2026,7 @@ fn revoking_the_last_scene_rehomes_its_end_to_a_surviving_scene() {
     let recovered = core.drawing_snapshot().expect("survivor recovered");
     assert_eq!(recovered.scenes.len(), 1);
     assert_eq!(recovered.scenes[0], survivor);
-    assert!(core.drawing_held.is_empty());
+    assert_eq!(core.drawing_held.len(), 0);
 }
 
 #[test]
@@ -2076,7 +2092,7 @@ fn held_frame_capacity_does_not_charge_or_drop_the_owed_end() {
             .count(),
         61
     );
-    assert!(core.drawing_held.is_empty());
+    assert_eq!(core.drawing_held.len(), 0);
 }
 
 #[test]
@@ -2099,7 +2115,7 @@ fn lost_session_discards_deletion_held_end_with_its_recovery_frames() {
             .iter()
             .any(|effect| matches!(effect, Effect::Data(_)))
     );
-    assert!(core.drawing_held.is_empty());
+    assert_eq!(core.drawing_held.len(), 0);
     assert_eq!(
         core.drawing_snapshot().expect("recovered scene").scenes,
         snapshot.scenes
@@ -2136,7 +2152,7 @@ fn deletion_before_description(outcome: kumochi_protocol::message::Deleted) {
         assert_eq!(core.handle(Input::RunStored { run: R }), Err(super::Stale));
     }
     core.drawing_described();
-    assert!(core.drawing_held.is_empty());
+    assert_eq!(core.drawing_held.len(), 0);
 }
 
 #[test]
@@ -2554,7 +2570,7 @@ fn a_bad_stored_row_cannot_wedge_a_valid_live_append_or_cut() {
     let recovery = store
         .drawing_scenes()
         .expect("a later restart isolates the bad scene");
-    assert!(recovery.scenes.is_empty());
+    assert_eq!(recovery.scenes.len(), 0);
     assert_eq!(recovery.skipped, [scene]);
 }
 

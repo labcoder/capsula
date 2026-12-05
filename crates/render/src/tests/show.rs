@@ -119,14 +119,14 @@ fn a_hold_ends_at_its_instant_and_not_a_nanosecond_before() {
     assert!(!show.expire(before(until)), "a nanosecond before, it stays");
     assert_eq!(scenes(show.shown()), [1]);
     assert!(show.expire(until), "at the instant, it leaves");
-    assert!(show.shown().pictures().is_empty());
+    assert_eq!(show.shown().pictures().len(), 0);
     let mut show = showing(&[(1, 1, Some(until), 1)], now);
     let listed = frame(&[(1, 1, Some(until), 1)], None);
     let answers = show.compose(&listed, before(until), holds(&[1], &[]));
     assert_eq!(answers[0], Some(Outcome::Presented));
     let answers = show.compose(&listed, until, holds(&[1], &[]));
     assert_eq!(answers[0], Some(Outcome::Dropped));
-    assert!(show.candidate().pictures().is_empty());
+    assert_eq!(show.candidate().pictures().len(), 0);
 }
 
 #[test]
@@ -147,7 +147,7 @@ fn a_later_listing_cannot_move_a_hold() {
         "new records, first hold"
     );
     assert!(show.expire(until));
-    assert!(show.shown().pictures().is_empty());
+    assert_eq!(show.shown().pictures().len(), 0);
 }
 
 #[test]
@@ -161,7 +161,7 @@ fn a_frame_listing_an_expired_picture_again_does_not_put_it_back() {
         show.compose(&again, ms(now, 11), holds(&[1], &[]))[0],
         Some(Outcome::Dropped)
     );
-    assert!(show.candidate().pictures().is_empty());
+    assert_eq!(show.candidate().pictures().len(), 0);
 }
 
 #[test]
@@ -225,7 +225,7 @@ fn a_live_entry_listed_frozen_with_its_geometry_absent_takes_the_hold_and_leaves
     assert_eq!(entry(show.shown(), 1).geometry, GeometryId(1));
     assert_eq!(show.next_expiry(), Some(until));
     assert!(show.expire(until), "it leaves with no further frame");
-    assert!(show.shown().pictures().is_empty());
+    assert_eq!(show.shown().pictures().len(), 0);
 }
 
 #[test]
@@ -291,7 +291,7 @@ fn a_freeze_never_delivered_still_keeps_the_replaced_picture_until_its_deadline(
     show.adopt();
     assert_eq!(show.next_expiry(), Some(until));
     assert!(show.expire(until), "it leaves with no further frame");
-    assert!(show.shown().pictures().is_empty());
+    assert_eq!(show.shown().pictures().len(), 0);
 }
 
 #[test]
@@ -309,7 +309,7 @@ fn a_frozen_picture_no_frame_lists_or_swaps_leaves_at_once() {
     let now = Instant::now();
     let mut show = showing(&[(1, 1, Some(ms(now, 10)), 1)], now);
     assert!(show.unlist(&frame(&[(2, 2, None, 1)], None), now));
-    assert!(show.shown().pictures().is_empty());
+    assert_eq!(show.shown().pictures().len(), 0);
 }
 
 #[test]
@@ -335,7 +335,7 @@ fn a_successor_that_fails_lets_the_replaced_pictures_go() {
     let handoff = frame(&[(3, 3, None, 1)], Some(swap(3, &[1], until)));
     let answers = show.compose(&handoff, now, holds(&[], &[3]));
     assert_eq!(answers[0], Some(Outcome::Failed(Failure::Build)));
-    assert!(show.candidate().pictures().is_empty());
+    assert_eq!(show.candidate().pictures().len(), 0);
 }
 
 #[test]
@@ -420,14 +420,14 @@ fn when_the_last_picture_expires_the_shown_list_and_the_candidate_are_empty() {
     let until = ms(now, 10);
     let mut show = showing(&[(1, 1, Some(until), 1)], now);
     assert!(show.expire(until), "nothing left is a change");
-    assert!(show.shown().pictures().is_empty());
+    assert_eq!(show.shown().pictures().len(), 0);
     let answers = show.compose(
         &frame(&[(1, 1, Some(until), 1)], None),
         until,
         holds(&[1], &[]),
     );
     assert_eq!(answers[0], Some(Outcome::Dropped));
-    assert!(show.candidate().pictures().is_empty());
+    assert_eq!(show.candidate().pictures().len(), 0);
 }
 
 /// Five entries of 1,200 records each: two frames of two, then a fifth beside a kept one.
@@ -607,7 +607,7 @@ fn a_scene_listed_twice_draws_its_first_listing_and_an_empty_frame_empties_the_c
     assert_eq!(entry(show.candidate(), 1).geometry, GeometryId(1));
     show.adopt();
     show.compose(&FrameBuf::new(), now, holds(&[], &[]));
-    assert!(show.candidate().pictures().is_empty());
+    assert_eq!(show.candidate().pictures().len(), 0);
 }
 
 #[test]

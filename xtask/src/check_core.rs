@@ -642,7 +642,10 @@ mod tests {
                       fn f(x: kumochi_shell_core::presenter::Stage) {}\n";
         assert_eq!(stage_faults(source, &STAGE_FORBIDDEN), [4, 5, 6, 7]);
         assert_eq!(stage_faults(source, &STAGE_TOP_FORBIDDEN), [1, 4, 5, 6, 7]);
-        assert!(stage_faults("use super::input;\n", &STAGE_FORBIDDEN).is_empty());
+        assert_eq!(
+            stage_faults("use super::input;\n", &STAGE_FORBIDDEN).len(),
+            0
+        );
     }
 
     #[test]

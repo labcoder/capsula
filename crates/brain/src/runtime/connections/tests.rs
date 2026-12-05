@@ -694,7 +694,7 @@ async fn key_deadline_also_covers_a_held_client_factory() {
         () = std::future::ready(()) => None,
     };
     assert_eq!(starts(&peer), 1);
-    assert!(peer.0.lock().expect("peer").requests.is_empty());
+    assert_eq!(peer.0.lock().expect("peer").requests.len(), 0);
     let event = event.expect("the deadline reports while the connection is still held");
     accounts.handle(event);
     let elapsed = started.elapsed();

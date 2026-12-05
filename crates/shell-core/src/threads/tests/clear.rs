@@ -88,7 +88,7 @@ fn clear_keeps_main_identity_and_discards_the_old_window_cards_and_pending_page(
     );
     assert_eq!(chat.receive(issue_page(stale, main.0), 39), 39);
     assert!(!chat.owns_request(stale));
-    assert!(chat.events.is_empty());
+    assert_eq!(chat.events.len(), 0);
     assert!(chat.owns_request(7));
     chat.apply(DataToShell::IssueCardsDone {
         request: cards,
@@ -141,13 +141,13 @@ fn clearing_card_content_holds_read_capacity_until_the_cards_terminal() {
         Some(&ActionState::Draft)
     );
     assert!(tasks.owns_request(task_cards));
-    assert!(chat.requests().is_empty());
+    assert_eq!(chat.requests().len(), 0);
     assert_eq!(
         chat.receive(issue_card(main_cards, main, main_draft), 42),
         42
     );
     assert!(chat.issue(main_draft).is_none());
-    assert!(chat.requests().is_empty());
+    assert_eq!(chat.requests().len(), 0);
 
     chat.apply(DataToShell::IssueCardsDone {
         request: main_cards,
@@ -220,7 +220,7 @@ fn a_retired_main_page_holds_read_capacity_until_a_matching_terminal() {
         let revision = chat.history_revision();
         chat.apply(reply(stale, &[3], None));
         assert!(chat.owns_request(stale));
-        assert!(chat.requests().is_empty());
+        assert_eq!(chat.requests().len(), 0);
         let terminal = if failed {
             DataToShell::PageFailed { request: stale }
         } else {
@@ -230,7 +230,7 @@ fn a_retired_main_page_holds_read_capacity_until_a_matching_terminal() {
         assert!(!chat.owns_request(stale));
         assert_eq!(chat.history_revision(), revision);
         assert!(!chat.failed);
-        assert!(chat.events.is_empty());
+        assert_eq!(chat.events.len(), 0);
         assert_eq!(
             chat.requests(),
             [DataToBrain::PageRequest {

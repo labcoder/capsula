@@ -23,7 +23,7 @@ impl OwedErase {
     pub(super) fn owe(&self, generation: u64, request: u32) -> Option<u64> {
         let owed = word(generation, request)?;
         self.0
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |held| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |held| {
                 (held >> 32 != owed >> 32).then_some(owed)
             })
             .ok()

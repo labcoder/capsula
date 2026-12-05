@@ -166,7 +166,7 @@ fn the_same_task_on_a_cloud_route_builds_as_usual() {
     )
     .result
     .expect("built");
-    assert!(!built.request.tools.is_empty());
+    assert_ne!(built.request.tools.len(), 0);
     assert_ne!(
         built.request.input.last(),
         Some(&message(Role::User, "second ask"))

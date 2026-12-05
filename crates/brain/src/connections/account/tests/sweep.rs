@@ -89,7 +89,7 @@ fn a_full_list_ages_out_before_a_sign_in_is_refused() {
         h.errors,
         [user_error(ErrorKey::RevocationBacklog, &[Action::Retry])]
     );
-    assert!(h.listening.is_empty());
+    assert_eq!(h.listening.len(), 0);
     h.advance(1);
     h.op(AccountOp::SignIn);
     assert_eq!(h.listening.len(), 1, "the slot it freed admits the sign-in");
@@ -302,7 +302,7 @@ fn empty_list_cleanup_recovers_from_a_crash_or_refusal_at_every_step() {
     let confirmed = h.revoking[0].clone();
     h.feed(Input::Revoked(confirmed));
     let steps = h.store.0.lock().expect("fake lock").mutations.len();
-    assert!(h.revocations().is_empty());
+    assert_eq!(h.revocations().len(), 0);
     assert_eq!(h.marker(), None, "the sweep fact cleared with the list");
     assert!(!h.store.names().iter().any(|name| name.contains("/revoke/")));
     for step in 0..steps {

@@ -744,7 +744,7 @@ fn every_opening_of_the_peek_announces_the_status_it_shows_once() {
         ["Ready"],
         "the peek shows again"
     );
-    assert!(show(&mut shell, Some(rest)).is_empty());
+    assert_eq!(show(&mut shell, Some(rest)).len(), 0);
     assert_eq!(show(&mut shell, Some(open)), ["Ready"], "a later opening");
     assert!(show(&mut shell, None).is_empty(), "the dock went");
     shell.apply(LinkEvent::RunState {
@@ -927,7 +927,7 @@ fn a_terminal_failure_without_a_usable_tray_still_quits() {
         "quit",
         "no tray to offer it"
     );
-    assert!(owed(&mut unplaced).is_empty());
+    assert_eq!(owed(&mut unplaced).len(), 0);
 
     let (mut shell, _) = placed(LinkHandle::detached(), now);
     assert!(shell.apply(failed()).is_none(), "no quit yet");
@@ -1233,7 +1233,7 @@ fn open(shell: &mut Shell) -> Vec<String> {
 /// Opening `opening` shown and activated, owing nothing.
 fn active(shell: &mut Shell, opening: u64) {
     let events = [TypingEvent::Shown(opening), TypingEvent::Activated(opening)];
-    assert!(typed(shell, events).is_empty());
+    assert_eq!(typed(shell, events).len(), 0);
 }
 
 #[test]
@@ -1262,7 +1262,7 @@ fn a_tray_open_requires_a_placed_dock_and_escape_never_restores_the_taskbar() {
     let now = Instant::now();
     let mut absent = Shell::new(LinkHandle::detached());
     absent.native(NativeEvent::TrayClicked, now);
-    assert!(owed(&mut absent).is_empty());
+    assert_eq!(owed(&mut absent).len(), 0);
 
     let (mut shell, _) = placed(LinkHandle::detached(), now);
     shell.native(NativeEvent::TrayOpen, now);
@@ -1316,9 +1316,12 @@ fn a_deactivation_before_the_activation_keeps_the_panel() {
         TypingEvent::Shown(1),
         TypingEvent::Deactivated(1, Front::Other),
     ];
-    assert!(typed(&mut shell, early).is_empty());
-    assert!(typed(&mut shell, [TypingEvent::Activated(1)]).is_empty());
-    assert!(typed(&mut shell, [TypingEvent::Deactivated(1, Front::Ours)]).is_empty());
+    assert_eq!(typed(&mut shell, early).len(), 0);
+    assert_eq!(typed(&mut shell, [TypingEvent::Activated(1)]).len(), 0);
+    assert_eq!(
+        typed(&mut shell, [TypingEvent::Deactivated(1, Front::Ours)]).len(),
+        0
+    );
     assert_eq!(
         typed(&mut shell, [TypingEvent::Deactivated(1, Front::Other)]),
         ["Hide { opening: 1, restore: false }"]
@@ -1394,7 +1397,7 @@ fn an_older_openings_report_changes_nothing() {
         TypingEvent::Dismissed(1),
         TypingEvent::Refused(1),
     ];
-    assert!(typed(&mut shell, stale).is_empty());
+    assert_eq!(typed(&mut shell, stale).len(), 0);
     active(&mut shell, 2);
     assert_eq!(
         typed(&mut shell, [TypingEvent::Deactivated(2, Front::Other)]),
@@ -1564,7 +1567,7 @@ fn passive_input_keeps_the_peek_but_only_an_explicit_request_opens_typing() {
     shell.native(NativeEvent::Pointer(PeekEvent::HoverLeft), later);
     assert_eq!(owed(&mut shell), ["peek Some(Open)", "wake"]);
     shell.native(NativeEvent::Tick, later + Duration::from_millis(259));
-    assert!(owed(&mut shell).is_empty());
+    assert_eq!(owed(&mut shell).len(), 0);
     shell.native(NativeEvent::Tick, later + Duration::from_millis(260));
     assert_eq!(owed(&mut shell), ["peek Some(Rest)"]);
     shell.native(
@@ -1627,7 +1630,7 @@ fn an_accepted_failure_outlasts_the_leave_wake_without_restarting_on_replay() {
         origin: None,
     };
     shell.apply(failure(2));
-    assert!(owed(&mut shell).is_empty());
+    assert_eq!(owed(&mut shell).len(), 0);
     shell.apply(failure(1));
     let Run::Failed(at) = shell.kumo.facts.run else {
         panic!("accepted failure")

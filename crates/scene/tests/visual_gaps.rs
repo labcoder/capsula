@@ -574,7 +574,7 @@ fn updating_every_label_does_not_start_another_initial_fit() {
         ink(&a, "A", &mut scene_support::Measure).center(),
         a.bounds.center()
     );
-    assert!(next.glides.is_empty());
+    assert_eq!(next.glides.len(), 0);
 }
 
 #[test]

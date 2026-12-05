@@ -148,7 +148,7 @@ fn a_bearer_is_refreshed_once_it_has_sixty_seconds_left() {
     let mut h = Harness::seeded("refresh-early", account_at(NOW + 61, None));
     h.access(1, NOW);
     assert_eq!(h.answers, [(1, bearer("old-access"))]);
-    assert!(h.refreshes.is_empty());
+    assert_eq!(h.refreshes.len(), 0);
     h.access(2, NOW + 1);
     assert_eq!(
         h.refreshes,
@@ -167,7 +167,7 @@ fn a_fenced_erase_sends_no_refresh() {
     h.access(1, NOW);
     assert_eq!(h.answers, [(1, bearer("old-access"))]);
     h.access(2, NOW + 30);
-    assert!(h.refreshes.is_empty());
+    assert_eq!(h.refreshes.len(), 0);
     assert_eq!(
         h.answers,
         [
@@ -214,7 +214,7 @@ fn a_shorter_lead_keeps_the_bearer_until_the_exact_renewal_threshold() {
     );
     h.access(1, NOW);
     assert_eq!(h.answers, [(1, bearer("old-access"))]);
-    assert!(h.refreshes.is_empty());
+    assert_eq!(h.refreshes.len(), 0);
     h.access(2, NOW + 1);
     assert_eq!(h.answers, [(1, bearer("old-access"))]);
     h.refreshed(rotated(None));
@@ -275,7 +275,7 @@ fn the_rotated_set_is_saved_before_its_identity_is_checked() {
         h.validations,
         [(1, "subject-1".to_owned(), "id-new".to_owned())]
     );
-    assert!(h.answers.is_empty());
+    assert_eq!(h.answers.len(), 0);
     h.validated(identity("subject-1"));
     assert_eq!(h.answers, [(1, bearer("access-new"))]);
     assert!(!h.tokens().pending_identity_validation);
@@ -712,7 +712,7 @@ fn a_refresh_held_at_its_gate_while_a_sign_out_lands_is_never_sent() {
     h.op(AccountOp::SignOut);
     assert_eq!(h.answers, [(1, Err(Denied::Unusable))]);
     h.release();
-    assert!(h.refreshes.is_empty());
+    assert_eq!(h.refreshes.len(), 0);
     h.sign_out_confirmed();
     assert_eq!(
         run(&h.revoking[0]),
@@ -836,7 +836,7 @@ fn a_refresh_unanswered_at_a_crash_is_never_sent_again() {
     assert_eq!(h.marker(), marker(&["outcome_unknown"]));
     h.access(2, NOW);
     assert_eq!(h.answers, [(2, Err(Denied::Unusable))]);
-    assert!(h.refreshes.is_empty());
+    assert_eq!(h.refreshes.len(), 0);
 
     let mut h = Harness::seeded("refresh-crash-held", account_at(NOW, None));
     h.access(1, NOW);
@@ -847,7 +847,7 @@ fn a_refresh_unanswered_at_a_crash_is_never_sent_again() {
     assert_eq!(h.view(), &ended);
     h.access(2, NOW);
     assert_eq!(h.answers, [(2, Err(Denied::Unusable))]);
-    assert!(h.refreshes.is_empty());
+    assert_eq!(h.refreshes.len(), 0);
     assert_eq!(
         h.refresh_token(),
         Some("refresh-old".to_owned()),
@@ -1060,7 +1060,7 @@ fn a_pending_flag_left_by_a_crash_outlives_a_rejected_set() {
     assert_eq!(h.marker(), marker(&["outcome_unknown"]));
     h.access(1, NOW);
     h.validated(Err(IdentityError::OtherAccount));
-    assert!(h.revocations().is_empty());
+    assert_eq!(h.revocations().len(), 0);
     h.op(AccountOp::SignOut);
     assert_eq!(
         run(&h.revoking[0]),

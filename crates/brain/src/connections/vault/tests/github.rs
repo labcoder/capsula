@@ -155,7 +155,7 @@ fn cleanup_retries_in_the_same_process_and_requires_a_later_open_to_sweep() {
         }
     ));
     assert_eq!(vault.authority.current(Kind::GitHub).unwrap().active, None);
-    assert!(!store.names().is_empty());
+    assert_ne!(store.names().len(), 0);
     store.0.lock().unwrap().refusing = false;
     assert!(matches!(
         vault.github(Job::Remove {

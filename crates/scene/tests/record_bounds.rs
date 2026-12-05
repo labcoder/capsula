@@ -225,7 +225,7 @@ mod three {
         }
         for raw in [json!([0, 0, 0]), json!([-0.0, 0.0, 0.0])] {
             check(
-                &json!({"view3d":{"id":"v","light":{"dir":raw.clone()}}}),
+                &json!({"view3d":{"id":"v","light":{"dir":raw}}}),
                 "view3d.light.dir",
                 raw,
                 Some(ErrorCode::OutOfRange),

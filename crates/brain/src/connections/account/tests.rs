@@ -71,7 +71,7 @@ fn check_saved_sign_in_classifies_and_recovers_only_the_current_record() {
     h.refuse_commits();
     h.store.0.lock().unwrap().mutations.clear();
     h.op(AccountOp::SignIn);
-    assert!(h.listening.is_empty());
+    assert_eq!(h.listening.len(), 0);
     h.hold = true;
     h.op(AccountOp::CheckSavedSignIn);
     assert_eq!(h.view(), &view(SavedSignInFailure::Missing, true));
@@ -100,9 +100,9 @@ fn check_saved_sign_in_classifies_and_recovers_only_the_current_record() {
     h.op(AccountOp::CheckSavedSignIn);
     assert_eq!(h.view(), &signed_in(PlanState::Enabled, None));
     assert!(h.store.0.lock().unwrap().mutations.is_empty());
-    assert!(h.listening.is_empty());
-    assert!(h.refreshes.is_empty());
-    assert!(h.revoking.is_empty());
+    assert_eq!(h.listening.len(), 0);
+    assert_eq!(h.refreshes.len(), 0);
+    assert_eq!(h.revoking.len(), 0);
 }
 
 #[test]
@@ -699,7 +699,7 @@ impl Harness {
 
     fn revocations(&self) -> Vec<(String, String, u64, Origin)> {
         let list = self.reader().load_revocations().expect("readable list");
-        list.map(|list| {
+        list.map_or_default(|list| {
             list.expose()
                 .entries
                 .iter()
@@ -713,7 +713,6 @@ impl Harness {
                 })
                 .collect()
         })
-        .unwrap_or_default()
     }
 
     fn view(&self) -> &AccountView {
@@ -775,7 +774,7 @@ fn a_first_sign_in_registers_then_commits_and_releases_the_lane() {
     let tokens = account.tokens.expect("tokens");
     assert_eq!(tokens.refresh_token.as_str(), "refresh-new");
     assert_eq!(tokens.expires_at, NOW + 3600);
-    assert!(h.revocations().is_empty());
+    assert_eq!(h.revocations().len(), 0);
 }
 
 #[test]
@@ -847,7 +846,7 @@ fn a_typed_oauth_refusal_issued_nothing_and_clears_the_pending_flag() {
             [marker(&["request_pending"]), None],
             "{expected:?}"
         );
-        assert!(h.revocations().is_empty());
+        assert_eq!(h.revocations().len(), 0);
     }
 }
 
@@ -1016,7 +1015,7 @@ fn a_grant_without_a_refresh_token_is_refused_and_owns_nothing() {
     assert_eq!(h.view(), &signed_out());
     assert_eq!(h.marker(), None);
     assert!(h.account().expect("registration").tokens.is_none());
-    assert!(h.revocations().is_empty());
+    assert_eq!(h.revocations().len(), 0);
 }
 
 #[test]
@@ -1140,7 +1139,7 @@ fn cancel_closes_the_listener_and_a_late_callback_does_nothing() {
     });
     assert_eq!(h.markers.len(), jobs, "no registration is saved");
     assert!(h.sent.is_empty());
-    assert!(h.errors.is_empty());
+    assert_eq!(h.errors.len(), 0);
 }
 
 /// Once the browser has finished, a cancel no longer stops the sign-in: whether the new client
@@ -1198,7 +1197,7 @@ fn a_cancel_during_the_save_keeps_the_set_and_drops_a_waiting_open_again() {
         assert_eq!(h.listening.len(), 1, "no new browser after the cancel");
         assert_eq!(h.view(), &signed_in(PlanState::Enabled, None));
         assert_eq!(h.refresh_token().as_deref(), Some("refresh-new"));
-        assert!(h.revocations().is_empty());
+        assert_eq!(h.revocations().len(), 0);
     }
 }
 
@@ -1442,7 +1441,7 @@ fn an_unreadable_host_refuses_sign_in_without_replacing_it() {
         "the account still loads"
     );
     h.op(AccountOp::SignIn);
-    assert!(h.listening.is_empty());
+    assert_eq!(h.listening.len(), 0);
     assert_eq!(
         h.errors,
         [user_error(
@@ -1490,7 +1489,7 @@ fn a_pending_sign_out_fences_the_account_and_starts_nothing() {
         h.op(op);
         assert_eq!(h.view(), &fenced);
     }
-    assert!(h.listening.is_empty());
+    assert_eq!(h.listening.len(), 0);
     assert_eq!(h.markers.len(), jobs, "no op started a credential job");
     assert_eq!(h.revoking.len(), 1, "only the resumed sign-out's own run");
 }
@@ -1588,7 +1587,7 @@ fn a_lasting_busy_lock_is_retried_on_each_op() {
     assert_eq!(h.views, [AccountView::Busy]);
     h.op(AccountOp::SignIn);
     assert_eq!(h.view(), &AccountView::Busy);
-    assert!(h.listening.is_empty());
+    assert_eq!(h.listening.len(), 0);
     drop(held);
     h.feed(Input::Connected);
     assert_eq!(h.view(), &signed_out());

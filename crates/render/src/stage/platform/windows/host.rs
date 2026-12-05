@@ -818,6 +818,67 @@ pub(crate) mod probe {
         seen
     }
 
+    /// This process's committed (private) and resident bytes, then its GPU bytes on node 0 of
+    /// every adapter: local (dedicated) and non-local (shared), as DXGI charges them to the
+    /// process.
+    pub(crate) fn memory() -> [u64; 4] {
+        use windows::{
+            Win32::{
+                Graphics::Dxgi::{
+                    CreateDXGIFactory1, DXGI_ERROR_NOT_FOUND, DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
+                    DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO,
+                    IDXGIAdapter3, IDXGIFactory1,
+                },
+                System::{
+                    ProcessStatus::{
+                        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+                    },
+                    Threading::GetCurrentProcess,
+                },
+            },
+            core::Interface as _,
+        };
+        let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
+        let size = u32::try_from(size_of::<PROCESS_MEMORY_COUNTERS_EX>()).expect("a small struct");
+        // SAFETY: takes nothing and answers this process's pseudo handle.
+        let process = unsafe { GetCurrentProcess() };
+        let at = (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>();
+        // SAFETY: a writable struct of the size passed, which the extended form starts with.
+        unsafe { GetProcessMemoryInfo(process, at, size) }.expect("this process's memory");
+        // SAFETY: takes nothing and makes a factory.
+        let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.expect("a DXGI factory");
+        let mut gpu = [0; 2];
+        for index in 0.. {
+            // SAFETY: an index; past the last adapter it answers not found.
+            let adapter = match unsafe { factory.EnumAdapters1(index) } {
+                Ok(adapter) => adapter,
+                Err(error) if error.code() == DXGI_ERROR_NOT_FOUND => break,
+                Err(error) => panic!("adapter {index} unreadable: {error}"),
+            };
+            let adapter = adapter
+                .cast::<IDXGIAdapter3>()
+                .expect("every adapter answers its memory budget");
+            let groups = [
+                DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
+                DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL,
+            ];
+            for (sum, group) in gpu.iter_mut().zip(groups) {
+                let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+                // SAFETY: node 0, which every adapter has, and a writable answer.
+                unsafe { adapter.QueryVideoMemoryInfo(0, group, &raw mut info) }
+                    .expect("the adapter's charge to this process");
+                *sum += info.CurrentUsage;
+            }
+        }
+        let bytes = |count: usize| u64::try_from(count).expect("a byte count");
+        [
+            bytes(counters.PrivateUsage),
+            bytes(counters.WorkingSetSize),
+            gpu[0],
+            gpu[1],
+        ]
+    }
+
     /// The cycles `thread` has run, or this thread when none.
     pub(crate) fn cycles(thread: Option<&std::thread::JoinHandle<()>>) -> u64 {
         use std::os::windows::io::AsRawHandle;

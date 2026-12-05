@@ -95,7 +95,7 @@ fn forget_writes_nothing_for_any_other_saved_sign_in() {
         before,
         "neither Sign in nor another revision discards"
     );
-    assert!(h.listening.is_empty());
+    assert_eq!(h.listening.len(), 0);
     assert_eq!(h.view(), &unavailable(SavedSignInFailure::Missing, Some(1)));
 
     let (mut h, saved) = copied("forget-readable-again");

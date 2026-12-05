@@ -1935,7 +1935,7 @@ async fn a_ready_part_is_only_paired_with_its_armed_recipient() {
         screen_hold(&mut brain, KEY, ready());
         let hold = brain.holds.pending.as_mut().unwrap();
         hold.kind = Kind::Screen;
-        hold.snapshot.as_mut().unwrap().defaults.choice = Some(choice.clone());
+        hold.snapshot.as_mut().unwrap().defaults.choice = Some(choice);
         let part = brain.holds.submit_screen();
         if includes {
             assert!(matches!(part, Some(Screen::Picture(sent, None, _)) if sent == jpeg));

@@ -180,7 +180,7 @@ async fn a_screen_hold_arms_at_recognition_and_captures_the_display_at_release()
         sent.0.clone_from(&path);
     }
     assert!(brain.hold_control(&released, &mut link).unwrap());
-    assert!(controls(&mut output).is_empty());
+    assert_eq!(controls(&mut output).len(), 0);
     assert!(matches!(
         part(&brain),
         ScreenPart::Capturing {
@@ -243,7 +243,7 @@ async fn a_screen_hold_captures_the_display_under_its_checks() {
             .hold_control(&release(KEY.gesture, 100, 200, 2), &mut link)
             .unwrap()
     );
-    assert!(controls(&mut output).is_empty());
+    assert_eq!(controls(&mut output).len(), 0);
     let (_id, request) = rig.next().await;
     assert!(
         matches!(request, Request::Display { .. }),
@@ -773,7 +773,7 @@ async fn a_display_release_requires_the_armed_recipient_once_prepared() {
     });
     let allowed_release = eligible(release(KEY.gesture, 300, 400, 1), brain.holds.notice);
     assert!(brain.hold_control(&allowed_release, &mut link).unwrap());
-    assert!(controls(&mut output).is_empty());
+    assert_eq!(controls(&mut output).len(), 0);
     let (_, request) = rig.next().await;
     assert!(matches!(request, Request::Display { excluded: 400, ink, .. } if ink.0.len() == 1));
     brain.holds.lost();
@@ -870,7 +870,7 @@ async fn a_screen_hold_reads_only_show_screen_at_recognition_release_and_the_run
                 .unwrap()
         );
         if show {
-            assert!(controls(&mut output).is_empty());
+            assert_eq!(controls(&mut output).len(), 0);
             assert!(matches!(part(&brain), ScreenPart::Capturing { .. }));
             let (_id, request) = rig.next().await;
             assert!(matches!(request, Request::Display { .. }), "{request:?}");
@@ -1020,12 +1020,12 @@ async fn a_screen_hold_under_its_current_eligibility_captures() {
     controls(&mut output);
     let released = eligible(release(g, 100, 200, 0), first);
     assert!(brain.hold_control(&released, &mut link).unwrap());
-    assert!(controls(&mut output).is_empty());
+    assert_eq!(controls(&mut output).len(), 0);
     assert!(matches!(part(&brain), ScreenPart::Capturing { .. }));
     let (_id, request) = rig.next().await;
     assert!(matches!(request, Request::Display { .. }), "{request:?}");
     assert!(brain.hold_control(&released, &mut link).unwrap());
-    assert!(controls(&mut output).is_empty());
+    assert_eq!(controls(&mut output).len(), 0);
     assert!(matches!(
         part(&brain),
         ScreenPart::Capturing { lease: LEASE, .. }

@@ -58,7 +58,7 @@ struct Counts([AtomicUsize; COUNTS]);
 impl Counts {
     fn add(&self, kind: Count, n: usize) {
         let _previous =
-            self.0[kind.index()].fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+            self.0[kind.index()].try_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
                 Some(old.saturating_add(n))
             });
     }

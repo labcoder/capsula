@@ -136,7 +136,7 @@ async fn recovered_by(op: AccountOp, service: &'static str) {
         .await
         .unwrap();
     assert!(matches!(proof, Event::Proof { .. }));
-    assert!(accounts.handle(proof).is_empty());
+    assert_eq!(accounts.handle(proof).len(), 0);
     accounts.handle(Input::Connected);
     assert!(
         accounts.catalog.read.is_none(),
@@ -358,7 +358,7 @@ async fn refresh_and_revocation_time_out_before_a_held_factory_can_dispatch() {
                     ..
                 },
             ) => {}
-            (false, Input::Revoked(confirmed)) => assert!(confirmed.is_empty()),
+            (false, Input::Revoked(confirmed)) => assert_eq!(confirmed.len(), 0),
             _ => panic!("expected a definitely unsent result"),
         }
         assert_eq!(Instant::now(), deadline);

@@ -405,7 +405,7 @@ fn draft_and_definite_failure_emit_only_the_exact_decision_and_never_a_remote_ou
         f.models[0].action_state(
             DraftId(9),
             StateVersion(2),
-            state.clone(),
+            state,
             Some(ApprovalRev(2)),
             Some(2),
         );

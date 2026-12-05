@@ -302,7 +302,7 @@ fn stale_asks_retire_fences_so_deletes_past_the_shells_limit_never_break() {
             })])
         );
         assert_eq!(core.handle(ask(scene, handle(2))), Ok(refused()));
-        assert!(core.fenced.is_empty());
+        assert_eq!(core.fenced.len(), 0);
     }
 }
 

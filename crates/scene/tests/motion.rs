@@ -750,7 +750,7 @@ fn a_stale_frame_keeps_its_geometry_until_cleared_outside_sampling() {
     );
     view.frame(100, &mut stale)
         .expect("cleared frame binds again");
-    assert!(stale.items().is_empty());
+    assert_eq!(stale.items().len(), 0);
 }
 
 #[test]
@@ -805,7 +805,7 @@ fn scene_debug_summarizes_counts_instead_of_poses_and_keys() {
 #[test]
 fn empty_zero_duration_and_clock_edges_are_safe() {
     let (mut scene, mut budget, mut view) = fresh();
-    assert!(sample(&view, 0).items().is_empty());
+    assert_eq!(sample(&view, 0).items().len(), 0);
     assert!(!view.animating(0));
     assert_eq!(view.next_wake(0), None);
     assert_eq!(view.stop(0), []);

@@ -280,11 +280,20 @@ impl Stage {
     }
 
     /// Reads the device as the turn goes idle, after any frame's answer: the read that proves
-    /// its rest, or finds it lost with nothing sent. A loss ends the host.
+    /// its rest, or finds it lost with nothing sent. A loss ends the host. Rest proved only now,
+    /// as after an open whose refused configure had handed work, reaps a device no host holds.
     fn observe(&mut self) {
-        if self.gpu.as_mut().is_some_and(|gpu| gpu.observe().is_err()) {
+        let Some(gpu) = self.gpu.as_mut() else {
+            return;
+        };
+        let unproved = !gpu.rested();
+        let read = gpu.observe();
+        let proved = unproved && gpu.rested();
+        if read.is_err() {
             self.end(HostEnd::Device);
             self.shed();
+        } else if proved {
+            self.reap();
         }
     }
 
@@ -335,6 +344,7 @@ impl Stage {
             }),
             None => self.make(host, open),
         };
+        self.reap();
         self.post(Report::Opened {
             request,
             host,
@@ -346,6 +356,7 @@ impl Stage {
     /// size, then `ready`. A failure destroys what was made and says whether a window is left;
     /// nothing was drawn to it.
     fn make(&mut self, id: HostId, open: Open) -> Result<Opened, OpenFailure> {
+        self.mesh.reserve();
         let window = Window::open()?;
         let mut opened = window.opened();
         let Ok(surface) = self.surface(&window, opened.size) else {
@@ -411,6 +422,24 @@ impl Stage {
             drop(gpu.release_surface(surface));
         }
         self.shed();
+    }
+
+    /// Once an open or a retire has settled what holds a host, drops a device no host holds:
+    /// lost at rest, or healthy at rest with no surface or geometry on it, so a stage with no
+    /// host holds no device and the next open makes a new one. A device pinned by a forgotten
+    /// surface, or one whose rest isn't proved, stays. The mesh's reservations and a made label
+    /// raster go too, whatever the device does; the next open makes them again, and a refused
+    /// raster stays refused.
+    fn reap(&mut self) {
+        let unheld = self.live.is_none() && self.slots.iter().all(Option::is_none);
+        self.gpu
+            .take_if(|gpu| gpu.spent() || (unheld && gpu.unused()));
+        if unheld {
+            self.mesh.release();
+            if let Labels::Ready(_) = self.raster {
+                self.raster = Labels::Unmade;
+            }
+        }
     }
 
     /// Places the held host again; any other host, or an ended one, reads `Wrong` untouched.
@@ -486,6 +515,7 @@ impl Stage {
             Some(live) => self.teardown(live),
             None => true,
         };
+        self.reap();
         self.post(Report::Retired {
             request,
             host,
@@ -933,6 +963,11 @@ impl Stage {
         if let Labels::Ready(raster) = &mut self.raster {
             raster.refuse_lock();
         }
+    }
+
+    /// The bytes the mesh reserves.
+    pub(crate) fn mesh_reserved(&self) -> usize {
+        self.mesh.reserved()
     }
 
     /// The device, while the stage keeps one.

@@ -414,8 +414,7 @@ impl Base {
     /// Every recorded start, oldest first.
     pub(crate) fn starts(&self) -> Vec<String> {
         fs::read_to_string(self.0.join("starts.log"))
-            .map(|log| log.lines().map(str::to_owned).collect())
-            .unwrap_or_default()
+            .map_or_default(|log| log.lines().map(str::to_owned).collect())
     }
 
     /// Each recorded start's arguments.

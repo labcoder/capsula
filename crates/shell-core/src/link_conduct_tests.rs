@@ -172,7 +172,7 @@ fn two_interrupted_runs_keep_one_receipt_until_its_late_exact_ack() {
     pair.begin(d.step.scene);
     pair.promise(d);
     pair.taken(a);
-    assert!(pair.decisions().is_empty());
+    assert_eq!(pair.decisions().len(), 0);
     assert!(pair.session.open(), "the late exact receipt is accepted");
     pair.taken(a);
     pair.closed();
@@ -208,7 +208,7 @@ fn only_allowed_speech_takes_sound_while_empty_finals_plain_and_draining_pass() 
         };
         pair.send(&marker);
         pair.delivered(&marker);
-        assert!(pair.decisions().is_empty());
+        assert_eq!(pair.decisions().len(), 0);
         assert!(pair.session.open(), "{case} PCM keeps the pair");
     }
 }
@@ -439,7 +439,7 @@ fn a_brain_stopped_run_drains_its_retained_commits_behind_a_typed_successor() {
     let end = DataToShell::RunEnd { run: a.run };
     pair.send(&end);
     pair.delivered(&end);
-    assert!(pair.decisions().is_empty());
+    assert_eq!(pair.decisions().len(), 0);
     assert!(
         pair.session.open(),
         "the retained commit drains behind the successor without a disconnect"

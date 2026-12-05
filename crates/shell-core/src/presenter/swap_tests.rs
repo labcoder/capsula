@@ -47,7 +47,7 @@ fn owned_stop_preserves_unbound_and_unrelated_retirement_but_discards_its_bound_
                     now,
                 )
                 .expect("first tagged commit");
-            assert!(picture(&presenter).is_empty());
+            assert_eq!(picture(&presenter).len(), 0);
             let effects = presenter
                 .completed(super::only_admission(effects).run(), now)
                 .expect("mirrored tagged successor");
@@ -77,7 +77,7 @@ fn replace(presenter: &mut Presenter, ids: &[SceneId], next: SceneId, now: Insta
         now,
     )
     .expect("replacement marker");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
 }
 
 fn picture(presenter: &Presenter) -> Vec<Vec<FrameItem>> {
@@ -96,7 +96,7 @@ fn prepare(presenter: &mut Presenter, index: u32, drawing: Step, now: Instant) {
     let effects = presenter
         .completed(only_job(effects).run(&mut Shaper), now)
         .expect("prepared");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
 }
 
 #[test]
@@ -139,10 +139,6 @@ fn replacement_keeps_the_exact_old_sample_until_one_atomic_successor_selection()
 }
 
 #[test]
-#[expect(
-    clippy::float_cmp,
-    reason = "the authored entrance endpoints must be exactly zero and one"
-)]
 fn a_zero_alpha_first_sample_hands_off_and_its_paint_starts_the_entrance_clock() {
     let (mut presenter, now) = fixture(&[LIVE]);
     replace(&mut presenter, &[LIVE], NEXT, now);
@@ -319,7 +315,7 @@ fn a_missing_successor_expires_without_a_failure_and_cannot_revive_old_ids() {
             .visible
     );
     let effects = presenter.tick(ms(now, 250)).expect("expiry");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert!(
         !presenter
             .sample_at(ms(now, 250))
@@ -355,7 +351,7 @@ fn a_later_admission_does_not_reset_visual_expiry_and_its_own_failure_stays_fina
     let job = super::only_admission(effects);
     assert_eq!(presenter.deadline(), Some(ms(now, 250)));
     let effects = presenter.tick(ms(now, 250)).expect("visual expiry only");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(presenter.deadline(), Some(ms(now, 280)));
     let effects = presenter.tick(ms(now, 280)).expect("admission expiry");
     assert_eq!(
@@ -365,7 +361,7 @@ fn a_later_admission_does_not_reset_visual_expiry_and_its_own_failure_stays_fina
     let effects = presenter
         .completed(job.run(), ms(now, 281))
         .expect("late answer");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert!(!presenter.scenes.contains_key(&NEXT));
     assert!(
         !presenter
@@ -399,7 +395,7 @@ fn stop_before_successor_begin_names_only_the_successor_and_drains_its_late_comm
         commit_as(&mut presenter, RUN, NEXT, 0, rect("late"), now).expect("fenced commit");
     assert!(super::jobs(effects).is_empty());
     assert!(!presenter.sample_at(now).expect("a sample").0.visible);
-    assert!(picture(&presenter).is_empty());
+    assert_eq!(picture(&presenter).len(), 0);
     assert!(presenter.take_shown(GENERATION).iter().all(Option::is_none));
     assert_eq!(presenter.frames.borrow().retirement_bytes(), 0);
 }
@@ -496,7 +492,7 @@ fn stop_clear_disconnect_removal_and_a_second_marker_dispose_the_first_attempt()
         }
         assert!(!presenter.sample_at(now).expect("a sample").0.visible);
         assert_eq!(presenter.residency(), 0, "terminal case {terminal}");
-        assert!(picture(&presenter).is_empty());
+        assert_eq!(picture(&presenter).len(), 0);
         assert!(presenter.take_shown(GENERATION).iter().all(Option::is_none));
     }
 }
@@ -546,7 +542,7 @@ fn malformed_and_stale_markers_cannot_take_current_owners() {
             now,
         )
         .expect("stale frame");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(picture(&presenter), old);
     let effects = commit_as(&mut presenter, RUN, LIVE, 1, rect("still-current"), now)
         .expect("the current scene is still writable");
@@ -565,7 +561,7 @@ fn residency_at_the_limit_keeps_retirement_and_one_over_falls_back_without_refus
         replace(&mut presenter, &[LIVE], NEXT, now);
         presenter.stage = Box::new(Charged(MAX_RESIDENT_BYTES - incoming - outgoing + extra));
         let effects = begin(&mut presenter, NEXT, now);
-        assert!(controls(&effects).is_empty());
+        assert_eq!(controls(&effects).len(), 0);
         let expected = if extra == 0 { old } else { Vec::new() };
         assert_eq!(picture(&presenter), expected, "extra bytes: {extra}");
         assert!(presenter.residency() <= MAX_RESIDENT_BYTES);
@@ -593,7 +589,7 @@ fn unrelated_activation_residency_refusal_preserves_frozen_retirement() {
     let old = picture(&presenter);
     replace(&mut presenter, &[LIVE], NEXT, now);
     let unrelated = SceneId(31);
-    assert!(controls(&begin(&mut presenter, unrelated, now)).is_empty());
+    assert_eq!(controls(&begin(&mut presenter, unrelated, now)).len(), 0);
     let job = only_job(
         commit_as(&mut presenter, RUN, unrelated, 0, rect("unrelated"), now)
             .expect("admitted unrelated step"),
@@ -636,7 +632,7 @@ fn activation_at_the_residency_limit_discards_retirement_before_sampling() {
         let (mut presenter, now) = fixture(&[SceneId(10), LIVE]);
         let old = picture(&presenter);
         replace(&mut presenter, &[LIVE], NEXT, now);
-        assert!(controls(&begin(&mut presenter, NEXT, now)).is_empty());
+        assert_eq!(controls(&begin(&mut presenter, NEXT, now)).len(), 0);
         prepare(&mut presenter, 0, rect("successor"), now);
         (presenter, now, old)
     };
@@ -645,7 +641,10 @@ fn activation_at_the_residency_limit_discards_retirement_before_sampling() {
     let consumed = twin
         .consume_ready(NEXT, 0, twin_now, 0, 0)
         .expect("unpressured activation");
-    assert!(controls(&consumed.effects.expect("unpressured effects")).is_empty());
+    assert_eq!(
+        controls(&consumed.effects.expect("unpressured effects")).len(),
+        0
+    );
     let with_owner = twin.residency();
     drop(consumed.step);
     let returned = with_owner - twin.residency();
@@ -660,7 +659,7 @@ fn activation_at_the_residency_limit_discards_retirement_before_sampling() {
     assert!(presenter.residency() < MAX_RESIDENT_BYTES);
 
     let effects = presenter.advance(GENERATION, now).expect("activation fits");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(presenter.scenes[&NEXT].view.activated(), 1);
     assert_eq!(
         presenter.frames.borrow().retirement_bytes(),
@@ -686,13 +685,13 @@ fn a_refused_successor_header_reports_failure_without_guessing_a_run() {
     assert!(!presenter.holds_scenes());
     presenter.stage = Box::new(Witness);
     let late = begin(&mut presenter, NEXT, now);
-    assert!(controls(&late).is_empty());
+    assert_eq!(controls(&late).len(), 0);
     assert!(
         !presenter.holds_scenes(),
         "a later valid header cannot revive the refusal"
     );
     assert!(!presenter.sample_at(now).expect("a sample").0.visible);
-    assert!(picture(&presenter).is_empty());
+    assert_eq!(picture(&presenter).len(), 0);
     assert!(presenter.take_shown(GENERATION).iter().all(Option::is_none));
 }
 
@@ -741,7 +740,7 @@ fn a_cancelled_old_worker_cannot_replace_the_frozen_sample_or_acknowledge_it() {
     let effects = presenter
         .completed(job.run(&mut Shaper), now)
         .expect("late old answer");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert!(presenter.sample_at(now).expect("a sample").0.visible);
     assert_eq!(picture(&presenter), old);
     assert!(presenter.take_shown(GENERATION).iter().all(Option::is_none));
@@ -876,7 +875,7 @@ fn four_retiring_frames_never_paint_a_fifth_and_their_failures_emit_no_old_ack()
     assert_eq!(picture(&presenter).len(), 4);
     assert_eq!(presenter.frames.borrow().observations(), [None; 4]);
     assert!(presenter.frames.borrow().paint(|_, _| Err(())));
-    assert!(controls(&presenter.paint_failed()).is_empty());
+    assert_eq!(controls(&presenter.paint_failed()).len(), 0);
     assert_eq!(presenter.frames.borrow().retirement_bytes(), 0);
     assert!(!presenter.sample_at(now).expect("a sample").0.visible);
 }
@@ -933,13 +932,13 @@ fn a_frozen_picture_that_fails_leaves_the_swap() {
     let frozen = later(&presenter);
     assert_eq!(frozen[1].scene, LIVE);
     assert!(presenter.frames.borrow().mark_failed(frozen[1]));
-    assert!(controls(&presenter.paint_failed()).is_empty());
+    assert_eq!(controls(&presenter.paint_failed()).len(), 0);
     assert_eq!(
         replaced(&presenter),
         Some((NEXT, vec![OTHER], ms(now, 250)))
     );
     assert!(presenter.frames.borrow().mark_failed(later(&presenter)[0]));
-    assert!(controls(&presenter.paint_failed()).is_empty());
+    assert_eq!(controls(&presenter.paint_failed()).len(), 0);
     assert_eq!(replaced(&presenter), None, "every frozen picture failed");
 }
 

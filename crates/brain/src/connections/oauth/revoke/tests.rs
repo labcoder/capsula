@@ -154,7 +154,7 @@ async fn only_an_empty_200_confirms_and_other_answers_are_not_tried_again() {
             BACKOFF,
         )
         .await;
-        assert!(confirmed.is_empty());
+        assert_eq!(confirmed.len(), 0);
         assert_eq!(http.requests().len(), 2, "one attempt");
     }
 }
@@ -212,10 +212,9 @@ async fn the_budget_ends_a_stalled_request_and_a_backoff_that_would_pass_it() {
     let start = Instant::now();
     let http = Scripted::new([discovered(), Reply::Hang]);
     let entries = vec![entry("a", Origin::Account), entry("b", Origin::Exchange)];
-    assert!(
-        revoke(&http, entries, start + BUDGET, BACKOFF)
-            .await
-            .is_empty()
+    assert_eq!(
+        revoke(&http, entries, start + BUDGET, BACKOFF).await.len(),
+        0
     );
     assert_eq!(
         Instant::now() - start,
@@ -227,10 +226,11 @@ async fn the_budget_ends_a_stalled_request_and_a_backoff_that_would_pass_it() {
     let start = Instant::now();
     let http = Scripted::new([discovered(), status(503, b""), status(503, b"")]);
     let short = start + Duration::from_millis(1_500);
-    assert!(
+    assert_eq!(
         revoke(&http, vec![entry("a", Origin::Exchange)], short, BACKOFF)
             .await
-            .is_empty()
+            .len(),
+        0
     );
     assert_eq!(
         http.requests().len(),
@@ -241,7 +241,7 @@ async fn the_budget_ends_a_stalled_request_and_a_backoff_that_would_pass_it() {
 
     let start = Instant::now();
     let http = Scripted::new([Reply::Hang]);
-    assert!(
+    assert_eq!(
         revoke(
             &http,
             vec![entry("a", Origin::Exchange)],
@@ -249,7 +249,8 @@ async fn the_budget_ends_a_stalled_request_and_a_backoff_that_would_pass_it() {
             BACKOFF
         )
         .await
-        .is_empty()
+        .len(),
+        0
     );
     assert_eq!(Instant::now() - start, BUDGET);
 }
@@ -261,7 +262,7 @@ async fn tuned_backoff_shares_the_original_revocation_deadline() {
     let backoff = [Duration::from_secs(1), Duration::from_secs(2)];
     let deadline = started + Duration::from_secs(3);
     let entries = vec![entry("a", Origin::Exchange)];
-    assert!(revoke(&http, entries, deadline, backoff).await.is_empty());
+    assert_eq!(revoke(&http, entries, deadline, backoff).await.len(), 0);
     let requests = http.requests();
     assert_eq!(requests.len(), 3);
     assert_eq!(requests[2].2 - started, Duration::from_secs(1));
@@ -269,12 +270,11 @@ async fn tuned_backoff_shares_the_original_revocation_deadline() {
 
     let http = Scripted::new([]);
     let entries = vec![entry("b", Origin::Account)];
-    assert!(
-        revoke(&http, entries, Instant::now(), backoff)
-            .await
-            .is_empty()
+    assert_eq!(
+        revoke(&http, entries, Instant::now(), backoff).await.len(),
+        0
     );
-    assert!(http.requests().is_empty());
+    assert_eq!(http.requests().len(), 0);
 }
 
 #[tokio::test]
@@ -309,7 +309,7 @@ async fn a_bad_discovery_document_sends_no_token_anywhere() {
             BACKOFF,
         )
         .await;
-        assert!(confirmed.is_empty());
+        assert_eq!(confirmed.len(), 0);
         assert_eq!(
             http.requests().len(),
             1,

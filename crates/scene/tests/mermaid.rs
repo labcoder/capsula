@@ -692,7 +692,7 @@ fn nested_title_bands_have_the_recorded_literal_geometry() {
         &before,
         &graph("flowchart TB\nsubgraph outer[Outer]\nsubgraph inner[Inner]\nA\nend\nend\n"),
     );
-    assert!(prepared.glides.is_empty());
+    assert_eq!(prepared.glides.len(), 0);
     assert_rect(
         bounds(&prepared.after, "outer"),
         [124.0, 32.0, 112.0, 124.0],
@@ -728,7 +728,7 @@ fn a_long_private_title_widens_its_group_without_a_text_child() {
         &before,
         &graph(&format!("flowchart TB\nsubgraph wide[{title}]\nA\nend\n")),
     );
-    assert!(prepared.glides.is_empty());
+    assert_eq!(prepared.glides.len(), 0);
     assert_rect(bounds(&prepared.after, "wide"), [82.0, 32.0, 196.0, 82.0]);
     assert_rect(bounds(&prepared.after, "A"), [140.0, 66.0, 80.0, 40.0]);
     assert_eq!(

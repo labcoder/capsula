@@ -18,7 +18,7 @@ fn four_live_scenes_release_a_middle_slot_and_adopt_a_fifth() {
         + 2 * size_of::<usize>()
         + super::super::Activation::BYTES;
     for id in 1..=4 {
-        assert!(controls(&begin(&mut presenter, SceneId(id), now)).is_empty());
+        assert_eq!(controls(&begin(&mut presenter, SceneId(id), now)).len(), 0);
     }
     assert_eq!(presenter.residency(), 4 * each);
     for (removed, added, expected) in [
@@ -54,12 +54,15 @@ fn four_live_scenes_release_a_middle_slot_and_adopt_a_fifth() {
         let duplicate = DataToShell::ScenesRemoved {
             scenes: vec![SceneId(removed)],
         };
-        assert!(
-            controls(&super::data(&mut presenter, duplicate, now).expect("repeated removal"))
-                .is_empty()
+        assert_eq!(
+            controls(&super::data(&mut presenter, duplicate, now).expect("repeated removal")).len(),
+            0
         );
         assert_eq!(presenter.residency(), 3 * each);
-        assert!(controls(&begin(&mut presenter, SceneId(added), now)).is_empty());
+        assert_eq!(
+            controls(&begin(&mut presenter, SceneId(added), now)).len(),
+            0
+        );
         assert_eq!(presenter.scenes.len(), 4);
         assert_eq!(presenter.residency(), 4 * each);
         assert_eq!(presenter.frames.borrow().ids(), expected);
@@ -119,7 +122,7 @@ fn anchored_prepared_work_fits_at_the_limit_and_fails_one_over() {
         }
         let effects = presenter.completed(done, now).expect("current answer");
         if over == 0 {
-            assert!(controls(&effects).is_empty());
+            assert_eq!(controls(&effects).len(), 0);
             assert_eq!(presenter.scenes[&LIVE].ready.len(), 1);
             assert_eq!(presenter.paint_work().dash_pieces, limit);
         } else {
@@ -152,7 +155,7 @@ fn a_scene_past_the_work_left_by_another_fails_as_paint_work() {
     let effects = presenter
         .completed(first.run(&mut Shaper), now)
         .expect("current answer");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     let second =
         only_job(commit(&mut presenter, other, 0, anchored(half + 1), now).expect("admit"));
     let done = second.run(&mut Shaper);
@@ -178,7 +181,7 @@ fn anchored_recovery_checks_exact_work_and_remembers_its_refusal() {
             .completed(job.run(&mut Shaper), now)
             .expect("recovery answer");
         if over == 0 {
-            assert!(controls(&effects).is_empty());
+            assert_eq!(controls(&effects).len(), 0);
             assert_eq!(presenter.paint_work().dash_pieces, limit);
         } else {
             assert_eq!(
@@ -188,7 +191,7 @@ fn anchored_recovery_checks_exact_work_and_remembers_its_refusal() {
                 }]
             );
             assert_eq!(presenter.paint_work().dash_pieces, 0);
-            assert!(controls(&begin(&mut presenter, LIVE, now)).is_empty());
+            assert_eq!(controls(&begin(&mut presenter, LIVE, now)).len(), 0);
             assert!(
                 presenter.scenes.is_empty(),
                 "a later valid begin cannot undo failure"
@@ -211,7 +214,7 @@ fn recovery_sums_work_across_scenes_before_accepting_the_next() {
             .completed(job.run(&mut Shaper), now)
             .expect("two recovered scenes");
         if over == 0 {
-            assert!(controls(&effects).is_empty());
+            assert_eq!(controls(&effects).len(), 0);
             assert_eq!(presenter.scenes.len(), 2);
             assert_eq!(presenter.paint_work().dash_pieces, limit);
         } else {
@@ -238,7 +241,7 @@ fn kept_cut_replaces_the_cached_paint_work() {
     let revision = presenter.scenes[&LIVE].state.view().revision();
     let effects = acknowledge(&mut presenter, LIVE, revision, super::kept(LIVE).cut, now)
         .expect("keep only anchor");
-    assert!(controls(&effects).is_empty());
+    assert_eq!(controls(&effects).len(), 0);
     assert_eq!(presenter.scenes.len(), 1);
     assert_eq!(presenter.paint_work().dash_pieces, 0);
 }

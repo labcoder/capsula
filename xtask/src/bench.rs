@@ -178,6 +178,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> Result<()> {
     for (form, test) in [
         ("render", "the_hand_over_against_a_direct_present"),
         ("painter", "the_painter_against_recording_alone"),
+        ("memory", "the_drawing_device_across_a_host_s_life"),
     ] {
         if args.next_if_eq(form).is_some() {
             ensure!(args.next().is_none(), "use bench {form}");
@@ -698,7 +699,7 @@ mod tests {
         let current = args(&["idle"]);
         let baseline = args(&["idle", "--baseline", "old"]);
         assert_eq!(current, baseline);
-        assert!(current.is_empty());
+        assert_eq!(current.len(), 0);
         assert_eq!(
             args(&["idle", "--paint-check"]),
             [
@@ -892,10 +893,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::float_cmp,
-        reason = "the requested calibration example is exactly representable as 25.0"
-    )]
     fn calibrated_cycles_are_percent_of_one_measured_core() {
         assert_eq!(
             cycle_percent(2_000_000_000, 4_000_000_000.0, Duration::from_secs(2)),

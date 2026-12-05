@@ -568,8 +568,8 @@ fn queued_plain_escape_stops_active_audio_while_brain_data_credit_is_exhausted(
             assert!(returned > 0);
             assert_eq!(applied, 0);
             assert_eq!(probe.stop(), RunId(0));
-            assert!(probe.received_retirements(run).is_empty());
-            assert!(probe.retired(run).is_empty());
+            assert_eq!(probe.received_retirements(run).len(), 0);
+            assert_eq!(probe.retired(run).len(), 0);
             escape(&owner, cx);
             owner.read_with(cx, |owner, _| {
                 assert_eq!(

@@ -351,7 +351,7 @@ pub(super) mod tests {
         let due = hold_queued(&keys, Instant::now(), queued);
         assert!(!talk_held());
         release(&keys, due);
-        assert!(heard(&told).is_empty());
+        assert_eq!(heard(&told).len(), 0);
         assert_eq!(gate.latest(), 0, "never armed");
     }
 
@@ -384,7 +384,7 @@ pub(super) mod tests {
         assert!(told.close());
         tap(&keys, at + LATER);
         tap(&keys, at + LATER + Duration::from_millis(100));
-        assert!(heard(&told).is_empty());
+        assert_eq!(heard(&told).len(), 0);
         let down = key(Key::LeftControl, Edge::Down);
         keys.deliver(down, at + LATER * 2);
         let alt = key(Key::LeftAlt, Edge::Down);

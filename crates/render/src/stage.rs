@@ -20,6 +20,8 @@ pub use event::{
 };
 pub(crate) use event::{Control, Inbox, Submission, fresh, queues};
 pub use frame::{FrameBuf, Picture, Record, Swap};
+#[cfg(all(test, windows))]
+pub(crate) use gpu::shader_device;
 pub use gpu::{Built, Drawn, Gpu, GpuFailure, Page, Released, Surface, Target, View};
 pub use input::{Align, BuildInput, Object, Part, Shape, Span};
 #[cfg(any(windows, test))]

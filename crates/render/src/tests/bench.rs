@@ -29,7 +29,7 @@ use crate::{
     record,
     stage::{
         Control, Inbox, Signal, Stage, Submission, Timer, Turn, Woke, count, fresh, probe, queues,
-        refresh,
+        refresh, shader_device,
     },
 };
 
@@ -429,4 +429,157 @@ fn the_painter_against_recording_alone() {
         [0, 0],
         "B allocates and frees nothing per frame once warm"
     );
+}
+
+/// How long each step of the memory measurement holds before its sample, so a release the driver
+/// defers has landed.
+const SETTLE: Duration = Duration::from_secs(10);
+
+/// Prints this process's memory in MiB, to one decimal place, under `step`.
+fn sample(step: &str) {
+    let tenths = |bytes: u64| {
+        let tenths = bytes * 10 / (1024 * 1024);
+        format!("{}.{}", tenths / 10, tenths % 10)
+    };
+    let [committed, resident, local, shared] = probe::memory();
+    eprintln!(
+        "memory step={step} at_ms={} committed_mib={} working_set_mib={} gpu_dedicated_mib={} \
+         gpu_shared_mib={}",
+        epoch_ms(),
+        tenths(committed),
+        tenths(resident),
+        tenths(local),
+        tenths(shared),
+    );
+}
+
+/// The next answer through the thread's route, settled by the renderer.
+fn answer(renderer: &mut Renderer, through: &std::sync::mpsc::Receiver<Event>) -> Report {
+    let event = through
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the stage answers");
+    renderer.settle(event).expect("an answer").report
+}
+
+/// Submits the first `views` of the four views to `host`, with the geometry of `build` in the
+/// batch, and waits for its answer: every listed picture presented.
+fn draw(
+    renderer: &mut Renderer,
+    through: &std::sync::mpsc::Receiver<Event>,
+    host: HostId,
+    (frames, caches): (&[Frame], &mut [Box<dyn SceneCache>]),
+    views: usize,
+    build: std::ops::Range<usize>,
+) {
+    let mut lent = renderer.buffer().expect("a buffer at home");
+    write(&mut lent, &frames[..views], &mut caches[..views], None);
+    let mut batch = renderer.input().expect("the batch at home");
+    for cache in &caches[build] {
+        assert_eq!(batch.add(render(&**cache), Cursor::START), Ok(None));
+    }
+    renderer
+        .submit(host, lent, Some(batch))
+        .expect("the frame is admitted");
+    let report = answer(renderer, through);
+    let presented = matches!(
+        report,
+        Report::Frame { outcomes, .. }
+            if outcomes.iter().take(views).all(|outcome| *outcome == Some(Outcome::Presented))
+    );
+    assert!(presented, "{report:?}");
+}
+
+#[test]
+#[ignore = "a measurement on the hardware adapter that shows a host, run by cargo xtask bench memory"]
+fn the_drawing_device_across_a_host_s_life() {
+    // The whole measurement, teardown included, ends by this deadline or fails the process; the
+    // sender's drop at the test's end, or its unwind, stands the watchdog down.
+    let (_armed, deadline) = sync_channel::<()>(0);
+    thread::spawn(move || {
+        let waited = deadline.recv_timeout(Duration::from_secs(300));
+        if waited == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            eprintln!("memory deadline_s=300 passed");
+            std::process::exit(1);
+        }
+    });
+    let mut budget = GlobalBudget::default();
+    let stager = Stager::new();
+    let views: Vec<_> = [500, 500, 250, 250]
+        .into_iter()
+        .enumerate()
+        .map(|(n, count)| fixture::view(&format!("v{n}"), &fixture::squares(count), &mut budget))
+        .collect();
+    let mut caches: Vec<_> = views.iter().map(|view| stager.stage(view)).collect();
+    let frames: Vec<_> = views.iter().map(fixture::sample).collect();
+    probe::memory();
+    sample("start");
+    let shader = shader_device();
+    thread::sleep(SETTLE);
+    sample("shader");
+    let (route, through) = sync_channel(9);
+    let mut renderer = Renderer::new(Box::new(Route(route)), FAMILY);
+    thread::sleep(SETTLE);
+    sample("renderer");
+    for round in ["first", "second"] {
+        let started = Instant::now();
+        let (host, _) = renderer.open().expect("the open is sent");
+        let report = answer(&mut renderer, &through);
+        let opened = started.elapsed();
+        assert!(
+            matches!(report, Report::Opened { result: Ok(_), .. }),
+            "{report:?}"
+        );
+        draw(
+            &mut renderer,
+            &through,
+            host,
+            (&frames, &mut caches),
+            1,
+            0..1,
+        );
+        let first = started.elapsed();
+        eprintln!(
+            "memory round={round} open_ms={:.1} first_present_ms={:.1}",
+            opened.as_secs_f64() * 1e3,
+            first.as_secs_f64() * 1e3
+        );
+        thread::sleep(SETTLE);
+        sample(&format!("{round}-one"));
+        draw(
+            &mut renderer,
+            &through,
+            host,
+            (&frames, &mut caches),
+            4,
+            1..4,
+        );
+        thread::sleep(SETTLE);
+        sample(&format!("{round}-four"));
+        renderer
+            .barrier([None; PICTURES], None)
+            .expect("the barrier is sent");
+        let report = answer(&mut renderer, &through);
+        assert!(
+            matches!(report, Report::Barrier { cleared: true, .. }),
+            "{report:?}"
+        );
+        sample(&format!("{round}-clear"));
+        thread::sleep(SETTLE);
+        sample(&format!("{round}-clear+10s"));
+        renderer.retire(host).expect("the retire is sent");
+        let report = answer(&mut renderer, &through);
+        assert!(
+            matches!(report, Report::Retired { gone: true, .. }),
+            "{report:?}"
+        );
+        sample(&format!("{round}-retired"));
+        thread::sleep(SETTLE);
+        sample(&format!("{round}-retired+10s"));
+        thread::sleep(SETTLE * 2);
+        sample(&format!("{round}-retired+30s"));
+    }
+    assert_eq!(renderer.shutdown().wait(), Exit::Ended);
+    thread::sleep(SETTLE);
+    sample("ended");
+    drop(shader);
 }
