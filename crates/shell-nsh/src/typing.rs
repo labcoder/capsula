@@ -262,14 +262,36 @@ mod tests {
             panic!("the composer should be the only input");
         };
         let input = *input;
-        assert!(!initial.items.iter().any(|item| matches!(
-            item, MountItem::ViewProps { id, props } if *id != input && props.focus_stop(
-                initial.items.iter().any(|item| matches!(
-                    item, MountItem::Events { id: node, events }
-                        if node == id && events.contains(nsh_core::EventKind::Press)
-                ))
-            )
-        )));
+        assert!(
+            !initial.items.iter().any(|item| {
+                let id = match item {
+                    MountItem::ViewProps { id, .. } | MountItem::Events { id, .. }
+                        if *id != input =>
+                    {
+                        id
+                    }
+                    _ => return false,
+                };
+                let press = initial.items.iter().any(|item| {
+                    matches!(
+                        item, MountItem::Events { id: node, events }
+                            if node == id && events.contains(nsh_core::EventKind::Press)
+                    )
+                });
+                initial
+                    .items
+                    .iter()
+                    .rev()
+                    .find_map(|item| match item {
+                        MountItem::ViewProps { id: node, props } if node == id => {
+                            Some(props.focus_stop(press))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or(press)
+            }),
+            "the composer must have no additional Tab stop"
+        );
         core.set_states(input, nsh_core::tailwind::state::FOCUSED);
         let focused = core.commit().expect("the focused style");
         let outline = focused

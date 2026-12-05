@@ -676,7 +676,7 @@ fn the_passive_peek_names_its_keyboard_counterparts() {
             )
         });
         assert!(!press, "a passive node must not report Invoke");
-        assert!(props.accessibility.actions.is_empty());
+        assert_eq!(props.accessibility.actions.as_slice(), &[]);
         assert!(!props.focus_stop(press));
         assert_eq!(props.accessibility.hint.as_deref(), Some(hint));
     }
