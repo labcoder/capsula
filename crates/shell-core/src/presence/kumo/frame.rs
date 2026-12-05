@@ -34,13 +34,16 @@ pub struct FrameState {
     pub glow_r: f32,
     pub glow_pos: Vec2,
     pub rim_k: f32,
-    /// Seconds of slow surface drift; 0 when nothing moves.
+    /// Seconds of slow surface drift. The presenter's runs on with any motion and holds through
+    /// rest; the legacy animator's is 0 whenever its mood doesn't move.
     pub time: f32,
     pub opacity: f32,
     pub saturation: f32,
     /// Opening of the speaking mouth and strength of the failure rain, 0..=1.
     pub mouth: f32,
     pub rain: f32,
+    /// Seconds since the rain began, which its drops fall by; 0 while dry.
+    pub rain_secs: f32,
 }
 
 impl FrameState {
@@ -65,6 +68,7 @@ impl FrameState {
         saturation: 1.0,
         mouth: 0.0,
         rain: 0.0,
+        rain_secs: 0.0,
     };
 
     const fn idle_eye(side: f32) -> Eye {

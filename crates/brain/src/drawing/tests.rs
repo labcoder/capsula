@@ -2594,9 +2594,9 @@ fn a_scene_names_its_thread_until_it_leaves() {
 }
 
 /// A drawing whose queue holds `jobs` jobs behind a pending lookup, none of them held text.
-fn queued(jobs: usize) -> Drawing {
+fn queued(jobs: usize) -> (Drawing, Output) {
     let mut drawing = Drawing::default();
-    drawing
+    let lookup = drawing
         .handle(streamed("c", 0, &begin("s", "")))
         .expect("a fresh begin");
     drawing
@@ -2610,12 +2610,12 @@ fn queued(jobs: usize) -> Drawing {
         assert_eq!(drawing.handle(stop()).expect("a stop").effects.len(), 0);
     }
     assert_eq!(drawing.queue.len(), jobs);
-    drawing
+    (drawing, lookup)
 }
 
 #[test]
 fn a_text_close_below_the_queue_ceiling_is_queued_closed() {
-    let mut drawing = queued(MAX_QUEUED_JOBS - 1);
+    let (mut drawing, _) = queued(MAX_QUEUED_JOBS - 1);
     drawing.close_reply_text(held_key());
     assert_eq!(drawing.queue.len(), MAX_QUEUED_JOBS);
     assert!(matches!(
@@ -2629,10 +2629,33 @@ fn a_text_close_below_the_queue_ceiling_is_queued_closed() {
 }
 
 #[test]
-fn a_text_close_past_the_queue_ceiling_is_skipped_and_breaks_nothing() {
-    let mut drawing = queued(MAX_QUEUED_JOBS);
+fn a_full_drawing_queue_releases_a_standalone_text_close_once() {
+    let (mut drawing, lookup) = queued(MAX_QUEUED_JOBS);
+    let current = crate::coordinator::BuildKey {
+        attempt: held_key().attempt + 1,
+        ..held_key()
+    };
     drawing.close_reply_text(held_key());
-    assert_eq!(drawing.queue.len(), MAX_QUEUED_JOBS);
+    drawing.close_reply_text(current);
+    drawing.close_reply_text(current);
+    assert_eq!(drawing.queue.len(), MAX_QUEUED_JOBS + 1);
+    let mut store = Store::default();
+    let pending = sent(&lookup).expect("the lookup").1;
+    let out = reply(&mut drawing, &lookup, Ok(store.answer(&pending)));
+    let out = store.settle(&mut drawing, out);
+    let released: Vec<_> = out
+        .effects
+        .iter()
+        .filter(|effect| matches!(effect, Effect::DrawingReplyText { .. }))
+        .collect();
+    assert_eq!(
+        released,
+        [&Effect::DrawingReplyText {
+            key: current,
+            text: "".into(),
+            end: super::TextEnd::Closed,
+        }]
+    );
 }
 
 #[test]
