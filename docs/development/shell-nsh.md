@@ -889,7 +889,10 @@ a link that couldn't start. The first ask goes on and later asks do nothing:
 
 The link's `Restarting` (an erase this shell asked for may be recorded) takes the same one ask
 as `Act::Restart` instead: `Quit::restart` arms the grace but never calls `begin_quit` or
-`finish_quit`, since the link already ended and must send no `Quitting`. Steps 1, 4 and the host's
+`finish_quit`, since the link already ended and must send no `Quitting`. A quit asked after the
+link decided the restart, before the pump heard it, finds `LinkHandle::restarting` and ends as the
+restart too. If the restart outstays its grace, the backstop exits with 76, not 124. The window
+shows the restarting row before the ask. Steps 1, 4 and the host's
 proof run as above, and then the root ends the process itself with `SHELL_EXIT_RESTART` (76),
 because `run_app` would end it with 0 or 1. Every later ask, an event channel's end, a quit
 request or the tray's Quit, finds the ask taken and does nothing. The brain starts the fresh shell.
@@ -936,10 +939,10 @@ stateDiagram-v2
 **Settings → Privacy.** "Your data" holds Clear's row, placed with an inert **Clear…** (its flow
 isn't built here), and the Delete everything row.
 
-- **Delete…** opens a solid alert dialog with the approved consent. Cancel takes the focus as it opens.
+- **Delete…** opens a solid alert dialog with the approved consent. Cancel takes the focus as it opens. The dialog is never taller than the window: its body scrolls and its buttons stay in reach.
 - Escape closes the dialog. A press on its backdrop does nothing, and nothing clicks through.
 - The final **Delete everything** takes its press before anything re-renders and tells the pump `Confirm { opening, remove_models }`.
-- The pump takes one press per opening, so a press made before the profile opened, or repeated, sends nothing. Only an opening that is current while the profile is open reaches `Runs::confirm_erase`.
+- The pump issues each opening (`Screen::opening`): one as Settings opens, one when the profile opens under a shown Settings, and a new one after every press. A close or a new connection ends it, and the view closes a dialog made under an older one. So a press made before the profile opened, repeated, or carried across a close or a reconnect sends nothing. Only a press for the current opening, while the profile is open, reaches `Runs::confirm_erase`.
 - Opening, the checkbox, Cancel, Escape and closing the window send nothing.
 - The row then reads the status: requesting, the brain's refusal, a local refusal, offline, in use, or restarting. It never reads "deleted".
 
@@ -953,8 +956,9 @@ recorded.
 launch that never visited Settings. Nothing then reveals Settings: tray Settings…, the close press
 and Escape do nothing there.
 
-- **No dock or tray.** The dock is never placed, because placement waits for the ordinary settings snapshot and maintenance sends none. So there's no tray either.
-- **Quit and Retry live on the page.** Its Quit is the one quit. When the link fails while the page shows, the page offers the link's **Retry** under a new offer ID, and the backstop waits as it does for the tray's. That Retry is distinct from the erase's **Try again**, which only the current maintenance connection's Incomplete offers.
+- **No dock or tray.** The dock is never placed: placement waits for an ordinary settings snapshot, and the pump ignores any settings on a maintenance connection. So there's no tray either.
+- **A window that can't open.** If NativeShell refuses the window, the root tells the pump (`Press::Unshown`). A maintenance page then takes the bounded quit, and the erase stays owed for the next shell, since nothing could ever answer the page.
+- **Quit and Retry live on the page.** Its Quit is the one quit. When the link fails while the page shows, the page offers the link's **Retry** under a new offer ID, and the backstop waits as it does for the tray's. That Retry is distinct from the erase's **Try again**, which only the current maintenance connection's Incomplete offers, under that offer's own ID.
 - **Incomplete** lists exactly the reported categories in `Category::ALL` order, and adds the Connections help only while Connections is reported.
 - **Opening.** A handover's `Complete` shows "Opening the new profile…" through the expected reconnect. A real link failure gets the link's own recovery instead.
 - **Inert while owed.** While an erase is requested or owed, the typing panel, the double tap, holds, tray clicks and dock moves do nothing. The link's fence already refuses every write but `Quitting` and `EraseProfile`.
@@ -962,7 +966,8 @@ and Escape do nothing there.
 Guide links ship only with activation, which picks the corrected public guide. Until then the
 help text stands alone. The window isn't one of the capture exclusion's slots yet, so a capture is
 refused while it shows. Screen holds aren't admitted in this shell. Not covered by tests: the
-views themselves, native focus and announcements, scaled text and reduced motion.
+views themselves (a headless check would need `nsh-testing`, whose driver brings a network stack into
+the test build), native focus and announcements, scaled text and reduced motion.
 
 ## The backstop
 

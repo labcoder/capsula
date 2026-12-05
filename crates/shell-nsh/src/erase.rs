@@ -11,8 +11,9 @@ use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{ButtonElement, button, checkbox, dialog, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    AccessibilityRole, Accessible, AnyElement, Element, FontWeight, IntoElement, ParentElement,
-    Signal, Styled, computed, dynamic, element_ref, px, scroll, signal, stored, text, view, when,
+    AccessibilityRole, Accessible, AnyElement, Element, FontWeight, IntoElement, Length,
+    ParentElement, Signal, Styled, computed, dynamic, element_ref, px, scroll, signal, text, view,
+    when, window,
 };
 
 use crate::ui::theme::Size;
@@ -36,6 +37,9 @@ pub(crate) struct Screen {
     pub(crate) retry: Option<u64>,
     /// This build may send a confirmation. While it can't, the final button stays disabled.
     pub(crate) offered: bool,
+    /// The opening a confirmation made now is for: the pump issues one per Settings shown on an
+    /// open ordinary profile, and a new connection or a spent press ends it.
+    pub(crate) opening: Option<u64>,
     /// The assistant's name, for the consent's first line.
     pub(crate) assistant: String,
 }
@@ -48,6 +52,7 @@ impl Default for Screen {
             link: LinkState::Connecting,
             retry: None,
             offered: false,
+            opening: None,
             assistant: String::new(),
         }
     }
@@ -62,6 +67,7 @@ impl fmt::Debug for Screen {
             .field("link", &self.link)
             .field("retry", &self.retry)
             .field("offered", &self.offered)
+            .field("opening", &self.opening)
             .field("assistant_len", &self.assistant.len())
             .finish()
     }
@@ -70,14 +76,14 @@ impl fmt::Debug for Screen {
 /// What the user did in the app window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Press {
-    /// The final button of the confirmation that opened `opening`th, with its checkbox.
-    Confirm {
-        opening: u64,
-        remove_models: bool,
-    },
-    TryAgain,
+    /// The final button of a confirmation opened under the pump's `opening`, with its checkbox.
+    Confirm { opening: u64, remove_models: bool },
+    /// Try again on the retry offer the page showed.
+    TryAgain { offer: u64 },
     /// The window's close button.
     Close,
+    /// The window couldn't open, so nothing the pump asked for shows.
+    Unshown,
 }
 
 /// The Delete everything row's control and the lines under it.
@@ -121,7 +127,8 @@ pub(crate) enum Line {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Status {
     pub(crate) lines: Vec<Line>,
-    pub(crate) try_again: bool,
+    /// Try again, under its offer's id.
+    pub(crate) try_again: Option<u64>,
     /// The link's Retry, under its offer's id.
     pub(crate) retry: Option<u64>,
     pub(crate) quit: bool,
@@ -135,7 +142,7 @@ pub(crate) fn maintenance(state: Maintenance, link: LinkState, retry: Option<u64
         Maintenance::Opening if !failed => {
             return Status {
                 lines: vec![Line::Status(Text::EraseOpening)],
-                try_again: false,
+                try_again: None,
                 retry: None,
                 quit: false,
             };
@@ -143,14 +150,14 @@ pub(crate) fn maintenance(state: Maintenance, link: LinkState, retry: Option<u64
         Maintenance::Starting | Maintenance::Opening => {
             return Status {
                 lines: vec![Line::Status(link_text(link))],
-                try_again: false,
+                try_again: None,
                 retry: retry.filter(|_| failed),
                 quit: true,
             };
         }
-        Maintenance::Erasing => (vec![Line::Status(Text::EraseErasing), owed], false),
-        Maintenance::Retrying => (vec![Line::Status(Text::EraseRetryPending), owed], false),
-        Maintenance::Busy => (vec![Line::Status(Text::EraseMaintBusy), owed], false),
+        Maintenance::Erasing => (vec![Line::Status(Text::EraseErasing), owed], None),
+        Maintenance::Retrying => (vec![Line::Status(Text::EraseRetryPending), owed], None),
+        Maintenance::Busy => (vec![Line::Status(Text::EraseMaintBusy), owed], None),
         Maintenance::Incomplete { remaining, retry } => {
             let mut lines = vec![Line::Status(Text::EraseIncomplete)];
             let items: Vec<Line> = Category::ALL
@@ -202,10 +209,6 @@ fn label(category: Category) -> Text {
 
 fn length(size: Size, fallback: f32) -> f32 {
     theme().number(size.token()).unwrap_or(fallback)
-}
-
-fn words(text: Text) -> String {
-    Strings::english().with_app(text)
 }
 
 fn body(content: String) -> impl IntoElement {
@@ -276,8 +279,8 @@ pub(crate) fn content(
 ) -> impl IntoElement {
     let page = computed(move || screen.with(|screen| screen.page));
     let pad = || px(length(Size::PadWindow, 28.0));
+    // The opening the shown confirmation was made under; a new one from the pump closes it.
     let consent = signal(None::<u64>);
-    let openings = stored(0_u64);
     let tell_page = tell.clone();
     view()
         .size_full()
@@ -295,9 +298,7 @@ pub(crate) fn content(
                                 maintenance_page(screen, tell, quit, retry).into_element()
                             }
                             Page::Settings | Page::Hidden => privacy(screen, move || {
-                                let opening = openings.get() + 1;
-                                openings.replace(opening);
-                                consent.set(Some(opening));
+                                consent.set(screen.with(|screen| screen.opening));
                             })
                             .into_element(),
                         }
@@ -305,7 +306,10 @@ pub(crate) fn content(
             ),
         )
         .child(when(
-            move || consent.get().is_some() && page.get() == Page::Settings,
+            move || {
+                let opening = screen.with(|screen| screen.opening);
+                consent.get().is_some() && consent.get() == opening && page.get() == Page::Settings
+            },
             move || confirmation(screen, consent, tell.clone()),
         ))
 }
@@ -347,7 +351,12 @@ fn privacy(screen: Signal<Screen>, open: impl Fn() + 'static) -> impl IntoElemen
             view()
                 .accessibility_live_region(|| LiveRegion::Polite)
                 .gap(gap)
-                .children(row_state.lines.into_iter().map(|line| body(words(line)))),
+                .children(
+                    row_state
+                        .lines
+                        .into_iter()
+                        .map(|line| body(strings.with_app(line))),
+                ),
         );
     view()
         .gap(|| px(length(Size::GapGroup, 20.0)))
@@ -406,7 +415,7 @@ fn confirmation(
     let title = strings.get(Text::EraseConfirmTitle);
     let cancel = element_ref();
     dialog()
-        .role(AccessibilityRole::Alert)
+        .role(AccessibilityRole::AlertDialog)
         .label(title.clone())
         .close_on_escape(true)
         .close_on_backdrop_press(false)
@@ -421,8 +430,11 @@ fn confirmation(
                 .justify_center()
                 .bg(|| theme().background.opacity(0.6))
                 .child(
+                    // At most the window's height, less a margin: the body scrolls and the
+                    // buttons stay in reach however the copy wraps.
                     view()
                         .max_w(px(460.0))
+                        .max_h(|| Length::from(window().height - px(32.0)))
                         .p(|| px(length(Size::PadPanel, 20.0)))
                         .gap(|| px(length(Size::GapGroupHeader, 8.0)))
                         .rounded(|| px(length(Size::RadiusPopover, 14.0)))
@@ -430,18 +442,25 @@ fn confirmation(
                         .border_color(|| theme().border)
                         .bg(|| theme().popover)
                         .child(heading(title, Size::TextTitle, Size::LeadingTitle))
-                        .children(scope.into_iter().map(body))
-                        .child(muted(strings.get(Text::EraseOutside)))
                         .child(
-                            checkbox()
-                                .checked(move || remove_models.get())
-                                .on_change(move |next: &bool| remove_models.set(*next))
-                                .child(body(strings.get(Text::EraseModelsChoice))),
+                            scroll().flex_shrink(1.0).min_h(px(0.0)).child(
+                                view()
+                                    .gap(|| px(length(Size::GapGroupHeader, 8.0)))
+                                    .children(scope.into_iter().map(body))
+                                    .child(muted(strings.get(Text::EraseOutside)))
+                                    .child(
+                                        checkbox()
+                                            .checked(move || remove_models.get())
+                                            .on_change(move |next: &bool| remove_models.set(*next))
+                                            .child(body(strings.get(Text::EraseModelsChoice))),
+                                    )
+                                    .child(muted(strings.get(Text::EraseModelsHelp)))
+                                    .child(body(strings.with_app(Text::EraseWarning))),
+                            ),
                         )
-                        .child(muted(strings.get(Text::EraseModelsHelp)))
-                        .child(body(strings.with_app(Text::EraseWarning)))
                         .child(
                             view()
+                                .flex_shrink_0()
                                 .flex_row()
                                 .justify_end()
                                 .gap(px(8.0))
@@ -487,15 +506,34 @@ fn maintenance_page(
         return view().into_element();
     };
     let page = maintenance(state, link, offer);
+    let gap = || px(length(Size::GapGroupHeader, 8.0));
     let mut lines = view()
         .accessibility_live_region(|| LiveRegion::Polite)
-        .gap(|| px(length(Size::GapGroupHeader, 8.0)));
-    for line in page.lines {
+        .gap(gap);
+    // The reported categories read as one list, in the page's order.
+    let mut items = Vec::new();
+    for line in page.lines.into_iter().map(Some).chain([None]) {
+        if let Some(Line::Item(text)) = line {
+            items.push(body(format!("• {}", strings.with_app(text))).into_element());
+            continue;
+        }
+        if !items.is_empty() {
+            let list = view().role(AccessibilityRole::List).gap(gap);
+            lines = lines.child(list.children(std::mem::take(&mut items)));
+        }
         lines = match line {
-            Line::Status(status) => lines
-                .child(heading(words(status), Size::TextTitle, Size::LeadingTitle).into_element()),
-            Line::Body(text) => lines.child(body(words(text)).into_element()),
-            Line::Item(text) => lines.child(body(format!("• {}", words(text))).into_element()),
+            Some(Line::Status(status)) => lines.child(
+                heading(
+                    strings.with_app(status),
+                    Size::TextTitle,
+                    Size::LeadingTitle,
+                )
+                .into_element(),
+            ),
+            Some(Line::Body(text) | Line::Item(text)) => {
+                lines.child(body(strings.with_app(text)).into_element())
+            }
+            None => lines,
         };
     }
     view()
@@ -522,14 +560,12 @@ fn maintenance_page(
                         move || retry(id),
                     )
                 }))
-                .children(page.try_again.then(|| {
+                .children(page.try_again.map(|offer| {
                     action(
                         strings.get(Text::EraseTryAgain),
                         Kind::Plain,
                         || false,
-                        move || {
-                            tell(Press::TryAgain);
-                        },
+                        move || tell(Press::TryAgain { offer }),
                     )
                 })),
         )
@@ -607,7 +643,7 @@ mod tests {
         let page = maintenance(
             Maintenance::Incomplete {
                 remaining,
-                retry: true,
+                retry: Some(4),
             },
             LinkState::Connected,
             None,
@@ -625,7 +661,7 @@ mod tests {
                     Line::Body(Text::EraseConnectionsHelp),
                     Line::Body(Text::EraseOwed),
                 ],
-                try_again: true,
+                try_again: Some(4),
                 retry: None,
                 quit: true,
             }
@@ -633,7 +669,7 @@ mod tests {
         let logs = maintenance(
             Maintenance::Incomplete {
                 remaining: left(&[Category::Logs]),
-                retry: false,
+                retry: None,
             },
             LinkState::Connected,
             None,
@@ -647,11 +683,14 @@ mod tests {
                 Line::Body(Text::EraseOwed),
             ]
         );
-        assert!(!logs.try_again, "no retry without this connection's offer");
+        assert_eq!(
+            logs.try_again, None,
+            "no retry without this connection's offer"
+        );
         let none = maintenance(
             Maintenance::Incomplete {
                 remaining: Remaining::default(),
-                retry: true,
+                retry: Some(4),
             },
             LinkState::Connected,
             None,
@@ -675,7 +714,7 @@ mod tests {
             opening,
             Status {
                 lines: vec![Line::Status(Text::EraseOpening)],
-                try_again: false,
+                try_again: None,
                 retry: None,
                 quit: false,
             }
@@ -685,7 +724,7 @@ mod tests {
                 maintenance(state, LinkState::Failed, Some(3)),
                 Status {
                     lines: vec![Line::Status(Text::Failed)],
-                    try_again: false,
+                    try_again: None,
                     retry: Some(3),
                     quit: true,
                 }
@@ -695,7 +734,7 @@ mod tests {
             maintenance(Maintenance::Starting, LinkState::Reconnecting, Some(3)),
             Status {
                 lines: vec![Line::Status(Text::Reconnecting)],
-                try_again: false,
+                try_again: None,
                 retry: None,
                 quit: true,
             }

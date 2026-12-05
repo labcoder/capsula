@@ -12,9 +12,9 @@ use kumochi_shell_core::runs::{EraseStatus, Maintenance};
 
 use super::erase::Consent;
 use super::tests::settings_at;
-use super::{Act, Begun, NativeEvent, Owed, Pick, Quit, Shell};
-use crate::platform::backstop::{Backstop, Limit};
-use crate::platform::erase::{Page, Press};
+use super::{Act, Begun, NativeEvent, Next, Owed, Pick, Quit, Shell};
+use crate::platform::backstop::{Backstop, Ending, Limit};
+use crate::platform::erase::{Page, Press, Screen};
 
 fn recording() -> (LinkHandle, Receiver<ControlToBrain>) {
     let mut link = LinkHandle::detached();
@@ -80,6 +80,16 @@ fn left(category: Category) -> Remaining {
     remaining
 }
 
+/// The Try again the maintenance page shows.
+fn offer(shell: &Shell) -> u64 {
+    match shell.screen.status {
+        EraseStatus::Maintenance(Maintenance::Incomplete {
+            retry: Some(offer), ..
+        }) => offer,
+        other => panic!("no Try again shows: {other:?}"),
+    }
+}
+
 /// The shipped shell sends no confirmation, whatever is pressed: activation changes this test
 /// on purpose, with `erase::OFFERED`.
 #[test]
@@ -91,37 +101,55 @@ fn erase_is_off_in_the_shipped_shell() {
     assert_eq!(shell.screen.page, Page::Settings);
     assert!(!shell.screen.offered, "the final button shows disabled");
     sent(&heard);
-    for (opening, remove_models) in [(1, true), (2, false), (3, true)] {
+    for remove_models in [true, false, true] {
+        let opening = shell.screen.opening.expect("Settings shows an opening");
         press(&mut shell, confirm(opening, remove_models));
     }
     assert_eq!(sent(&heard), []);
     assert_eq!(shell.screen.status, EraseStatus::Available);
 }
 
-/// A press is taken once for the opening that made it, and only an open profile takes it: one
-/// made before the profile opened, pressed again, still sends nothing; a fresh opening does.
+/// The pump issues each opening and takes one press for it: a press made before the profile
+/// opened is spent unsent, a repeat or a press from before a close or a reconnect sends nothing,
+/// and only a press for the current opening does.
 #[test]
 fn one_confirmation_per_opening_with_its_choice() {
     let (link, heard) = recording();
     let mut shell = Shell::new(link);
-    shell.consent = Consent::Open(0);
+    shell.consent = Consent::On;
     connect(&mut shell, 1);
+    pick(&mut shell, Pick::Settings);
+    assert_eq!(shell.screen.opening, Some(1));
     press(&mut shell, confirm(1, true));
-    open(&mut shell, 1);
+    assert_eq!(shell.screen.opening, Some(2), "spent, though not sent");
+    shell.apply(settings_at(1, DockPosition::Center));
+    shell.erase_screen();
+    assert_eq!(shell.screen.status, EraseStatus::Available);
     sent(&heard);
     press(&mut shell, confirm(1, true));
     assert_eq!(sent(&heard), [], "that opening's press was spent");
+    press(&mut shell, Press::Close);
+    assert_eq!(shell.screen.page, Page::Hidden);
+    pick(&mut shell, Pick::Settings);
+    assert_eq!(shell.screen.opening, Some(3));
     press(&mut shell, confirm(2, true));
+    assert_eq!(sent(&heard), [], "a press from before the close");
+    press(&mut shell, confirm(3, true));
     assert_eq!(sent(&heard), [erase(1, true)]);
     assert_eq!(shell.screen.status, EraseStatus::Requesting);
     assert!(shell.inert(), "nothing else of the profile answers now");
-    press(&mut shell, confirm(3, false));
+    press(&mut shell, confirm(4, false));
     assert_eq!(sent(&heard), [], "one per connection");
 
     shell.apply(LinkEvent::State(LinkState::Reconnecting));
+    assert_eq!(shell.opening, None, "a lost connection ends the opening");
     open(&mut shell, 2);
+    shell.erase_screen();
     sent(&heard);
-    press(&mut shell, confirm(4, false));
+    assert_eq!(shell.screen.opening, Some(6));
+    press(&mut shell, confirm(5, false));
+    assert_eq!(sent(&heard), [], "a press from before the reconnect");
+    press(&mut shell, confirm(6, false));
     assert_eq!(sent(&heard), [erase(1, false)], "the checkbox as it stood");
 }
 
@@ -150,13 +178,34 @@ fn restarting_ends_the_shell_once_and_never_quits() {
     assert_eq!(sent(&heard), []);
 }
 
+/// The restart's own row shows before the shell ends, since nothing shows after.
+#[test]
+fn restarting_tells_the_window_before_it_ends() {
+    let (link, _heard) = recording();
+    let mut shell = Shell::new(link);
+    open(&mut shell, 1);
+    pick(&mut shell, Pick::Settings);
+    shell.owed.clear();
+    assert!(matches!(
+        shell.apply(LinkEvent::State(LinkState::Restarting)),
+        Some(Act::Restart)
+    ));
+    let told = shell.owed.iter().find_map(|owed| match owed {
+        Owed::Next(Next::Screen(screen)) => Some(screen.link),
+        _ => None,
+    });
+    assert_eq!(told, Some(LinkState::Restarting));
+}
+
+/// A restart takes the one ask, and if it outstays the grace the process still ends as one.
 #[test]
 fn a_restart_takes_the_one_ask_without_marking_quit() {
+    let (fired, ending) = std::sync::mpsc::channel();
     let backstop = Backstop::arm(
         Limit::Start(Instant::now()),
+        Duration::from_millis(50),
         Duration::from_secs(600),
-        Duration::from_secs(600),
-        || {},
+        move |end| fired.send(end).expect("the test is listening"),
     )
     .expect("the backstop starts");
     let link = LinkHandle::detached();
@@ -170,6 +219,82 @@ fn a_restart_takes_the_one_ask_without_marking_quit() {
     assert!(
         !link.is_quitting(),
         "the link that ended is never told Quit"
+    );
+    assert_eq!(
+        ending.recv_timeout(Duration::from_secs(30)),
+        Ok(Ending::Restart)
+    );
+}
+
+/// A quit asked after the link decided a restart, before the pump heard it, ends as the restart.
+#[test]
+fn a_quit_after_the_link_decided_a_restart_restarts() {
+    let backstop = Backstop::arm(
+        Limit::Start(Instant::now()),
+        Duration::from_secs(600),
+        Duration::from_secs(600),
+        |_| {},
+    )
+    .expect("the backstop starts");
+    let link = LinkHandle::detached();
+    link.mark_restarting();
+    let owner = Quit::new(backstop, Some(link.clone()));
+    assert!(matches!(owner.begin(), Some(Begun::Restart)));
+    assert!(!link.is_quitting(), "no Quit is marked");
+    assert!(
+        owner.restart().is_none(),
+        "the restart's own ask finds it taken"
+    );
+}
+
+/// A maintenance page no window can show ends the shell on the bounded quit, with the erase
+/// still owed; Settings that can't show just closes.
+#[test]
+fn a_page_no_window_shows_never_waits() {
+    let (link, heard) = recording();
+    let mut shell = Shell::new(link);
+    open(&mut shell, 1);
+    pick(&mut shell, Pick::Settings);
+    press(&mut shell, Press::Unshown);
+    assert_eq!(shell.screen.page, Page::Hidden);
+    assert_eq!(shell.opening, None);
+    assert!(!shell.quit);
+
+    let mut maintenance = Shell::new(LinkHandle::detached());
+    connect(&mut maintenance, 1);
+    maintenance.apply(erased(1, None, EraseState::Erasing));
+    maintenance.erase_screen();
+    maintenance.owed.clear();
+    press(&mut maintenance, Press::Unshown);
+    assert!(
+        maintenance
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Act(Act::Quit)))
+    );
+    assert_eq!(
+        maintenance.erase_status(),
+        EraseStatus::Maintenance(Maintenance::Erasing),
+        "the erase stays owed"
+    );
+    assert_eq!(sent(&heard), []);
+}
+
+/// The window's screen carries the assistant's name, so the pump's carrier prints its length.
+#[test]
+fn the_screen_never_prints_the_assistant_s_name() {
+    let marker = "SENTINEL-NAME";
+    let next = Next::Screen(Screen {
+        assistant: marker.to_owned(),
+        ..Screen::default()
+    });
+    let printed = format!("{next:?}");
+    assert!(!printed.contains(marker));
+    assert!(
+        !printed
+            .as_bytes()
+            .windows(marker.len())
+            .any(|w| w == marker.as_bytes())
     );
 }
 
@@ -192,6 +317,11 @@ fn maintenance_holds_the_window_until_the_new_profile_opens() {
     assert_eq!(shell.screen.page, Page::Maintenance);
     assert!(shell.inert());
     shell.apply(settings_at(1, DockPosition::Center));
+    assert_eq!(
+        shell.prefs.view_generation(),
+        None,
+        "a maintenance connection's settings place no dock"
+    );
     press(&mut shell, Press::Close);
     pick(&mut shell, Pick::Settings);
     assert_eq!(
@@ -199,8 +329,9 @@ fn maintenance_holds_the_window_until_the_new_profile_opens() {
         Page::Maintenance,
         "nothing reveals Settings"
     );
-    press(&mut shell, Press::TryAgain);
-    press(&mut shell, Press::TryAgain);
+    let first = offer(&shell);
+    press(&mut shell, Press::TryAgain { offer: first });
+    press(&mut shell, Press::TryAgain { offer: first });
     assert_eq!(
         sent(&heard),
         [erase(1, false)],
@@ -257,7 +388,7 @@ fn maintenance_holds_the_window_until_the_new_profile_opens() {
     );
     assert_eq!(shell.screen.page, Page::Maintenance);
     open(&mut shell, 3);
-    press(&mut shell, Press::TryAgain);
+    press(&mut shell, Press::TryAgain { offer: first });
     assert_eq!(sent(&heard), [], "a stale Try again erases nothing");
     assert_eq!(
         shell.screen.page,

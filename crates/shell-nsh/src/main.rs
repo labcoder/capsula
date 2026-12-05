@@ -29,7 +29,7 @@ use std::time::Instant;
 use kumochi_protocol::constants::{self, ProductIdentity};
 
 use crate::launch::Launch;
-use crate::platform::backstop::{Backstop, GRACE, Limit, START_LIMIT};
+use crate::platform::backstop::{Backstop, Ending, GRACE, Limit, START_LIMIT};
 
 /// The exit code for a build or system this shell doesn't run on, as the brain's.
 const UNSUPPORTED: u8 = 69;
@@ -66,9 +66,12 @@ fn main() -> ExitCode {
     // box, and a log write can block: a hidden shell must never keep the session's lock forever,
     // so nothing comes between taking the lock and arming.
     let limit = Limit::at_start(now, launch.quit_after);
-    let armed = Backstop::arm(limit, GRACE, START_LIMIT, || {
+    let armed = Backstop::arm(limit, GRACE, START_LIMIT, |ending| {
         // `run_app` ends a run that got its UI thread this way too: `std::process::exit` off it.
-        std::process::exit(i32::from(OVERDUE))
+        std::process::exit(i32::from(match ending {
+            Ending::Overdue => OVERDUE,
+            Ending::Restart => constants::SHELL_EXIT_RESTART,
+        }))
     });
     let Ok(backstop) = armed else {
         drop(lock);

@@ -1871,6 +1871,11 @@ impl LinkHandle {
         }
     }
 
+    /// Marks the restart an erase decides, as the link thread does before it reports one.
+    pub fn mark_restarting(&self) {
+        self.shared.restart.store(true, Ordering::SeqCst);
+    }
+
     pub fn recording() -> (Self, Receiver<DataToBrain>) {
         let (recording, requests) = async_channel::unbounded();
         let mut link = Self::detached();

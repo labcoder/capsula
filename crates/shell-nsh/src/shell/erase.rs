@@ -14,45 +14,60 @@ use crate::platform::erase::{Page, Press, Screen};
 /// this and `erase_is_off_in_the_shipped_shell` together, on purpose.
 pub(super) const OFFERED: bool = false;
 
-/// Whether this shell takes a confirmation, and the newest opening it took one for.
+/// Whether this shell takes a confirmation at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Consent {
-    Dormant,
-    Open(u64),
+    Off,
+    On,
 }
 
 impl Consent {
-    pub(super) const SHIPPED: Self = if OFFERED {
-        Self::Open(0)
-    } else {
-        Self::Dormant
-    };
+    pub(super) const SHIPPED: Self = if OFFERED { Self::On } else { Self::Off };
 }
 
 impl Shell {
-    /// Tells `Runs` what the link said of the erase, ahead of the event's own handling.
+    /// Tells `Runs` what the link said of the erase, ahead of the event's own handling. A new
+    /// connection, or none, ends the opening a confirmation was made under.
     pub(super) fn erase_heard(&mut self, event: &LinkEvent) {
         match event {
-            LinkEvent::Connected(session) => self.runs.connected(session.generation()),
-            LinkEvent::State(_) => self.runs.disconnected(),
+            LinkEvent::Connected(session) => {
+                self.opening = None;
+                self.runs.connected(session.generation());
+            }
+            LinkEvent::State(_) => {
+                self.opening = None;
+                self.runs.disconnected();
+            }
             &LinkEvent::ProfileErase {
                 generation,
                 request,
                 state,
                 maintenance,
-            } => drop(
-                self.runs
-                    .profile_erased(generation, request, state, maintenance),
-            ),
+            } => {
+                // `Runs` keeps what the answer changed; the page reads it from there.
+                let _status_kept =
+                    self.runs
+                        .profile_erased(generation, request, state, maintenance);
+            }
             _ => {}
         }
     }
 
-    /// An accepted ordinary settings snapshot from `generation` opens the profile.
+    /// An accepted ordinary settings snapshot from `generation` opens the profile, and a shown
+    /// Settings a new opening.
     pub(super) fn profile_opened(&mut self, generation: u64) {
         if self.prefs.view_generation() == Some(generation) {
             self.runs.profile_opened(generation);
+            if self.page == Page::Settings && self.opening.is_none() {
+                self.issue_opening();
+            }
         }
+    }
+
+    /// A fresh opening: a confirmation made under an older one sends nothing.
+    fn issue_opening(&mut self) {
+        self.openings += 1;
+        self.opening = Some(self.openings);
     }
 
     pub(super) fn erase_status(&self) -> EraseStatus {
@@ -84,6 +99,7 @@ impl Shell {
     pub(super) fn open_settings(&mut self) {
         if !self.quit && self.page == Page::Hidden && !self.inert() {
             self.page = Page::Settings;
+            self.issue_opening();
         }
     }
 
@@ -106,24 +122,38 @@ impl Shell {
             Press::Close => {
                 if self.page == Page::Settings {
                     self.page = Page::Hidden;
+                    self.opening = None;
                 }
             }
-            // One send per opening, and only one this build may make.
+            // One send per opening, and only one this build may make; the next consent needs a
+            // new opening.
             Press::Confirm {
                 opening,
                 remove_models,
             } => {
-                if let Consent::Open(taken) = &mut self.consent
-                    && opening > *taken
-                {
-                    *taken = opening;
+                if self.consent == Consent::On && self.opening == Some(opening) {
                     // A refusal is the status the row reads next, never a log line.
                     let _refused = runs.confirm_erase(remove_models, &KeyPaste::default(), send);
+                    self.issue_opening();
                 }
             }
-            Press::TryAgain => {
-                let _refused = runs.try_again(send);
+            Press::TryAgain { offer } => {
+                let _refused = runs.try_again(offer, send);
             }
+            // Nothing shows the page, so nothing could ever answer it: the shell ends on the
+            // bounded quit, and the erase stays owed for the next shell.
+            Press::Unshown => match self.page {
+                Page::Maintenance => {
+                    if let Some(act) = self.ask_quit() {
+                        self.owed.push(Owed::Act(act));
+                    }
+                }
+                Page::Settings => {
+                    self.page = Page::Hidden;
+                    self.opening = None;
+                }
+                Page::Hidden => {}
+            },
         }
     }
 
@@ -138,24 +168,35 @@ impl Shell {
             _ if self.page == Page::Maintenance => Page::Hidden,
             _ => self.page,
         };
+        // A closed window needs nothing until it opens.
+        if self.page == Page::Hidden && self.screen.page == Page::Hidden {
+            return;
+        }
+        let retry = match self.offer {
+            Offer::Shown(id) if self.page == Page::Maintenance => Some(id),
+            _ => None,
+        };
+        let assistant = self.prefs.value(Field::Assistant);
+        let old = &self.screen;
+        if old.page == self.page
+            && old.status == status
+            && old.link == self.linked
+            && old.retry == retry
+            && old.opening == self.opening
+            && old.assistant == assistant
+        {
+            return;
+        }
         let screen = Screen {
             page: self.page,
             status,
             link: self.linked,
-            retry: match self.offer {
-                Offer::Shown(id) if self.page == Page::Maintenance => Some(id),
-                _ => None,
-            },
-            offered: self.consent != Consent::Dormant,
-            assistant: self.prefs.value(Field::Assistant).to_owned(),
+            retry,
+            offered: self.consent == Consent::On,
+            opening: self.opening,
+            assistant: assistant.to_owned(),
         };
-        // A closed window needs nothing until it opens.
-        let shown = screen.page != Page::Hidden || self.screen.page != Page::Hidden;
-        if screen != self.screen {
-            self.screen = screen.clone();
-            if shown {
-                self.owed.push(Owed::Next(Next::Screen(screen)));
-            }
-        }
+        self.screen = screen.clone();
+        self.owed.push(Owed::Next(Next::Screen(screen)));
     }
 }

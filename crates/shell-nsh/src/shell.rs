@@ -451,8 +451,11 @@ pub(crate) struct Shell {
     page: Page,
     /// What the root was last told the app window shows.
     screen: Screen,
-    /// Whether this build takes a confirmation ([`erase::OFFERED`]), and for which opening.
+    /// Whether this build takes a confirmation: [`erase::OFFERED`].
     consent: erase::Consent,
+    /// The opening a confirmation is taken for now, and the last one issued.
+    opening: Option<u64>,
+    openings: u64,
 }
 
 impl Shell {
@@ -488,6 +491,8 @@ impl Shell {
             page: Page::Hidden,
             screen: Screen::default(),
             consent: erase::Consent::SHIPPED,
+            opening: None,
+            openings: 0,
         }
     }
 
@@ -1241,6 +1246,8 @@ impl Shell {
                 }
                 None
             }
+            // A maintenance connection's settings open nothing, not even the dock.
+            LinkEvent::Settings { .. } if self.runs.maintenance_connection() => None,
             LinkEvent::Settings {
                 generation,
                 view,
@@ -1343,7 +1350,9 @@ impl Shell {
     }
 
     /// The link ended for an erase: the shell ends for a fresh one, once, and nothing quits after.
+    /// The window says so first, since nothing is shown once it ends.
     fn restart(&mut self) -> Option<Act> {
+        self.erase_screen();
         self.end(Act::Restart)
     }
 
@@ -1769,6 +1778,11 @@ impl Quit {
         if self.asked.replace(true) {
             return None;
         }
+        // A restart the link already decided wins: no Quit is marked after it.
+        if self.link.as_ref().is_some_and(LinkHandle::restarting) {
+            self.backstop.restarting(Instant::now());
+            return Some(Begun::Restart);
+        }
         self.backstop.tell(Order::Quitting(Instant::now()));
         Some(match &self.link {
             Some(link) if link.begin_quit() => Begun::Finish(link.clone()),
@@ -1782,7 +1796,7 @@ impl Quit {
         if self.asked.replace(true) {
             return None;
         }
-        self.backstop.tell(Order::Quitting(Instant::now()));
+        self.backstop.restarting(Instant::now());
         Some(Begun::Restart)
     }
 }

@@ -281,7 +281,7 @@ fn show_app(
         let natives = natives.clone();
         move |id: u64| drop(natives.try_send(NativeEvent::Picked(Pick::Retry(id))))
     };
-    let closed = tell.clone();
+    let (closed, unshown) = (tell.clone(), tell.clone());
     let opened = open_window(
         window()
             .id("app")
@@ -293,6 +293,9 @@ fn show_app(
                 erase_view::content(screen, tell.clone(), leave.clone(), retry.clone())
             }),
     );
+    if opened.is_none() {
+        unshown(Press::Unshown);
+    }
     app.replace(opened);
 }
 
@@ -509,11 +512,17 @@ fn leave(
     let cleanups = cleanups.clone();
     root.run(|| {
         spawn(async move {
-            let restart = matches!(begun, Begun::Restart);
-            if let Begun::Finish(link) = begun {
-                // Quit goes on however the wait ended.
-                let _ended = blocking(move || link.finish_quit()).await;
-            }
+            // A restart the link decides while the quit is under way still ends as one.
+            let restart = match begun {
+                Begun::Restart => true,
+                Begun::Finish(link) => {
+                    let decided = link.clone();
+                    // Quit goes on however the wait ended.
+                    let _ended = blocking(move || link.finish_quit()).await;
+                    decided.restarting()
+                }
+                Begun::Now => false,
+            };
             // The host's retire ran beside the link's quit; quit goes on however this ends.
             if told {
                 let _proved =

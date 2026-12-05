@@ -376,7 +376,7 @@ fn a_quit_asked_twice_runs_once_and_arms_the_grace() {
         Limit::Start(Instant::now()),
         Duration::from_millis(50),
         NEVER,
-        move || fired.send(()).expect("the test is listening"),
+        move |_| fired.send(()).expect("the test is listening"),
     )
     .expect("the backstop starts");
     let link = LinkHandle::detached();
@@ -396,7 +396,7 @@ fn a_quit_asked_twice_runs_once_and_arms_the_grace() {
 
 #[test]
 fn a_quit_with_no_link_quits_at_once() {
-    let backstop = Backstop::arm(Limit::Start(Instant::now()), NEVER, NEVER, || {})
+    let backstop = Backstop::arm(Limit::Start(Instant::now()), NEVER, NEVER, |_| {})
         .expect("the backstop starts");
     assert!(matches!(
         Quit::new(backstop, None).begin(),

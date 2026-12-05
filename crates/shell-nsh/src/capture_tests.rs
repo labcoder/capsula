@@ -432,6 +432,22 @@ fn a_closing_panels_last_pixels_stay_fenced_until_its_own_hidden_receipt() {
     assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
 }
 
+/// The app window isn't one of the exclusion's slots, so a capture waits for it to close.
+#[test]
+fn a_shown_app_window_refuses_a_capture_until_it_closes() {
+    let now = Instant::now();
+    let (mut shell, _) = connected(now);
+    shell.native(NativeEvent::Picked(Pick::Settings), now);
+    assert_eq!(shell.page, Page::Settings);
+    assert_eq!(
+        shell.request_capture(HOLD, ADMITTED, now),
+        Err(Refusal::Busy)
+    );
+    assert_eq!(ops(&asks(&mut shell)), []);
+    shell.native(NativeEvent::Erase(Press::Close), now);
+    assert_eq!(shell.request_capture(HOLD, ADMITTED, now), Ok(()));
+}
+
 #[test]
 fn a_failed_restore_is_debt_until_a_late_one_lands() {
     let now = Instant::now();
