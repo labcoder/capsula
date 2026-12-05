@@ -81,10 +81,12 @@ fn erase(fixture: &Fixture) -> Remaining {
     run(
         &fixture.lock,
         &fixture.profile,
-        fixture.store.clone(),
+        &fixture.store,
         SERVICE,
         || Ok(()),
     )
+    .err()
+    .unwrap_or_default()
 }
 
 fn names(dir: &Path) -> Vec<String> {
@@ -281,6 +283,34 @@ fn credentials_that_wont_go_keep_their_authority() {
 }
 
 #[test]
+fn a_complete_erase_counts_another_profiles_credential_and_leaves_it() {
+    let fixture = profile_in_use("erase-others");
+    mark(&fixture.local, Models::Remove).expect("owed");
+    let theirs =
+        kumochi_protocol::constants::generation_target(SERVICE, "chatgpt", &"cd".repeat(16), 0);
+    fixture
+        .store
+        .set(
+            &theirs,
+            &kumochi_protocol::Secret::new(zeroize::Zeroizing::new(vec![1])),
+        )
+        .expect("a name another profile wrote");
+
+    assert_eq!(
+        run(
+            &fixture.lock,
+            &fixture.profile,
+            &fixture.store,
+            SERVICE,
+            || Ok(())
+        ),
+        Ok(1)
+    );
+    assert_eq!(fixture.store.names(), [theirs], "it's never touched");
+    assert_eq!(names(&fixture.local), [CLAUDE_CODE_LOCK, SESSION_LOCK]);
+}
+
+#[test]
 fn an_unprovable_credential_keeps_the_erase_owed_even_with_no_authority_file() {
     let fixture = profile_in_use("erase-unprovable");
     mark(&fixture.local, Models::Remove).expect("owed");
@@ -311,12 +341,12 @@ fn a_container_that_stays_keeps_the_erase_owed() {
     let remaining = run(
         &fixture.lock,
         &fixture.profile,
-        fixture.store.clone(),
+        &fixture.store,
         SERVICE,
         || Err(std::io::Error::other("refused")),
     );
 
-    assert_eq!(remaining, only(&[Category::Logs]));
+    assert_eq!(remaining, Err(only(&[Category::Logs])));
     assert!(owed(&fixture.local).is_ok_and(|owed| owed.is_some()));
 }
 

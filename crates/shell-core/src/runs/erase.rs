@@ -28,7 +28,9 @@ pub enum EraseUpdate {
     /// The erase stopped with these left. Try again sends it once more on this connection.
     Incomplete(Remaining),
     /// An erase finished: a notice only, since a fresh shell already shows the new profile.
-    Complete { remote_confirmed: bool },
+    /// `others` other profiles' credentials are still in the store, untouched; their words are
+    /// [`crate::strings::Strings::erase_others_left`].
+    Complete { remote_confirmed: bool, others: u32 },
     /// Nothing was erased: an older build made this profile, so it can't be. Its words are
     /// [`crate::strings::Text::EraseTooOld`]. Another erase needs another connection.
     TooOld,
@@ -126,7 +128,13 @@ impl Runs {
                 erase.ready = true;
                 EraseUpdate::Incomplete(remaining)
             }
-            EraseState::Complete { remote_confirmed } => EraseUpdate::Complete { remote_confirmed },
+            EraseState::Complete {
+                remote_confirmed,
+                others,
+            } => EraseUpdate::Complete {
+                remote_confirmed,
+                others,
+            },
         };
         erase.pending = None;
         Some(update)

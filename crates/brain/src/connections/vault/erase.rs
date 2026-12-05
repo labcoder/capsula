@@ -6,7 +6,9 @@
 //! opened for an erase, so it changes nothing and stays `Remains`. A name counts as gone only when
 //! a later lifetime than its delete finds it absent before deleting anything, so an erase runs two
 //! passes in two authority lifetimes and the second one verifies. None of an ordinary open's
-//! sweeps run.
+//! sweeps run. This profile is its v6 authority file (owner, OSC-1366): a generation name that file
+//! has no row for was never written through it, so it's never touched and doesn't keep the erase
+//! owed; [`others`] counts what's left for the user to be told.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -140,9 +142,9 @@ impl<S: CredentialStore> Vault<S> {
 
 /// Deletes each listed generation name `authority` knows; nothing else proves a name is this
 /// profile's. A pathname stamp can't: a profile that moved away keeps it, and this profile's own
-/// names keep an old path. Every other generation name, and with a v5 authority or none every
-/// name earlier builds wrote, stays untouched and may be this profile's. Returns whether none
-/// of these was there.
+/// names keep an old path. A v6 authority's names it has no row for are another file's and are
+/// skipped; a quarantined one stays untouched and may be this profile's. With no authority every
+/// name, including those earlier builds wrote, may be. Returns whether none of these was there.
 fn erase_listed(
     store: &dyn CredentialStore,
     service: &str,
@@ -164,16 +166,33 @@ fn erase_listed(
         {
             continue;
         }
-        let known = match (found, authority) {
-            (Some(found), Some(authority)) => authority.knows(found)?,
-            _ => false,
+        let (known, recorded) = match (found, authority) {
+            (Some(found), Some(authority)) => (authority.knows(found)?, authority.recorded(found)?),
+            _ => (false, false),
         };
+        if recorded_only && !recorded {
+            continue;
+        }
         clean = false;
         if known {
             store.delete(&stamped.target).ok();
         }
     }
     Ok(clean)
+}
+
+/// How many generation names are listed under `service`. Once an erase has proved every name of
+/// this profile's gone, each one left is another profile's, which the user is told about.
+///
+/// # Errors
+/// The listing's refusal, including a store that can't list names.
+pub(crate) fn others(store: &dyn CredentialStore, service: &str) -> Result<u32, VaultError> {
+    let listed = store.owned(&format!("{service}/"))?;
+    let count = listed
+        .iter()
+        .filter(|stamped| generation::generation_of(service, &stamped.target).is_some())
+        .count();
+    Ok(u32::try_from(count).unwrap_or(u32::MAX))
 }
 
 #[cfg(test)]
@@ -336,11 +355,109 @@ mod tests {
             let mut erasing = vault(Authority::open_for_erase_with_custody(&lock, 1, 1).unwrap());
             assert_eq!(
                 erasing.erase_pass(lifetime).unwrap(),
-                Erased::Remains,
-                "a name the authority has no row for may be this profile's from before"
+                Erased::Clean,
+                "a name this file has no row for was never written through it"
             );
             assert_eq!(store.names().as_slice(), std::slice::from_ref(&old_name));
         }
+    }
+
+    #[test]
+    fn names_this_file_never_recorded_are_left_and_counted() {
+        let scratch = Scratch::new("erase-unrecorded");
+        let lock = Arc::new(SessionLock::try_acquire(&scratch.dir().join(SESSION_LOCK)).unwrap());
+        let store = FakeStore::default();
+        let service = "erase-unrecorded";
+        let wrap = |authority| Vault {
+            authority,
+            store: store.clone(),
+            staging: None,
+            service: service.to_owned(),
+            paste: None,
+            owner: Owner::new(lock.authority_path()),
+            _session: Arc::clone(&lock),
+        };
+        let bytes = || kumochi_protocol::Secret::new(zeroize::Zeroizing::new(vec![7]));
+        let mut profile =
+            wrap(Authority::open_with_inline_custody(&lock, Missing::Create, 1, 1).unwrap());
+        profile.save_anthropic_key(b"first-fixture").unwrap();
+        let replaced = store.names().pop().unwrap();
+        profile.save_anthropic_key(b"second-fixture").unwrap();
+        drop(profile);
+        let elsewhere = scratch.dir().join("elsewhere").join(AUTHORITY_FILE);
+        let mut unrecorded: Vec<String> = [Some(lock.authority_path()), Some(&elsewhere), None]
+            .into_iter()
+            .enumerate()
+            .map(|(seed, stamp)| {
+                let name = kumochi_protocol::constants::generation_target(
+                    service,
+                    "chatgpt",
+                    &format!("{seed:032x}"),
+                    0,
+                );
+                let owner = stamp.and_then(Owner::new);
+                store.set_owned(&name, &bytes(), owner.as_ref()).unwrap();
+                name
+            })
+            .collect();
+        let legacy = kumochi_protocol::constants::account_target(service, "host");
+        store.set(&legacy, &bytes()).unwrap();
+        unrecorded.push(legacy);
+        unrecorded.sort();
+        let open_erase = || wrap(Authority::open_for_erase_with_custody(&lock, 1, 1).unwrap());
+
+        assert_eq!(
+            open_erase().erase_pass(Lifetime::First).unwrap(),
+            Erased::Remains,
+            "its own deletes are proved only in a later lifetime"
+        );
+        assert_eq!(
+            open_erase().erase_pass(Lifetime::Verifying).unwrap(),
+            Erased::Clean,
+            "names this file never recorded don't keep the erase owed, whatever their stamps"
+        );
+        assert_eq!(store.names(), unrecorded, "and they're never touched");
+        assert_eq!(
+            others(&store, service).unwrap(),
+            3,
+            "the generation names, not the fixed one"
+        );
+
+        store
+            .set_owned(
+                &replaced,
+                &bytes(),
+                Owner::new(lock.authority_path()).as_ref(),
+            )
+            .unwrap();
+        assert_eq!(
+            open_erase().erase_pass(Lifetime::Verifying).unwrap(),
+            Erased::Remains,
+            "a generation this file swept is still its own when its name comes back"
+        );
+        assert_eq!(store.names(), unrecorded);
+        assert_eq!(
+            open_erase().erase_pass(Lifetime::Verifying).unwrap(),
+            Erased::Clean
+        );
+
+        rusqlite::Connection::open(lock.authority_path())
+            .unwrap()
+            .execute(
+                "UPDATE generations SET state = 'quarantined', custody = ?1 WHERE kind = 'anthropic' AND rowid = (SELECT min(rowid) FROM generations WHERE kind = 'anthropic')",
+                [[2_u8; 32].as_slice()],
+            )
+            .unwrap();
+        store.set(&replaced, &bytes()).unwrap();
+        assert_eq!(
+            open_erase().erase_pass(Lifetime::Verifying).unwrap(),
+            Erased::Remains,
+            "a quarantined reference may be this profile's"
+        );
+        assert!(
+            store.names().contains(&replaced),
+            "and it isn't proof enough to delete"
+        );
     }
 
     #[derive(Clone, Copy)]
@@ -437,8 +554,8 @@ mod tests {
         let mut verifying = open_erase();
         assert_eq!(
             verifying.erase_pass(Lifetime::Verifying).unwrap(),
-            Erased::Remains,
-            "a name without a row may be this profile's"
+            Erased::Clean,
+            "a name without a row was never this profile's"
         );
         assert_eq!(store.names().as_slice(), std::slice::from_ref(&foreign));
         drop(verifying);

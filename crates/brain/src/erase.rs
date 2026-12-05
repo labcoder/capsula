@@ -21,8 +21,8 @@ use kumochi_protocol::message::{Category, Remaining, ThreadId};
 use kumochi_protocol::voice::{MODELS_DIR, VoicePart};
 
 use crate::config::Config;
-use crate::connections::vault::Vault;
 use crate::connections::vault::erase::Erased;
+use crate::connections::vault::{self, Vault};
 use crate::platform::credential::CredentialStore;
 use crate::platform::{self, SessionLock, Untrusted};
 
@@ -146,24 +146,28 @@ pub(crate) fn remote_confirmed(local: &Path) -> bool {
 /// Erases the profile `lock` holds, which must owe an erase, and removes its markers once
 /// nothing is left. It blocks; it runs at start, before logging, the store or the vault open.
 /// `forget_container` deletes the voice worker's container, which is outside these folders.
-pub(crate) fn run<S: CredentialStore>(
+///
+/// # Errors
+/// What's still on this computer. A complete erase answers how many generation names other
+/// profiles wrote are still in the credential store, never touched.
+pub(crate) fn run<S: CredentialStore + Clone>(
     lock: &Arc<SessionLock>,
     profile: &Profile,
-    credentials: S,
+    credentials: &S,
     service: &str,
     forget_container: impl FnOnce() -> std::io::Result<()>,
-) -> Remaining {
+) -> Result<u32, Remaining> {
     let mut refused = Remaining::default();
     refused.add(Category::Other);
     let local = lock.data_dir();
     let Ok(_held) = platform::hold_chain(local) else {
-        return refused;
+        return Err(refused);
     };
     let Ok(Some(owed)) = owed(local) else {
-        return refused;
+        return Err(refused);
     };
     if !profile.fits(local) {
-        return refused;
+        return Err(refused);
     }
     let mut remaining = Remaining::default();
     // Written over the old settings before anything goes, so a retry after a crash still knows
@@ -184,10 +188,13 @@ pub(crate) fn run<S: CredentialStore>(
     }
     let proved = owed.proved
         || (matches!(
-            Vault::erase(credentials, service, Arc::clone(lock)),
+            Vault::erase(credentials.clone(), service, Arc::clone(lock)),
             Erased::Clean
         ) && platform::mark(&local.join(owed.models.proved())).is_ok());
-    if !proved {
+    let others = proved
+        .then(|| vault::erase::others(credentials, service).ok())
+        .flatten();
+    if others.is_none() {
         remaining.add(Category::Connections);
     }
     if forget_container().is_err() {
@@ -236,7 +243,7 @@ pub(crate) fn run<S: CredentialStore>(
             remaining.add(Category::Other);
         }
     }
-    remaining
+    others.filter(|_| remaining.is_empty()).ok_or(remaining)
 }
 
 /// Sweeps until a pass finds nothing to delete, starting no pass once `deadline` has passed,

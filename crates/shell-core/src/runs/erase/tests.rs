@@ -215,11 +215,13 @@ fn a_maintenance_start_retries_after_incomplete_until_complete() {
             4,
             Some(2),
             EraseState::Complete {
-                remote_confirmed: false
+                remote_confirmed: false,
+                others: 0
             }
         ),
         Some(EraseUpdate::Complete {
-            remote_confirmed: false
+            remote_confirmed: false,
+            others: 0
         })
     );
 }
@@ -232,11 +234,13 @@ fn a_complete_is_only_a_notice() {
     assert!(runs.select_thread(Some(TASK)));
     let complete = EraseState::Complete {
         remote_confirmed: true,
+        others: 2,
     };
     assert_eq!(
         runs.profile_erased(3, None, complete),
         Some(EraseUpdate::Complete {
-            remote_confirmed: true
+            remote_confirmed: true,
+            others: 2
         })
     );
     assert_eq!(runs.target(), Target::Task(TASK));
