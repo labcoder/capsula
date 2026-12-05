@@ -100,12 +100,13 @@ the backstop: only an open connection does.
 This crate writes no log on the engine thread, since a log write can block and the engine thread
 still has work that frees the lock. Its logs there are written on the blocking pool: a link that
 couldn't start, a refused scene refusal, `the hidden window's bind answered` and `the hidden
-window's marker or proxy was destroyed before its binding retired` (both below). Nothing on the UI
-thread logs, except `Line`'s failure lines and, as a retire or the marker's end drops the dock,
-the core's proxy and hit mask drops when Windows refuses their cleanup: `can't destroy the dock
-proxy` and `can't unregister the proxy class` with the Win32 code, and `can't delete the hit
-mask's bitmap` and `can't delete the hit mask's DC`, fixed text alone (OSC-1214), and the core
-tray's six lines (`crates/shell-core/src/platform/windows/presence/tray.rs`): `the tray icon was
+window's marker or proxy was destroyed before its binding retired` (both below).
+The dock's proxy and hit mask return typed cleanup failures. The root records them on the
+blocking pool (operation and Win32 code, where available), through a route that outlives the
+link pump. Ordered quit drains pending reports after the UI-thread retire barrier, within the
+same deadline. Incomplete construction still cleans up even if there is no reporter yet.
+The UI thread's remaining logging exception is the core tray's six lines
+(`crates/shell-core/src/platform/windows/presence/tray.rs`): `the tray icon was
 already gone`, `can't remove the partially initialized tray icon`, `the tray menu didn't get the
 foreground` and `can't restore focus after the tray menu`, fixed text alone, and `can't destroy a
 menu` and `can't nudge the tray menu closed` with the Win32 code. None of them takes the tooltip,

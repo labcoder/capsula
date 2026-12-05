@@ -1,12 +1,13 @@
 //! The UI thread places the dock's mask before its overlay, then publishes the confirmed geometry.
 //! `NativeShell` can pump posted work inside `WM_SIZE`; the placement turn owns nested display changes.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
+use async_channel::Sender;
 use kumochi_protocol::geometry::WindowRef;
 
-use kumochi_shell_core::platform::presence::{self, Proxy, WindowError};
+use kumochi_shell_core::platform::presence::{self, CleanupFailure, Proxy, WindowError};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::line::machine::ROW_SPANS;
@@ -69,9 +70,22 @@ thread_local! {
     static DISPLAY_CHANGED: Cell<bool> = const { Cell::new(false) };
     static PENDING_PREVIEW: Cell<Option<Change>> = const { Cell::new(None) };
     static PENDING_PRESENTATION: Cell<Option<Presentation>> = const { Cell::new(None) };
+    static CLEANUPS: OnceCell<Sender<CleanupFailure>> = const { OnceCell::new() };
     /// The proxy's window and destruction witness while its dock lives, for capture receipts,
     /// which a dock turn doesn't hold up.
     pub(super) static PROXY: RefCell<Option<(HWND, Rc<Cell<bool>>)>> = const { RefCell::new(None) };
+}
+
+pub(super) fn watch_cleanup(reports: Sender<CleanupFailure>) {
+    let _installed = CLEANUPS.with(|route| route.set(reports));
+}
+
+fn report_cleanup(failure: CleanupFailure) {
+    let _reported = CLEANUPS.try_with(|route| {
+        if let Some(route) = route.get() {
+            let _sent = route.try_send(failure);
+        }
+    });
 }
 
 impl DockUi {
@@ -108,7 +122,8 @@ impl DockUi {
                 tray.on_message(message, wparam, lparam, &destroyed)
             })
         };
-        let proxy = Proxy::new(mask_size, Rc::clone(&destroyed), messages)?;
+        let proxy = Proxy::new(mask_size, Rc::clone(&destroyed), messages)?
+            .report_cleanup_with(report_cleanup);
         tray.install(proxy.hwnd());
         PROXY.set(Some((proxy.hwnd(), Rc::clone(&destroyed))));
         Ok(Self {
@@ -130,7 +145,8 @@ impl DockUi {
 impl Drop for DockUi {
     /// The keys stop first, then the icon goes, while the proxy's window they name still lives.
     fn drop(&mut self) {
-        // shortcut: proxy and mask cleanup log Windows failures synchronously until OSC-1214.
+        // shortcut: a nested retire can leave the dock out of its slot until the open turn
+        // ends; that owner still has to disarm the keys and forget the tray.
         self.pointer.set(None);
         self.display.end();
         if self.confirmed.is_some() {

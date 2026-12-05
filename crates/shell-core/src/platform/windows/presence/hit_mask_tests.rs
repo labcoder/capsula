@@ -1,13 +1,38 @@
 use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Gdi::{DeleteObject, SelectObject};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetWindowRect, WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
-use super::HitMask;
+use super::{CleanupFailure, HitMask};
 use crate::platform::presence::WindowError;
 use crate::presence::line::machine::{MaskUpdate, ROW_SPANS, RowSpans};
+
+#[test]
+fn a_refused_bitmap_delete_does_not_log_on_the_cleanup_thread() {
+    let mut mask = HitMask::new([1, 1]).expect("the test's mask");
+    let dc = mask.dc;
+    let bitmap = std::mem::take(&mut mask.bitmap);
+    // SAFETY: puts back the DC's original bitmap before deleting ours.
+    unsafe { SelectObject(dc, mask.previous) };
+    // SAFETY: the test owns this now-deselected bitmap; the mask's slot is invalid.
+    assert!(unsafe { DeleteObject(bitmap.into()) }.as_bool());
+
+    let logs = crate::scratch::dir("mask-cleanup");
+    let subscriber = crate::logging::file_subscriber(&logs, "mask").expect("a test log");
+    let cleanup = tracing::subscriber::with_default(subscriber, || mask.release());
+    assert_eq!(cleanup, [Some(CleanupFailure::DeleteMaskBitmap), None]);
+    let logged: String = std::fs::read_dir(&logs)
+        .expect("the test logs")
+        .map(|file| std::fs::read_to_string(file.expect("a log file").path()).expect("log text"))
+        .collect();
+    assert!(
+        logged.is_empty(),
+        "cleanup logged on its UI thread: {logged}"
+    );
+}
 
 /// An owned pixel: premultiplied BGRA with alpha 1.
 const O: u32 = 0x0100_0000;

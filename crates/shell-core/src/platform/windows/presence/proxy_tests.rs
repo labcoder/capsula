@@ -3,7 +3,9 @@ use std::rc::{Rc, Weak};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use kumochi_protocol::constants::OBJECT_PREFIX;
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{
+    ERROR_CLASS_HAS_WINDOWS, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -13,7 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR};
 
-use super::{HoverBoundary, Messages, Proxy};
+use super::{CleanupFailure, HoverBoundary, Messages, Proxy};
 use crate::platform::presence::{WindowError, struct_size};
 use crate::presence::line::machine::{MaskUpdate, ROW_SPANS};
 
@@ -335,6 +337,9 @@ fn a_callback_that_drops_its_owner_keeps_its_state_until_it_returns() {
 }
 #[test]
 fn a_proxy_dropped_in_its_own_destroy_leaves_the_next_one_free() {
+    thread_local! {
+        static CLEANUPS: RefCell<Vec<CleanupFailure>> = const { RefCell::new(Vec::new()) };
+    }
     let _turn = turn();
     let owner: Rc<RefCell<Option<Proxy>>> = Rc::new(RefCell::new(None));
     let messages: Messages = {
@@ -347,12 +352,17 @@ fn a_proxy_dropped_in_its_own_destroy_leaves_the_next_one_free() {
             None
         })
     };
-    let proxy =
-        Proxy::new([8, 8], Rc::new(Cell::new(false)), messages).expect("the proxy is created");
+    let proxy = Proxy::new([8, 8], Rc::new(Cell::new(false)), messages)
+        .expect("the proxy is created")
+        .report_cleanup_with(|failure| CLEANUPS.with_borrow_mut(|reports| reports.push(failure)));
     let hwnd = proxy.hwnd();
     *owner.borrow_mut() = Some(proxy);
-    // SAFETY: destroys the proxy's window from outside its owner, on the thread that created it.
-    unsafe { DestroyWindow(hwnd) }.expect("Windows destroys the proxy's window");
+    let logs = crate::scratch::dir("proxy-cleanup");
+    let subscriber = crate::logging::file_subscriber(&logs, "proxy").expect("a test log");
+    tracing::subscriber::with_default(subscriber, || {
+        // SAFETY: destroys the proxy's window from outside its owner, on its creating thread.
+        unsafe { DestroyWindow(hwnd) }.expect("Windows destroys the proxy's window");
+    });
     assert!(owner.borrow().is_none(), "the callback dropped the owner");
     assert!(registered(), "the class outlived its proxy");
     let next = Proxy::new(
@@ -363,4 +373,18 @@ fn a_proxy_dropped_in_its_own_destroy_leaves_the_next_one_free() {
     .expect("the next proxy takes the stale class over");
     drop(next);
     assert!(!registered(), "and its drop frees it");
+    assert_eq!(
+        CLEANUPS.take(),
+        [CleanupFailure::UnregisterProxyClass(
+            ERROR_CLASS_HAS_WINDOWS.to_hresult()
+        )]
+    );
+    let logged: String = std::fs::read_dir(&logs)
+        .expect("the test logs")
+        .map(|file| std::fs::read_to_string(file.expect("a log file").path()).expect("log text"))
+        .collect();
+    assert!(
+        logged.is_empty(),
+        "cleanup logged on its UI thread: {logged}"
+    );
 }

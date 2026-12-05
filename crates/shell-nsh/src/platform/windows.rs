@@ -53,12 +53,13 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use async_channel::Sender;
+use async_channel::{Receiver, Sender};
 use kumochi_protocol::constants;
 use kumochi_render::limits::RETIRE_DEADLINE;
 use kumochi_shell_core::instance::InstanceLock;
 use kumochi_shell_core::link::LinkHandle;
 use kumochi_shell_core::logging;
+use kumochi_shell_core::platform::presence::CleanupFailure;
 use kumochi_shell_core::presence::kumo::Mood;
 use kumochi_shell_core::presence::role::{Report, Role};
 use kumochi_shell_core::presence::surface::{Failure, Outcome};
@@ -123,6 +124,7 @@ impl Component for EmptyApp {
         let root = Owner::current();
         let (link, events) = shell::started();
         let (natives, heard) = async_channel::unbounded();
+        let cleanups = watch_platform(link.clone(), natives.clone());
         let geometry = signal(None);
         let preset = KUMO.get().copied();
         let reveal = crate::ui::motion::Reveal::new(geometry, preset);
@@ -132,7 +134,8 @@ impl Component for EmptyApp {
             let owner = Rc::clone(owner);
             let natives = natives.clone();
             let panel = Rc::clone(&panel);
-            move || ask_quit(&owner, root, &natives, &panel)
+            let cleanups = cleanups.clone();
+            move || ask_quit(&owner, root, &natives, &panel, &cleanups)
         };
         let close = asker(&owner);
         on_quit_request(asker(&owner));
@@ -149,14 +152,11 @@ impl Component for EmptyApp {
         let marker = element_ref();
         let copy = signal(shell::PeekCopy::default());
         let (kumo, mood) = bar_status(natives.clone());
-        // Queued before the pump's first request, so the marker's end is told from the bind on, and
-        // the dock's keys have their link and route before its first placement makes them.
-        watch_platform(link.clone(), natives.clone());
         let quit_panel = Rc::clone(&panel);
         let acts = move |act: Act| match act {
             Act::Opened => backstop.tell(Order::Connected(Instant::now())),
             Act::Reconnecting => backstop.tell(Order::Reconnecting(Instant::now())),
-            Act::Quit => ask_quit(&owner, root, &natives, &quit_panel),
+            Act::Quit => ask_quit(&owner, root, &natives, &quit_panel, &cleanups),
             // Detached: ending waits briefly on the output owner's lock, never on this thread.
             Act::End(link, session) => drop(blocking(move || {
                 link.end(&session);
@@ -215,17 +215,31 @@ impl Component for EmptyApp {
     }
 }
 
-fn watch_platform(link: Option<LinkHandle>, route: Sender<NativeEvent>) {
+fn watch_platform(
+    link: Option<LinkHandle>,
+    route: Sender<NativeEvent>,
+) -> Receiver<CleanupFailure> {
     if link.is_none() {
         drop(blocking(|| tracing::error!("can't start the link")));
     }
+    let (reports, cleanups) = async_channel::unbounded::<CleanupFailure>();
+    let live = cleanups.clone();
+    // The link pump can have exited by the time its final retire drops the proxy.
+    spawn(async move {
+        while let Ok(failure) = live.recv().await {
+            drop(blocking(move || failure.log()));
+        }
+    });
+    // Queued before the pump's first bind or placement makes the dock and its keys.
     drop(run_on_main_thread(move || {
         binding::watch(route.clone());
+        dock::watch_cleanup(reports);
         fullscreen::start();
         if let Some(link) = link {
             keys::watch(link, route);
         }
     }));
+    cleanups
 }
 
 /// Runs `task` on the UI thread after the batches before it, and again behind a dock turn it finds
@@ -370,7 +384,13 @@ fn offer(id: Option<u64>, natives: &Sender<NativeEvent>, root: Owner) {
 /// the blocking pool, since it can take 13 s and quit hooks get 200 ms, then for the host's proof
 /// until `RETIRE_DEADLINE` from the ask, then for the binding's retire, then calls `quit()`, once,
 /// in a task `root` owns.
-fn ask_quit(owner: &Quit, root: Owner, natives: &Sender<NativeEvent>, panel: &Rc<typing::Panel>) {
+fn ask_quit(
+    owner: &Quit,
+    root: Owner,
+    natives: &Sender<NativeEvent>,
+    panel: &Rc<typing::Panel>,
+    cleanups: &Receiver<CleanupFailure>,
+) {
     let Some(begun) = owner.begin() else {
         return;
     };
@@ -379,6 +399,7 @@ fn ask_quit(owner: &Quit, root: Owner, natives: &Sender<NativeEvent>, panel: &Rc
     let (drawn, proved) = async_channel::bounded::<()>(1);
     let told = natives.try_send(NativeEvent::QuitBegun(drawn)).is_ok();
     let natives = natives.clone();
+    let cleanups = cleanups.clone();
     root.run(|| {
         spawn(async move {
             if let Begun::Finish(link) = begun {
@@ -390,7 +411,7 @@ fn ask_quit(owner: &Quit, root: Owner, natives: &Sender<NativeEvent>, panel: &Rc
                 let _proved =
                     before(pin!(proved.recv()), timer_until(asked + RETIRE_DEADLINE)).await;
             }
-            retire(&natives).await;
+            retire(&natives, cleanups).await;
             quit();
         })
     });
@@ -398,22 +419,33 @@ fn ask_quit(owner: &Quit, root: Owner, natives: &Sender<NativeEvent>, panel: &Rc
 
 /// Retires the binding on the UI thread while it still pumps, before the framework quits: the
 /// pump asks the retire and drops `told` once nothing is owed, or asked it as it ended; then a
-/// barrier drops the watch sources on the UI thread, after the retire. Both waits end by `ANSWER`, and quit
-/// goes on however they ended.
-async fn retire(natives: &Sender<NativeEvent>) {
+/// barrier drops the watch sources on the UI thread, after the retire. The remaining cleanup
+/// reports go to the blocking pool. All of this ends by `ANSWER`, and quit goes on either way.
+async fn retire(natives: &Sender<NativeEvent>, cleanups: Receiver<CleanupFailure>) {
     let (told, settled) = async_channel::bounded::<()>(1);
     let asked = natives.try_send(NativeEvent::Quitting(told)).is_ok();
     shell::retired(
         asked.then_some(async move { settled.recv().await }),
-        || async {
+        || async move {
             let stopped = run_on_main_thread(|| {
                 let fullscreen = fullscreen::stop();
                 watch::shutdown();
                 fullscreen
             })
-            .await;
-            if let Ok(Some(summary)) = stopped {
-                let _logged = blocking(move || summary.log()).await;
+            .await
+            .ok()
+            .flatten();
+            cleanups.close();
+            if stopped.is_some() || !cleanups.is_empty() {
+                let _logged = blocking(move || {
+                    if let Some(summary) = stopped {
+                        summary.log();
+                    }
+                    while let Ok(failure) = cleanups.try_recv() {
+                        failure.log();
+                    }
+                })
+                .await;
             }
         },
         timer_until(Instant::now() + ANSWER),
