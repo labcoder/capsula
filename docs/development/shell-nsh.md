@@ -889,10 +889,10 @@ a link that couldn't start. The first ask goes on and later asks do nothing:
 
 The link's `Restarting` (an erase this shell asked for may be recorded) takes the same one ask
 as `Act::Restart` instead: `Quit::restart` arms the grace but never calls `begin_quit` or
-`finish_quit`, since the link already ended and must send no `Quitting`. A quit asked after the
-link decided the restart, before the pump heard it, finds `LinkHandle::restarting` and ends as the
-restart too. If the restart outstays its grace, the backstop exits with 76, not 124. The window
-shows the restarting row before the ask. Steps 1, 4 and the host's
+`finish_quit`, since the link already ended and must send no `Quitting`. The link decides the
+restart on the owed `Restarting` answer itself, before anything hears it, so a quit asked after
+that, before the pump heard it, finds `LinkHandle::restarting` and ends as the restart too. If the restart outstays its grace, the backstop exits with 76, not 124. The pump owes
+the window's restarting row before the restart, so the root hears them in that order. Steps 1, 4 and the host's
 proof run as above, and then the root ends the process itself with `SHELL_EXIT_RESTART` (76),
 because `run_app` would end it with 0 or 1. Every later ask, an event channel's end, a quit
 request or the tray's Quit, finds the ask taken and does nothing. The brain starts the fresh shell.
@@ -957,11 +957,11 @@ launch that never visited Settings. Nothing then reveals Settings: tray Settings
 and Escape do nothing there.
 
 - **No dock or tray.** The dock is never placed: placement waits for an ordinary settings snapshot, and the pump ignores any settings on a maintenance connection. So there's no tray either.
-- **A window that can't open.** If NativeShell refuses the window, the root tells the pump (`Press::Unshown`). A maintenance page then takes the bounded quit, and the erase stays owed for the next shell, since nothing could ever answer the page.
+- **A window that can't open.** If NativeShell refuses the window, or it isn't open 5 seconds after it was declared, the root tells the pump (`Press::Unshown`), unless a newer window replaced it. A maintenance page then takes the bounded quit, and the erase stays owed for the next shell, since nothing could ever answer the page.
 - **Quit and Retry live on the page.** Its Quit is the one quit. When the link fails while the page shows, the page offers the link's **Retry** under a new offer ID, and the backstop waits as it does for the tray's. That Retry is distinct from the erase's **Try again**, which only the current maintenance connection's Incomplete offers, under that offer's own ID.
 - **Incomplete** lists exactly the reported categories in `Category::ALL` order, and adds the Connections help only while Connections is reported.
 - **Opening.** A handover's `Complete` shows "Opening the new profile…" through the expected reconnect. A real link failure gets the link's own recovery instead.
-- **Inert while owed.** While an erase is requested or owed, the typing panel, the double tap, holds, tray clicks and dock moves do nothing. The link's fence already refuses every write but `Quitting` and `EraseProfile`.
+- **Inert while owed.** While an erase is requested or owed, the typing panel, the double tap, holds, tray clicks, dock moves and the dock's hover and bar tap do nothing. A typing panel open when the request goes is dismissed. The link's fence already refuses every write but `Quitting` and `EraseProfile`.
 
 Guide links ship only with activation, which picks the corrected public guide. Until then the
 help text stands alone. The window isn't one of the capture exclusion's slots yet, so a capture is

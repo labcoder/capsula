@@ -19,7 +19,7 @@ const COVERED: [Slot; 3] = [Slot::Dock, Slot::Proxy, Slot::Text];
 type Out = (Ask, Option<Held>);
 
 /// A shell connected on generation 1 with its dock bound and placed, and what it sends.
-fn connected(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
+pub(super) fn connected(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
     let mut link = LinkHandle::detached();
     let heard = link.record_controls();
     let mut shell = Shell::new(link);

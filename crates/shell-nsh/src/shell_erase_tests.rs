@@ -8,11 +8,16 @@ use kumochi_protocol::message::{
     Category, ControlToBrain, DockPosition, EraseState, Incarnation, Remaining,
 };
 use kumochi_shell_core::link::{LinkEvent, LinkHandle, LinkState, Session};
+use kumochi_shell_core::presence::geometry::Position;
+use kumochi_shell_core::presence::geometry::peek::Visibility;
+use kumochi_shell_core::presence::wanted::PeekEvent;
 use kumochi_shell_core::runs::{EraseStatus, Maintenance};
 
 use super::erase::Consent;
 use super::tests::settings_at;
-use super::{Act, Begun, NativeEvent, Next, Owed, Pick, Quit, Shell};
+use super::{
+    Act, Begun, DockGeometry, NativeEvent, Next, Owed, Pick, Quit, Shell, TypingAsk, TypingEvent,
+};
 use crate::platform::backstop::{Backstop, Ending, Limit};
 use crate::platform::erase::{Page, Press, Screen};
 
@@ -160,10 +165,25 @@ fn restarting_ends_the_shell_once_and_never_quits() {
     let mut shell = Shell::new(link);
     open(&mut shell, 1);
     sent(&heard);
-    assert!(matches!(
-        shell.apply(LinkEvent::State(LinkState::Restarting)),
-        Some(Act::Restart)
-    ));
+    assert!(
+        shell
+            .apply(LinkEvent::State(LinkState::Restarting))
+            .is_none()
+    );
+    assert!(
+        shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Act(Act::Restart)))
+    );
+    assert!(
+        !shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Act(Act::Quit))),
+        "never a Quit"
+    );
+    shell.owed.clear();
     assert!(
         shell.closed().is_none(),
         "the channel's end asks nothing more"
@@ -186,15 +206,81 @@ fn restarting_tells_the_window_before_it_ends() {
     open(&mut shell, 1);
     pick(&mut shell, Pick::Settings);
     shell.owed.clear();
-    assert!(matches!(
-        shell.apply(LinkEvent::State(LinkState::Restarting)),
-        Some(Act::Restart)
-    ));
-    let told = shell.owed.iter().find_map(|owed| match owed {
-        Owed::Next(Next::Screen(screen)) => Some(screen.link),
-        _ => None,
-    });
-    assert_eq!(told, Some(LinkState::Restarting));
+    assert!(
+        shell
+            .apply(LinkEvent::State(LinkState::Restarting))
+            .is_none()
+    );
+    let order: Vec<_> = shell
+        .owed
+        .iter()
+        .filter_map(|owed| match owed {
+            Owed::Next(Next::Screen(screen)) => Some(format!("screen {:?}", screen.link)),
+            Owed::Act(Act::Restart) => Some("restart".to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, ["screen Restarting", "restart"]);
+}
+
+/// A shell with its dock placed and showing at rest, its profile open and Settings shown.
+fn placed_with_settings(now: Instant) -> (Shell, Receiver<ControlToBrain>) {
+    let (mut shell, heard) = super::capture_tests::connected(now);
+    shell.consent = Consent::On;
+    shell.apply(settings_at(1, DockPosition::Center));
+    let geometry = DockGeometry::new(
+        Position::Center,
+        [0, 0, 1440, 900],
+        1.0,
+        Some(Visibility::Rest),
+    )
+    .expect("desktop fits");
+    shell.native(NativeEvent::DockPlaced(Some(geometry)), now);
+    pick(&mut shell, Pick::Settings);
+    shell.owed.clear();
+    (shell, heard)
+}
+
+fn presents(shell: &Shell) -> bool {
+    shell
+        .owed
+        .iter()
+        .any(|owed| matches!(owed, Owed::Next(Next::Present(_))))
+}
+
+/// Once an erase is asked, the profile's surfaces stop answering: an open typing panel is
+/// dismissed, and hovering or tapping the dock opens no peek.
+#[test]
+fn an_erase_request_withdraws_the_profile_s_surfaces() {
+    let now = Instant::now();
+    let (mut ordinary, _) = placed_with_settings(now);
+    ordinary.native(NativeEvent::Pointer(PeekEvent::HoverEntered), now);
+    assert!(presents(&ordinary), "the fixture's hover opens the peek");
+
+    let (mut shell, heard) = placed_with_settings(now);
+    shell.native(NativeEvent::OpenTyping, now);
+    shell.native(NativeEvent::Typing(TypingEvent::Shown(1)), now);
+    shell.native(NativeEvent::Typing(TypingEvent::Activated(1)), now);
+    assert!(shell.panel().is_some(), "the panel opened");
+    shell.owed.clear();
+    let opening = shell.screen.opening.expect("Settings shows an opening");
+    press(&mut shell, confirm(opening, false));
+    let erases: Vec<_> = sent(&heard)
+        .into_iter()
+        .filter(|message| matches!(message, ControlToBrain::EraseProfile { .. }))
+        .collect();
+    assert_eq!(erases, [erase(1, false)]);
+    assert!(
+        shell
+            .owed
+            .iter()
+            .any(|owed| matches!(owed, Owed::Next(Next::Typing(TypingAsk::Hide { .. })))),
+        "the panel is dismissed"
+    );
+    shell.owed.clear();
+    shell.native(NativeEvent::Pointer(PeekEvent::HoverEntered), now);
+    shell.native(NativeEvent::Pointer(PeekEvent::BarTapped), now);
+    assert!(!presents(&shell), "no peek while the erase is asked");
 }
 
 /// A restart takes the one ask, and if it outstays the grace the process still ends as one.
@@ -289,12 +375,11 @@ fn the_screen_never_prints_the_assistant_s_name() {
         ..Screen::default()
     });
     let printed = format!("{next:?}");
-    assert!(!printed.contains(marker));
+    assert!(!printed.contains(marker), "as text");
+    let bytes = format!("{:?}", marker.as_bytes());
     assert!(
-        !printed
-            .as_bytes()
-            .windows(marker.len())
-            .any(|w| w == marker.as_bytes())
+        !printed.contains(bytes.trim_matches(['[', ']'])),
+        "as a byte list"
     );
 }
 

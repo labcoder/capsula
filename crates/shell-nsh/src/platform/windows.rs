@@ -151,7 +151,7 @@ impl Component for EmptyApp {
             move || ask_quit(&owner, root, &natives, &panel, &cleanups)
         };
         let close = asker(&owner);
-        let show = app_shower(natives.clone(), asker(&owner));
+        let show = app_shower(root, natives.clone(), asker(&owner));
         on_quit_request(asker(&owner));
         set_quit_mode(QuitMode::Explicit);
         if let Some(left) = props.quit_after_ms {
@@ -244,32 +244,46 @@ fn app_window_attributes() -> WindowAttributes {
     attrs
 }
 
+/// How long the app window may take to appear before the pump hears it never will.
+// shortcut: a budget, not a measured bound; a window normally opens within a frame or two.
+const APP_SHOWN_BY: Duration = Duration::from_secs(5);
+
+/// The open app window, under the count of windows opened so far.
+type AppWindow = Rc<RefCell<Option<(u64, WindowRef)>>>;
+
 /// What the root does with each screen the pump hands it: shows it in the one app window.
-fn app_shower(natives: Sender<NativeEvent>, leave: impl Fn() + Clone + 'static) -> impl Fn(Screen) {
+fn app_shower(
+    root: Owner,
+    natives: Sender<NativeEvent>,
+    leave: impl Fn() + Clone + 'static,
+) -> impl Fn(Screen) {
     let screen = signal(Screen::default());
-    let app = Rc::new(RefCell::new(None::<WindowRef>));
+    let app: AppWindow = Rc::default();
+    let opened = Rc::new(std::cell::Cell::new(0_u64));
     move |next: Screen| {
         let page = next.page;
         screen.set(next);
-        show_app(page, &app, screen, &natives, leave.clone());
+        show_app(page, root, (&app, &opened), screen, &natives, leave.clone());
     }
 }
 
-/// Opens the one app window for `page`, or brings it forward, or closes it for `Hidden`.
+/// Opens the one app window for `page`, or brings it forward, or closes it for `Hidden`. A
+/// window that isn't open by [`APP_SHOWN_BY`] is reported `Unshown`, unless another replaced it.
 fn show_app(
     page: Page,
-    app: &Rc<RefCell<Option<WindowRef>>>,
+    root: Owner,
+    (app, opened): (&AppWindow, &Rc<std::cell::Cell<u64>>),
     screen: Signal<Screen>,
     natives: &Sender<NativeEvent>,
     leave: impl Fn() + Clone + 'static,
 ) {
     if page == Page::Hidden {
-        if let Some(window) = app.borrow_mut().take() {
+        if let Some((_, window)) = app.borrow_mut().take() {
             window.close();
         }
         return;
     }
-    if let Some(window) = app.borrow().as_ref() {
+    if let Some((_, window)) = app.borrow().as_ref() {
         window.focus();
         return;
     }
@@ -282,21 +296,34 @@ fn show_app(
         move |id: u64| drop(natives.try_send(NativeEvent::Picked(Pick::Retry(id))))
     };
     let (closed, unshown) = (tell.clone(), tell.clone());
-    let opened = open_window(
-        window()
-            .id("app")
-            .kind(WindowKind::Normal)
-            .attributes(app_window_attributes())
-            .default_size(nsh_core::element::size(px(640.0), px(600.0)))
-            .on_close_press(move |_| closed(Press::Close))
-            .content(move || {
-                erase_view::content(screen, tell.clone(), leave.clone(), retry.clone())
-            }),
-    );
-    if opened.is_none() {
+    let declared = window()
+        .id("app")
+        .kind(WindowKind::Normal)
+        .attributes(app_window_attributes())
+        .default_size(nsh_core::element::size(px(640.0), px(600.0)))
+        .on_close_press(move |_| closed(Press::Close))
+        .content(move || erase_view::content(screen, tell.clone(), leave.clone(), retry.clone()));
+    let Some(window) = open_window(declared) else {
         unshown(Press::Unshown);
-    }
-    app.replace(opened);
+        return;
+    };
+    let count = opened.get() + 1;
+    opened.set(count);
+    app.replace(Some((count, window)));
+    let app = Rc::clone(app);
+    root.run(|| {
+        spawn(async move {
+            timer(APP_SHOWN_BY).await;
+            let never_opened = app
+                .borrow()
+                .as_ref()
+                .is_some_and(|(current, window)| *current == count && window.state().is_none());
+            if never_opened {
+                app.borrow_mut().take();
+                unshown(Press::Unshown);
+            }
+        })
+    });
 }
 
 fn watch_platform(link: Option<LinkHandle>, route: Sender<NativeEvent>) -> Receiver<()> {

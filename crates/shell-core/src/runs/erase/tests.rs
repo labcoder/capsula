@@ -36,7 +36,10 @@ fn status(runs: &Runs) -> EraseStatus {
 }
 
 /// What a confirmation sends now.
-#[expect(clippy::fn_params_excessive_bools, reason = "the wire's one models bit")]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "the wire's one models bit"
+)]
 fn sent(runs: &mut Runs, remove_models: bool) -> Vec<ControlToBrain> {
     let mut sent = Vec::new();
     let _sent = runs.confirm_erase(remove_models, &KeyPaste::default(), |message| {

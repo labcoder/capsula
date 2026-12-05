@@ -1,8 +1,11 @@
 //! Delete everything in the pump: shell-core's `Runs` keeps the erase's status, this decides the
 //! app window's page from it, and one switch keeps a confirmation from ever going out.
 
+use std::time::Instant;
+
 use kumochi_shell_core::key_paste::KeyPaste;
 use kumochi_shell_core::link::LinkEvent;
+use kumochi_shell_core::presence::wanted::{Event as SurfaceEvent, PanelReport};
 use kumochi_shell_core::runs::EraseStatus;
 use kumochi_shell_core::settings::Field;
 
@@ -103,7 +106,7 @@ impl Shell {
         }
     }
 
-    pub(super) fn erase_pressed(&mut self, press: Press) {
+    pub(super) fn erase_pressed(&mut self, press: Press, now: Instant) {
         if self.quit {
             return;
         }
@@ -135,6 +138,13 @@ impl Shell {
                     // A refusal is the status the row reads next, never a log line.
                     let _refused = runs.confirm_erase(remove_models, &KeyPaste::default(), send);
                     self.issue_opening();
+                    // The profile is the erase's now: an open typing panel goes, as a dismiss.
+                    if let Some(panel) = self.panel().filter(|_| self.inert()) {
+                        self.surface(
+                            SurfaceEvent::Panel(panel.opening, PanelReport::Dismissed),
+                            now,
+                        );
+                    }
                 }
             }
             Press::TryAgain { offer } => {

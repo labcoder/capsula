@@ -614,6 +614,7 @@ impl Shell {
                     | NativeEvent::TrayClicked
                     | NativeEvent::TrayOpen
                     | NativeEvent::PeekClicked
+                    | NativeEvent::Pointer(PeekEvent::HoverEntered | PeekEvent::BarTapped)
                     | NativeEvent::Keys {
                         effect: KeyEffect::OpenInput | KeyEffect::Recognized(_),
                         ..
@@ -624,7 +625,7 @@ impl Shell {
         }
         let next = match event {
             NativeEvent::Erase(press) => {
-                self.erase_pressed(press);
+                self.erase_pressed(press, now);
                 None
             }
             NativeEvent::DockPlaced(geometry) => {
@@ -1350,10 +1351,13 @@ impl Shell {
     }
 
     /// The link ended for an erase: the shell ends for a fresh one, once, and nothing quits after.
-    /// The window says so first, since nothing is shown once it ends.
+    /// The window's row is owed first and the restart after it, so the root hears them in order.
     fn restart(&mut self) -> Option<Act> {
         self.erase_screen();
-        self.end(Act::Restart)
+        if let Some(act) = self.end(Act::Restart) {
+            self.owed.push(Owed::Act(act));
+        }
+        None
     }
 
     fn end(&mut self, act: Act) -> Option<Act> {
