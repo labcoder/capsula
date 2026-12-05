@@ -212,6 +212,24 @@ transition or a rounded clip around it would lose the blur or let it show past t
 There's no `BoxShadow` on it: a shadow would be re-baked for every size the reveal passes
 through.
 
+Measured on Rez (Gate release builds of main before the ground and of this change, 2,560 by
+1,440 at 144 Hz and 100%, transparency effects on, under the measuring lock, 2026-12-05; base,
+Solid and Blurred interleaved, two 38-second launches a case, the last 30 seconds counted;
+other processes used 2.3 to 5.5% of the machine, a pair at most 2.8 points apart):
+
+| Case | Shell CPU, base / Solid / Blurred | GPU 3D, this process | GPU 3D, DWM |
+| --- | --- | --- | --- |
+| Rest (the pill) | 0.27 / 0.27 (Blurred build) | 0.00 | 0.00 |
+| Working peek, open | 10.7 / 10.6 / 10.8% | 0.45 / 0.46 / 0.48% | 0.15 / 0.15 / 0.29 to 0.33% |
+| Chat, just opened | 0.83 / 0.83 / 0.88% | 0.02 / 0.02 / 0.02% | 0.02 / 0.02 / 0.40 to 0.41% |
+
+Shell CPU is the process's cycle count over the 30 seconds, as a share of one core at its
+3.7 GHz base clock; Windows' process times can't be used here, since their 15.6 ms ticks beat
+against the 48 fps frames. So Blurred costs DWM up to 0.4 points of its 3D engine while the
+peek or Chat is open, and this process under 0.2% of a core and 0.03 points of its 3D engine;
+Solid costs nothing measurable. Not measured: presents and missed refreshes (PresentMon needs
+rights the measuring session lacked), DWM's CPU, and the allocations above.
+
 ## The link and the pump
 
 When it mounts, the root starts the scene dropper (`kumochi_scene::deferred`), then shell-core's
