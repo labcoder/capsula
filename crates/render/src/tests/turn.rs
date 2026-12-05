@@ -1505,6 +1505,29 @@ fn the_last_host_s_retire_drops_its_device_and_the_next_open_draws_on_a_new_one(
 
 #[cfg(windows)]
 #[test]
+fn a_device_no_host_holds_goes_once_its_rest_is_proved_with_nothing_more_asked() {
+    let mut rig = rig();
+    let view = View {
+        origin: [0.0; 2],
+        scale: 1.0,
+    };
+    let gpu = rig.stage.device().expect("the lent device");
+    let target = gpu.target(8, 8).expect("a target");
+    gpu.draw(&target, &FrameBuf::new(), None, &[], view)
+        .expect("a draw hands the device work");
+    assert!(!gpu.rested(), "work handed, rest unproved");
+    settle(&mut rig);
+    assert_eq!(
+        (rig.reports(), rig.stage.device().is_none(), Gpu::poisoned()),
+        (Vec::new(), true, false),
+        "the read that proves rest drops the device no host holds"
+    );
+    drop(target);
+    redraws(&mut rig);
+}
+
+#[cfg(windows)]
+#[test]
 fn a_device_removed_with_no_host_is_dropped_at_the_read_and_the_next_host_draws() {
     super::gpu::surface::in_child_at(
         concat!(
@@ -1512,7 +1535,7 @@ fn a_device_removed_with_no_host_is_dropped_at_the_read_and_the_next_host_draws(
             "a_device_removed_with_no_host_is_dropped_at_the_read_and_the_next_host_draws"
         ),
         || {
-            // Only a device lent before the first open is held with no host.
+            // The rig lends a device before the first open, so one is held with no host.
             let mut rig = rig();
             rig.stage.device().expect("the lent device").remove();
             let woke = unasked(&mut rig);
@@ -1536,7 +1559,7 @@ fn an_open_that_meets_a_device_removed_at_rest_first_opens_on_a_new_device() {
             "an_open_that_meets_a_device_removed_at_rest_first_opens_on_a_new_device"
         ),
         || {
-            // Only a device lent before the first open is held with no host.
+            // The rig lends a device before the first open, so one is held with no host.
             let mut rig = rig();
             rig.stage.device().expect("the lent device").remove();
             // No turn reads the removal before the open is taken.

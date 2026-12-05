@@ -403,8 +403,8 @@ still poisons; that is a stated limit (below).
   `Open` is about to use it. Once an open or a retire has settled that no host is held, it
   drops a healthy one too, at rest with no surface or geometry (`Gpu::unused`), so a stage
   with no host holds no device; a window not proved gone keeps it. That `Open`, or the next,
-  makes a new one. A refused open whose configure left work unproved keeps its device until
-  the next open uses it or the next retire finds it at rest. Direct3D 12 opens it
+  makes a new one. A refused open whose configure handed work keeps its device only until
+  the idle read that proves its rest, which reaps it too. Direct3D 12 opens it
   only once nothing in the process holds the removed device; until then an open answers
   `Device`, and each later open tries again.
 - **The stated limit.** A loss with work in flight, from a submission until its marker is read

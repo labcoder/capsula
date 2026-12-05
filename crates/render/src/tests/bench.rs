@@ -598,11 +598,15 @@ fn draw(
 #[test]
 #[ignore = "a measurement on the hardware adapter that shows a host, run by cargo xtask bench memory"]
 fn the_drawing_device_across_a_host_s_life() {
-    // The whole measurement, teardown included, ends by this deadline or fails the process.
-    thread::spawn(|| {
-        thread::sleep(Duration::from_secs(300));
-        eprintln!("memory deadline_s=300 passed");
-        std::process::exit(1);
+    // The whole measurement, teardown included, ends by this deadline or fails the process; the
+    // sender's drop at the test's end, or its unwind, stands the watchdog down.
+    let (_armed, deadline) = sync_channel::<()>(0);
+    thread::spawn(move || {
+        let waited = deadline.recv_timeout(Duration::from_secs(300));
+        if waited == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            eprintln!("memory deadline_s=300 passed");
+            std::process::exit(1);
+        }
     });
     let mut budget = GlobalBudget::default();
     let stager = Stager::new();

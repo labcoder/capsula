@@ -280,11 +280,20 @@ impl Stage {
     }
 
     /// Reads the device as the turn goes idle, after any frame's answer: the read that proves
-    /// its rest, or finds it lost with nothing sent. A loss ends the host.
+    /// its rest, or finds it lost with nothing sent. A loss ends the host. Rest proved only now,
+    /// as after an open whose refused configure had handed work, reaps a device no host holds.
     fn observe(&mut self) {
-        if self.gpu.as_mut().is_some_and(|gpu| gpu.observe().is_err()) {
+        let Some(gpu) = self.gpu.as_mut() else {
+            return;
+        };
+        let unproved = !gpu.rested();
+        let read = gpu.observe();
+        let proved = unproved && gpu.rested();
+        if read.is_err() {
             self.end(HostEnd::Device);
             self.shed();
+        } else if proved {
+            self.reap();
         }
     }
 
