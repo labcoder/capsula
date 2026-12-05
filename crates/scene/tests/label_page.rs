@@ -1,7 +1,7 @@
 //! A picture's labels admitted against the shell's label page, packed as its renderer packs them.
 use kumochi_scene::{
     Admission, GlobalBudget, Record, SceneState,
-    display::{MeasureError, TextMeasure, TextStyle},
+    display::{MeasureError, Prim, TextMeasure, TextStyle},
     layout::{LayoutState, PrepareError, PrepareInput, SurfaceGeometry, prepare},
     parse_record,
     theme::Theme,
@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use std::sync::{Arc, atomic::AtomicBool};
 
 /// Measures a label written `<width>x<height>` at that size, narrowed to its wrap width and
-/// twice as tall in bold, and an empty one as one line's height with no width.
+/// twice as tall in bold, an empty one as one line's height with no width, and any other, such as
+/// a chart's tick, at eight pixels a character and one line high.
 struct Sized;
 impl TextMeasure for Sized {
     fn measure(
@@ -22,7 +23,10 @@ impl TextMeasure for Sized {
         if text.is_empty() {
             return Ok([0.0, 10.0]);
         }
-        let (width, height) = text.split_once('x').ok_or(MeasureError)?;
+        let Some((width, height)) = text.split_once('x') else {
+            let chars = u16::try_from(text.chars().count()).map_err(|_| MeasureError)?;
+            return Ok([f32::from(chars) * 8.0, 10.0]);
+        };
         let [width, height]: [f32; 2] = [
             width.parse().map_err(|_| MeasureError)?,
             height.parse().map_err(|_| MeasureError)?,
@@ -52,6 +56,15 @@ fn labels(texts: &[&str]) -> Value {
 
 /// The layout after a scene draws one step per put list.
 fn layout(steps: &[Value]) -> LayoutState {
+    walk(steps).0
+}
+
+/// Whether each step cuts a label it draws, one step per put list or step body.
+fn cuts(steps: &[Value]) -> Vec<bool> {
+    walk(steps).1
+}
+
+fn walk(steps: &[Value]) -> (LayoutState, Vec<bool>) {
     let Ok(Record::Begin(header)) =
         parse_record(br#"{"begin":{"v":1,"scene":"page","surface":"inline","alt":""}}"#)
     else {
@@ -60,8 +73,15 @@ fn layout(steps: &[Value]) -> LayoutState {
     let mut scene = SceneState::begin(header).expect("scene");
     let mut budget = GlobalBudget::default();
     let mut layout = LayoutState::new(&scene);
+    let mut cut = Vec::new();
     for (n, put) in steps.iter().enumerate() {
-        let source = json!({"step":{"id":format!("s{n}"),"put":put}}).to_string();
+        let mut body = if put.is_array() {
+            json!({"put":put})
+        } else {
+            put.clone()
+        };
+        body["id"] = json!(format!("s{n}"));
+        let source = json!({ "step": body }).to_string();
         let Record::Step(step) = parse_record(source.as_bytes()).expect("a step") else {
             panic!("a step");
         };
@@ -77,11 +97,12 @@ fn layout(steps: &[Value]) -> LayoutState {
         )
         .map_err(|(error, _)| error)
         .expect("an input");
-        layout = prepare(input, &mut Sized, &AtomicBool::new(false))
-            .expect("prepared")
-            .after;
+        let prepared =
+            prepare(input.reporting_cuts(), &mut Sized, &AtomicBool::new(false)).expect("prepared");
+        cut.push(prepared.labels_cut);
+        layout = prepared.after;
     }
-    layout
+    (layout, cut)
 }
 
 /// The admission's answer, its error as its fixed code.
@@ -97,6 +118,50 @@ fn refused() -> Result<(), String> {
 
 /// Four cells of 1,024 by 160 pixels, a pixel of margin on every side included, fill the page.
 const FULL: [&str; 4] = ["1022x158"; 4];
+
+#[test]
+fn a_label_past_the_label_height_cuts_the_step_that_draws_it() {
+    assert_eq!(cuts(&[labels(&["10x318"])]), [false]);
+    assert_eq!(cuts(&[labels(&["10x319"])]), [true]);
+}
+
+#[test]
+fn a_cut_label_cuts_no_later_step_and_changing_a_label_cuts_by_its_new_size() {
+    let steps = [
+        labels(&["10x400"]),
+        json!([{"text":{"id":"other","at":[0,0],"text":"10x10"}}]),
+        json!({"set":[{"target":"t0","text":"10x10"}]}),
+        json!({"set":[{"target":"t0","text":"10x400"}]}),
+    ];
+    assert_eq!(cuts(&steps), [true, false, false, true]);
+}
+
+#[test]
+fn a_repeated_cut_label_cuts_the_step_that_adds_a_copy() {
+    let series = |id: &str| json!({"series":{"id":id,"in":"c","name":"10x400","data":[1,2]}});
+    let steps = [
+        json!([{"chart":{"id":"c","kind":"line"}}, series("a"), series("b")]),
+        json!([series("third")]),
+    ];
+    assert_eq!(
+        cuts(&steps),
+        [true, true],
+        "the legend draws a third copy of the name"
+    );
+}
+
+#[test]
+fn a_label_measured_but_never_drawn_cuts_nothing() {
+    let chart =
+        json!([{"chart":{"id":"c","kind":"line","box":[0,0,300,200],"x":{"label":"10x400"}}}]);
+    let layout = layout(std::slice::from_ref(&chart));
+    let drawn = layout
+        .items()
+        .iter()
+        .flat_map(|item| item.primitives.iter())
+        .any(|prim| matches!(prim, Prim::Text { text, .. } if text.as_str() == "10x400"));
+    assert_eq!((drawn, cuts(&[chart])), (false, vec![false]));
+}
 
 #[test]
 fn labels_filling_the_page_exactly_fit_and_one_more_is_refused() {

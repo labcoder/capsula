@@ -3,9 +3,10 @@
 
 use std::time::{Duration, Instant};
 
+use kumochi_scene::display::{ProfileMeasure, TextMeasure, TextStyle};
 use kumochi_shell_core::presenter::text_profile::{self, Shaper as _, Weight};
 
-use crate::{Measure, stage::read_source};
+use crate::{Measure, limits::LABEL_HEIGHT, stage::read_source};
 
 fn segoe() -> Measure {
     Measure::new("Segoe UI").expect("Windows ships Segoe UI")
@@ -26,6 +27,75 @@ fn segoe_ui_samples_a_valid_profile_with_its_line() {
         (profile.valid(), f64::from(profile.line_height)),
         (true, line)
     );
+}
+
+/// The brain measures with the profile this shell sends, so it must count at least as many lines
+/// as DirectWrite lays out for the same label, width and style, or a label it thought fit the
+/// page would be cut, or one it laid out would overlap the next. DirectWrite's measure keeps only
+/// the lines that fit [`LABEL_HEIGHT`], so its count is compared as kept, and a label with more
+/// lines than fit, which it certainly cuts, must measure past that in the brain too.
+#[test]
+fn the_brain_never_counts_fewer_lines_than_directwrite() {
+    let mut measure = segoe();
+    let profile = text_profile::sample(&mut measure, Instant::now() + Duration::from_secs(30))
+        .expect("a profile");
+    let mut brain = ProfileMeasure::new(Some(profile));
+    let sentence =
+        "The quick brown fox jumps over the lazy dog, then naps; WWW mmm iii 0123456789.";
+    let long = sentence.repeat(5);
+    let unbroken = "W".repeat(300);
+    let han = "汉字的宽度和换行规则与拉丁文字不同，每个字都可以断开。".repeat(4);
+    let emoji = "Emoji 🚀🎉👍 between words 🧪 and at the end 🌍".repeat(3);
+    let mixed = "Ünïcödé àccents, Кириллица и Ελληνικά mixed with ASCII text".repeat(3);
+    let labels = [
+        sentence,
+        long.as_str(),
+        unbroken.as_str(),
+        "first line\nsecond, a little longer\n\nfourth",
+        han.as_str(),
+        emoji.as_str(),
+        mixed.as_str(),
+    ];
+    let base = kumochi_scene::theme::Theme::default().font_size;
+    for (weight, bold) in [(Weight::Normal, false), (Weight::Bold, true)] {
+        let font = measure.font(weight).expect("Segoe UI has both weights");
+        for size in [base, base - 2.0, base * 0.8] {
+            let line = measure.line(&font, size);
+            let style = TextStyle { size, bold };
+            let kept = (LABEL_HEIGHT / line).floor();
+            let over = ["l"; 30].join("\n");
+            let shell = TextMeasure::measure(&mut measure, &over, style, None)
+                .expect("DirectWrite measures it");
+            let ours = brain
+                .measure(&over, style, None)
+                .expect("the brain measures it");
+            assert_eq!(
+                ((shell[1] / line).round(), ours[1] > LABEL_HEIGHT),
+                (kept, true),
+                "thirty lines are cut to {kept} at {size} px, bold {bold}"
+            );
+            for width in [None, Some(40.0), Some(180.0), Some(3000.0)] {
+                for label in labels {
+                    let shell = TextMeasure::measure(&mut measure, label, style, width)
+                        .expect("DirectWrite measures it");
+                    let ours = brain
+                        .measure(label, style, width)
+                        .expect("the brain measures it");
+                    let shell_lines = (shell[1] / line).round();
+                    let our_lines =
+                        (ours[1] / (f32::from(profile.line_height) / 1024.0 * size)).round();
+                    let at = format!(
+                        "{size} px, bold {bold}, width {width:?}, label {} chars",
+                        label.chars().count()
+                    );
+                    assert!(
+                        our_lines >= shell_lines,
+                        "{our_lines} < {shell_lines} lines at {at}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]

@@ -82,6 +82,7 @@ pub struct PrepareInput {
     surface: SurfaceGeometry,
     theme: Arc<Theme>,
     paint_cap: Option<crate::display::PaintWork>,
+    report_cuts: bool,
 }
 impl PrepareInput {
     /// Joins commit-time sizing facts with the immediately preceding prepared state.
@@ -118,6 +119,7 @@ impl PrepareInput {
             surface,
             theme,
             paint_cap: None,
+            report_cuts: false,
         })
     }
     /// Refuses the step with `OverPaintWork` once the scene's own paint work passes `cap`,
@@ -125,6 +127,14 @@ impl PrepareInput {
     #[must_use]
     pub fn with_paint_cap(self, paint_cap: Option<crate::display::PaintWork>) -> Self {
         Self { paint_cap, ..self }
+    }
+    /// Sets [`PreparedStep::labels_cut`], which costs a measure of each label the step draws anew.
+    #[must_use]
+    pub fn reporting_cuts(self) -> Self {
+        Self {
+            report_cuts: true,
+            ..self
+        }
     }
 }
 
@@ -169,6 +179,11 @@ pub struct PreparedStep {
     retained_bytes: usize,
     /// Temporary mesh scratch the worker allocated, never published or retained.
     pub scratch_bytes: usize,
+    /// With [`PrepareInput::reporting_cuts`], whether a label the step draws anew is taller than
+    /// [`MAX_LABEL_HEIGHT`](crate::limits::MAX_LABEL_HEIGHT), which the shell cuts to fit its
+    /// label page. A label its item drew the same before is the earlier step's, and one measured
+    /// but never drawn counts for nothing.
+    pub labels_cut: bool,
     ticket: Preparation,
     base: Arc<()>,
     theme: Arc<Theme>,
