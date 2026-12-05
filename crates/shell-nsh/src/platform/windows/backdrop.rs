@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
 use async_channel::Sender;
+use nsh_core::element::blocking;
 use windows::Foundation::TypedEventHandler;
 use windows::UI::ViewManagement::UISettings;
 use windows::Wdk::System::SystemServices::RtlGetVersion;
@@ -46,6 +47,9 @@ pub(super) fn start(natives: Sender<NativeEvent>) {
         return;
     }
     let Ok(settings) = UISettings::new() else {
+        drop(blocking(|| {
+            tracing::warn!("can't read the transparency setting; the dock stays Solid");
+        }));
         return;
     };
     let gate = Arc::new(Mutex::new(natives));
@@ -59,6 +63,9 @@ pub(super) fn start(natives: Sender<NativeEvent>) {
         },
     );
     let Ok(token) = settings.AdvancedEffectsEnabledChanged(&handler) else {
+        drop(blocking(|| {
+            tracing::warn!("can't follow the transparency setting; the dock stays Solid");
+        }));
         return;
     };
     // A change being told holds the gate, and its read is at least as new as this one would be.

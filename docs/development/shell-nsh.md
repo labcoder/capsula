@@ -154,8 +154,8 @@ it asks for is `ui::theme::Backdrop`: Blurred, the default, or Solid.
 - **Solid:** the opaque `background`.
 
 Both get a one-point `border` hairline. The pill stays `background`. The composer's placeholder
-is three quarters of `foreground`: `muted-foreground` fell to 4.1:1 on Dusk glass over a white
-desktop.
+is three quarters of `foreground`: composited from the tokens, `muted-foreground` comes to about
+4.1:1 on Dusk glass over a white desktop.
 
 The root owns three values:
 
@@ -175,16 +175,17 @@ panel in place.
   → Colors → Transparency effects) on the UI thread, then reads the setting once.
 - Each change re-reads the setting. One lock keeps the reads and sends in order.
 - It sends `NativeEvent::Drawable` down the shell's native channel. `Shell::native` hands
-  `Next::Drawable` to the root only on a change, and never while the dock retires or after it
-  has retired.
-- Anything it can't read leaves the dock Solid. The quit drops the subscription beside the
-  fullscreen watch.
+  `Next::Drawable` to the root only on a change, and never once a quit is accepted (the tray's
+  Quit, or the link marked quitting by a close press).
+- Anything it can't read leaves the dock Solid; a setting it can't read or follow logs one fixed
+  line. An accepted quit drops the subscription at once, before the binding's retire, whose
+  barrier a timeout skips.
 
 ```mermaid
 flowchart LR
-    W[UISettings change] -->|thread pool, under the lock| N[NativeEvent::Drawable]
+    W[UISettings change] -->|WinRT callback, under the lock| N[NativeEvent::Drawable]
     N --> S[Shell::native]
-    S -->|on a change, not while retiring| E[Next::Drawable]
+    S -->|on a change, not after a quit| E[Next::Drawable]
     E --> R[root: drawable.set]
     Q[requested] --> X[backdrop]
     R --> X
@@ -200,7 +201,9 @@ NativeShell then drops the brush, and nothing in the panel-sized overlay is blur
 
 While the ground shows Blurred, NativeShell redraws the whole overlay each frame instead of only
 what changed, since it finds the backdrop's place by drawing the views. It places the blur after
-the swap chain presents. That costs something while the peek or panel is open, not at rest.
+the swap chain presents, and starts a fresh placement list for each such frame: one allocation a
+frame inside NativeShell, not in Kumochi. That costs something while the peek or panel is open,
+not at rest.
 
 Keep the ground a plain sibling with uniform corners. A filter, a blend mode, an offscreen
 transition or a rounded clip around it would lose the blur or let it show past the corners.

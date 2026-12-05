@@ -3,7 +3,7 @@
 //! code reads them as fields of `nsh_base::theme()`.
 
 use nsh_base::{Theme, ThemeError};
-use nsh_core::element::Tokens;
+use nsh_core::element::{Memo, Signal, Tokens, computed};
 use nsh_core::platform::Appearance;
 
 /// The theme file, in shadcn's `cssVars` form: Dusk is its `dark` set and Day its `light` set.
@@ -164,6 +164,11 @@ impl Backdrop {
             _ => Self::Solid,
         }
     }
+}
+
+/// The ground the peek and the panel draw: `requested` within `drawable`, following both.
+pub(crate) fn backdrop(requested: Signal<Backdrop>, drawable: Signal<Backdrop>) -> Memo<Backdrop> {
+    computed(move || requested.get().within(drawable.get()))
 }
 
 #[cfg(test)]

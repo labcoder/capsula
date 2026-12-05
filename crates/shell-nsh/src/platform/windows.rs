@@ -74,7 +74,7 @@ use nsh_core::desktop::{
 use nsh_core::element::desktop::{current_window, on_quit_request, quit, set_quit_mode, window};
 use nsh_core::element::{
     Component, Element, ElementRef, IntoElement, NoEvent, Owner, Props, Scope, Signal, blocking,
-    computed, effect, element_ref, native, run_on_main_thread, signal, spawn, timer, timer_until,
+    effect, element_ref, native, run_on_main_thread, signal, spawn, timer, timer_until,
 };
 use nsh_platform_windows::{AppOptions, AppSource, CacheOptions, Components, Root, run_app};
 
@@ -131,7 +131,7 @@ impl Component for EmptyApp {
         let reveal = crate::ui::motion::Reveal::new(geometry, preset);
         let requested = signal(preset.and_then(|p| p.backdrop).unwrap_or_default());
         let drawable = signal(theme::Backdrop::Solid);
-        let backdrop = computed(move || requested.get().within(drawable.get()));
+        let backdrop = theme::backdrop(requested, drawable);
         let panel = typing::Panel::new_with_reveal(natives.clone(), root, reveal);
         let owner = Rc::new(Quit::new(backstop.clone(), link.clone()));
         let asker = |owner: &Rc<Quit>| {
@@ -382,6 +382,8 @@ fn ask_quit(owner: &Quit, root: Owner, natives: &Sender<NativeEvent>, panel: &Rc
         return;
     };
     panel.end();
+    // Here, not in the retire barrier: a binding that doesn't settle by `ANSWER` skips the barrier.
+    backdrop::stop();
     let natives = natives.clone();
     root.run(|| {
         spawn(async move {
@@ -407,7 +409,6 @@ async fn retire(natives: &Sender<NativeEvent>) {
         || async {
             let stopped = run_on_main_thread(|| {
                 let fullscreen = fullscreen::stop();
-                backdrop::stop();
                 watch::shutdown();
                 fullscreen
             })

@@ -895,6 +895,32 @@ fn only_a_changed_drawable_backdrop_reaches_the_root_until_the_quit_begins() {
     assert_eq!(owed(&mut shell), Vec::<String>::new(), "nor once retired");
 }
 
+#[test]
+fn no_drawable_backdrop_reaches_the_root_once_a_quit_is_accepted_before_it_retires() {
+    let now = Instant::now();
+    let (mut tray, _) = placed(LinkHandle::detached(), now);
+    owed(&mut tray);
+    assert!(pick(&mut tray, Pick::Quit, now).is_none());
+    assert_eq!(owed(&mut tray), ["quit"]);
+    tray.native(NativeEvent::Drawable(Backdrop::Blurred), now);
+    assert_eq!(
+        owed(&mut tray),
+        Vec::<String>::new(),
+        "after the tray's Quit"
+    );
+
+    let link = LinkHandle::detached();
+    let (mut closed, _) = placed(link.clone(), now);
+    owed(&mut closed);
+    assert!(link.begin_quit(), "a close press marks Quit on the link");
+    closed.native(NativeEvent::Drawable(Backdrop::Blurred), now);
+    assert_eq!(
+        owed(&mut closed),
+        Vec::<String>::new(),
+        "after a close press"
+    );
+}
+
 fn pick(shell: &mut Shell, pick: Pick, now: Instant) -> Option<Post> {
     shell.native(NativeEvent::Picked(pick), now)
 }

@@ -686,8 +686,9 @@ impl Shell {
             }
             NativeEvent::ScreenWoke => None,
             NativeEvent::Drawable(drawable) => {
-                // A retiring or retired dock draws nothing more; its watch can still be heard.
-                if self.quitting.is_none() && !self.dock.settled() && self.drawable != drawable {
+                // From the first accepted quit the dock draws nothing new; its watch can still be heard.
+                let quit = self.quit || self.link.is_quitting() || self.quitting.is_some();
+                if !quit && !self.dock.settled() && self.drawable != drawable {
                     self.drawable = drawable;
                     self.owed.push(Owed::Next(Next::Drawable(drawable)));
                 }

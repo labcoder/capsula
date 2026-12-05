@@ -60,7 +60,7 @@ impl Component for Ground {
                 }
             });
         }
-        let backdrop = computed(move || requested.get().within(drawable.get()));
+        let backdrop = theme::backdrop(requested, drawable);
         view().child(card::ground(reveal, backdrop))
     }
 }
