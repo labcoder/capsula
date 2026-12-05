@@ -860,6 +860,10 @@ pub(super) mod tests {
         super::super::dock::tests::on_private_desktop(check_peek_changes);
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one placement, panel and hide transaction"
+    )]
     fn check_peek_changes() {
         use std::num::NonZeroU64;
 

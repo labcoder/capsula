@@ -322,10 +322,16 @@ pub(super) fn panel_geometry(ticket: u64) -> Option<DockGeometry> {
     geometry.filter(|g| g.panel == Some(ticket) && g.preview.is_none())
 }
 
-/// No reply during a native turn; an idle dock may reply with no shown peek.
-pub(super) fn peek_opening() -> Option<Option<NonZeroU64>> {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum PeekOpening {
+    Busy,
+    Closed,
+    Shown(NonZeroU64),
+}
+
+pub(super) fn peek_opening() -> PeekOpening {
     if busy() {
-        return None;
+        return PeekOpening::Busy;
     }
     let mut held = DOCK.take();
     let opening = held
@@ -337,7 +343,7 @@ pub(super) fn peek_opening() -> Option<Option<NonZeroU64>> {
         })
         .and_then(|g| g.peek_opening);
     DOCK.set(held);
-    Some(opening)
+    opening.map_or(PeekOpening::Closed, PeekOpening::Shown)
 }
 
 pub(super) fn preview(settle: Option<u64>) {
@@ -864,17 +870,20 @@ pub(super) mod tests {
                 }),
                 Outcome::Done
             );
-            run(
-                window.0,
-                want,
-                peek_opening().flatten().expect("shown peek"),
-            );
+            run(window.0, want, shown_opening());
             let request = bind.retire().expect("bound");
             assert_eq!(
                 binding::run(request, None).map(|r| r.outcome),
                 Some(Outcome::Done)
             );
         });
+    }
+
+    fn shown_opening() -> NonZeroU64 {
+        let PeekOpening::Shown(opening) = peek_opening() else {
+            panic!("expected a shown peek");
+        };
+        opening
     }
 
     #[test]
@@ -925,16 +934,14 @@ pub(super) mod tests {
             let bounds = binding::bounds(window);
             presence::hide(window).expect("hidden without moving");
             assert_eq!(binding::bounds(window), bounds);
-            assert_eq!(peek_opening(), Some(None));
+            assert_eq!(peek_opening(), PeekOpening::Closed);
             present(want);
-            let second = peek_opening().flatten().expect("placed again");
+            let second = shown_opening();
             assert_ne!(first, second);
 
             presence::hide(window).expect("hidden without moving");
             present(want);
-            let third = peek_opening()
-                .flatten()
-                .expect("placed again without an alert readback");
+            let third = shown_opening();
             assert_ne!(second, third);
             assert_eq!(binding::bounds(window), bounds);
         });
@@ -962,7 +969,7 @@ pub(super) mod tests {
                 Some(true)
             );
             assert!(matches!(quit.begin(), Some(Begun::Finish(_))));
-            assert_eq!(peek_opening(), Some(Some(opening)));
+            assert_eq!(peek_opening(), PeekOpening::Shown(opening));
             assert_eq!(
                 deliver(&said, Some(&link), now + long, |_, _| panic!("quit alert")),
                 Some(true)

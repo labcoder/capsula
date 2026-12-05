@@ -25,7 +25,8 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::core::{BSTR, GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, Result};
 
-use super::{binding, dock};
+use super::binding;
+use super::dock::{PeekOpening, peek_opening};
 use crate::platform::shell::{ANSWER, Announcement};
 
 pub(super) fn start(link: Option<LinkHandle>, root: Owner) -> Sender<(Announcement, Instant)> {
@@ -71,8 +72,12 @@ pub(super) fn deliver(
     if Instant::now() >= due || link.is_some_and(LinkHandle::is_quitting) {
         return Some(true);
     }
-    let opening = dock::peek_opening()?;
-    if !said.is_current(opening) {
+    let opening = match peek_opening() {
+        PeekOpening::Busy => return None,
+        PeekOpening::Closed => return Some(true),
+        PeekOpening::Shown(id) => id,
+    };
+    if !said.is_current(Some(opening)) {
         return Some(true);
     }
     Some(binding::bound().is_none_or(|window| raise(window, said.text()).is_ok()))
