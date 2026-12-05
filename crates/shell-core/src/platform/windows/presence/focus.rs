@@ -90,6 +90,12 @@ pub fn restore(hwnd: HWND, previous: Foreground) {
     }
 }
 
+pub(super) fn restore_visible(hwnd: HWND, previous: Foreground) {
+    if super::shown(previous.0) {
+        restore(hwnd, previous);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use windows::Win32::UI::WindowsAndMessaging::{

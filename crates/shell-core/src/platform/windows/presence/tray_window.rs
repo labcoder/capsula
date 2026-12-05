@@ -3,7 +3,7 @@ use std::ptr;
 use std::rc::Rc;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SWP_SHOWWINDOW, SetWindowPos, WM_NCDESTROY, WS_EX_TOOLWINDOW, WS_POPUP,
@@ -85,13 +85,19 @@ unsafe extern "system" fn witness(
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-    _: usize,
+    id: usize,
     state: usize,
 ) -> LRESULT {
     if message == WM_NCDESTROY {
-        // SAFETY: the subclass owns this Rc until this window's final message.
-        let live = unsafe { Rc::from_raw(ptr::with_exposed_provenance::<Cell<bool>>(state)) };
-        live.set(false);
+        // SAFETY: this is the exact subclass registered on this thread's window.
+        let detached = unsafe { RemoveWindowSubclass(hwnd, Some(witness), id) }.as_bool();
+        let state = ptr::with_exposed_provenance::<Cell<bool>>(state);
+        // SAFETY: the installed subclass owns this cell through this callback.
+        unsafe { &*state }.set(false);
+        if detached {
+            // SAFETY: successful detach is the one operation that releases this raw reference.
+            drop(unsafe { Rc::from_raw(state) });
+        }
     }
     // SAFETY: these are the parameters of the current subclass call.
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }

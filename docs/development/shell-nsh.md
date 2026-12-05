@@ -107,12 +107,8 @@ link pump. The retire barrier drops the root's sender, but a dock held by a nest
 keeps its sender through teardown. Ordered quit waits for the single consumer to finish its
 last write within the same deadline. Incomplete construction releases whatever it acquired
 and reports secondary cleanup failures to the same owner.
-The core tray continues to log six lines on the UI thread
-(`crates/shell-core/src/platform/windows/presence/tray.rs`): `the tray icon was
-already gone`, `can't remove the partially initialized tray icon`, `the tray menu didn't get the
-foreground` and `can't restore focus after the tray menu`, fixed text alone, and `can't destroy a
-menu` and `can't nudge the tray menu closed` with the Win32 code. None of them takes the tooltip,
-a label or any other text. The tray's own notes in this crate (`the tray refused the icon`, `the
+The core tray logs fixed diagnostics, with Win32 codes for native cleanup errors. None takes
+the tooltip, a label or any other text. The tray's own notes in this crate (`the tray refused the icon`, `the
 tray icon couldn't be added back` and `the tray menu failed`) go to the pump as fixed text and are
 written on the blocking pool, as is `a retry is already pending`, since the Retry runs there.
 
@@ -632,6 +628,8 @@ at medium priority.
 The dock's first placement adds the core's tray icon to its proxy (`IDI_APPLICATION`). Primary
 activation toggles the panel; secondary activation opens the menu. Its
 tooltip joins the display name to the localized state word, never a task title or error detail.
+The secondary menu anchors to the registered icon rectangle, including on keyboard activation.
+If Explorer cannot report that rectangle, the menu does not open at an unrelated screen point.
 Explorer re-adds the latest wording on restart. A refused icon leaves the dock without a tray and is told to the pump. The menu's
 labels come from the English catalog once per proxy, its check follows the last placement Windows
 read back, and its Retry is greyed out unless the pump offered it. An available Retry is the
@@ -671,7 +669,7 @@ background fullscreen, and exclusive modes without a matching window are not det
 
 Only the process whose window is being checked supplies location-change events. A foreground
 switch updates that subscription and reads the new window's current bounds. While the tray
-proxy or typing panel holds focus, the subscription stays with the previous app because its
+menu or typing panel holds focus, the subscription stays with the previous app because its
 window can still affect the dock. Foreground, desktop, minimize, visibility, destroy and cloak
 events remain global.
 

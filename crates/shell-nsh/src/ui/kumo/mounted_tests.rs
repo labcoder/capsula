@@ -645,21 +645,47 @@ fn live_lines_are_passive_and_retry_is_centered_in_the_proxy_target() {
 #[test]
 fn the_passive_peek_names_its_keyboard_counterparts() {
     let (_, items) = mount("", &[]);
-    for (role, name) in [
-        (AccessibilityRole::Group, "Open Kumochi"),
-        (AccessibilityRole::Text, "Retry"),
+    for (role, name, hint) in [
+        (
+            AccessibilityRole::Group,
+            "Open Kumochi",
+            "Double-tap the shortcut, or choose Open Kumochi in the notification area menu.",
+        ),
+        (
+            AccessibilityRole::Text,
+            "Retry",
+            "Choose Retry in the notification area menu.",
+        ),
     ] {
-        assert!(
-            items.iter().any(|item| matches!(
-                item, MountItem::ViewProps { props, .. }
+        let (id, props) = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props }
                     if props.accessibility.role == role
-                        && props.accessibility.label.as_deref() == Some(name)
-                        && props.accessibility.actions.is_empty()
-                        && !props.focus_stop(false)
-            )),
-            "{name} should be named without being a keyboard stop on the HUD"
-        );
+                        && props.accessibility.label.as_deref() == Some(name) =>
+                {
+                    Some((id, props))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the HUD should name {name}"));
+        let press = items.iter().any(|item| {
+            matches!(
+                item, MountItem::Events { id: node, events }
+                    if node == id && events.contains(nsh_core::EventKind::Press)
+            )
+        });
+        assert!(!press, "a passive node must not report Invoke");
+        assert!(props.accessibility.actions.is_empty());
+        assert!(!props.focus_stop(press));
+        assert_eq!(props.accessibility.hint.as_deref(), Some(hint));
     }
+    let (_, without_offer) = mount("failed", &[]);
+    assert!(!without_offer.iter().any(|item| matches!(
+        item, MountItem::ViewProps { props, .. }
+            if props.accessibility.label.as_deref() == Some("Retry")
+                || props.accessibility.hint.as_deref() == Some("Choose Retry in the notification area menu.")
+    )));
 }
 
 #[test]

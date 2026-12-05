@@ -13,6 +13,7 @@ the **Menu** key. Use the arrows and **Enter** to choose **Open Kumochi**,
 **Dock position**, **Retry** when available, or **Quit**. None of these steps
 focuses the peek. In Chat, the draft field is the only Tab stop for now. **Esc**
 closes Chat and returns you to the previous window if you haven't switched away.
+When you opened Chat from the notification area, that window is the taskbar.
 
 The rest of this page describes the default shell.
 

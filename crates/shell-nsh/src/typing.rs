@@ -199,7 +199,17 @@ mod tests {
         type Event = NoEvent;
 
         fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
-            field(element_ref(), "Ag".into(), |_| {}, || {}, || {})
+            let frame = [0.0, 0.0, 520.0, 600.0, 22.0];
+            composer_layer(
+                move || {
+                    Some(ComposerFrame {
+                        glass: frame,
+                        panel: frame,
+                        opacity: 1.0,
+                    })
+                },
+                field(element_ref(), "Ag".into(), |_| {}, || {}, || {}),
+            )
         }
     }
 
@@ -237,16 +247,29 @@ mod tests {
             Extent::new(Points(520.0), Points(600.0)),
         );
         core.set_tokens(palette::tokens().expect("the product theme"));
+        core.set_appearance(Look::Day.appearance());
         core.mount_root(&Root::new::<Composer>(|| ()));
         let initial = core.commit().expect("the composer mounted");
-        let input = initial
+        let fields: Vec<_> = initial
             .items
             .iter()
-            .find_map(|item| match item {
+            .filter_map(|item| match item {
                 MountItem::Input { id, .. } => Some(*id),
                 _ => None,
             })
-            .expect("the first and only keyboard stop");
+            .collect();
+        let [input] = fields.as_slice() else {
+            panic!("the composer should be the only input");
+        };
+        let input = *input;
+        assert!(!initial.items.iter().any(|item| matches!(
+            item, MountItem::ViewProps { id, props } if *id != input && props.focus_stop(
+                initial.items.iter().any(|item| matches!(
+                    item, MountItem::Events { id: node, events }
+                        if node == id && events.contains(nsh_core::EventKind::Press)
+                ))
+            )
+        )));
         core.set_states(input, nsh_core::tailwind::state::FOCUSED);
         let focused = core.commit().expect("the focused style");
         let outline = focused
@@ -259,7 +282,7 @@ mod tests {
             })
             .expect("the editor's outline");
         assert_eq!((outline.width, outline.offset), (Points(2.0), Points(2.0)));
-        assert!(outline.is_visible());
+        assert_eq!(outline.color.0, 0x4F48_C9FF);
 
         core.set_states(input, 0);
         core.run_frame(nsh_core::time::now());

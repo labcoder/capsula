@@ -161,6 +161,16 @@ impl TrayIcon {
     /// Decodes the icon's callback, re-adds it on Explorer's restart and forgets it on
     /// `WM_NCDESTROY` while the handle still names the window.
     pub fn on_message(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> TrayMessage {
+        self.on_message_with_icon_rect(message, wparam, lparam, || self.icon_rect())
+    }
+
+    fn on_message_with_icon_rect(
+        &self,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        icon_rect: impl FnOnce() -> Option<RECT>,
+    ) -> TrayMessage {
         match route(message, lparam, self.taskbar_created) {
             Route::NotTray => TrayMessage::NotTray,
             Route::Destroyed => {
@@ -174,7 +184,7 @@ impl TrayIcon {
             }
             Route::SecondaryPress if self.added.get() => TrayMessage::SecondaryPress,
             Route::Select if self.added.get() => TrayMessage::Select(signed_words(wparam.0)),
-            Route::Menu if self.added.get() => self.icon_rect().map_or(TrayMessage::Seen, |rect| {
+            Route::Menu if self.added.get() => icon_rect().map_or(TrayMessage::Seen, |rect| {
                 TrayMessage::Menu([rect.left, rect.bottom])
             }),
             Route::Seen | Route::ReAdd | Route::Select | Route::Menu | Route::SecondaryPress => {
@@ -193,36 +203,37 @@ impl TrayIcon {
         point: [i32; 2],
         destroyed: &Cell<bool>,
     ) -> Result<Option<TrayPick>, WindowError> {
+        self.with_popup(destroyed, |target, from, live| {
+            pick(target, labels, point, from, self.data.hWnd, live, || true)
+        })
+    }
+
+    fn with_popup(
+        &self,
+        destroyed: &Cell<bool>,
+        show: impl FnOnce(MenuTarget, HWND, &dyn Fn() -> bool) -> windows::core::Result<MenuExit>,
+    ) -> Result<Option<TrayPick>, WindowError> {
         self.with_menu(destroyed, |registered| {
             let from = focus::foreground();
             let previous = focus::remember(from);
             let owner = MenuWindow::new()?;
             owner.show()?;
+            let target = MenuTarget::Popup(owner.hwnd());
             let live = || registered() && owner.live();
-            let answer = pick(
-                owner.hwnd(),
-                labels,
-                point,
-                from,
-                self.data.hWnd,
-                live,
-                || true,
-            );
-            if owner.live()
-                && borrowed_foreground(None, owner.hwnd(), focus::foreground(), from).is_some()
-            {
-                let returned = live()
-                    && matches!(answer, Ok(MenuExit::Tracked(None)))
-                    && (self.notify)(NIM_SETFOCUS, &self.data);
-                if !returned && let Some(previous) = previous {
-                    focus::restore(owner.hwnd(), previous);
+            let answer = show(target, from, &live);
+            if owner.live() && target.borrowed(focus::foreground()) {
+                if live() && matches!(answer, Ok(MenuExit::Tracked(None))) {
+                    (self.notify)(NIM_SETFOCUS, &self.data);
+                }
+                if let Some(previous) = previous {
+                    focus::restore_visible(owner.hwnd(), previous);
                 }
             }
             answer.map(MenuExit::selection)
         })
     }
 
-    /// Shows the requested menu on the live panel instead of borrowing foreground for the proxy.
+    /// Shows the requested menu on the live panel instead of borrowing foreground for a popup.
     /// The panel keeps focus on Escape; dismissal never restores over a newly selected app.
     /// `from` is the foreground the caller admitted and `destroyed` tracks this panel's lifetime.
     /// Rechecks `admitted` before taking foreground, and discards a pick from a retired icon.
@@ -239,7 +250,16 @@ impl TrayIcon {
         admitted: impl FnOnce() -> bool,
     ) -> Result<Option<TrayPick>, WindowError> {
         self.with_menu(destroyed, |live| {
-            pick(panel, labels, point, from, panel, live, admitted).map(MenuExit::selection)
+            pick(
+                MenuTarget::Panel(panel),
+                labels,
+                point,
+                from,
+                panel,
+                live,
+                admitted,
+            )
+            .map(MenuExit::selection)
         })
     }
 
@@ -452,8 +472,26 @@ impl MenuExit {
     }
 }
 
+#[derive(Clone, Copy)]
+enum MenuTarget {
+    Panel(HWND),
+    Popup(HWND),
+}
+
+impl MenuTarget {
+    fn hwnd(self) -> HWND {
+        match self {
+            Self::Panel(window) | Self::Popup(window) => window,
+        }
+    }
+
+    fn borrowed(self, current: HWND) -> bool {
+        matches!(self, Self::Popup(window) if current == window)
+    }
+}
+
 fn pick(
-    hwnd: HWND,
+    target: MenuTarget,
     labels: &TrayMenu<'_>,
     [x, y]: [i32; 2],
     from: HWND,
@@ -489,15 +527,11 @@ fn pick(
     }
     menu.append(MF_STRING, QUIT_COMMAND, labels.quit)?;
 
-    if !live() || focus::foreground() != from || !admitted() {
-        return Ok(MenuExit::Refused);
-    }
-    // Without the foreground, the menu wouldn't close when the user clicks elsewhere.
-    // SAFETY: `hwnd` is this thread's live window.
-    if from != hwnd && !unsafe { SetForegroundWindow(hwnd) }.as_bool() {
-        return Ok(MenuExit::Refused);
-    }
-    if !live() || focus::foreground() != hwnd {
+    let hwnd = target.hwnd();
+    if !menu_foreground(hwnd, from, &live, admitted, focus::foreground, |window| {
+        // SAFETY: the caller supplies this thread's live menu target.
+        unsafe { SetForegroundWindow(window) }.as_bool()
+    }) {
         return Ok(MenuExit::Refused);
     }
     let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON;
@@ -515,14 +549,20 @@ fn pick(
     Ok(MenuExit::Tracked(pick))
 }
 
-fn borrowed_foreground(
-    panel_from: Option<HWND>,
+fn menu_foreground(
     owner: HWND,
-    current: HWND,
-    previous: HWND,
-) -> Option<HWND> {
-    (panel_from.is_none() && current == owner && previous != owner && !previous.is_invalid())
-        .then_some(previous)
+    from: HWND,
+    live: impl Fn() -> bool,
+    admitted: impl FnOnce() -> bool,
+    foreground: impl Fn() -> HWND,
+    activate: impl FnOnce(HWND) -> bool,
+) -> bool {
+    live()
+        && foreground() == from
+        && admitted()
+        && (from == owner || activate(owner))
+        && live()
+        && foreground() == owner
 }
 
 /// The command a menu returned, as a pick; a Retry while it's disabled picks nothing.
