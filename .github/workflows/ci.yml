@@ -72,7 +72,7 @@ jobs:
                 Cargo.lock|Cargo.toml|*/Cargo.toml|rust-toolchain.toml|deny.toml|.cargo|.cargo/*|.github/workflows|.github/workflows/*)
                   full=true; deny=true ;;
                 crates/shell/src/*|crates/shell/tests/*) gpui=true ;;
-                crates/shell-nsh/src/*|crates/shell-nsh/tests/*|crates/shell-nsh/theme.json) nsh=true ;;
+                crates/shell-nsh/src/*|crates/shell-nsh/tests/*|crates/shell-nsh/theme.json|docs/development/shell-nsh.md) nsh=true ;;
                 *) full=true ;;
               esac
             done < "$paths"
