@@ -5,6 +5,36 @@ The workspace `rust-version` is the minimum supported compiler, not the release
 build pin. Validate a pin change with the normal CI checks and a locked Windows
 release build of the shell and brain.
 
+## Windows installer
+
+On Windows, unpack the [NSIS 3.13 portable ZIP](https://sourceforge.net/projects/nsis/files/NSIS%203/3.13/nsis-3.13.zip/download)
+and put its `makensis.exe` on `PATH`. Use a shell with the normal Rust/MSVC build
+tools (Git Bash's `link.exe` must not shadow the MSVC linker). From the workspace, run:
+
+```console
+cargo xtask package-windows target/package
+```
+
+Use a new directory with an existing parent. The task builds the locked x64 MSVC
+release shell and brain together, checks their release identity without running
+them, then writes `kumochi.exe`, `kumochid.exe`, `LICENSE`, `third-party.txt` and
+`Kumochi-Setup.exe`. The Cargo build cache is `target/package-windows-build`. A
+failed command can leave an incomplete output directory; it never reuses one.
+
+Setup is unsigned and needs no elevation. It installs into a new directory under
+the current user's `LocalAppData\Programs` by default; choose another new directory
+for a rehearsal. Run `Uninstall.exe` from the installation directory to remove
+the files Setup owns. The uninstaller refuses an absent or mismatched install
+record and leaves unrelated files in place. Neither command starts Kumochi,
+registers a shortcut, or changes application profiles or credentials.
+
+This packages the current GPUI release shell, not the development NativeShell shell.
+The installer uses only NSIS's [Zlib-licensed core and zlib compressor](https://nsis.sourceforge.io/License);
+it does not ship the compiler or include plug-ins. It is not yet an invitation
+package: the [voice DLL license and native checks](voice-natives.md) must be closed
+before those DLLs can be added, and model weights are never bundled. Profile
+provisioning, uninstall data choices, signing and updates are separate work.
+
 ## Source-package notices
 
 `cargo xtask notices` generates `assets/licenses/third-party.txt`. `--check` compares it
