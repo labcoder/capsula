@@ -11,9 +11,9 @@ use kumochi_shell_core::strings::{Strings, Text};
 use nsh_base::{ButtonElement, button, checkbox, dialog, theme};
 use nsh_core::LiveRegion;
 use nsh_core::element::{
-    AccessibilityRole, Accessible, AnyElement, Element, FontWeight, IntoElement, Length,
-    ParentElement, Signal, Styled, computed, dynamic, element_ref, px, scroll, signal, text, view,
-    when, window,
+    AccessibilityRole, Accessible, AnyElement, ComponentBuilder, Element, ElementTarget,
+    FontWeight, IntoElement, Length, ParentElement, Signal, StyleRefinement, Styled, computed,
+    dynamic, element_ref, px, scroll, signal, text, view, when, window,
 };
 
 use crate::ui::theme::Size;
@@ -239,10 +239,11 @@ fn heading(content: String, size: Size, leading: Size) -> impl IntoElement {
         .text_color(|| theme().foreground)
 }
 
-/// How a button looks: only the destructive commit and its opener are red.
+/// How a button looks: the destructive commit is filled red, and its opener only red text.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Plain,
+    Danger,
     Destructive,
 }
 
@@ -250,29 +251,68 @@ enum Kind {
 fn action(
     label: String,
     kind: Kind,
-    disabled: impl Fn() -> bool + 'static,
+    disabled: impl Fn() -> bool + Clone + 'static,
     pressed: impl Fn() + 'static,
 ) -> ButtonElement {
+    let (dim_bg, dim_text) = (disabled.clone(), disabled.clone());
     button()
         .disabled(disabled)
         .on_press(pressed)
         .px(px(14.0))
         .py(px(8.0))
         .rounded(|| px(length(Size::RadiusSm, 8.0)))
-        .bg(move || {
-            if kind == Kind::Destructive {
-                theme().destructive
-            } else {
-                theme().secondary
-            }
+        .focus_visible(focus_ring)
+        .bg(move || match kind {
+            _ if dim_bg() => theme().muted,
+            Kind::Destructive => theme().destructive,
+            Kind::Plain | Kind::Danger => theme().secondary,
         })
-        .child(text(label).text_color(move || {
-            if kind == Kind::Destructive {
-                theme().primary_foreground
-            } else {
-                theme().foreground
-            }
+        .child(text(label).text_color(move || match kind {
+            _ if dim_text() => theme().muted_foreground,
+            Kind::Destructive => theme().primary_foreground,
+            Kind::Danger => theme().destructive,
+            Kind::Plain => theme().foreground,
         }))
+}
+
+/// A checkbox with its help line under it, which screen readers read after its name.
+fn choice(checked: Signal<bool>, label: String, help: String) -> impl IntoElement {
+    let described = element_ref();
+    view()
+        .gap(|| px(length(Size::GapGroupHeader, 8.0)))
+        .child(
+            checkbox()
+                .checked(move || checked.get())
+                .on_change(move |next: &bool| checked.set(*next))
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .focus_visible(focus_ring)
+                .indicator_style(|s| {
+                    s.size(px(18.0))
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.0))
+                        .border_2()
+                        .border_color(|| theme().border)
+                        .checked(|s| s.bg(|| theme().primary).border_color(|| theme().primary))
+                })
+                .indicator(
+                    text(move || if checked.get() { "✓" } else { "" })
+                        .text_color(|| theme().primary_foreground),
+                )
+                .accessibility_described_by(move || Option::<ElementTarget>::from(described))
+                .child(body(label)),
+        )
+        .child(view().element_ref(&described).child(muted(help)))
+}
+
+/// The keyboard focus ring, drawn outside the control.
+fn focus_ring(style: StyleRefinement) -> StyleRefinement {
+    style
+        .ring(px(2.0))
+        .ring_color(|| theme().ring)
+        .ring_offset(px(2.0))
 }
 
 /// The app window's content: the page `screen` names, every press told to `tell`.
@@ -341,7 +381,7 @@ fn privacy(screen: Signal<Screen>, open: impl Fn() + 'static) -> impl IntoElemen
                 .children(row_state.open.map(|enabled| {
                     action(
                         strings.get(Text::EraseOpen),
-                        Kind::Destructive,
+                        Kind::Danger,
                         move || !enabled,
                         open,
                     )
@@ -453,13 +493,11 @@ fn confirmation(
                                     .gap(|| px(length(Size::GapGroupHeader, 8.0)))
                                     .children(scope.into_iter().map(body))
                                     .child(muted(strings.get(Text::EraseOutside)))
-                                    .child(
-                                        checkbox()
-                                            .checked(move || remove_models.get())
-                                            .on_change(move |next: &bool| remove_models.set(*next))
-                                            .child(body(strings.get(Text::EraseModelsChoice))),
-                                    )
-                                    .child(muted(strings.get(Text::EraseModelsHelp)))
+                                    .child(choice(
+                                        remove_models,
+                                        strings.get(Text::EraseModelsChoice),
+                                        strings.get(Text::EraseModelsHelp),
+                                    ))
                                     .child(body(strings.with_app(Text::EraseWarning))),
                             ),
                         )
