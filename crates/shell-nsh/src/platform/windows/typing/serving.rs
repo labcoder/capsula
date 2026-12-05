@@ -9,9 +9,8 @@ use kumochi_shell_core::platform::presence::{self, WindowError};
 use kumochi_shell_core::presence::geometry::Position;
 use windows::Win32::Foundation::HWND;
 
-use super::{
-    Handoff, Menu, Placement, Shaped, TypingAsk, TypingEvent, binding, dock, shape, transient,
-};
+use super::menu::{Handoff, Menu};
+use super::{Placement, Shaped, TypingAsk, TypingEvent, binding, dock, shape, transient};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Claim {

@@ -36,8 +36,8 @@ impl<P: Copy + PartialEq> Fit<P> {
         self.wanted.replace(place) != Some(place)
     }
 
-    /// Where the frame answer opens the panel: a placement the dock confirmed for this opening
-    /// after admitting it is at least as new as the frame.
+    /// Where the frame answer opens the panel: the placement the dock last confirmed for this
+    /// opening, if any; a newer one is still on its way and moves the panel when it lands.
     pub(super) fn open(&mut self, frame: P) -> P {
         *self.wanted.get_or_insert(frame)
     }
@@ -117,5 +117,22 @@ mod tests {
         assert_eq!(fit.answer(None), Fitted::Lost);
         assert!(!fit.current());
         assert!(fit.start(), "the answer ended the step");
+    }
+
+    #[test]
+    fn a_move_while_the_foreground_is_taken_is_shaped_once_the_field_holds_it() {
+        let mut fit = Fit::default();
+        fit.open('a');
+        assert!(fit.start());
+        assert_eq!(fit.answer(Some('a')), Fitted::Current('a'));
+        // The foreground step is out, not a shaping step: the move is only recorded.
+        assert!(fit.want('b'));
+        assert!(
+            !fit.current(),
+            "the field that takes the foreground keeps the pointer off"
+        );
+        assert!(fit.start(), "and shapes the newest placement");
+        assert_eq!(fit.answer(Some('b')), Fitted::Current('b'));
+        assert!(fit.current());
     }
 }

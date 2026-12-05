@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 
 use async_channel::Sender;
 use kumochi_shell_core::platform::presence::{self, focus};
-use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::RoundedRect;
 use kumochi_shell_core::presence::wanted::Front;
 use nsh_core::JsonValue;
@@ -41,7 +40,6 @@ mod shape;
 mod transient;
 
 use fit::{Fit, Fitted};
-use menu::{Handoff, Menu};
 pub(super) use menu::{foreground_event, reset_foregrounds, tray_menu, tray_pressed};
 use serving::{Location, confirm_field, departure, ensure_shape, frame, hide, show};
 

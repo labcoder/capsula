@@ -5,11 +5,13 @@ use std::task::{Context, Poll, Waker};
 use kumochi_shell_core::platform::presence::WindowError;
 use kumochi_shell_core::platform::presence::focus::Foreground;
 use kumochi_shell_core::presence::exclusion::machine::Slot;
+use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::surface::{Outcome, SurfaceId};
 use windows::Win32::Foundation::HWND;
 
 use super::super::binding::tests::{Window, panel_under};
 use super::super::dock::tests::inside;
+use super::menu::Menu;
 use super::serving::{Claim, SERVING, Serving, location};
 use super::*;
 

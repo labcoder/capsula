@@ -776,7 +776,8 @@ step allowed out. A placement confirmed before the frame answer is where the pan
 that finds a newer placement shapes again instead of refusing; the opening is activated at most
 once, within the arrival's deadline. A field that already holds the foreground goes mouse-passive
 and is reshaped within its own deadline, and takes the pointer only once the newest placement's
-region is installed. Only losing the placement ends the opening.
+region is installed. Only losing the placement, or an unfinished arrival's deadline, ends the
+opening.
 Animation does not resize the panel window and typing does not wait for the motion to finish.
 Each field frame clips to its sampled rounded outline in panel-local coordinates. The overlay
 and the field window present independently; a shared sample does not synchronize their scanout.
