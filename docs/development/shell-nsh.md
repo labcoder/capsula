@@ -153,7 +153,9 @@ it asks for is `ui::theme::Backdrop`: Blurred, the default, or Solid.
   (`windows_backdrop`), a host backdrop brush placed under the view's box and corners.
 - **Solid:** the opaque `background`.
 
-Both get a one-point `border` hairline. The pill stays `background`.
+Both get a one-point `border` hairline. The pill stays `background`. The composer's placeholder
+is three quarters of `foreground`: `muted-foreground` fell to 4.1:1 on Dusk glass over a white
+desktop.
 
 The root owns three values:
 
