@@ -25,6 +25,8 @@ mod live;
 mod mac_bundle;
 mod notices;
 #[cfg(windows)]
+mod package_windows;
+#[cfg(windows)]
 mod platform;
 #[cfg(test)]
 mod scratch;
@@ -171,6 +173,8 @@ tasks:
   check-vendor      fail unless every crate in vendor/ is what Cargo.lock builds;
                     CI runs it so a GPUI bump can't silently drop a vendored patch
   notices [--check] generate or check the third-party notices for the shipped Windows build
+  package-windows <new-output-dir>
+                    build the Windows x64 release pair and unsigned installer with NSIS
   voice-assets link <models-dir> <natives-dir>
                     verify the voice models and native runtime already on this machine
                     against the manifest, then hardlink them into the dev models folder
@@ -192,6 +196,10 @@ fn main() -> Result<()> {
         Some("check-platform-cfg") => check_platform_cfg::run(args),
         Some("check-vendor") => vendor::run(),
         Some("notices") => notices::run(args),
+        #[cfg(windows)]
+        Some("package-windows") => package_windows::run(args),
+        #[cfg(not(windows))]
+        Some("package-windows") => bail!("package-windows requires Windows"),
         Some("pipe-dump") => pipe_dump(
             &args
                 .next()
