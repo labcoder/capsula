@@ -1,7 +1,7 @@
 //! The UI thread places the dock's mask before its overlay, then publishes the confirmed geometry.
 //! `NativeShell` can pump posted work inside `WM_SIZE`; the placement turn owns nested display changes.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use async_channel::Sender;
@@ -70,22 +70,19 @@ thread_local! {
     static DISPLAY_CHANGED: Cell<bool> = const { Cell::new(false) };
     static PENDING_PREVIEW: Cell<Option<Change>> = const { Cell::new(None) };
     static PENDING_PRESENTATION: Cell<Option<Presentation>> = const { Cell::new(None) };
-    static CLEANUPS: OnceCell<Sender<CleanupFailure>> = const { OnceCell::new() };
+    static CLEANUPS: RefCell<Option<Sender<CleanupFailure>>> = const { RefCell::new(None) };
     /// The proxy's window and destruction witness while its dock lives, for capture receipts,
     /// which a dock turn doesn't hold up.
     pub(super) static PROXY: RefCell<Option<(HWND, Rc<Cell<bool>>)>> = const { RefCell::new(None) };
 }
 
 pub(super) fn watch_cleanup(reports: Sender<CleanupFailure>) {
-    let _installed = CLEANUPS.with(|route| route.set(reports));
+    CLEANUPS.set(Some(reports));
 }
 
-fn report_cleanup(failure: CleanupFailure) {
-    let _reported = CLEANUPS.try_with(|route| {
-        if let Some(route) = route.get() {
-            let _sent = route.try_send(failure);
-        }
-    });
+/// Stop admitting producers; a dock still held by an open turn keeps its sender through drop.
+pub(super) fn finish_cleanup() {
+    drop(CLEANUPS.take());
 }
 
 impl DockUi {
@@ -93,6 +90,7 @@ impl DockUi {
     /// icon on it, and the keys, unarmed. It ignores a close sent from anywhere; its window's
     /// destruction from outside is told to the pump as the surface's end.
     fn new(surface: SurfaceId, mask_size: [i32; 2]) -> Result<Self, WindowError> {
+        let reports = CLEANUPS.with_borrow(Clone::clone);
         let destroyed = Rc::new(Cell::new(false));
         let tray = Rc::new(TrayState::new());
         let keys = KeysUi::new().map(Rc::new);
@@ -122,8 +120,11 @@ impl DockUi {
                 tray.on_message(message, wparam, lparam, &destroyed)
             })
         };
-        let proxy = Proxy::new(mask_size, Rc::clone(&destroyed), messages)?
-            .report_cleanup_with(report_cleanup);
+        let proxy = Proxy::new(mask_size, Rc::clone(&destroyed), messages, move |failure| {
+            if let Some(route) = &reports {
+                let _sent = route.try_send(failure);
+            }
+        })?;
         tray.install(proxy.hwnd());
         PROXY.set(Some((proxy.hwnd(), Rc::clone(&destroyed))));
         Ok(Self {
@@ -1119,6 +1120,25 @@ pub(super) mod tests {
         destroy(window);
         // Before the turn ends: the class goes with the proxy's owner.
         drop(DOCK.take());
+    }
+
+    #[test]
+    fn cleanup_reports_stay_open_until_a_nested_retire_drops_its_dock() {
+        let _turn = turn();
+        let (reports, read) = async_channel::unbounded();
+        watch_cleanup(reports);
+        let proxy = made(DOCK_SURFACE);
+        let window = hidden();
+        let outcome = inside(DOCK_SURFACE, window, Outcome::Done, || {
+            retire(Some(window));
+            finish_cleanup();
+            assert!(alive(proxy), "the outer turn still holds its proxy");
+            assert_eq!(read.try_recv(), Err(TryRecvError::Empty));
+        });
+        destroy(window);
+        assert_eq!(outcome, Outcome::Done);
+        assert!(!alive(proxy), "the outer turn dropped the retired proxy");
+        assert_eq!(read.try_recv(), Err(TryRecvError::Closed));
     }
 
     thread_local! {

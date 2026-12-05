@@ -47,6 +47,7 @@ mod typing;
 mod typing_view;
 mod watch;
 
+use std::future::Future;
 use std::pin::pin;
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -215,21 +216,16 @@ impl Component for EmptyApp {
     }
 }
 
-fn watch_platform(
-    link: Option<LinkHandle>,
-    route: Sender<NativeEvent>,
-) -> Receiver<CleanupFailure> {
+fn watch_platform(link: Option<LinkHandle>, route: Sender<NativeEvent>) -> Receiver<()> {
     if link.is_none() {
         drop(blocking(|| tracing::error!("can't start the link")));
     }
-    let (reports, cleanups) = async_channel::unbounded::<CleanupFailure>();
-    let live = cleanups.clone();
+    let (reports, cleanups) = async_channel::unbounded();
+    let (done, logged) = async_channel::bounded(1);
     // The link pump can have exited by the time its final retire drops the proxy.
-    spawn(async move {
-        while let Ok(failure) = live.recv().await {
-            drop(blocking(move || failure.log()));
-        }
-    });
+    spawn(record_cleanups(cleanups, done, |failure| async move {
+        let _written = blocking(move || failure.log()).await;
+    }));
     // Queued before the pump's first bind or placement makes the dock and its keys.
     drop(run_on_main_thread(move || {
         binding::watch(route.clone());
@@ -239,7 +235,18 @@ fn watch_platform(
             keys::watch(link, route);
         }
     }));
-    cleanups
+    logged
+}
+
+async fn record_cleanups<F: Future<Output = ()>>(
+    reports: Receiver<CleanupFailure>,
+    done: Sender<()>,
+    mut record: impl FnMut(CleanupFailure) -> F,
+) {
+    while let Ok(failure) = reports.recv().await {
+        record(failure).await;
+    }
+    let _logged = done.try_send(());
 }
 
 /// Runs `task` on the UI thread after the batches before it, and again behind a dock turn it finds
@@ -389,7 +396,7 @@ fn ask_quit(
     root: Owner,
     natives: &Sender<NativeEvent>,
     panel: &Rc<typing::Panel>,
-    cleanups: &Receiver<CleanupFailure>,
+    cleanups: &Receiver<()>,
 ) {
     let Some(begun) = owner.begin() else {
         return;
@@ -419,9 +426,10 @@ fn ask_quit(
 
 /// Retires the binding on the UI thread while it still pumps, before the framework quits: the
 /// pump asks the retire and drops `told` once nothing is owed, or asked it as it ended; then a
-/// barrier drops the watch sources on the UI thread, after the retire. The remaining cleanup
-/// reports go to the blocking pool. All of this ends by `ANSWER`, and quit goes on either way.
-async fn retire(natives: &Sender<NativeEvent>, cleanups: Receiver<CleanupFailure>) {
+/// barrier drops the watch sources and the root's cleanup sender on the UI thread, after the
+/// retire. The logger ends after the dock's sender drops and its last write finishes. All of
+/// this ends by `ANSWER`, and quit goes on either way.
+async fn retire(natives: &Sender<NativeEvent>, cleanups: Receiver<()>) {
     let (told, settled) = async_channel::bounded::<()>(1);
     let asked = natives.try_send(NativeEvent::Quitting(told)).is_ok();
     shell::retired(
@@ -430,23 +438,16 @@ async fn retire(natives: &Sender<NativeEvent>, cleanups: Receiver<CleanupFailure
             let stopped = run_on_main_thread(|| {
                 let fullscreen = fullscreen::stop();
                 watch::shutdown();
+                dock::finish_cleanup();
                 fullscreen
             })
             .await
             .ok()
             .flatten();
-            cleanups.close();
-            if stopped.is_some() || !cleanups.is_empty() {
-                let _logged = blocking(move || {
-                    if let Some(summary) = stopped {
-                        summary.log();
-                    }
-                    while let Ok(failure) = cleanups.try_recv() {
-                        failure.log();
-                    }
-                })
-                .await;
+            if let Some(summary) = stopped {
+                let _logged = blocking(move || summary.log()).await;
             }
+            let _logged = cleanups.recv().await;
         },
         timer_until(Instant::now() + ANSWER),
     )
@@ -556,8 +557,36 @@ pub(crate) fn run(deadline: Option<Instant>, backstop: Backstop) -> ExitCode {
 mod tests {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
+    use std::task::{Context, Poll, Waker};
 
     use super::*;
+
+    #[test]
+    fn quit_waits_for_the_last_cleanup_write_even_after_it_left_the_queue() {
+        let (send, reports) = async_channel::unbounded();
+        let (done, logged) = async_channel::bounded(1);
+        let (finish_write, writing) = async_channel::bounded::<()>(1);
+        let failure = CleanupFailure::DeleteMaskBitmap;
+        send.try_send(failure).expect("the cleanup report");
+        drop(send);
+        let mut writer = pin!(record_cleanups(reports, done, |reported| {
+            assert_eq!(reported, failure);
+            async { writing.recv().await.expect("the write finished") }
+        }));
+        let mut quit = pin!(shell::retired(
+            None::<std::future::Ready<()>>,
+            || logged.recv(),
+            std::future::pending(),
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(writer.as_mut().poll(&mut cx), Poll::Pending);
+        assert_eq!(quit.as_mut().poll(&mut cx), Poll::Pending);
+        finish_write
+            .try_send(())
+            .expect("finish the blocking write");
+        assert_eq!(writer.as_mut().poll(&mut cx), Poll::Ready(()));
+        assert_eq!(quit.as_mut().poll(&mut cx), Poll::Ready(()));
+    }
 
     #[test]
     fn the_binary_has_the_name_the_staging_task_copies() {

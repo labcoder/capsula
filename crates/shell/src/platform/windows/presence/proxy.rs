@@ -104,8 +104,8 @@ impl PresenceNative {
             mask_size,
             Rc::clone(&state.hover.destroyed),
             messages(Rc::clone(&state)),
-        )?
-        .report_cleanup_with(CleanupFailure::log);
+            CleanupFailure::log,
+        )?;
         // Every field Drop cleans up starts empty, so a failure below undoes only what was done.
         let native = Self {
             proxy,

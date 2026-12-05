@@ -3,6 +3,7 @@
 //! doesn't.
 
 use std::cell::Cell;
+use std::fmt;
 use std::rc::Rc;
 
 use kumochi_protocol::constants::OBJECT_PREFIX;
@@ -94,20 +95,28 @@ struct Shared {
 
 /// The dock's hit-test proxy window, its class and its mask. Owned by the UI thread that created
 /// it; dropping it destroys the window, which sets its destruction witness.
-#[derive(Debug)]
 pub struct Proxy {
     instance: HINSTANCE,
     atom: u16,
     hwnd: HWND,
     mask: Option<HitMask>,
     state: *const Shared,
-    reporter: Option<fn(CleanupFailure)>,
+    reporter: Option<Box<dyn Fn(CleanupFailure)>>,
+}
+
+impl fmt::Debug for Proxy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Proxy")
+            .field("hwnd", &self.hwnd)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Proxy {
     /// Creates the proxy, hidden until the first `show`, with a mask for proxies up to
     /// `mask_size` physical pixels. `destroyed` is set once the window is destroyed, and
-    /// `messages` answers what the proxy doesn't.
+    /// `messages` answers what the proxy doesn't. Cleanup failures go to `reporter` on this
+    /// same thread; a caller that cannot wait hands them off rather than logging here.
     ///
     /// # Errors
     /// Fails when Windows refuses the mask, the window class or the window.
@@ -115,12 +124,9 @@ impl Proxy {
         mask_size: [i32; 2],
         destroyed: Rc<Cell<bool>>,
         messages: Messages,
+        reporter: impl Fn(CleanupFailure) + 'static,
     ) -> Result<Self, WindowError> {
         let mask = HitMask::new(mask_size)?;
-        // SAFETY: plain call for this executable's own module.
-        let instance: HINSTANCE = unsafe { GetModuleHandleW(PCWSTR::null()) }?.into();
-        // SAFETY: loads a shared system cursor, which is never destroyed.
-        let cursor = unsafe { LoadCursorW(None, IDC_ARROW) }?;
         let state = Rc::new(Shared {
             destroyed,
             retired: Cell::new(false),
@@ -128,13 +134,18 @@ impl Proxy {
         });
         // Every field Drop cleans up starts empty, so a failure below undoes only what was done.
         let mut native = Self {
-            instance,
+            instance: HINSTANCE::default(),
             atom: 0,
             hwnd: HWND::default(),
             mask: Some(mask),
             state: Rc::into_raw(state),
-            reporter: None,
+            reporter: Some(Box::new(reporter)),
         };
+        // SAFETY: plain call for this executable's own module.
+        let instance: HINSTANCE = unsafe { GetModuleHandleW(PCWSTR::null()) }?.into();
+        native.instance = instance;
+        // SAFETY: loads a shared system cursor, which is never destroyed.
+        let cursor = unsafe { LoadCursorW(None, IDC_ARROW) }?;
 
         let class_name = HSTRING::from(format!("{OBJECT_PREFIX}-presence"));
         let class = WNDCLASSEXW {
@@ -290,16 +301,8 @@ impl Proxy {
         }
     }
 
-    /// Hands each cleanup failure to the caller on the proxy's owning thread. A caller that
-    /// cannot wait hands the failure off instead of logging here.
-    #[must_use]
-    pub fn report_cleanup_with(mut self, reporter: fn(CleanupFailure)) -> Self {
-        self.reporter = Some(reporter);
-        self
-    }
-
     fn report<const N: usize>(&self, failures: [Option<CleanupFailure>; N]) {
-        if let Some(report) = self.reporter {
+        if let Some(report) = &self.reporter {
             for failure in failures.into_iter().flatten() {
                 report(failure);
             }
@@ -354,8 +357,8 @@ impl Proxy {
 
 impl Drop for Proxy {
     fn drop(&mut self) {
-        // shortcut: construction can fail before a shell attaches a reporter; still release
-        // whatever the partial proxy owns.
+        // shortcut: construction or a nested window callback can drop the owner before an
+        // explicit retire is possible.
         let failures = self.release();
         self.report(failures);
     }

@@ -103,9 +103,10 @@ couldn't start, a refused scene refusal, `the hidden window's bind answered` and
 window's marker or proxy was destroyed before its binding retired` (both below).
 The dock's proxy and hit mask return typed cleanup failures. The root records them on the
 blocking pool (operation and Win32 code, where available), through a route that outlives the
-link pump. Ordered quit asks the blocking pool to drain pending reports after the UI-thread
-retire barrier, with the wait bounded by the same deadline. Incomplete construction still
-cleans up even if there is no reporter yet.
+link pump. The retire barrier drops the root's sender, but a dock held by a nested placement
+keeps its sender through teardown. Ordered quit waits for the single consumer to finish its
+last write within the same deadline. Incomplete construction releases whatever it acquired
+and reports secondary cleanup failures to the same owner.
 The core tray continues to log six lines on the UI thread
 (`crates/shell-core/src/platform/windows/presence/tray.rs`): `the tray icon was
 already gone`, `can't remove the partially initialized tray icon`, `the tray menu didn't get the
