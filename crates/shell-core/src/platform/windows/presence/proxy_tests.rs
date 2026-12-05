@@ -3,7 +3,9 @@ use std::rc::{Rc, Weak};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use kumochi_protocol::constants::OBJECT_PREFIX;
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{
+    ERROR_CLASS_HAS_WINDOWS, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -13,7 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, PCWSTR};
 
-use super::{HoverBoundary, Messages, Proxy};
+use super::{CleanupFailure, HoverBoundary, Messages, Proxy};
 use crate::platform::presence::{WindowError, struct_size};
 use crate::presence::line::machine::{MaskUpdate, ROW_SPANS};
 
@@ -87,6 +89,7 @@ fn hover_reports_only_tracked_enters_and_their_matching_leaves() {
         [1, 1],
         Rc::new(Cell::new(false)),
         Box::new(|_, _, _, _| None),
+        drop,
     )
     .expect("the test's hidden proxy");
     let hwnd = proxy.hwnd();
@@ -109,8 +112,13 @@ fn a_dropped_proxy_leaves_no_window_class_or_callback() {
     let _turn = turn();
     let destroyed = Rc::new(Cell::new(false));
     let calls = Rc::new(Cell::new(0));
-    let proxy = Proxy::new([8, 8], Rc::clone(&destroyed), counting(Rc::clone(&calls)))
-        .expect("the proxy is created");
+    let proxy = Proxy::new(
+        [8, 8],
+        Rc::clone(&destroyed),
+        counting(Rc::clone(&calls)),
+        drop,
+    )
+    .expect("the proxy is created");
     let hwnd = proxy.hwnd();
     assert!(
         alive(hwnd) && registered(),
@@ -147,7 +155,8 @@ fn an_outside_destruction_is_witnessed_and_the_owner_still_cleans_up() {
             None
         })
     };
-    let proxy = Proxy::new([8, 8], Rc::clone(&destroyed), messages).expect("the proxy is created");
+    let proxy =
+        Proxy::new([8, 8], Rc::clone(&destroyed), messages, drop).expect("the proxy is created");
     let hwnd = proxy.hwnd();
     *owner.borrow_mut() = Some(proxy);
     let nothing = |_: i32| [None; ROW_SPANS];
@@ -200,7 +209,12 @@ fn a_refused_construction_leaves_nothing_registered() {
     let calls = Rc::new(Cell::new(0));
     assert!(
         matches!(
-            Proxy::new([0, 0], Rc::clone(&destroyed), counting(Rc::clone(&calls))),
+            Proxy::new(
+                [0, 0],
+                Rc::clone(&destroyed),
+                counting(Rc::clone(&calls)),
+                drop
+            ),
             Err(WindowError::MaskSize)
         ),
         "an empty mask is refused first"
@@ -217,7 +231,12 @@ fn a_refused_construction_leaves_nothing_registered() {
     // SAFETY: `class` and the name it points to outlive the call.
     let taken = unsafe { RegisterClassExW(&raw const class) };
     assert_ne!(taken, 0, "the test holds the proxy's class name");
-    let refused = Proxy::new([8, 8], Rc::clone(&destroyed), counting(Rc::clone(&calls)));
+    let refused = Proxy::new(
+        [8, 8],
+        Rc::clone(&destroyed),
+        counting(Rc::clone(&calls)),
+        drop,
+    );
     let survived = registered();
     // SAFETY: the class is the test's own and has no window.
     let unregistered = unsafe { UnregisterClassW(&name, Some(module())) };
@@ -243,6 +262,7 @@ fn the_callbacks_answer_replaces_default_processing_and_activation_is_refused_fi
         [8, 8],
         Rc::new(Cell::new(false)),
         counting(Rc::clone(&calls)),
+        drop,
     )
     .expect("the proxy is created");
     assert_eq!(calls.get(), 0, "creation reaches no callback");
@@ -305,7 +325,8 @@ fn a_callback_that_drops_its_owner_keeps_its_state_until_it_returns() {
             Some(LRESULT(7))
         })
     };
-    let proxy = Proxy::new([8, 8], Rc::clone(&destroyed), messages).expect("the proxy is created");
+    let proxy =
+        Proxy::new([8, 8], Rc::clone(&destroyed), messages, drop).expect("the proxy is created");
     let hwnd = proxy.hwnd();
     *owner.borrow_mut() = Some(proxy);
     assert_eq!(
@@ -347,20 +368,46 @@ fn a_proxy_dropped_in_its_own_destroy_leaves_the_next_one_free() {
             None
         })
     };
-    let proxy =
-        Proxy::new([8, 8], Rc::new(Cell::new(false)), messages).expect("the proxy is created");
+    let cleanups = Rc::new(RefCell::new(Vec::new()));
+    let report = Rc::clone(&cleanups);
+    let proxy = Proxy::new(
+        [8, 8],
+        Rc::new(Cell::new(false)),
+        messages,
+        move |failure| report.borrow_mut().push(failure),
+    )
+    .expect("the proxy is created");
     let hwnd = proxy.hwnd();
     *owner.borrow_mut() = Some(proxy);
-    // SAFETY: destroys the proxy's window from outside its owner, on the thread that created it.
-    unsafe { DestroyWindow(hwnd) }.expect("Windows destroys the proxy's window");
+    let logs = crate::scratch::dir("proxy-cleanup");
+    let subscriber = crate::logging::file_subscriber(&logs, "proxy").expect("a test log");
+    tracing::subscriber::with_default(subscriber, || {
+        // SAFETY: destroys the proxy's window from outside its owner, on its creating thread.
+        unsafe { DestroyWindow(hwnd) }.expect("Windows destroys the proxy's window");
+    });
     assert!(owner.borrow().is_none(), "the callback dropped the owner");
     assert!(registered(), "the class outlived its proxy");
     let next = Proxy::new(
         [8, 8],
         Rc::new(Cell::new(false)),
         counting(Rc::new(Cell::new(0))),
+        drop,
     )
     .expect("the next proxy takes the stale class over");
     drop(next);
     assert!(!registered(), "and its drop frees it");
+    assert_eq!(
+        *cleanups.borrow(),
+        [CleanupFailure::UnregisterProxyClass(
+            ERROR_CLASS_HAS_WINDOWS.to_hresult()
+        )]
+    );
+    let logged: String = std::fs::read_dir(&logs)
+        .expect("the test logs")
+        .map(|file| std::fs::read_to_string(file.expect("a log file").path()).expect("log text"))
+        .collect();
+    assert!(
+        logged.is_empty(),
+        "cleanup logged on its UI thread: {logged}"
+    );
 }

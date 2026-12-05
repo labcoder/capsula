@@ -4,9 +4,10 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use async_channel::Sender;
 use kumochi_protocol::geometry::WindowRef;
 
-use kumochi_shell_core::platform::presence::{self, Proxy, WindowError};
+use kumochi_shell_core::platform::presence::{self, CleanupFailure, Proxy, WindowError};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::line::machine::ROW_SPANS;
@@ -69,9 +70,19 @@ thread_local! {
     static DISPLAY_CHANGED: Cell<bool> = const { Cell::new(false) };
     static PENDING_PREVIEW: Cell<Option<Change>> = const { Cell::new(None) };
     static PENDING_PRESENTATION: Cell<Option<Presentation>> = const { Cell::new(None) };
+    static CLEANUPS: RefCell<Option<Sender<CleanupFailure>>> = const { RefCell::new(None) };
     /// The proxy's window and destruction witness while its dock lives, for capture receipts,
     /// which a dock turn doesn't hold up.
     pub(super) static PROXY: RefCell<Option<(HWND, Rc<Cell<bool>>)>> = const { RefCell::new(None) };
+}
+
+pub(super) fn watch_cleanup(reports: Sender<CleanupFailure>) {
+    CLEANUPS.set(Some(reports));
+}
+
+/// Stop admitting producers; a dock still held by an open turn keeps its sender through drop.
+pub(super) fn finish_cleanup() {
+    drop(CLEANUPS.take());
 }
 
 impl DockUi {
@@ -79,6 +90,7 @@ impl DockUi {
     /// icon on it, and the keys, unarmed. It ignores a close sent from anywhere; its window's
     /// destruction from outside is told to the pump as the surface's end.
     fn new(surface: SurfaceId, mask_size: [i32; 2]) -> Result<Self, WindowError> {
+        let reports = CLEANUPS.with_borrow(Clone::clone);
         let destroyed = Rc::new(Cell::new(false));
         let tray = Rc::new(TrayState::new());
         let keys = KeysUi::new().map(Rc::new);
@@ -108,7 +120,11 @@ impl DockUi {
                 tray.on_message(message, wparam, lparam, &destroyed)
             })
         };
-        let proxy = Proxy::new(mask_size, Rc::clone(&destroyed), messages)?;
+        let proxy = Proxy::new(mask_size, Rc::clone(&destroyed), messages, move |failure| {
+            if let Some(route) = &reports {
+                let _sent = route.try_send(failure);
+            }
+        })?;
         tray.install(proxy.hwnd());
         PROXY.set(Some((proxy.hwnd(), Rc::clone(&destroyed))));
         Ok(Self {
@@ -130,7 +146,8 @@ impl DockUi {
 impl Drop for DockUi {
     /// The keys stop first, then the icon goes, while the proxy's window they name still lives.
     fn drop(&mut self) {
-        // shortcut: proxy and mask cleanup log Windows failures synchronously until OSC-1214.
+        // shortcut: a nested retire can leave the dock out of its slot until the open turn
+        // ends; that owner still has to disarm the keys and forget the tray.
         self.pointer.set(None);
         self.display.end();
         if self.confirmed.is_some() {
@@ -1103,6 +1120,25 @@ pub(super) mod tests {
         destroy(window);
         // Before the turn ends: the class goes with the proxy's owner.
         drop(DOCK.take());
+    }
+
+    #[test]
+    fn cleanup_reports_stay_open_until_a_nested_retire_drops_its_dock() {
+        let _turn = turn();
+        let (reports, read) = async_channel::unbounded();
+        watch_cleanup(reports);
+        let proxy = made(DOCK_SURFACE);
+        let window = hidden();
+        let outcome = inside(DOCK_SURFACE, window, Outcome::Done, || {
+            retire(Some(window));
+            finish_cleanup();
+            assert!(alive(proxy), "the outer turn still holds its proxy");
+            assert_eq!(read.try_recv(), Err(TryRecvError::Empty));
+        });
+        destroy(window);
+        assert_eq!(outcome, Outcome::Done);
+        assert!(!alive(proxy), "the outer turn dropped the retired proxy");
+        assert_eq!(read.try_recv(), Err(TryRecvError::Closed));
     }
 
     thread_local! {

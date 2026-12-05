@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
 
-use super::{WindowError, struct_size};
+use super::{CleanupFailure, WindowError, struct_size};
 use crate::presence::line::machine::{MaskUpdate, ROW_SPANS, RowSpans};
 
 /// Premultiplied BGRA with alpha 1: invisible, but Windows hit-tests it.
@@ -203,20 +203,32 @@ impl HitMask {
             MaskUpdate::Shape
         })
     }
+    pub(super) fn release(mut self) -> [Option<CleanupFailure>; 2] {
+        self.cleanup()
+    }
+
+    fn cleanup(&mut self) -> [Option<CleanupFailure>; 2] {
+        let dc = std::mem::take(&mut self.dc);
+        if dc.is_invalid() {
+            return [None, None];
+        }
+        // SAFETY: puts the DC's original bitmap back, so ours can be deleted.
+        unsafe { SelectObject(dc, self.previous) };
+        // SAFETY: the bitmap is no longer selected and is deleted once.
+        let bitmap = unsafe { DeleteObject(self.bitmap.into()) }.as_bool();
+        // SAFETY: the DC is deleted once.
+        let deleted_dc = unsafe { DeleteDC(dc) }.as_bool();
+        [
+            (!bitmap).then_some(CleanupFailure::DeleteMaskBitmap),
+            (!deleted_dc).then_some(CleanupFailure::DeleteMaskDc),
+        ]
+    }
 }
 
 impl Drop for HitMask {
     fn drop(&mut self) {
-        // SAFETY: puts the DC's original bitmap back, so ours can be deleted.
-        unsafe { SelectObject(self.dc, self.previous) };
-        // SAFETY: the bitmap is no longer selected and is deleted once.
-        if !unsafe { DeleteObject(self.bitmap.into()) }.as_bool() {
-            tracing::debug!("can't delete the hit mask's bitmap");
-        }
-        // SAFETY: the DC is deleted once.
-        if !unsafe { DeleteDC(self.dc) }.as_bool() {
-            tracing::debug!("can't delete the hit mask's DC");
-        }
+        // shortcut: a mask can fall out of construction before a proxy can report its cleanup.
+        let _cleanup = self.cleanup();
     }
 }
 

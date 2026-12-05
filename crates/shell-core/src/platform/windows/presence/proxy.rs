@@ -3,6 +3,7 @@
 //! doesn't.
 
 use std::cell::Cell;
+use std::fmt;
 use std::rc::Rc;
 
 use kumochi_protocol::constants::OBJECT_PREFIX;
@@ -24,7 +25,7 @@ use windows::core::{HSTRING, PCWSTR};
 use super::super::os_code;
 use super::hit_mask::HitMask;
 use super::window::hide;
-use super::{WindowError, struct_size};
+use super::{CleanupFailure, WindowError, struct_size};
 use crate::presence::line::machine::{MaskUpdate, RowSpans};
 
 /// Answers one of the proxy's messages on its thread: `Some` is the answer, `None` leaves the
@@ -94,22 +95,28 @@ struct Shared {
 
 /// The dock's hit-test proxy window, its class and its mask. Owned by the UI thread that created
 /// it; dropping it destroys the window, which sets its destruction witness.
-#[derive(Debug)]
 pub struct Proxy {
     instance: HINSTANCE,
     atom: u16,
     hwnd: HWND,
-    #[cfg(not(any(test, feature = "test-support")))]
-    mask: HitMask,
-    #[cfg(any(test, feature = "test-support"))]
     mask: Option<HitMask>,
     state: *const Shared,
+    reporter: Option<Box<dyn Fn(CleanupFailure)>>,
+}
+
+impl fmt::Debug for Proxy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Proxy")
+            .field("hwnd", &self.hwnd)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Proxy {
     /// Creates the proxy, hidden until the first `show`, with a mask for proxies up to
     /// `mask_size` physical pixels. `destroyed` is set once the window is destroyed, and
-    /// `messages` answers what the proxy doesn't.
+    /// `messages` answers what the proxy doesn't. Cleanup failures go to `reporter` on this
+    /// same thread; a caller that cannot wait hands them off rather than logging here.
     ///
     /// # Errors
     /// Fails when Windows refuses the mask, the window class or the window.
@@ -117,12 +124,9 @@ impl Proxy {
         mask_size: [i32; 2],
         destroyed: Rc<Cell<bool>>,
         messages: Messages,
+        reporter: impl Fn(CleanupFailure) + 'static,
     ) -> Result<Self, WindowError> {
         let mask = HitMask::new(mask_size)?;
-        // SAFETY: plain call for this executable's own module.
-        let instance: HINSTANCE = unsafe { GetModuleHandleW(PCWSTR::null()) }?.into();
-        // SAFETY: loads a shared system cursor, which is never destroyed.
-        let cursor = unsafe { LoadCursorW(None, IDC_ARROW) }?;
         let state = Rc::new(Shared {
             destroyed,
             retired: Cell::new(false),
@@ -130,15 +134,18 @@ impl Proxy {
         });
         // Every field Drop cleans up starts empty, so a failure below undoes only what was done.
         let mut native = Self {
-            instance,
+            instance: HINSTANCE::default(),
             atom: 0,
             hwnd: HWND::default(),
-            #[cfg(not(any(test, feature = "test-support")))]
-            mask,
-            #[cfg(any(test, feature = "test-support"))]
             mask: Some(mask),
             state: Rc::into_raw(state),
+            reporter: Some(Box::new(reporter)),
         };
+        // SAFETY: plain call for this executable's own module.
+        let instance: HINSTANCE = unsafe { GetModuleHandleW(PCWSTR::null()) }?.into();
+        native.instance = instance;
+        // SAFETY: loads a shared system cursor, which is never destroyed.
+        let cursor = unsafe { LoadCursorW(None, IDC_ARROW) }?;
 
         let class_name = HSTRING::from(format!("{OBJECT_PREFIX}-presence"));
         let class = WNDCLASSEXW {
@@ -225,16 +232,18 @@ impl Proxy {
     ) -> Result<MaskUpdate, WindowError> {
         let (hwnd, bitmap) = self.surface()?;
         let mut replacement = HitMask::new([window[2], window[3]])?;
-        let updated = replacement.update(hwnd, window, spans)?;
-        *bitmap = replacement;
-        Ok(updated)
+        let updated = replacement.update(hwnd, window, spans);
+        let released = if updated.is_ok() {
+            std::mem::replace(bitmap, replacement)
+        } else {
+            replacement
+        };
+        self.report(released.release());
+        updated
     }
 
     fn surface(&mut self) -> Result<(HWND, &mut HitMask), WindowError> {
         let hwnd = self.window()?;
-        #[cfg(not(any(test, feature = "test-support")))]
-        let mask = &mut self.mask;
-        #[cfg(any(test, feature = "test-support"))]
         let mask = self.mask.as_mut().ok_or(WindowError::NotWin32)?;
         Ok((hwnd, mask))
     }
@@ -288,6 +297,15 @@ impl Proxy {
                 retired: Cell::new(false),
                 messages,
             })),
+            reporter: None,
+        }
+    }
+
+    fn report<const N: usize>(&self, failures: [Option<CleanupFailure>; N]) {
+        if let Some(report) = &self.reporter {
+            for failure in failures.into_iter().flatten() {
+                report(failure);
+            }
         }
     }
 
@@ -307,10 +325,8 @@ impl Proxy {
     fn class(&self) -> PCWSTR {
         PCWSTR(std::ptr::without_provenance(usize::from(self.atom)))
     }
-}
-
-impl Drop for Proxy {
-    fn drop(&mut self) {
+    fn release(&mut self) -> [Option<CleanupFailure>; 4] {
+        let mut destroy = None;
         if let Ok(hwnd) = self.window()
             && !hwnd.is_invalid()
         {
@@ -318,21 +334,33 @@ impl Drop for Proxy {
             // SAFETY: `hwnd` is our live window, as it isn't retired; the slot holds our pointer.
             unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
             // SAFETY: this thread created `hwnd`; not retired means nothing has destroyed it.
-            if let Err(error) = unsafe { DestroyWindow(hwnd) } {
-                tracing::warn!(code = %os_code(&error), "can't destroy the dock proxy");
-            } else {
-                self.state().destroyed.set(true);
+            match unsafe { DestroyWindow(hwnd) } {
+                Ok(()) => self.state().destroyed.set(true),
+                Err(error) => destroy = Some(CleanupFailure::DestroyProxy(error.code())),
             }
         }
         // SAFETY: consumes this owner's original Rc::into_raw reference. A live window's slot was
         // cleared above; a retired window gets no more messages, and a running call holds its own.
         drop(unsafe { Rc::from_raw(self.state) });
-        if self.atom != 0 {
-            // SAFETY: the class is ours and its only window is gone.
-            if let Err(error) = unsafe { UnregisterClassW(self.class(), Some(self.instance)) } {
-                tracing::debug!(code = %os_code(&error), "can't unregister the proxy class");
-            }
-        }
+        let unregister = if self.atom == 0 {
+            None
+        } else {
+            // SAFETY: the class is ours; Windows refuses while one of its windows lives.
+            unsafe { UnregisterClassW(self.class(), Some(self.instance)) }
+                .err()
+                .map(|error| CleanupFailure::UnregisterProxyClass(error.code()))
+        };
+        let [bitmap, dc] = self.mask.take().map_or([None, None], HitMask::release);
+        [destroy, unregister, bitmap, dc]
+    }
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        // shortcut: construction or a nested window callback can drop the owner before an
+        // explicit retire is possible.
+        let failures = self.release();
+        self.report(failures);
     }
 }
 
