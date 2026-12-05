@@ -6,6 +6,14 @@ line to open the Chat field. Clicking the line itself does nothing; a touch or p
 on the line shows the peek. If the background connection fails, **Retry** on the
 card and the first item in the tray menu retry the same connection.
 
+To open Chat from the keyboard, double-tap the [shortcut](shortcut.md). You can
+also press **Windows+B**, use the arrow keys to reach Kumochi in the notification
+area (open the hidden-icons menu first if needed), then press **Shift+F10** or
+the **Menu** key. Use the arrows and **Enter** to choose **Open Kumochi**,
+**Dock position**, **Retry** when available, or **Quit**. None of these steps
+focuses the peek. In Chat, the draft field is the only Tab stop for now. **Esc**
+closes Chat and returns you to the previous window if you haven't switched away.
+
 The rest of this page describes the default shell.
 
 The dock is a short line at the top center of your screen's work area. Move the pointer onto

@@ -289,6 +289,46 @@ fn tray_menu_registration_is_terminal_across_explorer_restart_and_forget() {
 }
 
 #[test]
+fn a_context_menu_request_without_a_live_icon_never_uses_the_packed_point() {
+    let tray = add(None).expect("a test registration without an Explorer icon");
+    taken();
+    assert!(matches!(
+        tray.on_message(TRAY_MESSAGE, WPARAM(0x0014_FFF6), callback(WM_CONTEXTMENU)),
+        TrayMessage::Seen
+    ));
+}
+
+#[test]
+fn the_open_tray_menu_refuses_reentry_and_drops_a_pick_after_reregistration() {
+    let tray = add(None).expect("an icon");
+    taken();
+    let destroyed = Cell::new(false);
+    let pick = tray
+        .with_menu(&destroyed, |live| {
+            assert!(live());
+            assert_eq!(
+                tray.with_menu(&destroyed, |_| panic!("the second menu entered"))
+                    .unwrap(),
+                None
+            );
+            assert!(matches!(
+                send(&tray, tray.taskbar_created),
+                TrayMessage::ReAdded(Ok(()))
+            ));
+            assert!(!live());
+            Ok(Some(TrayPick::Retry))
+        })
+        .unwrap();
+    assert_eq!(pick, None, "a pick from the old icon must not dispatch");
+    assert_eq!(
+        tray.with_menu(&destroyed, |_| Ok(Some(TrayPick::Quit)))
+            .unwrap(),
+        Some(TrayPick::Quit),
+        "the new icon may open its own menu"
+    );
+}
+
+#[test]
 fn the_icon_routes_only_its_own_messages() {
     let created = WM_APP + 0x200;
     let tray = add(None).expect("an icon");
@@ -301,8 +341,8 @@ fn the_icon_routes_only_its_own_messages() {
         );
     }
     assert!(
-        matches!(action(WM_CONTEXTMENU), TrayMessage::Menu([-10, 20])),
-        "the secondary action requests the menu"
+        matches!(action(WM_CONTEXTMENU), TrayMessage::Seen),
+        "the secondary action needs a live icon rectangle to open the menu"
     );
     for event in [NIN_BALLOONSHOW, WM_MOUSEMOVE, WM_LBUTTONUP] {
         assert_eq!(

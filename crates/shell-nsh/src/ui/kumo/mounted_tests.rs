@@ -643,6 +643,26 @@ fn live_lines_are_passive_and_retry_is_centered_in_the_proxy_target() {
 }
 
 #[test]
+fn the_passive_peek_names_its_keyboard_counterparts() {
+    let (_, items) = mount("", &[]);
+    for (role, name) in [
+        (AccessibilityRole::Group, "Open Kumochi"),
+        (AccessibilityRole::Text, "Retry"),
+    ] {
+        assert!(
+            items.iter().any(|item| matches!(
+                item, MountItem::ViewProps { props, .. }
+                    if props.accessibility.role == role
+                        && props.accessibility.label.as_deref() == Some(name)
+                        && props.accessibility.actions.is_empty()
+                        && !props.focus_stop(false)
+            )),
+            "{name} should be named without being a keyboard stop on the HUD"
+        );
+    }
+}
+
+#[test]
 fn the_offer_lives_only_for_the_committed_retry_row() {
     let (mut peek, _) = mount("", &[100, 700]);
     for publish in peek.core.take_main_thread_tasks() {

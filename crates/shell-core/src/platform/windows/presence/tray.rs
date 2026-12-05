@@ -5,24 +5,28 @@
 use std::cell::Cell;
 use std::fmt;
 
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
-    NIN_SELECT, NINF_KEY, NOTIFY_ICON_MESSAGE, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
-    NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
+    NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETFOCUS,
+    NIM_SETVERSION, NIN_SELECT, NINF_KEY, NOTIFY_ICON_MESSAGE, NOTIFYICON_VERSION_4,
+    NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CheckMenuRadioItem, CreatePopupMenu, DestroyMenu, GetCursorPos,
-    GetForegroundWindow, GetSystemMetrics, HICON, HMENU, MENU_ITEM_FLAGS, MF_GRAYED, MF_POPUP,
-    MF_SEPARATOR, MF_STRING, PostMessageW, RegisterWindowMessageW, SM_SWAPBUTTON,
-    SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP,
-    WM_CONTEXTMENU, WM_NCDESTROY, WM_NULL, WM_RBUTTONDOWN,
+    AppendMenuW, CheckMenuRadioItem, CreatePopupMenu, DestroyMenu, GetCursorPos, GetSystemMetrics,
+    HICON, HMENU, MENU_ITEM_FLAGS, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, PostMessageW,
+    RegisterWindowMessageW, SM_SWAPBUTTON, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP, WM_CONTEXTMENU, WM_NCDESTROY, WM_NULL,
+    WM_RBUTTONDOWN,
 };
 use windows::core::{HSTRING, w};
 
 use super::super::os_code;
-use super::{WindowError, struct_size};
+use super::{WindowError, focus, struct_size};
+
+#[path = "tray_window.rs"]
+mod tray_window;
+use tray_window::MenuWindow;
 
 /// The tray's callback message to the owner window.
 const TRAY_MESSAGE: u32 = WM_APP + 1;
@@ -95,6 +99,7 @@ pub struct TrayIcon {
     /// Set from a successful `add` until `forget`.
     added: Cell<bool>,
     registration: Cell<u64>,
+    menu_open: Cell<bool>,
     notify: Notify,
 }
 
@@ -145,6 +150,7 @@ impl TrayIcon {
             taskbar_created,
             added: Cell::new(false),
             registration: Cell::new(0),
+            menu_open: Cell::new(false),
             notify,
         };
         tray.register()?;
@@ -168,7 +174,9 @@ impl TrayIcon {
             }
             Route::SecondaryPress if self.added.get() => TrayMessage::SecondaryPress,
             Route::Select if self.added.get() => TrayMessage::Select(signed_words(wparam.0)),
-            Route::Menu if self.added.get() => TrayMessage::Menu(signed_words(wparam.0)),
+            Route::Menu if self.added.get() => self.icon_rect().map_or(TrayMessage::Seen, |rect| {
+                TrayMessage::Menu([rect.left, rect.bottom])
+            }),
             Route::Seen | Route::ReAdd | Route::Select | Route::Menu | Route::SecondaryPress => {
                 TrayMessage::Seen
             }
@@ -185,10 +193,33 @@ impl TrayIcon {
         point: [i32; 2],
         destroyed: &Cell<bool>,
     ) -> Result<Option<TrayPick>, WindowError> {
-        if !self.added.get() || destroyed.get() {
-            return Ok(None);
-        }
-        pick(self.data.hWnd, labels, point, destroyed, None, || true).map_err(WindowError::from)
+        self.with_menu(destroyed, |registered| {
+            let from = focus::foreground();
+            let previous = focus::remember(from);
+            let owner = MenuWindow::new()?;
+            owner.show()?;
+            let live = || registered() && owner.live();
+            let answer = pick(
+                owner.hwnd(),
+                labels,
+                point,
+                from,
+                self.data.hWnd,
+                live,
+                || true,
+            );
+            if owner.live()
+                && borrowed_foreground(None, owner.hwnd(), focus::foreground(), from).is_some()
+            {
+                let returned = live()
+                    && matches!(answer, Ok(MenuExit::Tracked(None)))
+                    && (self.notify)(NIM_SETFOCUS, &self.data);
+                if !returned && let Some(previous) = previous {
+                    focus::restore(owner.hwnd(), previous);
+                }
+            }
+            answer.map(MenuExit::selection)
+        })
     }
 
     /// Shows the requested menu on the live panel instead of borrowing foreground for the proxy.
@@ -207,15 +238,23 @@ impl TrayIcon {
         destroyed: &Cell<bool>,
         admitted: impl FnOnce() -> bool,
     ) -> Result<Option<TrayPick>, WindowError> {
-        if !self.added.get() || destroyed.get() {
+        self.with_menu(destroyed, |live| {
+            pick(panel, labels, point, from, panel, live, admitted).map(MenuExit::selection)
+        })
+    }
+
+    fn with_menu(
+        &self,
+        destroyed: &Cell<bool>,
+        show: impl FnOnce(&dyn Fn() -> bool) -> windows::core::Result<Option<TrayPick>>,
+    ) -> Result<Option<TrayPick>, WindowError> {
+        if !self.added.get() || destroyed.get() || self.menu_open.replace(true) {
             return Ok(None);
         }
+        let _turn = MenuTurn(&self.menu_open);
         let registration = self.registration.get();
         let live = || self.registered(registration) && !destroyed.get();
-        let answer = pick(panel, labels, point, destroyed, Some(from), || {
-            live() && admitted()
-        })?;
-        Ok(answer.filter(|_| live()))
+        Ok(show(&live)?.filter(|_| live()))
     }
 
     fn registered(&self, registration: u64) -> bool {
@@ -234,14 +273,7 @@ impl TrayIcon {
         if unsafe { GetAsyncKeyState(i32::from(key.0)) } >= 0 {
             return false;
         }
-        let id = NOTIFYICONIDENTIFIER {
-            cbSize: struct_size::<NOTIFYICONIDENTIFIER>(),
-            hWnd: self.data.hWnd,
-            uID: self.data.uID,
-            ..Default::default()
-        };
-        // SAFETY: id contains the registered icon's owner and number and lives for this call.
-        let Ok(rect) = (unsafe { Shell_NotifyIconGetRect(&raw const id) }) else {
+        let Some(rect) = self.icon_rect() else {
             return false;
         };
         let mut at = POINT::default();
@@ -249,6 +281,17 @@ impl TrayIcon {
         unsafe { GetCursorPos(&raw mut at) }.is_ok()
             && (rect.left..rect.right).contains(&at.x)
             && (rect.top..rect.bottom).contains(&at.y)
+    }
+
+    fn icon_rect(&self) -> Option<RECT> {
+        let id = NOTIFYICONIDENTIFIER {
+            cbSize: struct_size::<NOTIFYICONIDENTIFIER>(),
+            hWnd: self.data.hWnd,
+            uID: self.data.uID,
+            ..Default::default()
+        };
+        // SAFETY: id contains the registered icon's owner and number and lives for this call.
+        unsafe { Shell_NotifyIconGetRect(&raw const id) }.ok()
     }
 
     /// Removes the icon once; from then on the icon is inert, and neither a re-add nor the drop
@@ -387,16 +430,37 @@ impl Drop for Menu {
     }
 }
 
-/// Shows the menu at `[x, y]` and returns what the user picked, if anything. Once `destroyed`
-/// is set, the handle is left alone.
+struct MenuTurn<'a>(&'a Cell<bool>);
+
+impl Drop for MenuTurn<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
+enum MenuExit {
+    Refused,
+    Tracked(Option<TrayPick>),
+}
+
+impl MenuExit {
+    fn selection(self) -> Option<TrayPick> {
+        match self {
+            Self::Refused => None,
+            Self::Tracked(pick) => pick,
+        }
+    }
+}
+
 fn pick(
     hwnd: HWND,
     labels: &TrayMenu<'_>,
     [x, y]: [i32; 2],
-    destroyed: &Cell<bool>,
-    panel_from: Option<HWND>,
+    from: HWND,
+    nudge: HWND,
+    live: impl Fn() -> bool,
     admitted: impl FnOnce() -> bool,
-) -> windows::core::Result<Option<TrayPick>> {
+) -> windows::core::Result<MenuExit> {
     let menu = Menu::new()?;
     let positions = Menu::new()?;
     for (index, label) in labels.positions.iter().enumerate() {
@@ -425,46 +489,30 @@ fn pick(
     }
     menu.append(MF_STRING, QUIT_COMMAND, labels.quit)?;
 
-    // SAFETY: reads the foreground handle without transferring ownership.
-    let previous = unsafe { GetForegroundWindow() };
-    if destroyed.get() || panel_from.is_some_and(|from| from != previous) || !admitted() {
-        return Ok(None);
+    if !live() || focus::foreground() != from || !admitted() {
+        return Ok(MenuExit::Refused);
     }
     // Without the foreground, the menu wouldn't close when the user clicks elsewhere.
     // SAFETY: `hwnd` is this thread's live window.
-    if previous != hwnd && !unsafe { SetForegroundWindow(hwnd) }.as_bool() {
-        if panel_from.is_some() {
-            return Ok(None);
-        }
-        tracing::debug!("the tray menu didn't get the foreground");
+    if from != hwnd && !unsafe { SetForegroundWindow(hwnd) }.as_bool() {
+        return Ok(MenuExit::Refused);
     }
-    // SAFETY: read back the single foreground request before entering the panel's menu loop.
-    if panel_from.is_some() && (destroyed.get() || unsafe { GetForegroundWindow() } != hwnd) {
-        return Ok(None);
+    if !live() || focus::foreground() != hwnd {
+        return Ok(MenuExit::Refused);
     }
     let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON;
     // SAFETY: the menu and `hwnd` are live; it returns the picked command, 0 for none.
     let command = unsafe { TrackPopupMenuEx(menu.0, flags.0, x, y, hwnd, None) }.0;
     let pick = picked(labels, usize::try_from(command).unwrap_or(0));
-    // The menu's loop ran the owner's messages, which may have destroyed the window.
-    if destroyed.get() {
-        return Ok(pick);
+    if !live() {
+        return Ok(MenuExit::Refused);
     }
     // Lets the menu close cleanly on the next click, as Win32 tray menus need.
-    // SAFETY: `hwnd` is live, as its witness isn't set; WM_NULL does nothing.
-    if let Err(error) = unsafe { PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0)) } {
+    // SAFETY: `nudge` is a live window of this thread; WM_NULL does nothing.
+    if let Err(error) = unsafe { PostMessageW(Some(nudge), WM_NULL, WPARAM(0), LPARAM(0)) } {
         tracing::debug!(code = %os_code(&error), "can't nudge the tray menu closed");
     }
-    // A click elsewhere already chose a new foreground; never override that choice.
-    // SAFETY: reads the current foreground handle.
-    let current = unsafe { GetForegroundWindow() };
-    if let Some(previous) = borrowed_foreground(panel_from, hwnd, current, previous) {
-        // SAFETY: this only requests restoration of the foreground we temporarily replaced.
-        if !unsafe { SetForegroundWindow(previous) }.as_bool() {
-            tracing::debug!("can't restore focus after the tray menu");
-        }
-    }
-    Ok(pick)
+    Ok(MenuExit::Tracked(pick))
 }
 
 fn borrowed_foreground(

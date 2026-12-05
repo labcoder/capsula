@@ -94,7 +94,12 @@ pub(crate) fn field(
             .placeholder_color(|| color(theme().foreground.opacity(0.75)))
             .rounded(|| px(theme().number(Size::RadiusBox.token()).unwrap_or(8.0)))
             .bg(|| theme().muted)
-            .text_color(|| theme().foreground),
+            .text_color(|| theme().foreground)
+            .focus(|s| {
+                s.outline(px(2.0))
+                    .outline_offset(px(2.0))
+                    .outline_color(|| theme().primary)
+            }),
     )
 }
 
@@ -223,6 +228,45 @@ mod tests {
             Some("Start a conversation."),
             "Narrator says only \"Edit\" for a field without a name"
         );
+    }
+
+    #[test]
+    fn the_focused_composer_draws_a_two_point_outline_with_a_two_point_gap() {
+        let mut core = Core::new(
+            DWriteTextEngine::default(),
+            Extent::new(Points(520.0), Points(600.0)),
+        );
+        core.set_tokens(palette::tokens().expect("the product theme"));
+        core.mount_root(&Root::new::<Composer>(|| ()));
+        let initial = core.commit().expect("the composer mounted");
+        let input = initial
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::Input { id, .. } => Some(*id),
+                _ => None,
+            })
+            .expect("the first and only keyboard stop");
+        core.set_states(input, nsh_core::tailwind::state::FOCUSED);
+        let focused = core.commit().expect("the focused style");
+        let outline = focused
+            .items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                MountItem::ViewStyle { id, style } if *id == input => Some(style.outline),
+                _ => None,
+            })
+            .expect("the editor's outline");
+        assert_eq!((outline.width, outline.offset), (Points(2.0), Points(2.0)));
+        assert!(outline.is_visible());
+
+        core.set_states(input, 0);
+        core.run_frame(nsh_core::time::now());
+        let unfocused = core.commit().expect("the unfocused style");
+        assert!(unfocused.items.iter().any(|item| matches!(
+            item, MountItem::ViewStyle { id, style } if *id == input && !style.outline.is_visible()
+        )));
     }
 
     #[test]

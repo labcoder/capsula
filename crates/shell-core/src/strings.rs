@@ -81,6 +81,8 @@ texts! {
     PeekShortcutFailed => "peek-shortcut-failed",
     PeekCheckShortcut => "peek-check-shortcut",
     PeekCheckConnections => "peek-check-connections",
+    PeekKeyboardOpen => "peek-keyboard-open",
+    PeekKeyboardRetry => "peek-keyboard-retry",
     PeekStoreFull => "peek-store-full",
     PeekReplyFailed => "peek-reply-failed",
     PeekChatGptSignedOut => "peek-chatgpt-signed-out",

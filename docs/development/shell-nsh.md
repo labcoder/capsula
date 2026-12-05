@@ -744,11 +744,22 @@ A refusal discards a partial first window but hides a reused
 window without destroying its mounted field. The root keeps committed draft text in memory across both. Enter does
 not send a request, and the draft never enters the pump, logs or storage.
 
-The field handles Escape outside composition directly; the shared keyboard map and its ordering
-with other panel actions are not implemented here. Escape may restore the previous window only
-if the panel still has the foreground and the previous HWND still belongs to its original process.
-A confirmed departure to another app closes without restoring. An activation change within
-Kumochi or an input-method interaction is not by itself evidence of departure.
+### Keyboard and accessibility
+
+Double-tapping the shortcut or choosing Open Kumochi in the notification-area menu opens Chat.
+The overlay and hit proxy are not keyboard surfaces. The peek exposes names and hints for its
+pointer actions without advertising a keyboard stop or a separate Invoke action. The native menu
+offers the same Open and Retry actions with localized names, as well as Position and Quit. Retry
+still requires its live offer. The tray callback receiver does not own the popup: either the
+confirmed Chat handoff or a separate temporary menu window takes foreground for the menu.
+
+Chat's draft field is the only Tab stop. The expanded panel's eventual tree order is header,
+sections, content, then composer; it doesn't add stops for regions that haven't shipped.
+The editor's focused outline uses the theme's primary color, two logical pixels wide with a
+two-pixel gap. Escape outside composition may restore the previous window only if the panel
+still has the foreground and the previous HWND still belongs to its original process. A confirmed
+departure to another app closes without restoring. An activation change within Kumochi or an
+input-method interaction is not by itself evidence of departure.
 
 ## Capture exclusion
 

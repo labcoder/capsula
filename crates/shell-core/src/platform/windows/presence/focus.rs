@@ -30,6 +30,11 @@ pub fn foreground() -> HWND {
     unsafe { GetForegroundWindow() }
 }
 
+pub(super) fn remember(hwnd: HWND) -> Option<Foreground> {
+    let pid = process_of(hwnd);
+    (pid != 0).then_some(Foreground(hwnd, pid))
+}
+
 /// The one input Kumochi sends: a mouse event with no motion, buttons, wheel or keys, tagged
 /// so the gate harness can tell it from the user's input.
 pub fn focus_input() -> INPUT {
