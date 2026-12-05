@@ -2,11 +2,17 @@ use std::cell::Cell;
 use std::future::{pending, ready};
 use std::task::{Context, Poll, Waker};
 
+use kumochi_shell_core::platform::presence::WindowError;
+use kumochi_shell_core::platform::presence::focus::Foreground;
 use kumochi_shell_core::presence::exclusion::machine::Slot;
+use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::surface::{Outcome, SurfaceId};
+use windows::Win32::Foundation::HWND;
 
 use super::super::binding::tests::{Window, panel_under};
 use super::super::dock::tests::inside;
+use super::menu::{Handoff, Menu};
+use super::serving::{Claim, SERVING, Serving, location};
 use super::*;
 
 /// A top-level window of the test's thread, 0x0 and shown without activation, as the pin
@@ -132,6 +138,62 @@ fn hiding_or_refusing_a_reopen_keeps_the_mounted_field_and_fences_late_focus() {
             "draft survives; refused_first={refused_first}"
         );
         assert!(panel.window.borrow().is_some());
+    }
+}
+
+/// The dock's confirmed geometry for `opening` on a work area at `scale`.
+fn panel_at(opening: u64, area: [i32; 4], scale: f32) -> DockGeometry {
+    DockGeometry {
+        panel: Some(opening),
+        ..DockGeometry::new(Position::TopCenter, area, scale, None).expect("the area fits a dock")
+    }
+}
+
+#[test]
+fn a_display_change_keeps_an_unfinished_arrival_until_its_placement_is_lost() {
+    for (stage, name) in [
+        (Admission::Placing, "placing"),
+        (Admission::Shaping, "shaping"),
+        (Admission::Acquiring, "acquiring"),
+    ] {
+        let (send, reports) = async_channel::unbounded();
+        let panel = Panel::new(send, Owner::detached());
+        let now = Instant::now();
+        let (arrival, _stopped) = panel.begin(1, now);
+        panel.window_life.set(Some(1));
+        panel
+            .window
+            .replace(Some(nsh_core::element::desktop::main_window()));
+        let first = panel_at(1, [0, 0, 1920, 1040], 1.0);
+        panel.fit(|f| f.open(first.into()));
+        panel.admission.set(stage);
+
+        let moved = panel_at(1, [0, 0, 2560, 1400], 1.5);
+        panel.placed(Some(moved));
+        assert!(
+            reports.is_empty(),
+            "a valid replacement is not a refusal while {name}"
+        );
+        assert!(
+            panel
+                .arriving
+                .borrow()
+                .as_ref()
+                .is_some_and(|a| a.opening == 1 && a.due == arrival.due && a.live(now)),
+            "the same opening keeps its deadline"
+        );
+        assert!(panel.fit.get().wanted() == Some(moved.into()));
+        assert!(panel.admission.get() == stage, "no step is repeated");
+
+        panel.placed(None);
+        assert!(matches!(
+            reports.try_recv(),
+            Ok(NativeEvent::Typing(TypingEvent::Refused(1)))
+        ));
+        assert!(panel.arriving.borrow().is_none() && !arrival.live(now));
+        panel.placed(Some(first));
+        assert!(reports.is_empty(), "a refusal stays refused");
+        assert!(panel.fit.get().wanted() == Some(moved.into()));
     }
 }
 

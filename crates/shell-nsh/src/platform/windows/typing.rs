@@ -8,9 +8,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use async_channel::Sender;
-use kumochi_shell_core::platform::presence::focus::{self, Foreground};
-use kumochi_shell_core::platform::presence::{self, WindowError};
-use kumochi_shell_core::presence::geometry::Position;
+use kumochi_shell_core::platform::presence::{self, focus};
 use kumochi_shell_core::presence::geometry::peek::RoundedRect;
 use kumochi_shell_core::presence::wanted::Front;
 use nsh_core::JsonValue;
@@ -22,13 +20,14 @@ use nsh_core::element::{
     ElementRef, IntoElement, Owner, ParentElement, Signal, Styled, effect, element_ref, native,
     point, px, signal, size, stored, view,
 };
-use windows::Win32::Foundation::HWND;
 
 use super::{binding, dock, typing_view};
 use crate::platform::shell::{ANSWER, DockGeometry, NativeEvent, TypingAsk, TypingEvent, before};
 use crate::ui::motion::Reveal;
 
+mod fit;
 mod menu;
+mod serving;
 #[expect(
     unsafe_code,
     reason = "installs and reads back the identified panel's Win32 region"
@@ -40,8 +39,9 @@ mod shape;
 )]
 mod transient;
 
-use menu::{Handoff, Menu};
+use fit::{Fit, Fitted};
 pub(super) use menu::{foreground_event, reset_foregrounds, tray_menu, tray_pressed};
+use serving::{Location, confirm_field, departure, ensure_shape, frame, hide, show};
 
 #[derive(Clone, Copy, PartialEq)]
 struct Placement {
@@ -59,8 +59,9 @@ impl From<DockGeometry> for Placement {
 }
 
 impl Placement {
-    fn current(self, opening: u64) -> bool {
-        dock::panel_geometry(opening).map(Self::from) == Some(self)
+    /// The placement the dock confirms for `opening` now, on the UI thread.
+    fn confirmed(opening: u64) -> Option<Self> {
+        dock::panel_geometry(opening).map(Self::from)
     }
 
     #[expect(
@@ -82,6 +83,13 @@ impl Placement {
             ..Default::default()
         });
     }
+}
+
+/// Takes no pointer input, keeping whatever else the window has.
+fn passive() -> WindowAttributes {
+    let mut attrs = WindowAttributes::default();
+    attrs.pointer_events = Some(WindowPointerEvents::None);
+    attrs
 }
 
 fn input_attributes(pointer: WindowPointerEvents) -> WindowAttributes {
@@ -122,6 +130,22 @@ impl Arrival {
     }
 }
 
+/// What the foreground step came to.
+enum Acquired {
+    /// What the UI thread reports for the opening.
+    Told(TypingEvent),
+    /// The dock confirmed a newer placement than the one the step was asked for.
+    Replaced,
+}
+
+/// What installing the current placement's region came to.
+enum Shaped {
+    /// The region of this placement is installed.
+    Installed(Placement),
+    /// The placement or the opening is gone, or the deadline passed.
+    Gone,
+}
+
 /// The panel as the root holds it, on the engine thread.
 pub(super) struct Panel {
     /// The pump, told what the panel reports.
@@ -138,7 +162,7 @@ pub(super) struct Panel {
     field: Cell<Option<ElementRef>>,
     presentation: Option<(Reveal, Signal<Option<u64>>)>,
     draft: RefCell<String>,
-    placement: Cell<Option<Placement>>,
+    fit: Cell<Fit<Placement>>,
     admission: Cell<Admission>,
     closing: Cell<Option<Close>>,
     checking: Cell<Option<u64>>,
@@ -179,7 +203,7 @@ impl Panel {
             field,
             presentation: reveal.map(|r| (r, signal(None))),
             draft: RefCell::default(),
-            placement: Cell::default(),
+            fit: Cell::default(),
             admission: Cell::default(),
             closing: Cell::default(),
             checking: Cell::default(),
@@ -224,9 +248,7 @@ impl Panel {
                 self.closing.set(Some(Close::Restoring(opening)));
                 let window = self.window.borrow().clone();
                 if let Some(window) = window {
-                    let mut passive = WindowAttributes::default();
-                    passive.pointer_events = Some(WindowPointerEvents::None);
-                    window.set(passive);
+                    window.set(passive());
                 }
                 let task = move || hide(ask);
                 super::ask(task, None, self.root, move |_| {
@@ -263,7 +285,7 @@ impl Panel {
     fn begin(&self, opening: u64, now: Instant) -> (Arrival, async_channel::Receiver<()>) {
         self.stop_arrival();
         self.closing.set(None);
-        self.placement.set(None);
+        self.fit.take();
         self.admission.set(Admission::Placing);
         if let Some((_, shown)) = self.presentation {
             shown.set(None);
@@ -409,7 +431,7 @@ impl Panel {
             self.finish(opening, TypingEvent::Refused(opening), Instant::now());
             return;
         };
-        self.placement.set(Some(frame));
+        let frame = self.fit(|f| f.open(frame));
         let [x, y, width, height] = frame.points();
         let reused = self.window.borrow().clone();
         if let Some(window) = reused {
@@ -563,49 +585,142 @@ impl Panel {
         );
     }
 
-    /// A display change moves the already active field once; it never takes foreground again.
+    fn fit<R>(&self, change: impl FnOnce(&mut Fit<Placement>) -> R) -> R {
+        let mut fit = self.fit.get();
+        let result = change(&mut fit);
+        self.fit.set(fit);
+        result
+    }
+
+    /// The field holds the foreground once its activation was read back, until the opening ends.
+    fn holds_foreground(&self) -> bool {
+        matches!(
+            self.admission.get(),
+            Admission::Focusing | Admission::Confirming
+        )
+    }
+
+    /// A display change moves the field within the same opening. Before the frame answer it is
+    /// recorded, so the panel opens where the dock is now; during an arrival the step in flight
+    /// follows it; a field that holds the foreground goes passive and is reshaped, never activated
+    /// again. Only a lost placement ends the opening.
     pub(super) fn placed(self: &Rc<Self>, geometry: Option<DockGeometry>) {
-        let (Some(opening), Some(old)) = (self.opening.get(), self.placement.get()) else {
+        let Some(opening) = self.opening.get() else {
             return;
         };
+        if self.admission.get() == Admission::Refused {
+            return;
+        }
         let placement = geometry
             .filter(|g| g.panel == Some(opening) && g.preview.is_none())
             .map(Placement::from);
-        if placement == Some(old) {
-            return;
-        }
         let Some(place) = placement else {
-            self.lost_placement(opening);
+            if self.fit(|f| f.wanted()).is_some() {
+                self.lost_placement(opening);
+            }
             return;
         };
-        if self.arriving.borrow().is_some() {
-            self.lost_placement(opening);
+        if !self.fit(|f| f.want(place)) {
             return;
         }
         let Some(window) = self.window.borrow().clone() else {
             return;
         };
-        self.placement.set(Some(place));
-        let mut passive = WindowAttributes::default();
-        passive.pointer_events = Some(WindowPointerEvents::None);
-        window.set(passive);
         place.place(&window);
+        if self.holds_foreground() {
+            window.set(passive());
+            self.shape(opening);
+        }
+    }
+
+    /// Installs the region of the placement the dock confirms for `opening` once its window fits it,
+    /// then carries the opening on from its stage. One step is out at a time and follows the newest
+    /// placement. An arrival's own steps keep its deadline; a field that holds the foreground is
+    /// reshaped within its own.
+    fn shape(self: &Rc<Self>, opening: u64) {
+        if !self.fit(Fit::start) {
+            return;
+        }
+        let due = self
+            .arriving
+            .borrow()
+            .as_ref()
+            .filter(|a| a.opening == opening && !self.holds_foreground())
+            .map_or_else(|| Instant::now() + ANSWER, |a| a.due);
+        // Until the arrival is shown, its field must also be laid out inside the identified panel.
+        let field = (self.admission.get() == Admission::Shaping)
+            .then(|| self.field.get().and_then(|f| f.node()));
         let panel = Rc::clone(self);
-        let due = Instant::now() + ANSWER;
         super::ask(
-            move || ensure_shape(opening, place, due),
+            move || {
+                if let Some(node) = field {
+                    let shown_in = node.and_then(nsh_platform_windows::element_bounds)?;
+                    if binding::panel() != Some(shown_in.window) {
+                        return None;
+                    }
+                }
+                ensure_shape(opening, due)
+            },
             Some(due),
             self.root,
             move |answer| {
-                if panel.opening.get() == Some(opening) && panel.placement.get() == Some(place) {
-                    if answer == Some(Some(true)) {
-                        window.set(input_attributes(WindowPointerEvents::Auto));
-                    } else {
-                        panel.lost_placement(opening);
-                    }
+                if panel.opening.get() != Some(opening)
+                    || panel.admission.get() == Admission::Refused
+                {
+                    return;
+                }
+                let installed = match answer.flatten() {
+                    Some(Shaped::Installed(place)) => Some(place),
+                    Some(Shaped::Gone) | None => None,
+                };
+                match panel.fit(|f| f.answer(installed)) {
+                    Fitted::Current(place) => panel.shaped(opening, place),
+                    Fitted::Again => panel.shape(opening),
+                    Fitted::Lost => panel.lost_placement(opening),
                 }
             },
         );
+    }
+
+    /// The current placement's region is installed: an arrival goes on to the foreground it has not
+    /// taken yet, and a field that holds it takes the pointer again.
+    fn shaped(self: &Rc<Self>, opening: u64, place: Placement) {
+        let arrival = self
+            .arriving
+            .borrow()
+            .clone()
+            .filter(|a| a.opening == opening);
+        match (arrival, self.admission.get()) {
+            (Some(arrival), Admission::Shaping) => {
+                if !arrival.live(Instant::now()) || self.window.borrow().is_none() {
+                    self.finish(opening, TypingEvent::Refused(opening), Instant::now());
+                    return;
+                }
+                if let Some((_, shown)) = self.presentation {
+                    shown.set(Some(opening));
+                }
+                self.tell(TypingEvent::Shown(opening));
+                self.admission.set(Admission::Acquiring);
+                self.take_foreground(arrival, place);
+            }
+            (Some(arrival), Admission::Acquiring) => self.take_foreground(arrival, place),
+            (_, Admission::Focusing | Admission::Confirming) => {
+                if let Some(window) = self.window.borrow().clone() {
+                    self.admit_input(&window);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The field holds the foreground: its window takes keys, and the pointer only once the newest
+    /// placement's region is installed.
+    fn admit_input(&self, window: &WindowRef) {
+        let mut attributes = input_attributes(WindowPointerEvents::Auto);
+        if !self.fit.get().current() {
+            attributes.pointer_events = Some(WindowPointerEvents::None);
+        }
+        window.set(attributes);
     }
 
     fn lost_placement(&self, opening: u64) {
@@ -638,73 +753,66 @@ impl Panel {
             return;
         }
         self.admission.set(Admission::Shaping);
-        let Some(place) = self.placement.get() else {
+        if self.fit(|f| f.wanted()).is_none() {
             self.finish(opening, TypingEvent::Refused(opening), Instant::now());
             return;
-        };
-        let panel = Rc::clone(self);
-        let due = arrival.due;
-        let gate = arrival.clone();
-        let node = self.field.get().and_then(|f| f.node());
-        super::ask(
-            move || {
-                if !gate.live(Instant::now()) {
-                    return Some(false);
-                }
-                let shown_in = node.and_then(nsh_platform_windows::element_bounds)?;
-                if binding::panel() != Some(shown_in.window) {
-                    return None;
-                }
-                ensure_shape(opening, place, due)
-            },
-            Some(due),
-            self.root,
-            move |answer| {
-                if !arrival.live(Instant::now()) || answer != Some(Some(true)) {
-                    panel.finish(opening, TypingEvent::Refused(opening), Instant::now());
-                    return;
-                }
-                if panel.window.borrow().is_none() {
-                    panel.finish(opening, TypingEvent::Refused(opening), Instant::now());
-                    return;
-                }
-                if let Some((_, shown)) = panel.presentation {
-                    shown.set(Some(opening));
-                }
-                panel.tell(TypingEvent::Shown(opening));
-                panel.admission.set(Admission::Acquiring);
-                panel.take_foreground(arrival);
-            },
-        );
+        }
+        self.shape(opening);
     }
 
-    fn take_foreground(self: &Rc<Self>, arrival: Arrival) {
+    /// Takes the foreground for the arrival's shaped `place`, unless the dock has replaced it since,
+    /// which reshapes first; the UI thread activates an opening only once.
+    fn take_foreground(self: &Rc<Self>, arrival: Arrival, place: Placement) {
         let opening = arrival.opening;
         let due = arrival.due;
         let panel = Rc::clone(self);
         let gate = arrival.clone();
-        let place = self.placement.get();
         let task = move || {
             if dock::busy() {
-                None
-            } else if gate.live(Instant::now()) && place.is_some_and(|p| p.current(opening)) {
-                show(opening, focus::activate, focus::foreground)
-            } else {
-                Some(TypingEvent::Refused(opening))
+                return None;
+            }
+            if !gate.live(Instant::now()) {
+                return Some(Acquired::Told(TypingEvent::Refused(opening)));
+            }
+            match Placement::confirmed(opening) {
+                Some(current) if current == place => {
+                    show(opening, focus::activate, focus::foreground).map(Acquired::Told)
+                }
+                Some(_) => Some(Acquired::Replaced),
+                None => Some(Acquired::Told(TypingEvent::Refused(opening))),
             }
         };
         super::ask(task, Some(due), self.root, move |answer| {
-            let event = answer.flatten().unwrap_or(TypingEvent::Refused(opening));
+            let event = match answer.flatten() {
+                Some(Acquired::Replaced) => {
+                    if panel.admission.get() == Admission::Acquiring
+                        && panel
+                            .arriving
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|a| a.opening == opening)
+                    {
+                        panel.shape(opening);
+                    }
+                    return;
+                }
+                Some(Acquired::Told(event)) => event,
+                None => TypingEvent::Refused(opening),
+            };
             if event == TypingEvent::Activated(opening)
                 && arrival.live(Instant::now())
                 && panel.opening.get() == Some(opening)
                 && let Some(window) = panel.window.borrow().clone()
                 && let Some(field) = panel.field.get().filter(|f| f.node().is_some())
             {
-                window.set(input_attributes(WindowPointerEvents::Auto));
                 panel.admission.set(Admission::Focusing);
+                panel.admit_input(&window);
                 field.blur();
                 field.focus();
+                // The dock may have moved on while the foreground was taken.
+                if !panel.fit.get().current() {
+                    panel.shape(opening);
+                }
             } else if event != TypingEvent::Shown(opening) {
                 panel.finish(opening, TypingEvent::Refused(opening), Instant::now());
             }
@@ -748,217 +856,6 @@ impl Panel {
     /// Tells the pump `event`; a pump that has ended needs nothing.
     fn tell(&self, event: TypingEvent) {
         self.natives.try_send(NativeEvent::Typing(event)).ok();
-    }
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Claim {
-    #[default]
-    Ready,
-    ChangingForeground,
-    Tried,
-    FieldConfirmed,
-}
-
-/// The opening the UI thread serves.
-#[derive(Clone, Copy, Default)]
-struct Serving {
-    opening: u64,
-    claim: Claim,
-    active_window: Option<HWND>,
-    menu: Menu,
-    handoff: Handoff,
-    /// The window in front before it.
-    previous: Option<Foreground>,
-}
-
-thread_local! {
-    static SERVING: Cell<Option<Serving>> = const { Cell::new(None) };
-}
-
-/// Serves `opening` from now, and gives its frame in points against the dock placed at
-/// `position` in the primary work area, at the dock's scale; `NotWin32` without the dock to
-/// measure, and `None` inside a dock turn, to ask again.
-fn frame(opening: u64, position: Position) -> Option<Result<Placement, WindowError>> {
-    if dock::busy()
-        || SERVING
-            .get()
-            .is_some_and(|s| s.claim == Claim::ChangingForeground || s.active_window.is_some())
-    {
-        return None;
-    }
-    SERVING.set(Some(Serving {
-        opening,
-        handoff: Handoff::new(transient::event_clock()),
-        ..Serving::default()
-    }));
-    Some(
-        dock::admit_panel(opening, position)
-            .map(Placement::from)
-            .ok_or(WindowError::NotWin32),
-    )
-}
-
-fn ensure_shape(opening: u64, place: Placement, due: Instant) -> Option<bool> {
-    if Instant::now() >= due || SERVING.get().is_none_or(|s| s.opening != opening) {
-        return Some(false);
-    }
-    if dock::busy() {
-        return None;
-    }
-    if !place.current(opening) {
-        return Some(false);
-    }
-    let window = binding::panel()?;
-    if !presence::shown(window) || !shape::fits(window, place.shape) || !shape::passive(window) {
-        return None;
-    }
-    Some(shape::install(window, place.shape))
-}
-
-fn confirm_field(opening: u64) -> bool {
-    let Some(s) = SERVING.get().filter(|s| s.opening == opening) else {
-        return false;
-    };
-    if s.return_owner(binding::panel(), focus::foreground())
-        .is_none_or(|w| !presence::shown(w))
-    {
-        return false;
-    }
-    let Some(mut current) = SERVING.get().filter(|c| {
-        c.opening == opening && c.active_window == s.active_window && c.claim == Claim::Tried
-    }) else {
-        return false;
-    };
-    current.claim = Claim::FieldConfirmed;
-    SERVING.set(Some(current));
-    true
-}
-
-/// Takes the foreground for the visible panel, once for the opening it serves: `Activated` once
-/// `front` reads it back in front, else `Refused`, as when its window isn't identified or shown.
-/// `Shown`, nothing new, for another opening or one already tried, and `None` inside a dock turn.
-fn show(
-    opening: u64,
-    activate: impl FnOnce(HWND) -> Result<Option<Foreground>, WindowError>,
-    front: impl FnOnce() -> HWND,
-) -> Option<TypingEvent> {
-    if dock::busy() {
-        return None;
-    }
-    let Some(mut serving) = SERVING
-        .get()
-        .filter(|s| s.opening == opening && s.claim == Claim::Ready)
-    else {
-        return Some(TypingEvent::Shown(opening));
-    };
-    serving.claim = Claim::ChangingForeground;
-    SERVING.set(Some(serving));
-    let window =
-        binding::panel().filter(|&window| presence::shown(window) && shape::passive(window));
-    let activated = window.map(|window| (window, activate(window)));
-    let active_window = activated
-        .as_ref()
-        .and_then(|(window, result)| (result.is_ok() && front() == *window).then_some(*window));
-    if let Some(mut serving) = SERVING.get().filter(|s| s.opening == opening) {
-        serving.claim = Claim::Tried;
-        serving.previous = activated
-            .as_ref()
-            .and_then(|(_, activation)| activation.as_ref().ok().copied().flatten());
-        serving.active_window = active_window;
-        SERVING.set(Some(serving));
-    }
-    Some(if active_window.is_some() {
-        TypingEvent::Activated(opening)
-    } else {
-        TypingEvent::Refused(opening)
-    })
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Location {
-    Panel,
-    Transient,
-    Unknown,
-    Elsewhere(usize),
-}
-
-fn location(window: HWND, front: HWND, proxy: Option<HWND>, menu: Menu) -> Location {
-    if binding::panel() != Some(window) || !presence::shown(window) {
-        return Location::Elsewhere(0);
-    }
-    if front == window {
-        return if menu == Menu::Open {
-            Location::Transient
-        } else {
-            Location::Panel
-        };
-    }
-    if front.is_invalid() || focus::process_of(front) == 0 {
-        return Location::Unknown;
-    }
-    if Some(front) == proxy {
-        return if menu == Menu::Open {
-            Location::Transient
-        } else {
-            Location::Elsewhere(front.0.addr())
-        };
-    }
-    if transient::taskbar(front) && menu.keeps_taskbar(Instant::now(), super::tray::secondary_held)
-    {
-        return Location::Transient;
-    }
-    match transient::owns(window, front) {
-        Some(true) => Location::Transient,
-        Some(false) => Location::Elsewhere(front.0.addr()),
-        None => Location::Unknown,
-    }
-}
-
-fn departure(opening: u64) -> Option<Location> {
-    let serving = SERVING.get().filter(|s| s.opening == opening)?;
-    Some(location(
-        serving.active_window?,
-        focus::foreground(),
-        dock::proxy_window(),
-        serving.menu,
-    ))
-}
-
-/// Stops serving the hide's opening, giving the foreground back first for its `restore` while the
-/// panel still holds it: `Some(true)` then, `Some(false)` for another opening or ask, `None`
-/// inside a dock turn.
-fn hide(ask: TypingAsk) -> Option<bool> {
-    if dock::busy() {
-        return None;
-    }
-    let TypingAsk::Hide { opening, restore } = ask else {
-        return Some(false);
-    };
-    let Some(serving) = SERVING.get().filter(|s| s.opening == opening) else {
-        return Some(false);
-    };
-    if serving.claim == Claim::ChangingForeground {
-        return None;
-    }
-    if restore
-        && let Some(previous) = serving.previous
-        && let Some(window) = serving.return_owner(binding::panel(), focus::foreground())
-    {
-        SERVING.set(Some(Serving {
-            claim: Claim::ChangingForeground,
-            ..serving
-        }));
-        focus::restore(window, previous);
-    }
-    SERVING.set(None);
-    Some(true)
-}
-
-impl Serving {
-    fn return_owner(self, panel: Option<HWND>, front: HWND) -> Option<HWND> {
-        self.active_window
-            .filter(|window| Some(*window) == panel && *window == front)
     }
 }
 

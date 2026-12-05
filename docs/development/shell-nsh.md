@@ -769,7 +769,15 @@ while waiting for the bar's mask. Fullscreen still requests a hidden picture. Th
 from the peek (from the pill on a direct open), while Kumo moves to the header. The same 150 ms
 curves drive Chat growth and withdrawal. Every retarget starts a new path from the last drawn
 picture, so reopening during withdrawal does not snap. A fresh display or scale ends the old motion.
-The field rechecks its dock placement before installing its shape and again before taking foreground.
+The field installs the shape of the placement the dock confirms when that step runs, and takes the
+foreground only while that placement is still current. One owner per opening (`typing/fit.rs`)
+keeps the newest confirmed placement, the one whose region is installed, and the single shaping
+step allowed out. A placement confirmed before the frame answer is where the panel opens; a step
+that finds a newer placement shapes again instead of refusing; the opening is activated at most
+once, within the arrival's deadline. A field that already holds the foreground goes mouse-passive
+and is reshaped within its own deadline, and takes the pointer only once the newest placement's
+region is installed. Only losing the placement, or an unfinished arrival's deadline, ends the
+opening.
 Animation does not resize the panel window and typing does not wait for the motion to finish.
 Each field frame clips to its sampled rounded outline in panel-local coordinates. The overlay
 and the field window present independently; a shared sample does not synchronize their scanout.
