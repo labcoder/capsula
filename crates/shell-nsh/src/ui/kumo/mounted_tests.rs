@@ -717,7 +717,7 @@ fn the_open_ground_follows_the_choice_and_the_system_in_place() {
     core.set_tokens(theme::tokens().expect("the theme reads"));
     core.set_appearance(theme::Look::Dusk.appearance());
     core.mount_root(&Root::new::<Ground>(|| ()));
-    let mut items = core.commit().map(|batch| batch.items).unwrap_or_default();
+    let mut items = core.commit().map_or_default(|batch| batch.items);
     let (mut at, start) = (clock.now(), clock.now());
     let mut ground = None;
     let mut seen = Vec::new();
@@ -729,7 +729,7 @@ fn the_open_ground_follows_the_choice_and_the_system_in_place() {
                 core.run_frame(at);
             }
             core.run_component_tasks();
-            items.extend(core.commit().map(|batch| batch.items).unwrap_or_default());
+            items.extend(core.commit().map_or_default(|batch| batch.items));
         }
         let mut styles = items.iter().filter_map(|item| match item {
             MountItem::ViewStyle { id, style } => Some((*id, style)),
