@@ -106,16 +106,25 @@ fn opened(prepare: Prepare) -> (Rig, impl Future<Output = ()>) {
 
 /// The same with the open's receipt held in `opened`, not yet posted.
 fn unopened(prepare: Prepare) -> (Rig, impl Future<Output = ()>) {
-    rigged(prepare, true)
+    rigged(prepare, Host::Ahead)
 }
 
 /// A pump whose host opens only when the first visible sample asks, as in production.
 fn closed() -> (Rig, impl Future<Output = ()>) {
-    rigged(Prepare::Inline, false)
+    rigged(Prepare::Inline, Host::Asked)
 }
 
-/// The pump, its host opened ahead with the receipt held in `opened` when `open`.
-fn rigged(prepare: Prepare, open: bool) -> (Rig, impl Future<Output = ()>) {
+/// When the pump's host opens.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Host {
+    /// Before the pump runs, its receipt held in `opened`.
+    Ahead,
+    /// When a visible sample asks for it.
+    Asked,
+}
+
+/// The pump, its host opened as `host` says.
+fn rigged(prepare: Prepare, host: Host) -> (Rig, impl Future<Output = ()>) {
     let (links, link_events) = async_channel::unbounded();
     let (natives, native_events) = async_channel::unbounded();
     let (sink, stage_events) = route();
@@ -136,7 +145,7 @@ fn rigged(prepare: Prepare, open: bool) -> (Rig, impl Future<Output = ()>) {
             .expect("the native route is open");
     });
     let mut drawings = Drawings::new(staged(), painter, spawn);
-    let opened = if open {
+    let opened = if host == Host::Ahead {
         drawings.open();
         let [(host, request)] = opens(&stage)[..] else {
             panic!("one open is sent");
