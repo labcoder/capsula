@@ -242,8 +242,8 @@ Tests cover stamps that never repeat across presses, losses and cancel modes, a 
 
 ## Expressions
 
-`Presenter::present` takes the surface's current facts, monotonic time, motion preference and voice
-level. It returns a mood, its localized word, a renderer-independent `FrameState`, and either
+`Presenter::present` takes what the surface was told (`Told`: the current facts, and what follows a
+completion's hop and when), monotonic time, motion preference and voice level. It returns a mood, its localized word, a renderer-independent `FrameState`, and either
 a request for a paced frame, a single absolute wake deadline, or no wake until the facts change.
 Renderers can read the body, eyes, light (sRGB), opacity, saturation, mouth and rain directly;
 they don't have to infer a state from a color or sample a rendered image.
@@ -288,8 +288,10 @@ clocks can't mix: one pose table and one `FrameState` serve both.
   mid-motion, and each lands exactly. A state with no loop of its own (Offline, Quiet, a notice
   past its motion) still eases in, then asks for nothing. Under reduced motion a change shows
   its target at once.
-- **When a change happens.** A change starts when the presenter sees it, except a hop that runs
-  out: that one starts at the hop's deadline, whichever frame first shows it.
+- **When a change happens.** Its owner presents whenever what it's told changes, so a newly told
+  change starts when it's told. A change that what it was told already scheduled (a hop running
+  out, or what was told to follow it) starts at its deadline, whichever frame first shows it,
+  and anything told after the deadline starts from what that change showed by then.
 - **Clocks.** The motion clock runs only while a state moves on its own (the voice states,
   Thinking, Working, the hop, the pulse and the rain), and only inside that motion's window, so
   it stops exactly where a notice's motion ends and keeps a bob's or lean's phase through a
@@ -297,17 +299,21 @@ clocks can't mix: one pose table and one `FrameState` serve both.
   wraps per turn, and holds through rest. The rain falls by its own clock, `rain_secs`, the
   seconds since the failure, which is 0 while dry.
 - **What still steps by frames.** The face's ease starts from the last pose drawn, so nothing
-  jumps when a frame comes late (above). A change made mid-ease can therefore differ between
-  paces by at most one frame's ease, until it lands. Blinks and the voice level step by the gaps
-  between frames.
+  jumps when a frame comes late (above). A change made while the face eases, such as work told
+  just after a hop ran out, can therefore start its face from a pose that only some paces drew,
+  until it lands; the accent and the clocks still match. Blinks and the voice level step by the
+  gaps between frames.
 
 Tests drive the presenter at 48 a second:
 - Each accent and the face start from the pose on screen, are exactly one frame's ease along
   after a frame, and land exactly; a still state then draws nothing new.
-- At 48, 28.8 and 144 a second, every refresh all three present shows the same pose: Thinking
-  turning Working, a hop running out into Ready, and a failure's motion ending, with the
-  deadlines falling between refreshes.
-- Done's light never comes back as Ready takes over, and its smile eases from the deadline.
+- At 48, 28.8 and 144 a second, every refresh all three present shows the same pose, and each
+  pace rests on the same pose: Thinking turning Working between the slower paces' frames, a hop
+  running out into Ready, a hop told what follows it, and a failure's motion ending, with the
+  deadlines falling between refreshes. Work told just after a hop ran out shows the same accent
+  and clocks at every pace.
+- Done's light never comes back as Ready takes over, its smile eases from the deadline, and
+  work told 20 ms after it starts from the lids on screen when it's told.
 - The drift runs three seconds through Thinking. For a failure first shown a second late, the
   drift stops exactly where the motion ends, while the rain counts from the failure.
 
@@ -366,7 +372,7 @@ projects the ten states onto the pose table and frame math the GPUI shell drives
 
 ```mermaid
 flowchart LR
-    P["the pump: Told<br/>facts, and what follows a hop"] --> S["Stage<br/>Animator and FrameLoop"]
+    P["the pump: Told<br/>facts, and what follows a hop"] --> S["Stage<br/>Presenter"]
     R["reduced motion,<br/>shaders available"] --> S
     S -->|"Shown: state, Words, Wake"| V["the view"]
     V -->|"uniforms"| G["kumo.wgsl"]
@@ -413,8 +419,8 @@ flowchart LR
   uncapped
   ([frame-rate.md](frame-rate.md#kumos-rate)).
 - **A hop's end.** A completion's hop ends with no event. The pump tells the hop's facts together
-  with the facts that follow it and when (`Told`), and the stage reads the facts for the instant
-  it presents. The pump arms no wake for Kumo. The bar and tray keep the same deadline while
+  with the facts that follow it and when (`Told`), and the presenter reads the facts for the
+  instant it presents, starting what follows at the hop's end. The pump arms no wake for Kumo. The bar and tray keep the same deadline while
   the peek is closed; the word never passes through Ready on its way to a standing notice.
 - **Without the shader.** Reduced motion shows each state's still pose, and only Done's end
   wakes it. When `shaders_available()` is false, or the program doesn't compile (the shell logs

@@ -418,7 +418,7 @@ impl Stage {
         };
         // shortcut: no voice level reaches this shell yet, so a voice state breathes and blinks
         // without following the voice; pass the level once the audio route lands here.
-        let shown = self.presenter.present(input.told.at(now), now, motion, 0.0);
+        let shown = self.presenter.present(input.told, now, motion, 0.0);
         Shown {
             state: shown.state,
             words: words(&shown.pose),

@@ -3,7 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use super::{DONE, Facts, FrameState, Mood, Motion, Presentation, Presenter, Run, Voice, Wake};
+use super::{
+    DONE, Facts, FrameState, Mood, Motion, Presentation, Presenter, Run, Told, Voice, Wake,
+};
 use crate::link::LinkState;
 use crate::presence::frame_rate::{Focus, KumoRate};
 
@@ -178,15 +180,15 @@ fn every_channel_a_state_adds_eases_from_the_pose_on_screen_and_lands_exactly() 
     for (from, to, name, channel, before, after, rest) in rows {
         let what = format!("{:?} to {:?}: {name}", from.mood(at), to.mood(change));
         let mut presenter = Presenter::new(from.mood(at), 1);
-        let shown = presenter.present(from, at, Motion::Full, 0.0);
+        let shown = presenter.present(Told::only(from), at, Motion::Full, 0.0);
         assert!((channel(&shown.pose) - before).abs() < 1e-6, "{what}");
-        let first = presenter.present(to, change, Motion::Full, 0.0);
+        let first = presenter.present(Told::only(to), change, Motion::Full, 0.0);
         assert_eq!(
             (channel(&first.pose), first.next_wake),
             (channel(&shown.pose), Wake::Frame),
             "{what}: the change starts from the pose on screen and moves"
         );
-        let second = presenter.present(to, change + FRAME_48, Motion::Full, 0.0);
+        let second = presenter.present(Told::only(to), change + FRAME_48, Motion::Full, 0.0);
         let moved = channel(&second.pose);
         assert!(
             before.min(after) < moved && moved < before.max(after),
@@ -194,7 +196,7 @@ fn every_channel_a_state_adds_eases_from_the_pose_on_screen_and_lands_exactly() 
         );
         let mut last = second;
         for frame in 2..=67_u32 {
-            last = presenter.present(to, change + FRAME_48 * frame, Motion::Full, 0.0);
+            last = presenter.present(Told::only(to), change + FRAME_48 * frame, Motion::Full, 0.0);
         }
         assert!(
             (channel(&last.pose) - after).abs() < 1e-6,
@@ -203,7 +205,12 @@ fn every_channel_a_state_adds_eases_from_the_pose_on_screen_and_lands_exactly() 
         );
         assert_eq!(last.next_wake, rest, "{what}");
         if rest == Wake::None {
-            let later = presenter.present(to, change + Duration::from_secs(5), Motion::Full, 0.0);
+            let later = presenter.present(
+                Told::only(to),
+                change + Duration::from_secs(5),
+                Motion::Full,
+                0.0,
+            );
             assert_eq!(
                 later, last,
                 "{what}: a landed still state draws nothing new"
@@ -212,9 +219,9 @@ fn every_channel_a_state_adds_eases_from_the_pose_on_screen_and_lands_exactly() 
     }
     // One frame of an ease with nothing timed on top: 1 - e^(-7 s) of the way, 7 a second.
     let mut presenter = Presenter::new(Mood::Ready, 1);
-    presenter.present(ready, at, Motion::Full, 0.0);
-    presenter.present(offline, change, Motion::Full, 0.0);
-    let one = presenter.present(offline, change + FRAME_48, Motion::Full, 0.0);
+    presenter.present(Told::only(ready), at, Motion::Full, 0.0);
+    presenter.present(Told::only(offline), change, Motion::Full, 0.0);
+    let one = presenter.present(Told::only(offline), change + FRAME_48, Motion::Full, 0.0);
     let left = (-7.0 * FRAME_48.as_secs_f32()).exp();
     assert!((one.pose.opacity - (0.5 + 0.5 * left)).abs() < 1e-6);
 }
@@ -228,7 +235,7 @@ fn paced(
     focus: Focus,
     first: Mood,
     refreshes: u32,
-    told: impl Fn(Instant, u32) -> Facts,
+    told: impl Fn(Instant, u32) -> Told,
 ) -> Vec<(u32, Presentation)> {
     let start = Instant::now();
     let mut presenter = Presenter::new(first, 1);
@@ -240,7 +247,8 @@ fn paced(
         let at = start + REFRESH * n;
         let asked = shown.last().map(|(_, last)| last.next_wake);
         let facts = told(start, n);
-        // New facts present at once, as the view's effect does; otherwise only asked frames.
+        // What's newly told presents at once, as the view's effect does; otherwise only asked
+        // frames.
         let changed = facts != told(start, n - 1);
         if changed || asked == Some(Wake::Frame) && presenter.admits(rate, focus, at, Some(REFRESH))
         {
@@ -250,21 +258,41 @@ fn paced(
     shown
 }
 
-/// The largest difference between two presentations' channels.
-fn apart(a: &Presentation, b: &Presentation) -> f32 {
-    channels(&a.pose)
+/// The channels only the states' accents and the motion clock set, not the face.
+fn accented(f: &FrameState) -> Vec<f32> {
+    let [left, right] = f.eyes;
+    vec![
+        f.body_lift,
+        f.time,
+        f.opacity,
+        f.saturation,
+        f.mouth,
+        f.rain,
+        f.rain_secs,
+        left.smile,
+        left.droop,
+        right.lid - left.lid,
+    ]
+}
+
+type Picked = fn(&FrameState) -> Vec<f32>;
+
+/// The largest difference between two presentations' `picked` channels.
+fn apart(a: &Presentation, b: &Presentation, picked: Picked) -> f32 {
+    picked(&a.pose)
         .into_iter()
-        .zip(channels(&b.pose))
+        .zip(picked(&b.pose))
         .fold(0.0_f32, |far, (a, b)| far.max((a - b).abs()))
 }
 
 /// Presents `told` at 28.8, 48 and 144 a second and checks that every refresh all three present
-/// shows the same pose. Returns how many refreshes were compared, how many each pace presented
-/// and the last presentation of each.
+/// shows the same `picked` channels, and returns how many refreshes were compared, how many each
+/// pace presented and the last presentation of each.
 fn same_at_every_cap(
     first: Mood,
     refreshes: u32,
-    told: impl Fn(Instant, u32) -> Facts + Copy,
+    picked: Picked,
+    told: impl Fn(Instant, u32) -> Told + Copy,
 ) -> (u32, [usize; 3], [Presentation; 3]) {
     let paces = [
         paced(KumoRate::Balanced, Focus::Ambient, first, refreshes, told),
@@ -283,7 +311,7 @@ fn same_at_every_cap(
         }
         for other in shared {
             assert_eq!(other.state, slow.state, "{first:?}, refresh {n}");
-            let off = apart(&other, slow);
+            let off = apart(&other, slow, picked);
             assert!(off < 1e-5, "{first:?}, refresh {n}: {off} apart");
         }
         compared += 1;
@@ -306,7 +334,7 @@ fn rest_alike(lasts: &[Presentation; 3]) {
             "{:?} comes to rest",
             last.state
         );
-        let off = apart(last, &lasts[0]);
+        let off = apart(last, &lasts[0], channels);
         assert!(off < 1e-5, "{:?}: rests {off} apart", last.state);
     }
 }
@@ -315,32 +343,55 @@ fn rest_alike(lasts: &[Presentation; 3]) {
 fn a_change_shows_the_same_pose_at_the_same_instant_at_every_cap() {
     // Thinking turns Working on refresh 33, between the 48 and 28.8 a second paces' frames. The
     // caps fit 144 Hz at every fifth and third refresh; the first after the start always draws.
-    let task = |_, n| run(if n < 33 { Run::Thinking } else { Run::Working });
-    let (compared, presented, _) = same_at_every_cap(Mood::Thinking, 288, task);
+    let task = |_, n| Told::only(run(if n < 33 { Run::Thinking } else { Run::Working }));
+    let (compared, presented, _) = same_at_every_cap(Mood::Thinking, 288, channels, task);
     assert_eq!((compared, presented), (22, [2 + 58, 2 + 96, 1 + 288]));
-    // Events 10 ms after the start, so their deadlines fall between refreshes and each pace first
-    // presents after one on a different refresh: a hop that runs out into Ready, and a failure
-    // whose motion ends.
+    // Events 10 ms after the start, so their deadlines fall on refresh 217.44, between refreshes,
+    // and each pace first presents after one on a different refresh.
     let off_grid = |start: Instant| start + Duration::from_millis(10);
-    let hop = move |start, _| run(Run::Done(off_grid(start)));
-    let (compared, _, rests) = same_at_every_cap(Mood::Done, 432, hop);
+    let done = |start| run(Run::Done(off_grid(start)));
+    // A hop that runs out into Ready.
+    let hop = move |start, _| Told::only(done(start));
+    let (compared, _, rests) = same_at_every_cap(Mood::Done, 432, channels, hop);
     assert_eq!(compared, 25);
     rest_alike(&rests);
-    let failure = move |start, _| run(Run::Failed(off_grid(start)));
-    let (compared, _, rests) = same_at_every_cap(Mood::Failed, 864, failure);
+    // A hop told what follows it.
+    let followed = move |start| Told {
+        facts: done(start),
+        then: Some((off_grid(start) + DONE, run(Run::NeedsYou(off_grid(start))))),
+    };
+    let (compared, _, rests) =
+        same_at_every_cap(Mood::Done, 864, channels, move |start, _| followed(start));
+    assert_eq!(compared, 40);
+    rest_alike(&rests);
+    // Work told on refresh 220, after the hop ran out but before the 48 and 28.8 a second paces
+    // have shown that: it starts when it's told, after Ready had its 17.8 ms. The face eases from
+    // the pose last drawn, which only the fastest pace drew as Ready, so only the rest compares.
+    let new_work = move |start, n| {
+        Told::only(if n < 220 {
+            done(start)
+        } else {
+            run(Run::Working)
+        })
+    };
+    let (compared, _, _) = same_at_every_cap(Mood::Done, 432, accented, new_work);
+    assert_eq!(compared, 32);
+    // A failure whose motion ends.
+    let failure = move |start, _| Told::only(run(Run::Failed(off_grid(start))));
+    let (compared, _, rests) = same_at_every_cap(Mood::Failed, 864, channels, failure);
     assert_eq!(compared, 50);
     rest_alike(&rests);
 }
 
 #[test]
-fn a_hop_hands_its_dark_light_to_ready_and_eases_its_smile_from_the_deadline() {
+fn a_hop_ends_at_its_deadline_without_a_flash_and_work_told_after_it_starts_when_told() {
     let at = Instant::now();
     let done = run(Run::Done(at));
     let mut presenter = Presenter::new(Mood::Done, 1);
     let mut light = f32::INFINITY;
     for frame in 0..=120_u32 {
         let now = at + FRAME_48 * frame;
-        let shown = presenter.present(done, now, Motion::Full, 0.0);
+        let shown = presenter.present(Told::only(done), now, Motion::Full, 0.0);
         assert!(
             shown.pose.glow_k <= light + 1e-6,
             "frame {frame}: the light came back, {} after {light}",
@@ -359,15 +410,40 @@ fn a_hop_hands_its_dark_light_to_ready_and_eases_its_smile_from_the_deadline() {
         }
     }
     assert_eq!(light, 0.0);
+
+    // Work told 20 ms after the hop ran out, before any frame showed that: it starts when told,
+    // from the lids on screen.
+    let mut presenter = Presenter::new(Mood::Done, 1);
+    presenter.present(
+        Told::only(done),
+        at + Duration::from_millis(1490),
+        Motion::Full,
+        0.0,
+    );
+    let told = at + Duration::from_millis(1520);
+    let working = Told::only(run(Run::Working));
+    let first = presenter.present(working, told, Motion::Full, 0.0);
+    assert_eq!((first.state, first.pose.eyes[0].lid), (Mood::Working, 0.0));
+    let next = presenter.present(working, told + FRAME_48, Motion::Full, 0.0);
+    let lid = next.pose.eyes[0].lid;
+    assert!(
+        (lid - 0.5 * (1.0 - (-7.0 * FRAME_48.as_secs_f32()).exp())).abs() < 1e-6,
+        "{lid}"
+    );
 }
 
 #[test]
 fn the_drift_clock_runs_on_through_a_task_and_holds_once_a_failure_settles() {
     let at = Instant::now();
     let mut presenter = Presenter::new(Mood::Thinking, 1);
-    let mut last = presenter.present(run(Run::Thinking), at, Motion::Full, 0.0);
+    let mut last = presenter.present(Told::only(run(Run::Thinking)), at, Motion::Full, 0.0);
     for frame in 1..=144_u32 {
-        let shown = presenter.present(run(Run::Thinking), at + FRAME_48 * frame, Motion::Full, 0.0);
+        let shown = presenter.present(
+            Told::only(run(Run::Thinking)),
+            at + FRAME_48 * frame,
+            Motion::Full,
+            0.0,
+        );
         assert!(shown.pose.time > last.pose.time, "frame {frame}: no wrap");
         last = shown;
     }
@@ -378,7 +454,7 @@ fn the_drift_clock_runs_on_through_a_task_and_holds_once_a_failure_settles() {
     let failed = run(Run::Failed(at));
     let first = at + Duration::from_secs(1);
     let mut presenter = Presenter::new(Mood::Failed, 1);
-    let mut shown = presenter.present(failed, first, Motion::Full, 0.0);
+    let mut shown = presenter.present(Told::only(failed), first, Motion::Full, 0.0);
     let mut rained = 0;
     let mut frame = 0_u32;
     while shown.next_wake == Wake::Frame {
@@ -392,11 +468,21 @@ fn the_drift_clock_runs_on_through_a_task_and_holds_once_a_failure_settles() {
         }
         frame += 1;
         assert!(frame <= 300, "still moving {age} s after the failure");
-        shown = presenter.present(failed, first + FRAME_48 * frame, Motion::Full, 0.0);
+        shown = presenter.present(
+            Told::only(failed),
+            first + FRAME_48 * frame,
+            Motion::Full,
+            0.0,
+        );
     }
     assert!(rained > 100, "{rained} frames of rain");
     assert_eq!(shown.next_wake, Wake::None);
     assert!((shown.pose.time - 4.0).abs() < 1e-4, "{}", shown.pose.time);
-    let later = presenter.present(failed, at + Duration::from_secs(60), Motion::Full, 0.0);
+    let later = presenter.present(
+        Told::only(failed),
+        at + Duration::from_secs(60),
+        Motion::Full,
+        0.0,
+    );
     assert_eq!(later, shown);
 }

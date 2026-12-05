@@ -49,39 +49,8 @@ use crate::drawing::{Drawings, Driver, Events};
 // session measures the bind's before anything relies on this number.
 pub(crate) const ANSWER: Duration = Duration::from_secs(1);
 
-/// Kumo's facts as the pump tells the root: what holds now, and what takes a completion's hop's
-/// place at its end, which no event marks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Told {
-    pub(crate) facts: Facts,
-    pub(crate) then: Option<(Instant, Facts)>,
-}
-
-impl Told {
-    /// Before the link has connected, which is where the pump and the root both start.
-    pub(crate) const UNLINKED: Self = Self::only(Facts {
-        link: LinkState::Connecting,
-        ..Facts::READY
-    });
-
-    /// Facts nothing is known to follow.
-    pub(crate) const fn only(facts: Facts) -> Self {
-        Self { facts, then: None }
-    }
-
-    /// As told, until what follows has taken the hop's place.
-    fn settled(self, now: Instant) -> Self {
-        match self.then {
-            Some((end, next)) if now >= end => Self::only(next),
-            _ => self,
-        }
-    }
-
-    /// The facts at `now`.
-    pub(crate) fn at(self, now: Instant) -> Facts {
-        self.settled(now).facts
-    }
-}
+/// Kumo's facts as the pump tells the root.
+pub(crate) use kumochi_shell_core::presence::kumo::Told;
 
 /// The turns the pump takes in one poll before it returns once, already woken, so the engine polls
 /// its other tasks (an answer's waiter, a close press, the quit) before more of a backlog: one for
