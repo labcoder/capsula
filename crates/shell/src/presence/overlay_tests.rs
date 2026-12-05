@@ -542,6 +542,17 @@ fn an_upright_whole_rect_is_a_quad_clamped_like_its_outline() {
 }
 
 #[test]
+fn a_wrap_past_the_label_width_shapes_at_the_label_width() {
+    let doubled = Affine([2.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
+    let (_, _, wrap, shaped_at) = label(doubled, Vec2::new(0.0, 0.0), 12.0, Some(3000.0));
+    assert_eq!(
+        (wrap, shaped_at),
+        (Some(px(6000.0)), px(4092.0)),
+        "paint shapes at the label width at twice the scale, as the measure does"
+    );
+}
+
+#[test]
 fn a_rotated_label_stays_upright_at_its_turned_anchor_and_scales_uniformly() {
     let quarter_turn = Affine([0.0, 2.0, -2.0, 0.0, 100.0, 50.0]);
     let (anchor, font_size, wrap, shaped_at) =

@@ -302,6 +302,14 @@ mod tests {
     }
 
     #[test]
+    fn a_width_past_the_label_width_still_wraps_at_it() {
+        assert_eq!(
+            measure(&"W".repeat(400), Some(3000.0)),
+            [MAX_LABEL_WIDTH, 30.0]
+        );
+    }
+
+    #[test]
     fn a_label_past_the_label_width_wraps_and_one_past_its_height_is_shortened() {
         assert_eq!(measure(&"W".repeat(400), None), [MAX_LABEL_WIDTH, 30.0]);
         let mut custom = ProfileMeasure::new(Some(TextMetricsV1 {
