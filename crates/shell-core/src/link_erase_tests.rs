@@ -281,6 +281,10 @@ fn restarting_ends_the_link_for_a_fresh_shell_but_try_again_in_maintenance_does_
         (ordinary.generation(), Some(1), EraseState::Restarting)
     );
     assert!(
+        link.restarting(),
+        "decided before the answer is heard, so a quit in between ends as the restart"
+    );
+    assert!(
         matches!(next(&states), LinkEvent::State(LinkState::Restarting)),
         "the link ends the connection without waiting for the brain to close it"
     );

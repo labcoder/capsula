@@ -1871,6 +1871,11 @@ impl LinkHandle {
         }
     }
 
+    /// Marks the restart an erase decides, as the link thread does before it reports one.
+    pub fn mark_restarting(&self) {
+        self.shared.restart.store(true, Ordering::SeqCst);
+    }
+
     pub fn recording() -> (Self, Receiver<DataToBrain>) {
         let (recording, requests) = async_channel::unbounded();
         let mut link = Self::detached();
@@ -2998,6 +3003,14 @@ fn watch(
                 }
                 // Read again: the first frame may have just made this connection maintenance's.
                 let maintenance = shared.erase_fence.load(Ordering::SeqCst) == generation;
+                // The restart is decided on the owed answer itself, before anything hears it, so a
+                // quit asked from here on ends as the restart.
+                if state == EraseState::Restarting
+                    && !maintenance
+                    && request.is_some_and(|request| shared.erase_owed.owes(generation, request))
+                {
+                    shared.restart.store(true, Ordering::SeqCst);
+                }
                 // Restarting ends the connection here, whether or not the brain closes it.
                 if events
                     .send_blocking(LinkEvent::ProfileErase {
