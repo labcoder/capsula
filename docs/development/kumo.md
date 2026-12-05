@@ -242,7 +242,7 @@ Tests cover stamps that never repeat across presses, losses and cancel modes, a 
 
 ## Expressions
 
-`Animator::present` takes the surface's current facts, monotonic time, motion preference and voice
+`Presenter::present` takes the surface's current facts, monotonic time, motion preference and voice
 level. It returns a mood, its localized word, a renderer-independent `FrameState`, and either
 a request for a paced frame, a single absolute wake deadline, or no wake until the facts change.
 Renderers can read the body, eyes, light (sRGB), opacity, saturation, mouth and rain directly;
@@ -268,6 +268,42 @@ whole rest; Done arriving on a frame two seconds late starts from Working's eyes
 Ready's lids when Working had drawn only its first frame; a Working whose
 pose has settled keeps bobbing; and a Kumo that starts in Listening blinks.
 
+### The presenter's clock
+
+`Presenter` runs on an absolute clock. A state change eases from the pose on screen, and what
+any later instant shows is a function of the seconds since the change, read off that clock. It
+isn't a sum of the frames that happened to be drawn, so the 60 and 30 caps, which a 144 Hz
+display fits to 48 and 28.8 frames a second, show the same pose at the same instant as every
+refresh would, and land at the same time. The presenter owns the pacing too: `admits` says
+which display frames the cap for Kumo's focus lets through
+([frame-rate.md](frame-rate.md#kumos-rate)), and a presentation that asks for a frame arms it.
+The face's delta-stepped `Animator` sits inside, out of reach, so the two clocks can't mix: one
+pose table and one `FrameState` serve both.
+
+- **What eases.** Besides the face, each state adds an accent: Ready's dark light, Listening's
+  and Needs you's lift, Speaking's mouth, Thinking's lower right lid, Done's smile, Something
+  failed's droop and sag, Offline's grey half opacity and Quiet's 0.8. Accents ease with the face,
+  at the same rate and landing rule, so no channel jumps on a change and each lands exactly on
+  its target. A state with no loop of its own (Offline, Quiet, a notice past its motion) still
+  eases in, then asks for nothing. Under reduced motion a change shows its target at once.
+- **What doesn't.** Time-driven motion rides on top, unchanged by the ease: Done's hop and its
+  light's fade (from the completion's time), Needs you's pulse, the rain and the failure's sag,
+  Thinking's lean and Working's bob.
+- **Clocks.** The motion clock steps only across gaps the presenter asked frames for, a change of
+  state included, so a bob or lean keeps its phase through a change. `FrameState::time`, the
+  surface drift, is that clock: it runs on through a task, never wraps per turn, and holds where
+  motion left it through rest. The rain falls by its own clock, `rain_secs`, the seconds since
+  the failure, which is 0 while dry.
+
+Tests drive the presenter at 48 a second: each accent and the face starting from the pose on
+screen, part of the way one frame later and exactly on target once landed, with a still state
+then drawing nothing new; Thinking turning Working on a refresh all three paces present, with
+every shared refresh's pose the same at 48, 28.8 and 144 a second; and the drift running three
+seconds through Thinking and holding when a failure first shown a second late settles, while
+its rain counts from the failure. Each failed on the model before the presenter: accents snapped,
+the still states snapped in, a change dropped the gap from the motion clock, and the drift
+wrapped every two seconds and fell to 0 on settling.
+
 `presence::kumo::task::Attention` follows the NativeShell reducer's link events. Settings
 identify Kumo's main thread; only the brain's latest live run on another thread contributes
 Working, whether or not this shell sent the turn. A matching thread row may supply its title.
@@ -283,7 +319,7 @@ it.
 
 GPUI feeds only its existing confirmed-listening edge into the same mood selection. It keeps its
 existing engagement and frame pacing: no periodic idle blink, new notice or change to its shading.
-Its `Animator::tick` and the ten-state projection share the pose table and frame math.
+Its `Animator::tick` and the presenter share the pose table and frame math.
 Each mood is a target pose, a set of eye, lid, gaze and inner-light numbers, and a mood change
 eases every number toward it, so any mood can follow any other. Listening opens both eyes
 further with the voice and keeps their centres on one baseline.
@@ -313,9 +349,9 @@ mood change mid-blink, and a huge, zero, negative and non-finite step.
 The NativeShell shell ([shell-nsh.md](shell-nsh.md)) draws Kumo on the open peek with one WGSL
 program, `crates/shell-nsh/src/ui/kumo.wgsl`, in NativeShell's shader view. The program is only
 the drawing. It reads no clock, so the view redraws when a uniform changes and never on its own.
-Kumo's state, its word, its pose and when it next moves all come from `Animator::present`, which
-projects the ten states onto the animator, pose table and frame math the GPUI shell drives
-through `Animator::tick`; `ui/kumo.rs` holds what sits between the presenter and the program.
+Kumo's state, its word, its pose and when it next moves all come from `Presenter::present`, which
+projects the ten states onto the pose table and frame math the GPUI shell drives through
+`Animator::tick`; `ui/kumo.rs` holds what sits between the presenter and the program.
 
 ```mermaid
 flowchart LR
@@ -331,8 +367,8 @@ flowchart LR
   the drawing plus the pose's offset from `FrameState::IDLE`, scaled by the two bodies' widths
   (1.82 drawn units to the presenter's 1.6), and a size is its rest times the pose's ratio to it.
   So the idle pose is exactly the approved rest face, and no second table of states exists. The
-  rain's clock is a word only while it rains, so a settled dry pose's words are equal from step
-  to step and a settled Kumo writes no uniform. Blush and sparkle have no word: the presenter
+  rain's clock is 0 while dry, so a settled dry pose's words are equal from step to step and a
+  settled Kumo writes no uniform. Blush and sparkle have no word: the presenter
   never sets them. The light's strength passes 1 in Needs you's pulse and with a voice; the
   program keeps it whole and clamps only what it covers. The five colours are the theme's
   `kumo-top`, `kumo-mid`, `kumo-floor`, `kumo-eye` and `kumo-shadow`, with Day's own mid,
@@ -353,7 +389,7 @@ flowchart LR
   edge, so nothing is cut. A window too small to hold the body at its widest and lowest pose
   shows the word alone, still. A change of placement redraws, and steps the presenter only when
   it changes whether the cloud fits.
-- **The stage and its clock.** `Stage` holds the mounted Kumo's `Animator` and `FrameLoop`.
+- **The stage and its clock.** `Stage` holds the mounted Kumo's `Presenter`, which paces its frames.
   The view steps it when its input changes and when the wake it last asked for comes:
   `Wake::Frame` awaits NativeShell's `next_frame` and steps on the frames the rate admits,
   `Wake::At` awaits one timer, and `Wake::None` awaits nothing. One task holds the pending wake.

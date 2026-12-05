@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use crate::link::LinkState;
+use crate::presence::frame_rate::{Focus, FrameLoop, KumoRate};
 use crate::strings::Text;
 
 mod coverage;
@@ -15,6 +16,9 @@ mod pull;
 mod raster;
 mod shape;
 pub mod task;
+
+#[cfg(test)]
+mod presenter_tests;
 
 pub use coverage::{Placement as Quad, Span, device_spans, row_hulls};
 pub use expression::{Animator, Mood, Motion};
@@ -56,6 +60,7 @@ pub struct Facts {
 /// How long the Done hop names its task before the standing mood takes its place.
 pub const DONE: Duration = Duration::from_millis(1500);
 const NEEDS_YOU: Duration = Duration::from_secs(4);
+const FAILED: Duration = Duration::from_secs(5);
 
 impl Facts {
     pub const READY: Self = Self {
@@ -125,7 +130,164 @@ impl Presentation {
     }
 }
 
-impl Animator {
+/// What the ten states add to the face, eased on a state change like the face is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Accent {
+    /// The share of the face's inner light that shows: none in Ready.
+    light: f32,
+    lift: f32,
+    smile: f32,
+    droop: f32,
+    /// How much further the right lid comes down: Thinking's asymmetry.
+    skew: f32,
+    /// The mouth's opening with no voice.
+    mouth: f32,
+    opacity: f32,
+    saturation: f32,
+}
+
+impl Accent {
+    const PLAIN: Self = Self {
+        light: 1.0,
+        lift: 0.0,
+        smile: 0.0,
+        droop: 0.0,
+        skew: 0.0,
+        mouth: 0.0,
+        opacity: 1.0,
+        saturation: 1.0,
+    };
+
+    const fn of(state: Mood) -> Self {
+        let plain = Self::PLAIN;
+        match state {
+            Mood::Ready => Self {
+                light: 0.0,
+                ..plain
+            },
+            Mood::Listening => Self {
+                lift: 0.025,
+                ..plain
+            },
+            Mood::Speaking => Self {
+                mouth: 0.25,
+                ..plain
+            },
+            Mood::Thinking => Self { skew: 0.1, ..plain },
+            Mood::Working => plain,
+            Mood::Done => Self {
+                smile: 1.0,
+                ..plain
+            },
+            Mood::NeedsYou => Self {
+                lift: 0.055,
+                ..plain
+            },
+            Mood::Failed => Self {
+                lift: -0.03,
+                droop: 0.4,
+                ..plain
+            },
+            Mood::Offline => Self {
+                opacity: 0.5,
+                saturation: 0.0,
+                ..plain
+            },
+            Mood::Quiet => Self {
+                opacity: 0.8,
+                ..plain
+            },
+        }
+    }
+
+    fn channels(self) -> [f32; 8] {
+        [
+            self.light,
+            self.lift,
+            self.smile,
+            self.droop,
+            self.skew,
+            self.mouth,
+            self.opacity,
+            self.saturation,
+        ]
+    }
+
+    /// Puts this accent on the face's `pose`, the mouth opening further with the voice's `level`.
+    fn apply(self, pose: &mut FrameState, level: f32) {
+        pose.glow_k *= self.light;
+        pose.body_lift = self.lift;
+        for eye in &mut pose.eyes {
+            eye.smile = self.smile;
+            eye.droop = self.droop;
+        }
+        pose.eyes[1].lid += self.skew;
+        pose.mouth = self.mouth * (1.0 + 3.0 * level);
+        pose.opacity = self.opacity;
+        pose.saturation = self.saturation;
+    }
+
+    /// `self` eased toward `to` by `k`, landing on `to` once no channel is visibly off.
+    fn toward(self, to: Self, k: f32) -> Self {
+        let (from, to_channels) = (self.channels(), to.channels());
+        let [light, lift, smile, droop, skew, mouth, opacity, saturation] =
+            std::array::from_fn(|i| math::mix(from[i], to_channels[i], k));
+        let eased = Self {
+            light,
+            lift,
+            smile,
+            droop,
+            skew,
+            mouth,
+            opacity,
+            saturation,
+        };
+        let off = eased
+            .channels()
+            .into_iter()
+            .zip(to_channels)
+            .fold(0.0, |far: f32, (a, b)| far.max((a - b).abs()));
+        if off <= expression::SETTLED {
+            to
+        } else {
+            eased
+        }
+    }
+}
+
+/// Kumo on an absolute clock: the ten states' projection of the face, the wake each asks for
+/// and the pace its frames keep. A state change eases from the pose on screen over the seconds
+/// since the change, so what an instant shows doesn't depend on which frames the cap let through.
+/// The face's delta-stepped [`Animator`] sits inside, out of reach.
+#[derive(Debug)]
+pub struct Presenter {
+    animator: Animator,
+    /// The accent last drawn, and the one drawn when the state last changed.
+    accent: Accent,
+    accent_from: Accent,
+    changed_at: Option<Instant>,
+    sampled_at: Option<Instant>,
+    blink_at: Option<Instant>,
+    /// Whether the last presentation asked for a frame, so the gap since it was motion.
+    framed: bool,
+    frames: FrameLoop,
+}
+
+impl Presenter {
+    /// Kumo already in `state`'s pose; `seed` sets its blinks.
+    pub fn new(state: Mood, seed: u32) -> Self {
+        Self {
+            animator: Animator::new(state, seed),
+            accent: Accent::of(state),
+            accent_from: Accent::of(state),
+            changed_at: None,
+            sampled_at: None,
+            blink_at: None,
+            framed: false,
+            frames: FrameLoop::default(),
+        }
+    }
+
     /// Projects the current facts into a drawable pose and a wake request.
     /// Notice times stay with the event, even while another mood wins.
     pub fn present(
@@ -145,25 +307,32 @@ impl Animator {
             0.0
         };
         let full = motion == Motion::Full;
-        let dt = self.retarget(state, dt);
+        if state != self.animator.mood() {
+            self.animator.set_mood(state);
+            self.accent_from = self.accent;
+            self.changed_at = Some(now);
+        }
+        let eased = self
+            .changed_at
+            .map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f32());
         let since = match facts.run {
             Run::Done(at) | Run::NeedsYou(at) | Run::Failed(at) => at,
             Run::None | Run::Thinking | Run::Working => now,
         };
         let age = now.saturating_duration_since(since);
+        // A settled notice stops its own motion; a change into it still eases.
         let settled = match state {
             Mood::NeedsYou => age >= NEEDS_YOU,
-            Mood::Failed => age >= Duration::from_secs(5),
-            Mood::Quiet | Mood::Offline => true,
+            Mood::Failed => age >= FAILED,
             _ => false,
         };
-        self.set_motion(if settled { Motion::Reduced } else { motion });
+        self.animator.set_motion(motion);
         let mut next_wake = Wake::None;
         if full && state == Mood::Ready {
             let gap = Duration::from_millis(3600);
             let mut at = self.blink_at.unwrap_or_else(|| now + gap);
             if now >= at {
-                self.engage();
+                self.animator.engage();
                 at = now + gap;
             }
             self.blink_at = Some(at);
@@ -171,68 +340,69 @@ impl Animator {
         } else {
             self.blink_at = None;
         }
-        let mut pose = self.tick(dt, level);
-        if self.is_animating() {
+        let mut pose = self.animator.step(dt, eased, level);
+        let target = Accent::of(state);
+        if !full {
+            self.accent_from = target;
+        }
+        self.accent = self.accent_from.toward(target, expression::eased(eased));
+        if self.animator.is_animating() || self.accent != target {
             next_wake = Wake::Frame;
         }
+        self.accent.apply(&mut pose, if full { level } else { 0.0 });
+        pose.time = self.animator.drift();
         match state {
-            Mood::Ready => pose.glow_k = 0.0,
-            Mood::Listening => pose.body_lift = 0.025,
-            Mood::Speaking => pose.mouth = if full { 0.25 + level * 0.75 } else { 0.25 },
-            Mood::Thinking | Mood::Working => {
-                if state == Mood::Thinking {
-                    pose.eyes[1].lid += 0.1;
-                }
-                if full {
-                    self.task_motion(state, &mut pose);
-                    next_wake = Wake::Frame;
-                }
+            Mood::Thinking | Mood::Working if full => {
+                self.animator.task_motion(state, &mut pose);
+                next_wake = Wake::Frame;
             }
-            Mood::Done => {
-                for eye in &mut pose.eyes {
-                    eye.smile = 1.0;
-                }
-                if full {
-                    let progress = age.as_secs_f32() / DONE.as_secs_f32();
-                    pose.glow_k = 1.0 - progress;
-                    pose.body_lift = (progress * std::f32::consts::PI).sin() * 0.075;
-                    next_wake = Wake::Frame;
-                } else {
-                    next_wake = Wake::At(since + DONE);
-                }
+            Mood::Done if full => {
+                let progress = age.as_secs_f32() / DONE.as_secs_f32();
+                pose.glow_k *= 1.0 - progress;
+                pose.body_lift += (progress * std::f32::consts::PI).sin() * 0.075;
+                next_wake = Wake::Frame;
             }
-            Mood::NeedsYou => {
-                pose.body_lift = 0.055;
-                if full && !settled {
-                    let pulse = (age.as_secs_f32() * std::f32::consts::PI * 0.75).sin();
-                    pose.glow_k += pulse * pulse * 0.6;
-                    next_wake = Wake::Frame;
-                }
+            Mood::Done => next_wake = Wake::At(since + DONE),
+            Mood::NeedsYou if full && !settled => {
+                let pulse = (age.as_secs_f32() * std::f32::consts::PI * 0.75).sin();
+                pose.glow_k += pulse * pulse * 0.6;
+                next_wake = Wake::Frame;
             }
-            Mood::Failed => {
-                for eye in &mut pose.eyes {
-                    eye.droop = 0.4;
+            Mood::Failed if full && !settled => {
+                let secs = age.as_secs_f32();
+                pose.rain = (4.0 - secs).clamp(0.0, 1.0);
+                if pose.rain > 0.0 {
+                    pose.rain_secs = secs;
                 }
-                pose.body_lift = -0.03;
-                if full && !settled {
-                    pose.time = age.as_secs_f32();
-                    pose.rain = (4.0 - pose.time).clamp(0.0, 1.0);
-                    pose.body_lift -= (1.0 - pose.time / 5.0) * 0.02;
-                    next_wake = Wake::Frame;
-                }
+                pose.body_lift -= (1.0 - secs / 5.0) * 0.02;
+                next_wake = Wake::Frame;
             }
-            Mood::Offline => {
-                pose.opacity = 0.5;
-                pose.saturation = 0.0;
-            }
-            Mood::Quiet => pose.opacity = 0.8,
+            _ => {}
         }
         self.framed = next_wake == Wake::Frame;
+        if self.framed {
+            self.frames.want(now);
+        } else {
+            self.frames.idle();
+        }
         Presentation {
             state,
             pose,
             next_wake,
         }
+    }
+
+    /// Whether the display's frame at `now` is one to present on: every frame uncapped, else
+    /// those `rate`'s cap for `focus` admits at this `refresh`.
+    pub fn admits(
+        &mut self,
+        rate: KumoRate,
+        focus: Focus,
+        now: Instant,
+        refresh: Option<Duration>,
+    ) -> bool {
+        rate.cap(focus)
+            .is_none_or(|cap| self.frames.frame(now, cap, refresh).is_some())
     }
 }
 
@@ -240,6 +410,8 @@ impl Animator {
 mod tests {
     use super::*;
     use crate::strings::Strings;
+
+    const FRAME_60: Duration = Duration::from_nanos(16_666_667);
 
     #[test]
     fn the_visible_turn_wins_over_a_run_and_quiet_is_only_the_fallback() {
@@ -274,7 +446,7 @@ mod tests {
     fn reduced_poses_keep_their_words_and_only_done_needs_a_timer() {
         let now = Instant::now();
         let strings = Strings::english();
-        let mut presenter = Animator::new(Mood::Ready, 1);
+        let mut presenter = Presenter::new(Mood::Ready, 1);
         let ready = Facts::READY;
         let run = |run| Facts { run, ..ready };
         let voice = |voice| Facts { voice, ..ready };
@@ -354,7 +526,7 @@ mod tests {
     #[test]
     fn notice_deadlines_belong_to_the_event_even_if_its_pose_was_hidden() {
         let at = Instant::now();
-        let mut presenter = Animator::new(Mood::Ready, 1);
+        let mut presenter = Presenter::new(Mood::Ready, 1);
         for (run, state, end_ms) in [
             (Run::Done(at), Mood::Done, 1500),
             (Run::NeedsYou(at), Mood::NeedsYou, 4000),
@@ -382,10 +554,18 @@ mod tests {
                 Motion::Full,
                 0.5,
             );
-            let after = presenter.present(facts, end, Motion::Full, 0.0);
+            let mut after = presenter.present(facts, end, Motion::Full, 0.0);
             if state == Mood::Done {
                 assert_eq!(after.state, Mood::Ready);
             } else {
+                // The way back from Listening eases, but the notice's own motion stays over.
+                let mut frames = 0_u32;
+                while after.next_wake == Wake::Frame {
+                    assert_eq!((after.state, after.pose.rain), (state, 0.0));
+                    frames += 1;
+                    assert!(frames <= 120, "{state:?} still easing after two seconds");
+                    after = presenter.present(facts, end + FRAME_60 * frames, Motion::Full, 0.0);
+                }
                 assert_eq!((after.state, after.next_wake), (state, Wake::None));
                 assert_eq!(
                     presenter.present(facts, end + Duration::from_secs(60), Motion::Full, 0.0),
@@ -397,8 +577,9 @@ mod tests {
 
     #[test]
     fn a_done_hop_peaks_halfway_and_failure_rain_ends_before_the_droop() {
+        // Each starts in its state, so no change of state eases under the hop or the rain.
         let at = Instant::now();
-        let mut presenter = Animator::new(Mood::Ready, 1);
+        let mut presenter = Presenter::new(Mood::Done, 1);
         let done = Facts {
             run: Run::Done(at),
             ..Facts::READY
@@ -408,6 +589,7 @@ mod tests {
             (hop.pose.body_lift, hop.pose.glow_k, hop.pose.eyes[0].smile),
             (0.075, 0.5, 1.0)
         );
+        let mut presenter = Presenter::new(Mood::Failed, 1);
         let failed = Facts {
             run: Run::Failed(at),
             ..Facts::READY
@@ -429,7 +611,7 @@ mod tests {
     #[test]
     fn a_state_change_after_rest_eases_from_the_pose_on_screen() {
         let at = Instant::now();
-        let mut presenter = Animator::new(Mood::Ready, 1);
+        let mut presenter = Presenter::new(Mood::Ready, 1);
         let rest = presenter.present(Facts::READY, at, Motion::Full, 0.0);
         let held = Facts {
             listening: true,
@@ -449,7 +631,7 @@ mod tests {
     #[test]
     fn a_state_that_arrives_on_a_late_frame_eases_from_the_pose_on_screen() {
         let at = Instant::now();
-        let mut presenter = Animator::new(Mood::Working, 1);
+        let mut presenter = Presenter::new(Mood::Working, 1);
         let run = |run| Facts {
             run,
             ..Facts::READY
@@ -470,7 +652,7 @@ mod tests {
         assert!(0.06 < height && height < eye.half_h);
         // An ease the late frame cut short isn't finished unseen: Working had drawn Ready's open
         // lids once when Done came, and Done starts from those.
-        let mut presenter = Animator::new(Mood::Ready, 1);
+        let mut presenter = Presenter::new(Mood::Ready, 1);
         presenter.present(Facts::READY, at, Motion::Full, 0.0);
         let begun = presenter.present(run(Run::Working), at, Motion::Full, 0.0);
         assert_eq!(
@@ -484,7 +666,7 @@ mod tests {
     #[test]
     fn a_working_bob_keeps_moving_once_its_pose_has_settled() {
         let at = Instant::now();
-        let mut presenter = Animator::new(Mood::Working, 1);
+        let mut presenter = Presenter::new(Mood::Working, 1);
         let working = Facts {
             run: Run::Working,
             ..Facts::READY
@@ -498,7 +680,7 @@ mod tests {
     #[test]
     fn a_ready_blink_sleeps_between_bursts_and_reduced_motion_disarms_it() {
         let at = Instant::now();
-        let mut presenter = Animator::new(Mood::Ready, 1);
+        let mut presenter = Presenter::new(Mood::Ready, 1);
         let ready = Facts::READY;
         let deadline = at + Duration::from_millis(3600);
         assert_eq!(

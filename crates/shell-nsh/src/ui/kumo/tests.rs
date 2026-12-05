@@ -10,7 +10,7 @@ use kumochi_shell_core::presence::frame_rate::{Focus, KumoRate};
 use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::{RoundedRect, Visibility};
 use kumochi_shell_core::presence::kumo::{
-    Animator, Facts, FrameState, Mood, Motion, Run, Voice, Wake,
+    Facts, FrameState, Mood, Motion, Presenter, Run, Voice, Wake,
 };
 use kumochi_shell_core::strings::Strings;
 
@@ -104,18 +104,19 @@ fn each_channel_of_a_pose_reaches_its_word_in_the_drawing_s_units() {
     assert_eq!(got.light[3], 1.6);
     assert!(near(got.glow, [0.194, 0.506, 1.18, 1.5]), "{:?}", got.glow);
     assert_eq!(got.fx, [0.75, 0.25, 0.0, 0.0]);
-    // The rain's clock is a word only while it rains.
+    // The rain falls by its own clock, not the surface drift's.
     pose.time = 3.0;
     assert_eq!(words(&pose).fx[3], 0.0);
     pose.rain = 0.5;
-    assert_eq!(words(&pose).fx, [0.75, 0.25, 0.5, 3.0]);
+    pose.rain_secs = 2.0;
+    assert_eq!(words(&pose).fx, [0.75, 0.25, 0.5, 2.0]);
     // The light's colour is the state's own: Listening's #6FE0EE at its still strength.
     let held = Facts {
         listening: true,
         ..Facts::READY
     };
     let listening =
-        Animator::new(Mood::Listening, 1).present(held, Instant::now(), Motion::Reduced, 0.0);
+        Presenter::new(Mood::Listening, 1).present(held, Instant::now(), Motion::Reduced, 0.0);
     let light = words(&listening.pose).light;
     assert!(
         near(light, [111.0 / 255.0, 224.0 / 255.0, 238.0 / 255.0, 0.55]),
@@ -160,7 +161,7 @@ fn each_state_shows_its_word_and_sets_no_channel_the_shader_lacks() {
         let shown = stage.step(live(facts), now);
         assert_eq!(strings.get(shown.state.word()), word);
         // `words` has no place for blush or sparkle; a presenter that starts setting them needs one.
-        let mut presenter = Animator::new(state, 1);
+        let mut presenter = Presenter::new(state, 1);
         for motion in [Motion::Full, Motion::Reduced] {
             let pose = presenter.present(facts, now, motion, 1.0).pose;
             assert_eq!(

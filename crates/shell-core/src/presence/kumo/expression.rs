@@ -2,9 +2,12 @@
 //! yields the frame the rasteriser draws. Kumo is still unless something engages it: entering
 //! engagement blinks once, and only the voice moods move continuously while they last. With
 //! reduced motion nothing moves at all.
+//!
+//! An ease is a function of the seconds since its mood changed, from the pose drawn then. The
+//! legacy [`Animator::tick`] counts those seconds from the steps it's given; the absolute-clock
+//! presenter beside it ([`super::Presenter`]) reads them off its clock.
 
 use std::f32::consts::TAU;
-use std::time::Instant;
 
 use super::frame::{Eye, FrameState};
 use super::math::{Rgb, Vec2, hash, hex, mix, v2};
@@ -205,23 +208,29 @@ const BLINK_SECS: f32 = 0.17;
 /// How fast a mood change eases, per second.
 const EASE_RATE: f32 = 7.0;
 /// A mood change snaps to its target once no parameter is further than this from it.
-const SETTLED: f32 = 1e-3;
-/// The surface drift's clock wraps after this many seconds of continuous voice.
+pub(super) const SETTLED: f32 = 1e-3;
+/// The surface drift's clock wraps after this many seconds of motion.
 const DRIFT_WRAP: f64 = 4096.0;
 /// Constant parts of every pose.
 const EYE_GAP: f32 = 0.175;
 const GLOW_R: f32 = 0.52;
 const BREATHE_HZ: f32 = 0.28;
 
+/// How far an ease has come after `secs` seconds: 0 at its start, toward 1.
+pub(super) fn eased(secs: f32) -> f32 {
+    1.0 - (-secs * EASE_RATE).exp()
+}
+
 /// Drives Kumo's face over time. Deterministic for a given seed and tick sequence. The owner
 /// asks for a frame only while [`Self::is_animating`] is true, and that frame is always drawn.
 #[derive(Clone, Debug)]
 pub struct Animator {
-    pub(super) sampled_at: Option<Instant>,
-    pub(super) blink_at: Option<Instant>,
-    /// Whether the last presentation asked for a frame, so the gap since it was motion.
-    pub(super) framed: bool,
     mood: Mood,
+    /// The pose drawn when the mood last changed, which its ease starts from.
+    from: Pose,
+    /// Seconds into that ease.
+    since: f32,
+    /// The pose last drawn.
     pose: Pose,
     reduced: bool,
     /// Seconds of motion, in f64 so frame-sized steps still count after days.
@@ -240,10 +249,9 @@ pub struct Animator {
 impl Animator {
     pub fn new(mood: Mood, seed: u32) -> Self {
         let mut animator = Self {
-            sampled_at: None,
-            blink_at: None,
-            framed: false,
             mood,
+            from: mood.pose(),
+            since: 0.0,
             pose: mood.pose(),
             reduced: false,
             t: 0.0,
@@ -267,6 +275,8 @@ impl Animator {
             return;
         }
         self.mood = mood;
+        self.from = self.pose;
+        self.since = 0.0;
         self.stale = true;
         self.until_blink = if mood.live() {
             self.blink_gap()
@@ -275,15 +285,13 @@ impl Animator {
         };
     }
 
-    /// Eases toward `mood` after a gap of `dt` seconds and returns the seconds the next frame
-    /// steps: none when the mood is new, so it eases from the last pose drawn however late the
-    /// frame came, and nothing that was never shown is skipped.
-    pub(super) fn retarget(&mut self, mood: Mood, dt: f32) -> f32 {
-        if mood == self.mood {
-            return dt;
-        }
-        self.set_mood(mood);
-        0.0
+    pub(super) const fn mood(&self) -> Mood {
+        self.mood
+    }
+
+    /// Seconds of slow surface drift: the motion clock, which runs only across stepped time.
+    pub(super) fn drift(&self) -> f32 {
+        drift(self.t)
     }
 
     /// Follows the operating system's reduced-motion setting: when it's reduced, Kumo shows
@@ -322,14 +330,22 @@ impl Animator {
     /// negative or non-finite step counts as no time.
     pub fn tick(&mut self, dt: f32, level_in: f32) -> FrameState {
         let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        self.step(dt, self.since + dt, level_in)
+    }
+
+    /// Advances the clocks `dt` seconds and draws the ease `since` seconds after the mood
+    /// changed. Both are finite and not negative.
+    pub(super) fn step(&mut self, dt: f32, since: f32, level_in: f32) -> FrameState {
         self.stale = false;
         let target = self.mood.pose();
         if self.reduced {
             self.pose = target;
+            self.from = target;
             return frame(&target, 0.0, 1.0, 0.0, 0.0);
         }
         self.t += f64::from(dt);
-        let eased = self.pose.lerp(&target, 1.0 - (-dt * EASE_RATE).exp());
+        self.since = since;
+        let eased = self.from.lerp(&target, eased(since));
         self.pose = if eased.distance(&target) <= SETTLED {
             target
         } else {
@@ -354,14 +370,13 @@ impl Animator {
     pub(super) fn task_motion(&self, mood: Mood, pose: &mut FrameState) {
         let wave = turn(self.t, 0.5).sin();
         if mood == Mood::Working {
-            pose.body_lift = 0.02 * wave;
+            pose.body_lift += 0.02 * wave;
         } else {
             for eye in &mut pose.eyes {
                 eye.center.x += 0.035 * wave;
             }
             pose.glow_k *= 1.0 + 0.08 * wave;
         }
-        pose.time = turn(self.t, 0.5) / std::f32::consts::PI;
     }
 
     /// How open the eyes are during a blink, ending the blink once it's over.
@@ -408,13 +423,20 @@ fn turn(t: f64, hz: f32) -> f32 {
     (t * f64::from(hz)).fract() as f32 * TAU
 }
 
-/// The frame for pose `p` at time `t`, eyes `open` (0..=1), voice `level` and `moving`
-/// (1 while a voice mood moves, else 0, which freezes every time-driven term).
+/// The surface drift's seconds at motion time `t`.
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
     reason = "the wrapped drift clock fits f32"
 )]
+fn drift(t: f64) -> f32 {
+    // shortcut: the surface drift jumps once per wrap of continuous motion, unseen so far;
+    // wrap each noise octave on its own if it ever shows.
+    (t % DRIFT_WRAP) as f32
+}
+
+/// The frame for pose `p` at time `t`, eyes `open` (0..=1), voice `level` and `moving`
+/// (1 while a voice mood moves, else 0, which freezes every time-driven term).
 fn frame(p: &Pose, t: f64, open: f32, level: f32, moving: f32) -> FrameState {
     let breathe = turn(t, BREATHE_HZ).sin() * p.breathe_amp * moving;
     let sy = 1.0 + breathe + level * p.level_squash;
@@ -427,10 +449,10 @@ fn frame(p: &Pose, t: f64, open: f32, level: f32, moving: f32) -> FrameState {
     let pulse = 1.0 + 0.08 * turn(t, 0.9).sin() * moving;
     let opening = (1.0 + level * p.level_open).max(0.35);
     let half_h = mix(p.eye_w * 0.28, p.eye_h * opening, open);
-    let drift = turn(t, 0.35).sin() * p.wander * moving;
+    let sway = turn(t, 0.35).sin() * p.wander * moving;
     let eye = |side: f32| Eye {
         center: v2(
-            side * EYE_GAP + drift + p.gaze.x,
+            side * EYE_GAP + sway + p.gaze.x,
             p.eye_y + level * p.level_eyes + p.gaze.y,
         ),
         half_w: p.eye_w,
@@ -451,9 +473,7 @@ fn frame(p: &Pose, t: f64, open: f32, level: f32, moving: f32) -> FrameState {
         glow_r: GLOW_R * (1.0 + level * 0.25 * p.level_glow),
         glow_pos,
         rim_k: 1.0 + level * p.level_glow * 0.6,
-        // shortcut: the surface drift jumps once per wrap of continuous voice, unseen so far;
-        // wrap each noise octave on its own if it ever shows.
-        time: (t % DRIFT_WRAP) as f32 * moving,
+        time: drift(t) * moving,
         ..FrameState::IDLE
     }
 }
