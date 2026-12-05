@@ -3003,6 +3003,14 @@ fn watch(
                 }
                 // Read again: the first frame may have just made this connection maintenance's.
                 let maintenance = shared.erase_fence.load(Ordering::SeqCst) == generation;
+                // The restart is decided on the owed answer itself, before anything hears it, so a
+                // quit asked from here on ends as the restart.
+                if state == EraseState::Restarting
+                    && !maintenance
+                    && request.is_some_and(|request| shared.erase_owed.owes(generation, request))
+                {
+                    shared.restart.store(true, Ordering::SeqCst);
+                }
                 // Restarting ends the connection here, whether or not the brain closes it.
                 if events
                     .send_blocking(LinkEvent::ProfileErase {
