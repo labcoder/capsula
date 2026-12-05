@@ -233,7 +233,7 @@ pub struct Drawing {
     runs: Vec<RunLedger>,
     /// Runs up to this one are closed; the default is below every run.
     closed: RunId,
-    /// At most [`MAX_QUEUED_JOBS`].
+    /// At most [`MAX_QUEUED_JOBS`] plus one trailing standalone text close.
     queue: VecDeque<Job>,
     pending: Option<Pending>,
     serial: u64,
@@ -726,6 +726,18 @@ impl Drawing {
         )
     }
 
+    /// The accepted text and closes of this attempt, in order, for store-only settlement.
+    pub(crate) fn held_reply_text(&self, key: BuildKey) -> impl Iterator<Item = (&str, TextEnd)> {
+        self.queue.iter().filter_map(move |job| match job {
+            Job::ReplyText {
+                key: owner,
+                text,
+                end,
+            } if *owner == key => Some((text.as_str(), *end)),
+            _ => None,
+        })
+    }
+
     pub(crate) fn hold_reply_text(&mut self, key: BuildKey, text: &str) -> Output {
         let mut out = Output::default();
         if let Some(Job::ReplyText {
@@ -749,16 +761,19 @@ impl Drawing {
         out
     }
 
-    /// Marks the held text of `key` closed, behind everything already queued. A full queue
-    /// skips it: a lost boundary only leaves the tail waiting, as it did before.
+    /// Closes `key`'s text behind the queued work. A lone close has a reserved tail slot even
+    /// when the regular queue is full; a new attempt can replace its stale close.
     pub(crate) fn close_reply_text(&mut self, key: BuildKey) {
         if let Some(Job::ReplyText {
-            key: owner, end, ..
+            key: owner,
+            text,
+            end,
         }) = self.queue.back_mut()
-            && *owner == key
+            && (*owner == key || text.is_empty())
         {
+            *owner = key;
             *end = TextEnd::Closed;
-        } else if self.queue.len() < MAX_QUEUED_JOBS {
+        } else {
             self.queue.push_back(Job::ReplyText {
                 key,
                 text: "".into(),
