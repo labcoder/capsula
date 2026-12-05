@@ -40,6 +40,11 @@ impl OwedErase {
         }
     }
 
+    /// Whether connection `generation` owes the answer to `request`.
+    pub(super) fn owes(&self, generation: u64, request: u32) -> bool {
+        word(generation, request).is_some_and(|owed| self.0.load(Ordering::SeqCst) == owed)
+    }
+
     /// Whether connection `generation` owes an erase's answer.
     pub(super) fn on(&self, generation: u64) -> bool {
         generation != 0 && self.0.load(Ordering::SeqCst) >> 32 == generation

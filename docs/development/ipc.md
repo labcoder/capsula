@@ -1119,6 +1119,16 @@ and the brain starts a fresh shell, so no state of the old profile outlives the 
 never relaunches (first light) ends lost instead, and a maintenance connection's Try again never
 restarts the shell. A `Complete` is only a notice.
 
+`Runs` (`runs/erase.rs`) holds the shell's side and gives every view one `EraseStatus`.
+
+- **Consent.** The one confirmation opens only when an ordinary settings snapshot arrives on the current connection (`profile_opened`), never on `Connected`.
+- **Try again.** `confirm_erase` sends the confirmation, and `try_again` sends only the retry offered by the current maintenance connection's latest `Incomplete`, under that offer's ID. Neither can stand in for the other: a retry pressed for one maintenance connection can't erase an ordinary profile that opened since, and a second press made for an older `Incomplete` spends nothing.
+- **Correlation.** An answer counts only for the request the connection owes. While one is owed, an unasked frame changes nothing.
+- **Classification.** The link marks each `LinkEvent::ProfileErase` with whether its connection is maintenance's, read after the first frame's fence. Only such an event offers a retry. An ordinary request-bearing `Incomplete`, `Erasing` or `Complete` changes nothing.
+- **Losing the connection.** Maintenance outlives a lost connection: the page stays, without its offer or list, until an ordinary snapshot opens the profile.
+- **Complete.** A maintenance `Complete` is a handover (`Opening`). An ordinary connection's unasked `Complete` is the one-time `Notice`, which Welcome shows until the user leaves its first step.
+- **Not sent.** A confirmation that never left, because of local work or a link that refused it, is `NotSent`, not the brain's `Failed`.
+
 `link/reader.rs` reads the data pipe. Audio is handled first: queued ingress takes
 `SegmentQueued` and `SpeechPcm`, and on Legacy PCM is wiped and credited at once. One exhaustive
 match, `scene_naming`, then picks each remaining frame's event: the seven scene kinds

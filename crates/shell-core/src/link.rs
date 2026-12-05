@@ -130,11 +130,13 @@ pub enum LinkEvent {
         generation: u64,
         pending: bool,
     },
-    /// Where a Delete everything stands, from the control pipe.
+    /// Where a Delete everything stands, from the control pipe. `maintenance`: this connection
+    /// is a maintenance start's, which only its first frame after tuning can make it.
     ProfileErase {
         generation: u64,
         request: Option<u32>,
         state: EraseState,
+        maintenance: bool,
     },
     KeyStage {
         generation: u64,
@@ -1869,6 +1871,11 @@ impl LinkHandle {
         }
     }
 
+    /// Marks the restart an erase decides, as the link thread does before it reports one.
+    pub fn mark_restarting(&self) {
+        self.shared.restart.store(true, Ordering::SeqCst);
+    }
+
     pub fn recording() -> (Self, Receiver<DataToBrain>) {
         let (recording, requests) = async_channel::unbounded();
         let mut link = Self::detached();
@@ -2685,6 +2692,7 @@ impl Link {
                 generation,
                 &self.shared,
                 queued.then_some(&credit),
+                self.relaunch,
                 &mut attendance,
             ),
             Ok(()) => {}
@@ -2743,6 +2751,10 @@ fn wait_for_retry(events: &Sender<LinkEvent>, retries: &Receiver<()>, state: Lin
 /// Reads the control pipe until the connection ends: answers pings and passes run states and
 /// scenes on. A repeated handshake ends the connection, as the brain treats a protocol violation.
 #[expect(clippy::too_many_lines, reason = "one arm per control message")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the connection's pipes, ids and the link's policy, all read per message"
+)]
 fn watch(
     control: &PipeClient,
     out: &Sender<ControlToBrain>,
@@ -2750,6 +2762,7 @@ fn watch(
     generation: u64,
     shared: &Arc<Shared>,
     queued: Option<&Arc<SessionIo>>,
+    relaunch: Relaunch,
     attendance: &mut Attendance,
 ) {
     let mut named = (RunId(0), ThreadId(0));
@@ -2994,12 +3007,24 @@ fn watch(
                 {
                     shared.erase_owed.settle(generation, request);
                 }
+                // Read again: the first frame may have just made this connection maintenance's.
+                let maintenance = shared.erase_fence.load(Ordering::SeqCst) == generation;
+                // The restart is decided on the owed answer itself, before anything hears it, so a
+                // quit asked from here on ends as the restart.
+                if state == EraseState::Restarting
+                    && relaunch == Relaunch::Ordinary
+                    && !maintenance
+                    && request.is_some_and(|request| shared.erase_owed.owes(generation, request))
+                {
+                    shared.restart.store(true, Ordering::SeqCst);
+                }
                 // Restarting ends the connection here, whether or not the brain closes it.
                 if events
                     .send_blocking(LinkEvent::ProfileErase {
                         generation,
                         request,
                         state,
+                        maintenance,
                     })
                     .is_err()
                     || state == EraseState::Restarting
