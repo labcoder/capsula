@@ -30,6 +30,11 @@ pub fn foreground() -> HWND {
     unsafe { GetForegroundWindow() }
 }
 
+pub(super) fn remember(hwnd: HWND) -> Option<Foreground> {
+    let pid = process_of(hwnd);
+    (pid != 0).then_some(Foreground(hwnd, pid))
+}
+
 /// The one input Kumochi sends: a mouse event with no motion, buttons, wheel or keys, tagged
 /// so the gate harness can tell it from the user's input.
 pub fn focus_input() -> INPUT {
@@ -82,6 +87,12 @@ pub fn restore(hwnd: HWND, previous: Foreground) {
     // SAFETY: we hold the foreground, so handing it back is allowed.
     if !unsafe { SetForegroundWindow(previous.0) }.as_bool() {
         tracing::debug!("can't give the foreground back");
+    }
+}
+
+pub(super) fn restore_visible(hwnd: HWND, previous: Foreground) {
+    if super::shown(previous.0) {
+        restore(hwnd, previous);
     }
 }
 

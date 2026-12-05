@@ -643,6 +643,52 @@ fn live_lines_are_passive_and_retry_is_centered_in_the_proxy_target() {
 }
 
 #[test]
+fn the_passive_peek_names_its_keyboard_counterparts() {
+    let (_, items) = mount("", &[]);
+    for (role, name, hint) in [
+        (
+            AccessibilityRole::Group,
+            "Open Kumochi",
+            "Double-tap the shortcut, or choose Open Kumochi in the notification area menu.",
+        ),
+        (
+            AccessibilityRole::Text,
+            "Retry",
+            "Choose Retry in the notification area menu.",
+        ),
+    ] {
+        let (id, props) = items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ViewProps { id, props }
+                    if props.accessibility.role == role
+                        && props.accessibility.label.as_deref() == Some(name) =>
+                {
+                    Some((id, props))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the HUD should name {name}"));
+        let press = items.iter().any(|item| {
+            matches!(
+                item, MountItem::Events { id: node, events }
+                    if node == id && events.contains(nsh_core::EventKind::Press)
+            )
+        });
+        assert!(!press, "a passive node must not report Invoke");
+        assert_eq!(props.accessibility.actions.as_slice(), &[]);
+        assert!(!props.focus_stop(press));
+        assert_eq!(props.accessibility.hint.as_deref(), Some(hint));
+    }
+    let (_, without_offer) = mount("failed", &[]);
+    assert!(!without_offer.iter().any(|item| matches!(
+        item, MountItem::ViewProps { props, .. }
+            if props.accessibility.label.as_deref() == Some("Retry")
+                || props.accessibility.hint.as_deref() == Some("Choose Retry in the notification area menu.")
+    )));
+}
+
+#[test]
 fn the_offer_lives_only_for_the_committed_retry_row() {
     let (mut peek, _) = mount("", &[100, 700]);
     for publish in peek.core.take_main_thread_tasks() {
