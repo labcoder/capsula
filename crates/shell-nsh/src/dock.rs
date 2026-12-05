@@ -5,14 +5,14 @@ use std::time::Instant;
 use kumochi_shell_core::presence::kumo::Mood;
 use nsh_base::theme;
 use nsh_core::element::{
-    AdaptiveColor, BoxShadow, NativeView, ParentElement, Signal, Styled, View, color, effect, px,
-    signal, spawn, timer_until, untracked, view,
+    AdaptiveColor, BoxShadow, Memo, NativeView, ParentElement, Signal, Styled, View, color, effect,
+    px, signal, spawn, timer_until, untracked, view,
 };
 use nsh_core::time::now;
 
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
 use crate::ui::kumo::{self, Preset};
-use crate::ui::theme::Tone;
+use crate::ui::theme::{Backdrop, Tone};
 use crate::ui::{card, motion};
 
 fn project(told: Told, now: Instant) -> (Mood, Option<Instant>) {
@@ -65,6 +65,10 @@ fn light(mood: Mood) -> Option<(Tone, f32)> {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the dock's one view reads each root-owned signal it draws"
+)]
 pub(super) fn content(
     marker: NativeView,
     geometry: Signal<Option<DockGeometry>>,
@@ -73,6 +77,7 @@ pub(super) fn content(
     mood: Signal<Mood>,
     copy: Signal<PeekCopy>,
     reveal: motion::Reveal,
+    backdrop: Memo<Backdrop>,
 ) -> View {
     let pill = view()
         .size_full()
@@ -135,7 +140,11 @@ pub(super) fn content(
         .child(pill);
     view()
         .child(marker.absolute().w(px(0.)).h(px(0.)))
-        .children([card::solid(reveal), pill, card::contact(geometry, reveal)])
+        .children([
+            card::ground(reveal, backdrop),
+            pill,
+            card::contact(geometry, reveal),
+        ])
         .children(kumo::view::on_peek(
             facts,
             geometry,

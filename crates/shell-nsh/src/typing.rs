@@ -90,7 +90,8 @@ pub(crate) fn field(
             .p(px(12.0))
             .text_size(|| px(theme().number(Size::TextBody.token()).unwrap_or(14.0)))
             .line_height(|| px(theme().number(Size::LeadingBody.token()).unwrap_or(20.0)))
-            .placeholder_color(|| color(theme().muted_foreground))
+            // Muted text falls under 4.5:1 on Dusk glass over a light desktop; three quarters of the ink holds it.
+            .placeholder_color(|| color(theme().foreground.opacity(0.75)))
             .rounded(|| px(theme().number(Size::RadiusBox.token()).unwrap_or(8.0)))
             .bg(|| theme().muted)
             .text_color(|| theme().foreground),
@@ -228,8 +229,8 @@ mod tests {
     fn composer_mounts_readable_centered_native_text_at_96_and_144_dpi() {
         for ratio in [1.0, 1.5] {
             for (look, ink, hint) in [
-                (Look::Day, 0x1B1A_2BFF, 0x5553_6BFF),
-                (Look::Dusk, 0xF5F3_FFFF, 0xB4B1_C9FF),
+                (Look::Day, 0x1B1A_2BFF, 0x1B1A_2BBF),
+                (Look::Dusk, 0xF5F3_FFFF, 0xF5F3_FFBF),
             ] {
                 let mut core = Core::new(
                     DWriteTextEngine::default(),

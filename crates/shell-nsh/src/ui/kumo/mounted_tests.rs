@@ -9,7 +9,8 @@ use kumochi_shell_core::presence::geometry::Position;
 use kumochi_shell_core::presence::geometry::peek::Visibility;
 use kumochi_shell_core::presence::kumo::Facts;
 use nsh_core::element::{
-    Component, IntoElement, NoEvent, ParentElement, Props, Root, Scope, signal, spawn, timer, view,
+    Component, IntoElement, NoEvent, ParentElement, Props, Root, Scope, computed, signal, spawn,
+    timer, view,
 };
 use nsh_core::time::{Clock, ClockGuard, FRAME, Instant};
 use nsh_core::{
@@ -21,11 +22,47 @@ use super::view::on_peek;
 use crate::platform::counting;
 use crate::platform::shell::{DockGeometry, PeekCopy, Told};
 use crate::ui::motion::Reveal;
+use crate::ui::theme::Backdrop;
 use crate::ui::{card, theme};
 
 thread_local! {
     static OFFER: RefCell<Weak<u64>> = const { RefCell::new(Weak::new()) };
     static PLACEMENTS: Cell<Vec<(u64, Option<DockGeometry>)>> = const { Cell::new(Vec::new()) };
+    static GROUNDS: Cell<Vec<(u64, Choice)>> = const { Cell::new(Vec::new()) };
+}
+
+/// A later change to what the ground is asked for.
+#[derive(Clone, Copy)]
+enum Choice {
+    Requested(Backdrop),
+    Drawable(Backdrop),
+}
+
+/// The held-open peek's ground alone, Blurred on a system that can blur until `GROUNDS` says
+/// otherwise.
+struct Ground;
+
+impl Component for Ground {
+    type Props = ();
+    type Event = NoEvent;
+
+    fn view((): (), _: Scope<NoEvent>) -> impl IntoElement {
+        let geometry = signal(Some(open()));
+        let reveal = Reveal::new(geometry, Preset::parse("ready:still"));
+        let requested = signal(Backdrop::Blurred);
+        let drawable = signal(Backdrop::Blurred);
+        for (after, choice) in GROUNDS.take() {
+            spawn(async move {
+                timer(Duration::from_millis(after)).await;
+                match choice {
+                    Choice::Requested(backdrop) => requested.set(backdrop),
+                    Choice::Drawable(most) => drawable.set(most),
+                }
+            });
+        }
+        let backdrop = theme::backdrop(requested, drawable);
+        view().child(card::ground(reveal, backdrop))
+    }
 }
 
 /// A preset's name for the mounted view.
@@ -66,14 +103,12 @@ impl Component for Peek {
                 copy.set(PeekCopy::default());
             });
         }
-        view().child(card::solid(reveal)).children(on_peek(
-            facts,
-            geometry,
-            preset,
-            reveal,
-            copy,
-            |offer| drop(OFFER.replace(offer)),
-        ))
+        let ground = card::ground(reveal, computed(|| Backdrop::Solid));
+        view()
+            .child(ground)
+            .children(on_peek(facts, geometry, preset, reveal, copy, |offer| {
+                drop(OFFER.replace(offer));
+            }))
     }
 }
 
@@ -665,4 +700,60 @@ fn a_moving_step_stays_in_its_allocation_budget_and_a_settled_kumo_allocates_not
     let before = counting::made();
     assert!(quiet.step().is_empty());
     assert_eq!(counting::made() - before, 0);
+}
+
+#[test]
+fn the_open_ground_follows_the_choice_and_the_system_in_place() {
+    GROUNDS.set(vec![
+        (100, Choice::Requested(Backdrop::Solid)),
+        (200, Choice::Requested(Backdrop::Blurred)),
+        (300, Choice::Drawable(Backdrop::Solid)),
+        (400, Choice::Drawable(Backdrop::Blurred)),
+    ]);
+    let clock = Clock::manual(SystemTime::UNIX_EPOCH);
+    clock.advance_to(clock.now() + Duration::from_secs(3600));
+    let _time = clock.enter();
+    let mut core = Core::new(ApproxTextEngine, Size::new(Points(584.0), Points(656.0)));
+    core.set_tokens(theme::tokens().expect("the theme reads"));
+    core.set_appearance(theme::Look::Dusk.appearance());
+    core.mount_root(&Root::new::<Ground>(|| ()));
+    let mut items = core.commit().map_or_default(|batch| batch.items);
+    let (mut at, start) = (clock.now(), clock.now());
+    let mut ground = None;
+    let mut seen = Vec::new();
+    for checkpoint in [50, 150, 250, 350, 450] {
+        while at < start + Duration::from_millis(checkpoint) {
+            at += FRAME;
+            clock.advance_to(at);
+            if core.wants_frame() {
+                core.run_frame(at);
+            }
+            core.run_component_tasks();
+            items.extend(core.commit().map_or_default(|batch| batch.items));
+        }
+        let mut styles = items.iter().filter_map(|item| match item {
+            MountItem::ViewStyle { id, style } => Some((*id, style)),
+            _ => None,
+        });
+        // The ground is the one view that ever asks for the blur, so the first one asked for.
+        let id = *ground.get_or_insert_with(|| {
+            styles
+                .clone()
+                .find_map(|(id, style)| style.windows_backdrop.map(|_| id))
+                .expect("the ground asks for the blur at first")
+        });
+        let (_, style) = styles
+            .rfind(|(node, _)| *node == id)
+            .expect("the ground's style");
+        seen.push((style.background_color.0, style.windows_backdrop.is_some()));
+        assert!(
+            !items
+                .iter()
+                .any(|item| matches!(item, MountItem::Remove { id: gone } | MountItem::Delete { id: gone } if *gone == id)),
+            "the open ground repaints in place"
+        );
+    }
+    // Dusk's `glass`, #121218 at 80%, over the blur; its `background`, #14131C, without.
+    let (glass, solid) = ((0x1212_18CC, true), (0x1413_1CFF, false));
+    assert_eq!(seen, [glass, solid, glass, solid, glass]);
 }
