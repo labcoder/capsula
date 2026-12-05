@@ -1,4 +1,5 @@
 Unicode true
+!include "FileFunc.nsh"
 Name "${PRODUCT_NAME}"
 OutFile "${SETUP_EXE}"
 InstallDir "$LOCALAPPDATA\Programs\${PRODUCT_NAME}"
@@ -38,8 +39,8 @@ Function .onVerifyInstDir
 FunctionEnd
 
 Section
-  GetFullPathName $0 "$INSTDIR\.."
-  IfErrors failed
+  ${GetParent} "$INSTDIR" $0
+  StrCmp $0 "" failed
   CreateDirectory "$0"
   IfErrors failed
   System::Call 'kernel32::CreateDirectoryW(w "$INSTDIR", p 0) i .r0'
