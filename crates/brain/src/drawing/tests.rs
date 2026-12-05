@@ -3638,7 +3638,6 @@ fn snapshots_carry_whole_logs_in_checked_chunks() {
 }
 
 #[test]
-#[test]
 fn a_cut_callout_is_named_for_its_own_step_and_not_the_next() {
     let mut drawing = Drawing::default();
     let mut store = Store::default();
@@ -3657,6 +3656,23 @@ fn a_cut_callout_is_named_for_its_own_step_and_not_the_next() {
     );
 }
 
+#[test]
+fn a_label_a_chart_measures_but_never_draws_is_not_reported_cut() {
+    let mut drawing = Drawing::default();
+    let mut store = Store::default();
+    let lines = ["l"; 20].join("\\n");
+    let chart = format!(
+        r#"{{"id":"chart","put":[{{"chart":{{"id":"c","kind":"line","box":[0,0,300,200],"x":{{"label":"{lines}"}}}}}}]}}"#
+    );
+    let out = store.run(&mut drawing, call(1, "c", args("one", &[chart])));
+    assert_eq!(
+        out.calls[0].tool_text(),
+        "drawn: [chart]; complete: drawn lists step ids, not object ids; every object those steps put was accepted for drawing; don't add an unsolicited recap of the drawing, and still answer anything else the user asked",
+        "twenty lines leave the 200 px chart no plot, so the axis label is measured but not drawn"
+    );
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "every drawing carrier in one sentinel"

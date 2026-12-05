@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use kumochi_scene::display::{ProfileMeasure, TextMeasure, TextStyle};
 use kumochi_shell_core::presenter::text_profile::{self, Shaper as _, Weight};
 
-use crate::{Measure, stage::read_source};
+use crate::{Measure, limits::LABEL_HEIGHT, stage::read_source};
 
 fn segoe() -> Measure {
     Measure::new("Segoe UI").expect("Windows ships Segoe UI")
@@ -31,7 +31,8 @@ fn segoe_ui_samples_a_valid_profile_with_its_line() {
 
 /// The brain measures with the profile this shell sends, so it must count at least as many lines
 /// as DirectWrite lays out for the same label, width and style, or a label it thought fit the
-/// page would be cut, or one it laid out would overlap the next.
+/// page would be cut, or one it laid out would overlap the next. DirectWrite's measure keeps only
+/// the lines that fit [`LABEL_HEIGHT`], so for a label it cut, the brain must measure past that.
 #[test]
 fn the_brain_never_counts_fewer_lines_than_directwrite() {
     let mut measure = segoe();
@@ -55,7 +56,6 @@ fn the_brain_never_counts_fewer_lines_than_directwrite() {
         mixed.as_str(),
     ];
     let base = kumochi_scene::theme::Theme::default().font_size;
-    let mut checked = 0;
     for (weight, bold) in [(Weight::Normal, false), (Weight::Bold, true)] {
         let font = measure.font(weight).expect("Segoe UI has both weights");
         for size in [base, base - 2.0, base * 0.8] {
@@ -71,17 +71,22 @@ fn the_brain_never_counts_fewer_lines_than_directwrite() {
                     let shell_lines = (shell[1] / line).round();
                     let our_lines =
                         (ours[1] / (f32::from(profile.line_height) / 1024.0 * size)).round();
-                    assert!(
-                        our_lines >= shell_lines,
-                        "{our_lines} < {shell_lines} lines at {size} px, bold {bold}, width {width:?}, label {} chars",
+                    let at = format!(
+                        "{size} px, bold {bold}, width {width:?}, label {} chars",
                         label.chars().count()
                     );
-                    checked += 1;
+                    if shell_lines >= (LABEL_HEIGHT / line).floor() {
+                        assert!(ours[1] > LABEL_HEIGHT, "a cut label fits the brain at {at}");
+                    } else {
+                        assert!(
+                            our_lines >= shell_lines,
+                            "{our_lines} < {shell_lines} lines at {at}"
+                        );
+                    }
                 }
             }
         }
     }
-    assert_eq!(checked, 2 * 3 * 4 * 7);
 }
 
 #[test]

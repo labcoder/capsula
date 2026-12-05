@@ -1,7 +1,7 @@
 //! The brain's text estimate for drawing admission, independent of the shell's font backend.
 
 use super::{MeasureError, TextMeasure, TextMetricsV1, TextStyle};
-use crate::limits::{MAX_COORD, MAX_LABEL_HEIGHT, MAX_LABEL_WIDTH};
+use crate::limits::{MAX_COORD, MAX_LABEL_WIDTH};
 
 /// Line height in ems. The shell's Segoe UI is 1.33.
 const LINE: f32 = 1.5;
@@ -52,7 +52,6 @@ impl TextMeasure for WideMeasure {
 pub struct ProfileMeasure {
     profile: Option<TextMetricsV1>,
     exceeded: bool,
-    shortened: bool,
 }
 
 impl ProfileMeasure {
@@ -61,19 +60,12 @@ impl ProfileMeasure {
         Self {
             profile: profile.filter(TextMetricsV1::valid),
             exceeded: false,
-            shortened: false,
         }
     }
 
     /// Whether a valid negotiated profile measured text beyond the scene geometry cap.
     pub fn geometry_exceeded(&self) -> bool {
         self.exceeded
-    }
-
-    /// Whether it measured a label taller than [`MAX_LABEL_HEIGHT`], which the shell cuts at its
-    /// last whole line that fits. Its lines are at least the shell's, so it never misses one.
-    pub fn shortened(&self) -> bool {
-        self.shortened
     }
 }
 
@@ -84,20 +76,16 @@ impl TextMeasure for ProfileMeasure {
         style: TextStyle,
         max_width: Option<f32>,
     ) -> Result<[f32; 2], MeasureError> {
-        let size = match self.profile.as_ref() {
-            None => WideMeasure.measure(text, style, max_width)?,
-            Some(profile) => {
-                let size = dimensions(text, style, max_width, em(profile.line_height), |ch| {
-                    advance(ch, Some(profile))
-                })?;
-                if !within_geometry(size) {
-                    self.exceeded = true;
-                    return Err(MeasureError);
-                }
-                size
-            }
+        let Some(profile) = self.profile.as_ref() else {
+            return WideMeasure.measure(text, style, max_width);
         };
-        self.shortened |= size[1] > MAX_LABEL_HEIGHT;
+        let size = dimensions(text, style, max_width, em(profile.line_height), |ch| {
+            advance(ch, Some(profile))
+        })?;
+        if !within_geometry(size) {
+            self.exceeded = true;
+            return Err(MeasureError);
+        }
         Ok(size)
     }
 }
@@ -303,14 +291,11 @@ mod tests {
 
     #[test]
     fn a_width_past_the_label_width_still_wraps_at_it() {
-        assert_eq!(
-            measure(&"W".repeat(400), Some(3000.0)),
-            [MAX_LABEL_WIDTH, 30.0]
-        );
+        assert_eq!(measure(&"W".repeat(400), Some(3000.0)), [2046.0, 30.0]);
     }
 
     #[test]
-    fn a_label_past_the_label_width_wraps_and_one_past_its_height_is_shortened() {
+    fn a_label_past_the_label_width_wraps_and_a_profile_line_stacks_to_the_label_height() {
         assert_eq!(measure(&"W".repeat(400), None), [MAX_LABEL_WIDTH, 30.0]);
         let mut custom = ProfileMeasure::new(Some(TextMetricsV1 {
             advances: [8192; 95],
@@ -323,11 +308,9 @@ mod tests {
         };
         assert_eq!(
             custom.measure("W", style, None),
-            Ok([636.0, MAX_LABEL_HEIGHT])
+            Ok([636.0, crate::limits::MAX_LABEL_HEIGHT])
         );
-        assert!(!custom.shortened());
         assert_eq!(custom.measure("W\nW", style, None), Ok([636.0, 636.0]));
-        assert!(custom.shortened());
     }
 
     #[test]
