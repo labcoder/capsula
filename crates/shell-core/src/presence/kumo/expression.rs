@@ -289,11 +289,6 @@ impl Animator {
         self.mood
     }
 
-    /// Seconds of slow surface drift: the motion clock, which runs only across stepped time.
-    pub(super) fn drift(&self) -> f32 {
-        drift(self.t)
-    }
-
     /// Follows the operating system's reduced-motion setting: when it's reduced, Kumo shows
     /// its mood's pose and nothing moves, and a blink under way stops at once.
     pub fn set_motion(&mut self, motion: Motion) {
@@ -330,12 +325,12 @@ impl Animator {
     /// negative or non-finite step counts as no time.
     pub fn tick(&mut self, dt: f32, level_in: f32) -> FrameState {
         let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
-        self.step(dt, self.since + dt, level_in)
+        self.step(self.t + f64::from(dt), dt, self.since + dt, level_in)
     }
 
-    /// Advances the clocks `dt` seconds and draws the ease `since` seconds after the mood
-    /// changed. Both are finite and not negative.
-    pub(super) fn step(&mut self, dt: f32, since: f32, level_in: f32) -> FrameState {
+    /// Draws motion at time `t`, steps blinks and the voice `dt` seconds, and draws the ease
+    /// `since` seconds after the mood changed. All are finite and not negative.
+    pub(super) fn step(&mut self, t: f64, dt: f32, since: f32, level_in: f32) -> FrameState {
         self.stale = false;
         let target = self.mood.pose();
         if self.reduced {
@@ -343,7 +338,7 @@ impl Animator {
             self.from = target;
             return frame(&target, 0.0, 1.0, 0.0, 0.0);
         }
-        self.t += f64::from(dt);
+        self.t = t;
         self.since = since;
         let eased = self.from.lerp(&target, eased(since));
         self.pose = if eased.distance(&target) <= SETTLED {
@@ -365,18 +360,6 @@ impl Animator {
         let open = self.blink_open();
         let moving = if live { 1.0 } else { 0.0 };
         frame(&self.pose, self.t, open, self.level * moving, moving)
-    }
-
-    pub(super) fn task_motion(&self, mood: Mood, pose: &mut FrameState) {
-        let wave = turn(self.t, 0.5).sin();
-        if mood == Mood::Working {
-            pose.body_lift += 0.02 * wave;
-        } else {
-            for eye in &mut pose.eyes {
-                eye.center.x += 0.035 * wave;
-            }
-            pose.glow_k *= 1.0 + 0.08 * wave;
-        }
     }
 
     /// How open the eyes are during a blink, ending the blink once it's over.
@@ -419,7 +402,7 @@ impl Animator {
     clippy::cast_possible_truncation,
     reason = "a fraction of one turn fits f32"
 )]
-fn turn(t: f64, hz: f32) -> f32 {
+pub(super) fn turn(t: f64, hz: f32) -> f32 {
     (t * f64::from(hz)).fract() as f32 * TAU
 }
 
@@ -429,7 +412,7 @@ fn turn(t: f64, hz: f32) -> f32 {
     clippy::cast_possible_truncation,
     reason = "the wrapped drift clock fits f32"
 )]
-fn drift(t: f64) -> f32 {
+pub(super) fn drift(t: f64) -> f32 {
     // shortcut: the surface drift jumps once per wrap of continuous motion, unseen so far;
     // wrap each noise octave on its own if it ever shows.
     (t % DRIFT_WRAP) as f32

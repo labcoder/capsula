@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::{Facts, FrameState, Mood, Motion, Presentation, Presenter, Run, Voice, Wake};
+use super::{DONE, Facts, FrameState, Mood, Motion, Presentation, Presenter, Run, Voice, Wake};
 use crate::link::LinkState;
 use crate::presence::frame_rate::{Focus, KumoRate};
 
@@ -210,60 +210,155 @@ fn every_channel_a_state_adds_eases_from_the_pose_on_screen_and_lands_exactly() 
             );
         }
     }
+    // One frame of an ease with nothing timed on top: 1 - e^(-7 s) of the way, 7 a second.
+    let mut presenter = Presenter::new(Mood::Ready, 1);
+    presenter.present(ready, at, Motion::Full, 0.0);
+    presenter.present(offline, change, Motion::Full, 0.0);
+    let one = presenter.present(offline, change + FRAME_48, Motion::Full, 0.0);
+    let left = (-7.0 * FRAME_48.as_secs_f32()).exp();
+    assert!((one.pose.opacity - (0.5 + 0.5 * left)).abs() < 1e-6);
 }
 
-/// Two seconds of a 144 Hz display's frames, presenting the frames `rate` admits in `focus`:
-/// Thinking until frame 31, Working from it. Returns each presented frame's number and pose.
-fn thinking_then_working(rate: KumoRate, focus: Focus) -> Vec<(u32, Presentation)> {
+/// A 144 Hz display's first `refreshes` frames after a start, presented as the view does: when
+/// the facts change, and on the frames `rate` admits in `focus` while the presenter asks for
+/// frames. `told` gives the facts for the start and each refresh's number. Returns each presented
+/// refresh's number and presentation.
+fn paced(
+    rate: KumoRate,
+    focus: Focus,
+    first: Mood,
+    refreshes: u32,
+    told: impl Fn(Instant, u32) -> Facts,
+) -> Vec<(u32, Presentation)> {
     let start = Instant::now();
-    let mut presenter = Presenter::new(Mood::Thinking, 1);
+    let mut presenter = Presenter::new(first, 1);
     let mut shown = vec![(
         0,
-        presenter.present(run(Run::Thinking), start, Motion::Full, 0.0),
+        presenter.present(told(start, 0), start, Motion::Full, 0.0),
     )];
-    for n in 1..=288 {
+    for n in 1..=refreshes {
         let at = start + REFRESH * n;
-        if presenter.admits(rate, focus, at, Some(REFRESH)) {
-            let facts = run(if n < 31 { Run::Thinking } else { Run::Working });
+        let asked = shown.last().map(|(_, last)| last.next_wake);
+        let facts = told(start, n);
+        // New facts present at once, as the view's effect does; otherwise only asked frames.
+        let changed = facts != told(start, n - 1);
+        if changed || asked == Some(Wake::Frame) && presenter.admits(rate, focus, at, Some(REFRESH))
+        {
             shown.push((n, presenter.present(facts, at, Motion::Full, 0.0)));
         }
     }
     shown
 }
 
-#[test]
-fn a_change_shows_the_same_pose_at_the_same_instant_at_every_cap() {
-    let focused = thinking_then_working(KumoRate::Balanced, Focus::Main);
-    let ambient = thinking_then_working(KumoRate::Balanced, Focus::Ambient);
-    let uncapped = thinking_then_working(KumoRate::Uncapped, Focus::Main);
-    // The caps fit 144 Hz at 48 and 28.8 a second; the first frame after the start always draws.
-    assert_eq!(
-        [focused.len(), ambient.len(), uncapped.len()],
-        [1 + 96, 1 + 58, 1 + 288]
-    );
-    // Every fifteenth refresh from the first is one all three present, the change's among them.
+/// The largest difference between two presentations' channels.
+fn apart(a: &Presentation, b: &Presentation) -> f32 {
+    channels(&a.pose)
+        .into_iter()
+        .zip(channels(&b.pose))
+        .fold(0.0_f32, |far, (a, b)| far.max((a - b).abs()))
+}
+
+/// Presents `told` at 28.8, 48 and 144 a second and checks that every refresh all three present
+/// shows the same pose. Returns how many refreshes were compared, how many each pace presented
+/// and the last presentation of each.
+fn same_at_every_cap(
+    first: Mood,
+    refreshes: u32,
+    told: impl Fn(Instant, u32) -> Facts + Copy,
+) -> (u32, [usize; 3], [Presentation; 3]) {
+    let paces = [
+        paced(KumoRate::Balanced, Focus::Ambient, first, refreshes, told),
+        paced(KumoRate::Balanced, Focus::Main, first, refreshes, told),
+        paced(KumoRate::Uncapped, Focus::Main, first, refreshes, told),
+    ];
+    // The start and every fifteenth refresh from the first are ones all three present.
     let mut compared = 0;
-    for (n, slow) in &ambient {
-        if n % 15 != 1 {
+    for (n, slow) in &paces[0] {
+        let shared: Vec<_> = paces[1..]
+            .iter()
+            .filter_map(|run| run.iter().find(|(m, _)| m == n).map(|(_, shown)| *shown))
+            .collect();
+        if shared.len() < 2 {
             continue;
         }
-        let pick = |run: &[(u32, Presentation)]| {
-            run.iter()
-                .find(|(m, _)| m == n)
-                .map(|(_, shown)| *shown)
-                .expect("a shared refresh")
-        };
-        for other in [pick(&focused), pick(&uncapped)] {
-            assert_eq!(other.state, slow.state, "frame {n}");
-            let off = channels(&other.pose)
-                .into_iter()
-                .zip(channels(&slow.pose))
-                .fold(0.0_f32, |far, (a, b)| far.max((a - b).abs()));
-            assert!(off < 1e-5, "frame {n}: {off} apart");
+        for other in shared {
+            assert_eq!(other.state, slow.state, "{first:?}, refresh {n}");
+            let off = apart(&other, slow);
+            assert!(off < 1e-5, "{first:?}, refresh {n}: {off} apart");
         }
         compared += 1;
     }
-    assert_eq!(compared, 20);
+    (
+        compared,
+        paces.each_ref().map(Vec::len),
+        paces
+            .each_ref()
+            .map(|run| run.last().expect("a first frame").1),
+    )
+}
+
+/// Checks that every pace came to rest on the same pose.
+fn rest_alike(lasts: &[Presentation; 3]) {
+    for last in lasts {
+        assert_ne!(
+            last.next_wake,
+            Wake::Frame,
+            "{:?} comes to rest",
+            last.state
+        );
+        let off = apart(last, &lasts[0]);
+        assert!(off < 1e-5, "{:?}: rests {off} apart", last.state);
+    }
+}
+
+#[test]
+fn a_change_shows_the_same_pose_at_the_same_instant_at_every_cap() {
+    // Thinking turns Working on refresh 33, between the 48 and 28.8 a second paces' frames. The
+    // caps fit 144 Hz at every fifth and third refresh; the first after the start always draws.
+    let task = |_, n| run(if n < 33 { Run::Thinking } else { Run::Working });
+    let (compared, presented, _) = same_at_every_cap(Mood::Thinking, 288, task);
+    assert_eq!((compared, presented), (22, [2 + 58, 2 + 96, 1 + 288]));
+    // Events 10 ms after the start, so their deadlines fall between refreshes and each pace first
+    // presents after one on a different refresh: a hop that runs out into Ready, and a failure
+    // whose motion ends.
+    let off_grid = |start: Instant| start + Duration::from_millis(10);
+    let hop = move |start, _| run(Run::Done(off_grid(start)));
+    let (compared, _, rests) = same_at_every_cap(Mood::Done, 432, hop);
+    assert_eq!(compared, 25);
+    rest_alike(&rests);
+    let failure = move |start, _| run(Run::Failed(off_grid(start)));
+    let (compared, _, rests) = same_at_every_cap(Mood::Failed, 864, failure);
+    assert_eq!(compared, 50);
+    rest_alike(&rests);
+}
+
+#[test]
+fn a_hop_hands_its_dark_light_to_ready_and_eases_its_smile_from_the_deadline() {
+    let at = Instant::now();
+    let done = run(Run::Done(at));
+    let mut presenter = Presenter::new(Mood::Done, 1);
+    let mut light = f32::INFINITY;
+    for frame in 0..=120_u32 {
+        let now = at + FRAME_48 * frame;
+        let shown = presenter.present(done, now, Motion::Full, 0.0);
+        assert!(
+            shown.pose.glow_k <= light + 1e-6,
+            "frame {frame}: the light came back, {} after {light}",
+            shown.pose.glow_k
+        );
+        light = shown.pose.glow_k;
+        // The 73rd frame is the first past the hop's end, 20.8 ms after it.
+        if frame == 73 {
+            let after = (now - at).as_secs_f32() - DONE.as_secs_f32();
+            assert_eq!(shown.state, Mood::Ready);
+            let smile = shown.pose.eyes[0].smile;
+            assert!(
+                (smile - (-7.0 * after).exp()).abs() < 1e-5,
+                "{smile} {after} s after the deadline"
+            );
+        }
+    }
+    assert_eq!(light, 0.0);
 }
 
 #[test]
@@ -279,16 +374,15 @@ fn the_drift_clock_runs_on_through_a_task_and_holds_once_a_failure_settles() {
     assert!((last.pose.time - 3.0).abs() < 1e-4, "{}", last.pose.time);
 
     // A failure first shown a second after it happened: the rain counts from the failure, the
-    // drift from the first frame.
+    // drift from the first frame, and the drift stops where the failure's motion ends.
     let failed = run(Run::Failed(at));
     let first = at + Duration::from_secs(1);
     let mut presenter = Presenter::new(Mood::Failed, 1);
     let mut shown = presenter.present(failed, first, Motion::Full, 0.0);
     let mut rained = 0;
     let mut frame = 0_u32;
-    let moving = loop {
-        let now = first + FRAME_48 * frame;
-        let age = (now - at).as_secs_f32();
+    while shown.next_wake == Wake::Frame {
+        let age = (first + FRAME_48 * frame - at).as_secs_f32();
         assert!((shown.pose.time - (age - 1.0)).abs() < 1e-4, "{age}: drift");
         if shown.pose.rain > 0.0 {
             assert!((shown.pose.rain_secs - age).abs() < 1e-6, "{age}: rain");
@@ -297,24 +391,12 @@ fn the_drift_clock_runs_on_through_a_task_and_holds_once_a_failure_settles() {
             assert_eq!(shown.pose.rain_secs, 0.0, "{age}: dry");
         }
         frame += 1;
-        let next = presenter.present(failed, first + FRAME_48 * frame, Motion::Full, 0.0);
-        if next.next_wake != Wake::Frame {
-            break std::mem::replace(&mut shown, next);
-        }
-        shown = next;
-    };
+        assert!(frame <= 300, "still moving {age} s after the failure");
+        shown = presenter.present(failed, first + FRAME_48 * frame, Motion::Full, 0.0);
+    }
     assert!(rained > 100, "{rained} frames of rain");
-    // The settled frame keeps the drift where the motion left it, one frame on, and holds it.
-    let settled = shown;
-    assert_eq!(settled.next_wake, Wake::None);
-    let gap = FRAME_48.as_secs_f32();
-    assert!(
-        (settled.pose.time - (moving.pose.time + gap)).abs() < 1e-4,
-        "{} after {}",
-        settled.pose.time,
-        moving.pose.time
-    );
-    assert!(settled.pose.time > 3.9, "{}", settled.pose.time);
+    assert_eq!(shown.next_wake, Wake::None);
+    assert!((shown.pose.time - 4.0).abs() < 1e-4, "{}", shown.pose.time);
     let later = presenter.present(failed, at + Duration::from_secs(60), Motion::Full, 0.0);
-    assert_eq!(later, settled);
+    assert_eq!(later, shown);
 }

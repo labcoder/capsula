@@ -259,8 +259,8 @@ Done. With full motion a Ready presenter sleeps between short blinks.
 A presentation steps motion only across a gap the one before it asked a frame for. After a rest,
 whether a deadline's wake or new facts after no wake at all, it steps nothing, so a state that
 changes after any rest eases from the pose on screen instead of landing on its target at once.
-A notice's age is still read from `now`. A gap that ends in a new state steps nothing: the
-new state starts easing from the last pose drawn, however late the frame came, and an ease the
+A notice's age is still read from `now`. A gap that ends in a new state doesn't count toward its ease: the
+face starts easing from the last pose drawn, however late the frame came, and an ease the
 late frame cut short isn't finished unseen. An animator made in a voice mood starts that
 mood's blink schedule, as one that changes to it does. Tests hold the rules: Listening after
 three seconds of rest starts from Ready's eyes, which failed while the first frame stepped the
@@ -270,39 +270,50 @@ pose has settled keeps bobbing; and a Kumo that starts in Listening blinks.
 
 ### The presenter's clock
 
-`Presenter` runs on an absolute clock. A state change eases from the pose on screen, and what
-any later instant shows is a function of the seconds since the change, read off that clock. It
-isn't a sum of the frames that happened to be drawn, so the 60 and 30 caps, which a 144 Hz
-display fits to 48 and 28.8 frames a second, show the same pose at the same instant as every
-refresh would, and land at the same time. The presenter owns the pacing too: `admits` says
-which display frames the cap for Kumo's focus lets through
-([frame-rate.md](frame-rate.md#kumos-rate)), and a presentation that asks for a frame arms it.
-The face's delta-stepped `Animator` sits inside, out of reach, so the two clocks can't mix: one
-pose table and one `FrameState` serve both.
+`Presenter` runs on an absolute clock. What an instant shows is a function of the seconds since
+the last change of state and of each state's own clock. It isn't a sum of the frames that
+happened to be drawn, so the 60 and 30 caps, which a 144 Hz display fits to 48 and 28.8 frames a
+second, show the same pose at the same instant as every refresh would, and land at the same
+time. The presenter owns the pacing too: `admits` says which display frames the cap for Kumo's
+focus lets through ([frame-rate.md](frame-rate.md#kumos-rate)), and a presentation that asks
+for a frame arms it. The face's delta-stepped `Animator` sits inside, out of reach, so the two
+clocks can't mix: one pose table and one `FrameState` serve both.
 
 - **What eases.** Besides the face, each state adds an accent: Ready's dark light, Listening's
   and Needs you's lift, Speaking's mouth, Thinking's lower right lid, Done's smile, Something
-  failed's droop and sag, Offline's grey half opacity and Quiet's 0.8. Accents ease with the face,
-  at the same rate and landing rule, so no channel jumps on a change and each lands exactly on
-  its target. A state with no loop of its own (Offline, Quiet, a notice past its motion) still
-  eases in, then asks for nothing. Under reduced motion a change shows its target at once.
-- **What doesn't.** Time-driven motion rides on top, unchanged by the ease: Done's hop and its
-  light's fade (from the completion's time), Needs you's pulse, the rain and the failure's sag,
-  Thinking's lean and Working's bob.
-- **Clocks.** The motion clock steps only across gaps the presenter asked frames for, a change of
-  state included, so a bob or lean keeps its phase through a change. `FrameState::time`, the
-  surface drift, is that clock: it runs on through a task, never wraps per turn, and holds where
-  motion left it through rest. The rain falls by its own clock, `rain_secs`, the seconds since
-  the failure, which is 0 while dry.
+  failed's droop, Offline's grey half opacity and Quiet's 0.8. A state's own motion belongs to
+  its accent too: Done's hop and fading light, Needs you's pulse, the rain and the failure's
+  sag, Thinking's lean and Working's bob. A change eases the accent from what the state before
+  showed at that instant, at the face's rate and landing rule, so no channel jumps, not even
+  mid-motion, and each lands exactly. A state with no loop of its own (Offline, Quiet, a notice
+  past its motion) still eases in, then asks for nothing. Under reduced motion a change shows
+  its target at once.
+- **When a change happens.** A change starts when the presenter sees it, except a hop that runs
+  out: that one starts at the hop's deadline, whichever frame first shows it.
+- **Clocks.** The motion clock runs only while a state moves on its own (the voice states,
+  Thinking, Working, the hop, the pulse and the rain), and only inside that motion's window, so
+  it stops exactly where a notice's motion ends and keeps a bob's or lean's phase through a
+  change. `FrameState::time`, the surface drift, is that clock: it runs on through a task, never
+  wraps per turn, and holds through rest. The rain falls by its own clock, `rain_secs`, the
+  seconds since the failure, which is 0 while dry.
+- **What still steps by frames.** The face's ease starts from the last pose drawn, so nothing
+  jumps when a frame comes late (above). A change made mid-ease can therefore differ between
+  paces by at most one frame's ease, until it lands. Blinks and the voice level step by the gaps
+  between frames.
 
-Tests drive the presenter at 48 a second: each accent and the face starting from the pose on
-screen, part of the way one frame later and exactly on target once landed, with a still state
-then drawing nothing new; Thinking turning Working on a refresh all three paces present, with
-every shared refresh's pose the same at 48, 28.8 and 144 a second; and the drift running three
-seconds through Thinking and holding when a failure first shown a second late settles, while
-its rain counts from the failure. Each failed on the model before the presenter: accents snapped,
-the still states snapped in, a change dropped the gap from the motion clock, and the drift
-wrapped every two seconds and fell to 0 on settling.
+Tests drive the presenter at 48 a second:
+- Each accent and the face start from the pose on screen, are exactly one frame's ease along
+  after a frame, and land exactly; a still state then draws nothing new.
+- At 48, 28.8 and 144 a second, every refresh all three present shows the same pose: Thinking
+  turning Working, a hop running out into Ready, and a failure's motion ending, with the
+  deadlines falling between refreshes.
+- Done's light never comes back as Ready takes over, and its smile eases from the deadline.
+- The drift runs three seconds through Thinking. For a failure first shown a second late, the
+  drift stops exactly where the motion ends, while the rain counts from the failure.
+
+Each failed on the model before the presenter: accents snapped, the still states snapped in, a
+change dropped the gap from the motion clock, and the drift wrapped every two seconds and fell
+to 0 on settling.
 
 `presence::kumo::task::Attention` follows the NativeShell reducer's link events. Settings
 identify Kumo's main thread; only the brain's latest live run on another thread contributes

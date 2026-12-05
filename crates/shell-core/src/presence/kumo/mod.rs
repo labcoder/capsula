@@ -130,12 +130,18 @@ impl Presentation {
     }
 }
 
-/// What the ten states add to the face, eased on a state change like the face is.
+/// What the ten states add to the face, eased on a state change like the face is. A state's own
+/// motion (Done's hop, Needs you's pulse, the rain and sag, Thinking's lean and Working's bob) is
+/// part of it, so a change eases from whatever that motion showed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Accent {
     /// The share of the face's inner light that shows: none in Ready.
     light: f32,
+    /// Light on top of that: Needs you's pulse.
+    glow: f32,
     lift: f32,
+    /// Both eyes' sideways lean.
+    lean: f32,
     smile: f32,
     droop: f32,
     /// How much further the right lid comes down: Thinking's asymmetry.
@@ -144,20 +150,25 @@ struct Accent {
     mouth: f32,
     opacity: f32,
     saturation: f32,
+    rain: f32,
 }
 
 impl Accent {
     const PLAIN: Self = Self {
         light: 1.0,
+        glow: 0.0,
         lift: 0.0,
+        lean: 0.0,
         smile: 0.0,
         droop: 0.0,
         skew: 0.0,
         mouth: 0.0,
         opacity: 1.0,
         saturation: 1.0,
+        rain: 0.0,
     };
 
+    /// A state's accent at rest.
     const fn of(state: Mood) -> Self {
         let plain = Self::PLAIN;
         match state {
@@ -200,24 +211,28 @@ impl Accent {
         }
     }
 
-    fn channels(self) -> [f32; 8] {
+    fn channels(self) -> [f32; 11] {
         [
             self.light,
+            self.glow,
             self.lift,
+            self.lean,
             self.smile,
             self.droop,
             self.skew,
             self.mouth,
             self.opacity,
             self.saturation,
+            self.rain,
         ]
     }
 
     /// Puts this accent on the face's `pose`, the mouth opening further with the voice's `level`.
     fn apply(self, pose: &mut FrameState, level: f32) {
-        pose.glow_k *= self.light;
+        pose.glow_k = pose.glow_k * self.light + self.glow;
         pose.body_lift = self.lift;
         for eye in &mut pose.eyes {
+            eye.center.x += self.lean;
             eye.smile = self.smile;
             eye.droop = self.droop;
         }
@@ -225,22 +240,37 @@ impl Accent {
         pose.mouth = self.mouth * (1.0 + 3.0 * level);
         pose.opacity = self.opacity;
         pose.saturation = self.saturation;
+        pose.rain = self.rain;
     }
 
     /// `self` eased toward `to` by `k`, landing on `to` once no channel is visibly off.
     fn toward(self, to: Self, k: f32) -> Self {
         let (from, to_channels) = (self.channels(), to.channels());
-        let [light, lift, smile, droop, skew, mouth, opacity, saturation] =
-            std::array::from_fn(|i| math::mix(from[i], to_channels[i], k));
-        let eased = Self {
+        let [
             light,
+            glow,
             lift,
+            lean,
             smile,
             droop,
             skew,
             mouth,
             opacity,
             saturation,
+            rain,
+        ] = std::array::from_fn(|i| math::mix(from[i], to_channels[i], k));
+        let eased = Self {
+            light,
+            glow,
+            lift,
+            lean,
+            smile,
+            droop,
+            skew,
+            mouth,
+            opacity,
+            saturation,
+            rain,
         };
         let off = eased
             .channels()
@@ -255,20 +285,71 @@ impl Accent {
     }
 }
 
+/// When a state moves on its own, which is when the motion clock runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Moves {
+    Not,
+    Until(Instant),
+    On,
+}
+
+impl Moves {
+    fn of(state: Mood, since: Instant, motion: Motion) -> Self {
+        if motion == Motion::Reduced {
+            return Self::Not;
+        }
+        match state {
+            Mood::Listening | Mood::Speaking | Mood::Thinking | Mood::Working => Self::On,
+            Mood::Done => Self::Until(since + DONE),
+            Mood::NeedsYou => Self::Until(since + NEEDS_YOU),
+            Mood::Failed => Self::Until(since + FAILED),
+            Mood::Ready | Mood::Offline | Mood::Quiet => Self::Not,
+        }
+    }
+
+    /// How long it moves between `from` and `to`.
+    fn within(self, from: Instant, to: Instant) -> Duration {
+        let end = match self {
+            Self::Not => return Duration::ZERO,
+            Self::Until(end) => to.min(end),
+            Self::On => to,
+        };
+        end.saturating_duration_since(from)
+    }
+
+    fn at(self, now: Instant) -> bool {
+        match self {
+            Self::Not => false,
+            Self::Until(end) => now < end,
+            Self::On => true,
+        }
+    }
+}
+
 /// Kumo on an absolute clock: the ten states' projection of the face, the wake each asks for
-/// and the pace its frames keep. A state change eases from the pose on screen over the seconds
-/// since the change, so what an instant shows doesn't depend on which frames the cap let through.
+/// and the pace its frames keep. A state change eases over the seconds since it, from what the
+/// state before showed at that instant, and a state's motion runs on a clock that counts only
+/// its own window, so what an instant shows doesn't depend on which frames the cap let through.
 /// The face's delta-stepped [`Animator`] sits inside, out of reach.
 #[derive(Debug)]
 pub struct Presenter {
     animator: Animator,
-    /// The accent last drawn, and the one drawn when the state last changed.
-    accent: Accent,
+    /// The accent when the state last changed, and when that was.
     accent_from: Accent,
     changed_at: Option<Instant>,
+    /// The state's event and motion preference as last presented.
+    since: Option<Instant>,
+    motion: Motion,
+    /// How long states have moved on their own, counted up to `moved_until`, and when the state
+    /// last presented moves.
+    moved: Duration,
+    moved_until: Option<Instant>,
+    moves: Moves,
+    /// The failure whose rain shows.
+    rain_at: Option<Instant>,
     sampled_at: Option<Instant>,
     blink_at: Option<Instant>,
-    /// Whether the last presentation asked for a frame, so the gap since it was motion.
+    /// Whether the last presentation asked for a frame, so the gap since it steps blinks.
     framed: bool,
     frames: FrameLoop,
 }
@@ -278,9 +359,14 @@ impl Presenter {
     pub fn new(state: Mood, seed: u32) -> Self {
         Self {
             animator: Animator::new(state, seed),
-            accent: Accent::of(state),
             accent_from: Accent::of(state),
             changed_at: None,
+            since: None,
+            motion: Motion::Full,
+            moved: Duration::ZERO,
+            moved_until: None,
+            moves: Moves::Not,
+            rain_at: None,
             sampled_at: None,
             blink_at: None,
             framed: false,
@@ -298,7 +384,7 @@ impl Presenter {
         voice_level: f32,
     ) -> Presentation {
         let state = facts.mood(now);
-        // Rest moves nothing: only a gap the last presentation asked a frame for steps motion.
+        // Rest moves nothing: only a gap the last presentation asked a frame for steps a blink.
         let last = self.sampled_at.replace(now).filter(|_| self.framed);
         let dt = last.map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f32());
         let level = if voice_level.is_finite() {
@@ -307,25 +393,29 @@ impl Presenter {
             0.0
         };
         let full = motion == Motion::Full;
-        if state != self.animator.mood() {
-            self.animator.set_mood(state);
-            self.accent_from = self.accent;
-            self.changed_at = Some(now);
-        }
-        let eased = self
-            .changed_at
-            .map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f32());
         let since = match facts.run {
             Run::Done(at) | Run::NeedsYou(at) | Run::Failed(at) => at,
             Run::None | Run::Thinking | Run::Working => now,
         };
-        let age = now.saturating_duration_since(since);
-        // A settled notice stops its own motion; a change into it still eases.
-        let settled = match state {
-            Mood::NeedsYou => age >= NEEDS_YOU,
-            Mood::Failed => age >= FAILED,
-            _ => false,
+        let was = self.animator.mood();
+        // A hop that ran out ended at its deadline, whichever frame first shows it.
+        let at = match self.since {
+            Some(hop) if was == Mood::Done && state != was && now >= hop + DONE => hop + DONE,
+            _ => now,
         };
+        if let Some(counted) = self.moved_until.replace(now) {
+            self.moved += self.moves.within(counted, at);
+        }
+        if state != was {
+            let age = at.saturating_duration_since(self.since.unwrap_or(at));
+            self.accent_from = self.shown(self.target(was, age, self.motion), at);
+            self.animator.set_mood(state);
+            self.changed_at = Some(at);
+        }
+        self.moves = Moves::of(state, since, motion);
+        self.moved += self.moves.within(at, now);
+        self.since = Some(since);
+        self.motion = motion;
         self.animator.set_motion(motion);
         let mut next_wake = Wake::None;
         if full && state == Mood::Ready {
@@ -340,44 +430,30 @@ impl Presenter {
         } else {
             self.blink_at = None;
         }
-        let mut pose = self.animator.step(dt, eased, level);
-        let target = Accent::of(state);
+        let eased = self
+            .changed_at
+            .map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f32());
+        let mut pose = self
+            .animator
+            .step(self.moved.as_secs_f64(), dt, eased, level);
+        let target = self.target(state, now.saturating_duration_since(since), motion);
         if !full {
             self.accent_from = target;
         }
-        self.accent = self.accent_from.toward(target, expression::eased(eased));
-        if self.animator.is_animating() || self.accent != target {
+        let accent = self.shown(target, now);
+        if self.animator.is_animating() || accent != target || self.moves.at(now) {
             next_wake = Wake::Frame;
         }
-        self.accent.apply(&mut pose, if full { level } else { 0.0 });
-        pose.time = self.animator.drift();
-        match state {
-            Mood::Thinking | Mood::Working if full => {
-                self.animator.task_motion(state, &mut pose);
-                next_wake = Wake::Frame;
-            }
-            Mood::Done if full => {
-                let progress = age.as_secs_f32() / DONE.as_secs_f32();
-                pose.glow_k *= 1.0 - progress;
-                pose.body_lift += (progress * std::f32::consts::PI).sin() * 0.075;
-                next_wake = Wake::Frame;
-            }
-            Mood::Done => next_wake = Wake::At(since + DONE),
-            Mood::NeedsYou if full && !settled => {
-                let pulse = (age.as_secs_f32() * std::f32::consts::PI * 0.75).sin();
-                pose.glow_k += pulse * pulse * 0.6;
-                next_wake = Wake::Frame;
-            }
-            Mood::Failed if full && !settled => {
-                let secs = age.as_secs_f32();
-                pose.rain = (4.0 - secs).clamp(0.0, 1.0);
-                if pose.rain > 0.0 {
-                    pose.rain_secs = secs;
-                }
-                pose.body_lift -= (1.0 - secs / 5.0) * 0.02;
-                next_wake = Wake::Frame;
-            }
-            _ => {}
+        if state == Mood::Done && !full {
+            next_wake = Wake::At(since + DONE);
+        }
+        accent.apply(&mut pose, if full { level } else { 0.0 });
+        pose.time = expression::drift(self.moved.as_secs_f64());
+        if state == Mood::Failed {
+            self.rain_at = Some(since);
+        }
+        if let Some(fell) = self.rain_at.filter(|_| accent.rain > 0.0) {
+            pose.rain_secs = now.saturating_duration_since(fell).as_secs_f32();
         }
         self.framed = next_wake == Wake::Frame;
         if self.framed {
@@ -403,6 +479,46 @@ impl Presenter {
     ) -> bool {
         rate.cap(focus)
             .is_none_or(|cap| self.frames.frame(now, cap, refresh).is_some())
+    }
+
+    /// What shows at `at` of the way from the last change's accent to `target`.
+    fn shown(&self, target: Accent, at: Instant) -> Accent {
+        let k = self.changed_at.map_or(1.0, |changed| {
+            expression::eased(at.saturating_duration_since(changed).as_secs_f32())
+        });
+        self.accent_from.toward(target, k)
+    }
+
+    /// `state`'s accent `age` into its event, with its own motion at the motion clock's time.
+    fn target(&self, state: Mood, age: Duration, motion: Motion) -> Accent {
+        let mut accent = Accent::of(state);
+        if motion == Motion::Reduced {
+            return accent;
+        }
+        let wave = expression::turn(self.moved.as_secs_f64(), 0.5).sin();
+        let secs = age.as_secs_f32();
+        match state {
+            Mood::Thinking => {
+                accent.lean = 0.035 * wave;
+                accent.light *= 1.0 + 0.08 * wave;
+            }
+            Mood::Working => accent.lift += 0.02 * wave,
+            Mood::Done => {
+                let progress = (secs / DONE.as_secs_f32()).min(1.0);
+                accent.light *= 1.0 - progress;
+                accent.lift += (progress * std::f32::consts::PI).sin() * 0.075;
+            }
+            Mood::NeedsYou if age < NEEDS_YOU => {
+                let pulse = (secs * std::f32::consts::PI * 0.75).sin();
+                accent.glow = pulse * pulse * 0.6;
+            }
+            Mood::Failed if age < FAILED => {
+                accent.rain = (4.0 - secs).clamp(0.0, 1.0);
+                accent.lift -= (1.0 - secs / 5.0) * 0.02;
+            }
+            _ => {}
+        }
+        accent
     }
 }
 
