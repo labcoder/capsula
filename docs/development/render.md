@@ -610,9 +610,10 @@ nothing settles.
 
 ## The text measure
 
-`Measure` (`measure.rs`) is a `TextMeasure` on DirectWrite for the preparation worker. Nothing
-makes one yet: a later part wires it in, made inside the worker's job, as the GPUI measure is,
-so no COM object crosses a thread. Its shaping is `Shaper` in
+`Measure` (`measure.rs`) is a `TextMeasure` on DirectWrite for the preparation worker. The
+NativeShell shell's preparation threads each make one on themselves, and its text profile makes
+one on its probe's thread ([shell-nsh.md](shell-nsh.md#the-drawing-owners-port)), so no COM object
+crosses a thread. Its shaping is `Shaper` in
 `stage/platform/windows/text.rs`; off Windows `Measure::new` is refused.
 
 - **The family.** `new(family)` refuses a family the system's collection doesn't hold, since
