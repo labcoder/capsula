@@ -1083,13 +1083,13 @@ sent the current `Incomplete { remaining }`, once, answered `Erasing` with that 
 is answered `Busy`. The retry's result goes to the connection that asked with its request, and a
 shell that reconnects is told the state as it stands, a finished retry's included, with no request.
 Each status write is bounded by the handshake timeout. The erase's result decides: on
-`Complete { remote_confirmed }` maintenance ends whether or not a shell heard it, its capability is
+`Complete { remote_confirmed, others }` maintenance ends whether or not a shell heard it, its capability is
 deleted, and the same pipes serve the ordinary start, which publishes a new one. Nothing is logged
 or tapped until then, so an erase writes no new log. A start that can't read the markers refuses to
 open anything.
 
 The first ordinary connection after a completed erase in the same process gets
-`ProfileErase { request: None, state: Complete { remote_confirmed } }` as its first control frame,
+`ProfileErase { request: None, state: Complete { remote_confirmed, others } }` as its first control frame,
 once. It's kept only in memory: a start that exits before a shell connects loses only that notice.
 A start that didn't erase never sends it.
 

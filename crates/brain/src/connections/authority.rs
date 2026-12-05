@@ -635,6 +635,20 @@ impl Authority {
         )?)
     }
 
+    /// Whether this authority has any row for `generation`, quarantined or swept included. A v6
+    /// authority records a generation before writing it and keeps the row, so without one its
+    /// names were never written through this file.
+    ///
+    /// # Errors
+    /// Fails on a SQLite failure.
+    pub(crate) fn recorded(&self, generation: Generation) -> Result<bool, AuthorityError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM generations WHERE generation = ?1)",
+            [generation.0.as_slice()],
+            |row| row.get(0),
+        )?)
+    }
+
     /// # Errors
     /// Fails on a SQLite failure or a missing or invalid row.
     pub(crate) fn current(&self, kind: Kind) -> Result<Current, AuthorityError> {

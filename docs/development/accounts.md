@@ -1267,21 +1267,41 @@ unerasable (OSC-1352). A v5 authority's erase pass changes no row and deletes no
 `Remains`, and Connections remain until `credentials.db` is gone. A v6 copy's references are quarantined
 at its first open and released only to the file whose custody wrote them.
 
-A pathname stamp says nothing about ownership: a profile that moved keeps its old path in its
-stamps, a fresh profile at that path would match them, and this profile's own names may carry a
-path it no longer has. Each listed name is classified on its own:
+A pathname stamp says nothing about ownership, in either direction: a profile that moved keeps
+its old path in its stamps, a fresh profile at that path would match them, this profile's own
+names may carry a path it no longer has, and one folder has several spellings (a short name, a
+drive letter, the `LOCALAPPDATA` value it was started with). So stamps decide nothing here.
+The profile being erased is its v6 authority file (owner, OSC-1366). That file records every
+generation before writing it and keeps the row after the sweep, Swept rows included, and
+generations are 128-bit random, so a name it has no row for was never written through it. Each
+listed name is classified on its own:
 
-- A generation name with an admitted row: deleted. A quarantined row isn't admitted until the
-  custody proof releases it.
-- Any other generation name, and with no authority any name earlier builds wrote: left
-  untouched whatever its stamp says, and the erase stays `Remains`, which reports
-  **Connections remaining**. It may be this profile's from before its `credentials.db` was lost
-  and recreated, including as v6.
+- A generation name with an admitted row: deleted, including a Swept generation whose name came
+  back. A quarantined row isn't admitted until the custody proof releases it.
+- A generation name with a quarantined row: left untouched, and the erase stays `Remains`,
+  which reports **Connections remaining**: it may be this profile's from before its custody
+  changed. `all_swept` also counts a quarantined reference that still has chunks.
+- A generation name the v6 authority has no row for at all: another authority file's, live or
+  gone, whatever its stamp says. It's never touched and doesn't keep the erase owed.
+- With no authority (`credentials.db` missing while the erase is owed), every generation name
+  and every name earlier builds wrote is left untouched and keeps the erase owed: there's no
+  record to tell them apart.
 - With a v6 authority, other listed names, including those earlier builds wrote, are ignored: v6
   never writes them.
 
+A clean verifying pass also returns how many names it skipped as another file's, counted from
+the same listing it classified, never from a later one, so a name of this profile's that comes
+back afterwards is never counted as someone else's. Maintenance keeps that count in the length of
+the `.proved` marker it makes before deleting the authority, one byte more than the count, so a
+resume after a crash reports the proof's count without asking the store again (and without
+judging names it can no longer classify). An empty `.proved`, left by a stop between making the
+name and setting its length, proves nothing: the authority is still there, and the erase verifies
+again. `Complete { remote_confirmed, others }` carries it, and shell-core has the user's words
+for it ready for the Delete everything screen: that many other Kumochi sign-in entries were left
+in Credential Manager, weren't created by this profile and weren't touched
+(`erase-others-left`, `Strings::erase_others_left`).
+
 What this costs: names only a path stamp tied to the profile are no longer erased, and a profile
-created before v6 can't use Delete everything at all. Any other profile's generation names under
-the same service keep the erase incomplete too, because nothing tells them from this profile's.
-Delete everything reports these as remaining until they're removed in Credential Manager or by
-the profile that wrote them.
+created before v6 can't use Delete everything at all. Names an earlier `credentials.db` in the
+same folder wrote are counted as another profile's: once that file is gone, nothing can tell them
+from a different profile's, and only the user can remove them, in Credential Manager.

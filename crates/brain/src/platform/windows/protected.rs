@@ -106,6 +106,13 @@ pub(crate) fn private_dir(held: &File) -> Result<(), Untrusted> {
 /// left there. Nothing at `path` is truncated or followed: an existing one must be a plain file
 /// with no other name, trusted like a held file. Its parent must be held.
 pub(crate) fn mark(path: &Path) -> Result<(), Untrusted> {
+    mark_len(path, 0)
+}
+
+/// [`mark`], then sets the marker's length to `len`, an empty one an earlier stop left included:
+/// a length is read through the handle [`marker`] opens, which has no access to the bytes. The
+/// name exists before the length does, so a reader must give an empty marker no meaning.
+pub(crate) fn mark_len(path: &Path, len: u64) -> Result<(), Untrusted> {
     let options = |create: bool| {
         let mut options = File::options();
         options
@@ -122,6 +129,9 @@ pub(crate) fn mark(path: &Path) -> Result<(), Untrusted> {
     }
     .map_err(|_| Untrusted::Io)?;
     check_marker(&marker, path)?;
+    if len > 0 {
+        marker.set_len(len).map_err(|_| Untrusted::Io)?;
+    }
     marker.sync_all().map_err(|_| Untrusted::Io)
 }
 

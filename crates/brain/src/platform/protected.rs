@@ -122,6 +122,10 @@ mod unsupported {
         Err(Untrusted::Unsupported)
     }
 
+    pub(crate) fn mark_len(_: &Path, _: u64) -> Result<(), Untrusted> {
+        Err(Untrusted::Unsupported)
+    }
+
     /// No marker reads as none, so a profile that never owed anything opens; one that exists
     /// can't be trusted here, so it never reads as nothing owed.
     pub(crate) fn marker(path: &Path) -> Result<Option<File>, Untrusted> {
@@ -253,9 +257,9 @@ mod unsupported {
 #[cfg(not(windows))]
 pub(crate) use unsupported::{
     check_model_final, create_model_dir, create_model_write, discard_model, hold_model_chain,
-    hold_model_creation, hold_or_create_plain, hold_plain, keep_model_final, mark, marker,
-    model_file, model_final, open_model_write, publish_model, remove_model_tree, remove_tree,
-    resume_model_write, unmark, validate_model_path,
+    hold_model_creation, hold_or_create_plain, hold_plain, keep_model_final, mark, mark_len,
+    marker, model_file, model_final, open_model_write, publish_model, remove_model_tree,
+    remove_tree, resume_model_write, unmark, validate_model_path,
 };
 
 #[cfg(target_os = "macos")]

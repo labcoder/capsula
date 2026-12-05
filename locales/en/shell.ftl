@@ -365,6 +365,10 @@ error-config-unreadable = Your settings file can't be read, so changes aren't sa
 # Delete everything
 
 erase-too-old = This profile was made by an older version of { $app } and can't be erased, so nothing was deleted. Start a fresh profile instead.
+erase-others-left = { $count ->
+    [one] 1 other { $app } sign-in entry was left in Windows Credential Manager. This profile didn't create it, so it wasn't touched. It may belong to another copy of { $app } or an earlier install.
+   *[other] { $count } other { $app } sign-in entries were left in Windows Credential Manager. This profile didn't create them, so they weren't touched. They may belong to another copy of { $app } or an earlier install.
+}
 
 # Onboarding
 

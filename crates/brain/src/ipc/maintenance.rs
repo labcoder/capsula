@@ -23,8 +23,8 @@ use crate::tap::Tap;
 /// How a maintenance start ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Maintained {
-    /// The erase finished; the ordinary start goes on with the same pipes.
-    Complete,
+    /// The erase finished with this `Complete`; the ordinary start goes on with the same pipes.
+    Complete(EraseState),
     /// The shell quit, came from another build, or never came: the erase stays owed.
     Quit,
 }
@@ -114,7 +114,7 @@ impl Pipes {
                 accepted = self.control.connect() => accepted?,
                 _ = owed.finish(0), if owed.running.is_some() => {
                     if owed.complete() {
-                        return Ok(Maintained::Complete);
+                        return Ok(Maintained::Complete(owed.state));
                     }
                     continue;
                 }
@@ -141,7 +141,7 @@ impl Pipes {
             }
             // The erase's result decides, whether or not its status reached the shell.
             if owed.complete() {
-                return Ok(Maintained::Complete);
+                return Ok(Maintained::Complete(owed.state));
             }
         }
     }
@@ -185,7 +185,7 @@ impl Pipes {
                     request = owed.finish(connection), if owed.running.is_some() => {
                         let sent = status(&mut control_out, tap, request, owed.state).await;
                         if owed.complete() {
-                            return Ok(Some(Maintained::Complete));
+                            return Ok(Some(Maintained::Complete(owed.state)));
                         }
                         sent?;
                         told = owed.told();

@@ -73,7 +73,7 @@ fn erase_without_protected_files_refuses_without_changes() {
 
 #[cfg(windows)]
 #[test]
-fn recorded_names_go_and_a_name_without_a_row_keeps_the_erase_owed() {
+fn recorded_names_go_and_a_name_without_a_row_is_left_alone() {
     let (_scratch, path, service, store) = setup("erase-clean");
     signed_in(&store, &service, &path);
     let stranger = plant(&store, &service, 9, None);
@@ -87,8 +87,8 @@ fn recorded_names_go_and_a_name_without_a_row_keeps_the_erase_owed() {
 
     assert_eq!(
         erased,
-        Erased::Remains,
-        "the stranger may be this profile's"
+        Erased::Clean { others: 1 },
+        "this profile's authority file never wrote the stranger"
     );
     assert_eq!(ours(&store, &service), [stranger]);
     let left: i64 = raw(&path)
@@ -125,15 +125,15 @@ fn inline_erase_only_accepts_recorded_credential_names() {
 
     assert_eq!(
         Vault::erase(store.clone(), &service, Arc::clone(&held)),
-        Erased::Remains,
-        "a generation without a row may be this profile's, whatever its stamp"
+        Erased::Clean { others: 1 },
+        "a generation without a row was never this file's, whatever its stamp"
     );
     assert!(!present(&store, &mine));
     assert!(present(&store, &foreign) && present(&store, &fixed));
     store.delete(&foreign).expect("its owner deletes it");
     assert_eq!(
         Vault::erase(store.clone(), &service, Arc::clone(&held)),
-        Erased::Clean,
+        Erased::Clean { others: 0 },
         "v6 never writes the names earlier builds wrote"
     );
     assert!(present(&store, &fixed));
@@ -162,7 +162,7 @@ fn a_name_that_comes_back_remains_until_a_later_erase_finds_it_gone() {
     );
     assert_eq!(
         Vault::erase(store, &service, lock(&path)),
-        Erased::Clean,
+        Erased::Clean { others: 0 },
         "a retry proves the absence in a later lifetime"
     );
 }
@@ -210,7 +210,10 @@ fn with_no_authority_every_name_stays_and_keeps_the_erase_owed() {
         store.delete(&name).expect("its owner deletes it");
     }
     assert!(!own.exists(), "an erase never makes an authority");
-    assert_eq!(Vault::erase(store, &service, lock(&path)), Erased::Clean);
+    assert_eq!(
+        Vault::erase(store, &service, lock(&path)),
+        Erased::Clean { others: 0 }
+    );
 }
 
 #[cfg(windows)]
@@ -227,7 +230,10 @@ fn a_name_deleted_again_in_the_verifying_lifetime_is_not_yet_proved_gone() {
         Erased::Remains
     );
     assert_eq!(ours(&store, &service).len(), 0);
-    assert_eq!(Vault::erase(store, &service, lock(&path)), Erased::Clean);
+    assert_eq!(
+        Vault::erase(store, &service, lock(&path)),
+        Erased::Clean { others: 0 }
+    );
 }
 
 #[test]
