@@ -6,7 +6,7 @@
 use std::fmt;
 
 use super::{BuildInput, Color, Failure, GeometryId, Part, Shape};
-use crate::limits::{MAX_LABELS, PAGE};
+use crate::limits::{MAX_LABELS, Shelf};
 
 /// What drawing a label takes besides its cell.
 #[derive(Clone, Copy, PartialEq)]
@@ -99,36 +99,10 @@ pub(crate) fn extent(placed: &[Placed]) -> [u16; 2] {
     })
 }
 
-/// Rows on the page: the next cell's corner and the height of the row it is on.
-#[derive(Clone, Copy)]
-struct Packer {
-    at: [u16; 2],
-    row: u16,
-}
-
-impl Packer {
-    const EMPTY: Self = Self { at: [0, 0], row: 0 };
-
-    /// Where a cell of `size` goes, or none when the page can't take it; a refusal moves nothing.
-    fn place(&mut self, [width, height]: [u16; 2]) -> Option<[u16; 2]> {
-        let (at, row) = if width <= PAGE[0].saturating_sub(self.at[0]) {
-            (self.at, self.row)
-        } else {
-            ([0, self.at[1].saturating_add(self.row)], 0)
-        };
-        if width > PAGE[0] || height > PAGE[1].saturating_sub(at[1]) {
-            return None;
-        }
-        self.at = [at[0] + width, at[1]];
-        self.row = row.max(height);
-        Some(at)
-    }
-}
-
 /// One geometry's labels on the page, in a list reserved once and reused for the next geometry.
 pub struct Sheet {
     placed: Vec<Placed>,
-    packer: Packer,
+    packer: Shelf,
     /// The mesh's number for the next shape of the geometry being built.
     next_prim: u32,
     /// The geometry being built.
@@ -145,7 +119,7 @@ impl Sheet {
     pub fn new() -> Self {
         Self {
             placed: Vec::with_capacity(MAX_LABELS),
-            packer: Packer::EMPTY,
+            packer: Shelf::EMPTY,
             next_prim: 0,
             building: None,
             built: None,
@@ -155,7 +129,7 @@ impl Sheet {
     /// Starts placing the geometry `id`'s labels in place of whatever this sheet held.
     pub fn begin(&mut self, id: GeometryId) {
         self.placed.clear();
-        self.packer = Packer::EMPTY;
+        self.packer = Shelf::EMPTY;
         self.next_prim = 0;
         self.building = Some(id);
         self.built = None;
@@ -193,9 +167,6 @@ impl Sheet {
     /// [`Failure::Label`] past [`MAX_LABELS`] labels or for a cell the page can't take; nothing
     /// is placed.
     pub fn place(&mut self, prim: u32, size: [u16; 2], label: Label) -> Result<[u16; 2], Failure> {
-        if self.placed.len() >= MAX_LABELS {
-            return Err(Failure::Label);
-        }
         let at = self.packer.place(size).ok_or(Failure::Label)?;
         self.placed.push(Placed {
             prim,
@@ -223,7 +194,7 @@ impl Sheet {
     pub fn cancel(&mut self) {
         if self.building.take().is_some() {
             self.placed.clear();
-            self.packer = Packer::EMPTY;
+            self.packer = Shelf::EMPTY;
         }
     }
 
@@ -232,7 +203,7 @@ impl Sheet {
     pub fn wipe(&mut self) {
         self.placed.fill(WIPED);
         self.placed.clear();
-        self.packer = Packer::EMPTY;
+        self.packer = Shelf::EMPTY;
         self.built = None;
     }
 

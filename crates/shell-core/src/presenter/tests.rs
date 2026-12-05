@@ -414,6 +414,65 @@ fn a_failed_preparation_cuts_its_scene_with_a_content_free_reason() {
     );
 }
 
+/// Measures every label at 1,100 by 150 pixels: two cells share the label page, a third can't.
+/// It shapes for a renderer with a label page when it holds true.
+struct Wide(bool);
+
+impl kumochi_scene::display::TextMeasure for Wide {
+    fn measure(
+        &mut self,
+        _text: &str,
+        _style: kumochi_scene::display::TextStyle,
+        _width: Option<f32>,
+    ) -> Result<[f32; 2], kumochi_scene::display::MeasureError> {
+        Ok([1100.0, 150.0])
+    }
+
+    fn label_page(&self) -> bool {
+        self.0
+    }
+}
+
+fn labels(count: usize) -> Step {
+    let put: Vec<String> = (0..count)
+        .map(|n| format!(r#"{{"text":{{"id":"t{n}","at":[10,10],"text":"t"}}}}"#))
+        .collect();
+    step(&format!(
+        r#"{{"step":{{"id":"s","put":[{}]}}}}"#,
+        put.join(",")
+    ))
+}
+
+#[test]
+fn a_picture_whose_labels_pass_the_label_page_is_refused_while_preparing() {
+    /// What one step of `count` wide labels sends: its failures, then its ready announcements.
+    fn prepared(mut measure: Wide, count: usize) -> [Vec<ControlToBrain>; 2] {
+        let (mut presenter, now) = live();
+        begin(&mut presenter, LIVE, now);
+        let job = only_job(commit(&mut presenter, LIVE, 0, labels(count), now).expect("a step"));
+        let effects = presenter
+            .completed(job.run(&mut measure), ms(now, 5))
+            .expect("an answer");
+        [effects, presenter.take_ready()]
+            .map(|effects| controls(&effects).into_iter().cloned().collect())
+    }
+    let ready = ControlToBrain::StepReady {
+        run: RUN,
+        scene: LIVE,
+        index: 0,
+    };
+    assert_eq!(prepared(Wide(true), 2), [vec![], vec![ready.clone()]]);
+    assert_eq!(
+        prepared(Wide(true), 3),
+        [vec![failed(LIVE, 0, SceneFailure::LabelPage)], vec![]]
+    );
+    assert_eq!(
+        prepared(Wide(false), 3),
+        [vec![], vec![ready]],
+        "a measure for a renderer without a label page admits it"
+    );
+}
+
 #[test]
 fn each_prepared_step_is_announced_once_and_a_refused_or_late_one_never() {
     let ready = |index| ControlToBrain::StepReady {

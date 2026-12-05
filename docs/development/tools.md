@@ -226,6 +226,14 @@ activates (Residency or Validation), or a screen scene skipped after its steps w
 is not reported to the model, and the person sees the existing notice when nothing is left on
 screen.
 
+A step whose picture's labels together don't fit the shell's label page (`LabelPage`, scene.md,
+"The label page") stops as `drawing.TooMuchLabelText`. While the run can still draw, it adds
+`; the picture stays at its last shown step; its labels together are more text than one picture
+can hold; shorten or drop labels and call draw again`, or, when nothing of the scene was shown
+and it was removed, `; nothing of this scene was shown, so it was removed; its labels together
+are more text than one picture can hold; begin a new scene with a new name and shorter or fewer
+labels`. The phrases are fixed: no label text, size or count reaches the result or a log.
+
 A result released once the shell answered for the call's last step is confirmed
 (`CallEnd.confirmed`); one released by a tick, an end path or an error, and a call that
 committed no step, isn't. Confirmed means prepared, not necessarily painted. While its run is

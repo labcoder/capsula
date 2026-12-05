@@ -4,13 +4,13 @@
 
 use std::time::Duration;
 
-pub use kumochi_scene::display::{rounded_point, tessellate_fill};
+pub use kumochi_scene::display::{Shelf, label_cell, rounded_point, tessellate_fill};
 use kumochi_scene::{
     display,
     limits::{
-        MAX_COORD, MAX_GLOBAL_FILL_VERTICES, MAX_GLOBAL_LIVE_OBJECTS, MAX_GLOBAL_OUTLINE_POINTS,
-        MAX_GLOBAL_PATH_SEGMENTS, MAX_LABEL_HEIGHT, MAX_LABEL_WIDTH, MAX_LIVE_OBJECTS,
-        MAX_TEXT_CHARS, MAX_VISIBLE_SCENES,
+        LABEL_PAGE, MAX_COORD, MAX_GLOBAL_FILL_VERTICES, MAX_GLOBAL_LIVE_OBJECTS,
+        MAX_GLOBAL_OUTLINE_POINTS, MAX_GLOBAL_PATH_SEGMENTS, MAX_LABEL_HEIGHT, MAX_LABEL_WIDTH,
+        MAX_LIVE_OBJECTS, MAX_PAGE_LABELS, MAX_TEXT_CHARS, MAX_VISIBLE_SCENES,
     },
 };
 use lyon::tessellation::{FillOptions, LineCap, LineJoin, StrokeOptions};
@@ -121,9 +121,10 @@ pub const MESH_PIECES: usize =
 /// Labels one geometry places [reservation]: the most its sheet's list holds, not the usual
 /// limit, since the page fills first. A 14 px label takes a cell of about 100 by 19 pixels, so
 /// the page holds on the order of 300 of them.
-pub const MAX_LABELS: usize = 4_096;
+pub const MAX_LABELS: usize = MAX_PAGE_LABELS;
 /// The label page, `[width, height]` in pixels: every label of one geometry is rastered into it.
-pub const PAGE: [u16; 2] = [2048, 320];
+/// Preparation admits a picture only when its labels fit it, by the same packing.
+pub const PAGE: [u16; 2] = LABEL_PAGE;
 /// The widest a label lays out, in logical pixels: the scene's cap, the page's width less a cell's
 /// margin. Wider text wraps at it.
 pub const LABEL_WIDTH: f32 = MAX_LABEL_WIDTH;

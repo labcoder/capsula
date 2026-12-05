@@ -1280,6 +1280,70 @@ fn a_later_step_too_large_to_paint_keeps_the_shown_picture() {
     assert!(!drawing.drew_nothing(RunId(1)));
 }
 
+#[test]
+fn a_picture_with_too_much_label_text_ends_its_call_asking_for_shorter_labels() {
+    let refused = |steps: &[&str], shown: bool| {
+        let mut drawing = Drawing::default();
+        let mut store = Store::default();
+        store.run(
+            &mut drawing,
+            streamed(
+                "big",
+                0,
+                r#"{"begin":{"v":1,"scene":"big","surface":"overlay","alt":""}}"#,
+            ),
+        );
+        for (index, id) in (0..).zip(steps) {
+            store.run(
+                &mut drawing,
+                streamed("big", index + 1, &step(&text(id, id))),
+            );
+        }
+        if shown {
+            store.run(
+                &mut drawing,
+                Input::StepShown {
+                    run: RunId(1),
+                    scene: SceneId(1),
+                    index: 0,
+                },
+            );
+        }
+        let last = u32::try_from(steps.len() - 1).expect("a few steps");
+        let cut = if shown {
+            cut(1, vec![handle(&drawing, 1, steps[0])])
+        } else {
+            cut(0, vec![])
+        };
+        let failed = store.run(
+            &mut drawing,
+            Input::StepFailed {
+                run: RunId(1),
+                scene: SceneId(1),
+                index: last,
+                reason: SceneFailure::LabelPage,
+                cut,
+            },
+        );
+        assert_eq!(failed.calls.len(), 1);
+        (failed.calls[0].error.clone(), failed.calls[0].tool_text())
+    };
+    assert_eq!(
+        refused(&["big"], false),
+        (
+            Some(CallError::TooMuchLabelText { cleared: true }),
+            "drawn: [big]; stopped: drawing.TooMuchLabelText; nothing of this scene was shown, so it was removed; its labels together are more text than one picture can hold; begin a new scene with a new name and shorter or fewer labels".to_owned()
+        )
+    );
+    assert_eq!(
+        refused(&["one", "two"], true),
+        (
+            Some(CallError::TooMuchLabelText { cleared: false }),
+            "drawn: [one, two]; stopped: drawing.TooMuchLabelText; the picture stays at its last shown step; its labels together are more text than one picture can hold; shorten or drop labels and call draw again".to_owned()
+        )
+    );
+}
+
 /// The budget the refusal names is the prompt's, and its numbers hold at the paint caps, with
 /// diagram boxes charged unshrunk whatever their fit: each stated drawing fits, one with a
 /// quarter more circles or boxes does not, and the true edges are 42 circles and 36 boxes.
