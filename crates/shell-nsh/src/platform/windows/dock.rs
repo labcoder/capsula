@@ -961,7 +961,7 @@ pub(super) mod tests {
             let said = Announcement::fixture(opening, &live);
             let now = Instant::now();
             let long = Duration::from_secs(60);
-            let backstop = Backstop::arm(Limit::Start(now), long, long, || {}).expect("backstop");
+            let backstop = Backstop::arm(Limit::Start(now), long, long, |_| {}).expect("backstop");
             let link = LinkHandle::detached();
             let quit = Quit::new(backstop, Some(link.clone()));
             assert_eq!(

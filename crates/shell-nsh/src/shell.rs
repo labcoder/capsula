@@ -610,7 +610,6 @@ impl Shell {
             NativeEvent::Quitting(_) | NativeEvent::QuitBegun(_) | NativeEvent::Anchored(_)
         );
         let mut answered = None;
-        let mut opened = false;
         if self.inert()
             && matches!(
                 event,

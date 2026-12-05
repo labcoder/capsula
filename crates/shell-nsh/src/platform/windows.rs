@@ -124,6 +124,10 @@ impl Component for EmptyApp {
     type Props = EmptyAppProps;
     type Event = NoEvent;
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one root owns the pump and native routes"
+    )]
     fn view(props: EmptyAppProps, _: Scope<NoEvent>) -> impl IntoElement {
         let backstop = BACKSTOP
             .get()
