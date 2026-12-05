@@ -161,7 +161,11 @@ fn a_mismatch_past_its_wait_refuses_the_drawing_and_agreement_brings_nothing_bac
     rig.clear();
     let asked = Instant::now();
     let wait = rig.driver().settle().expect("the scale wait is armed");
-    rig.driver().due(wait - Duration::from_millis(1));
+    let early_by = Duration::from_millis(1);
+    let before = wait
+        .checked_sub(early_by)
+        .expect("the wait is two seconds out");
+    rig.driver().due(before);
     rig.driver().settle();
     let early = failures(&rig.heard());
     rig.driver().due(wait);
