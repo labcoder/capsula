@@ -13,7 +13,7 @@ use crate::coordinator::Synthesized;
 use crate::{
     drawing::{self, Write},
     engines::{CallId, Finish, TurnEvent},
-    store::{RunEnd, Store},
+    store::{Interruption, RunEnd, Store},
     test_support::Scratch,
 };
 
@@ -494,24 +494,48 @@ fn text_after_a_closed_item_starts_a_new_paragraph_in_chat_and_speech() {
 }
 
 #[test]
-fn a_stop_drops_a_held_text_close() {
-    let scratch = Scratch::new("drawing-close-stop");
-    let mut store = open(&scratch);
-    let mut core = super::spoken();
-    say(&mut core, "I'll draw it.");
-    let step_write = silent_step_pending(&mut core, &mut store);
-    sent(&mut core, TurnEvent::TextClosed);
-    let mut after = core
-        .handle(Input::Stop {
-            run: R,
-            revealed: vec![],
-        })
-        .expect("the current run");
-    after.extend(commit(&mut core, &mut store, &step_write));
-    assert!(!after.iter().any(|effect| matches!(
-        effect,
-        Effect::Data(DataToShell::SegmentQueued { .. }) | Effect::Speak { .. }
-    )));
+fn an_interrupted_drawing_stores_held_paragraphs_without_chat_or_speech() {
+    for (input, how) in [
+        (
+            Input::Stop {
+                run: R,
+                revealed: vec![],
+            },
+            Interruption::Stop,
+        ),
+        (Input::ShellLost, Interruption::ShellLost),
+    ] {
+        let scratch = Scratch::new("drawing-close-interrupted");
+        let mut store = open(&scratch);
+        let mut core = super::spoken();
+        say(&mut core, "First");
+        let step_write = step_pending(
+            &mut core,
+            &mut store,
+            &json!({"id":"s1","say":"Not committed yet","put":[{"shape":{"id":"a","kind":"rect","box":[0,0,10,10]}}]}),
+        );
+        for event in [
+            TurnEvent::TextClosed,
+            TurnEvent::TextDelta("Second".into()),
+            TurnEvent::TextClosed,
+            TurnEvent::TextDelta("Third".into()),
+        ] {
+            sent(&mut core, event);
+        }
+        let mut after = core.handle(input).expect("the current run");
+        after.extend(commit(&mut core, &mut store, &step_write));
+        assert_eq!(voiced(&after), Vec::<String>::new(), "{how:?}");
+        let stored = after.iter().find_map(|effect| match effect {
+            Effect::Store(StoreOp::EndRun {
+                run: R,
+                text,
+                end: RunEnd::Interrupted(interruption),
+                ..
+            }) if *interruption == how => text.as_deref(),
+            _ => None,
+        });
+        assert_eq!(stored, Some("First\n\nSecond\n\nThird"), "{how:?}");
+    }
 }
 
 fn speech_crossing(effects: Vec<Effect>) -> Vec<Effect> {
