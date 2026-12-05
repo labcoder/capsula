@@ -957,7 +957,7 @@ launch that never visited Settings. Nothing then reveals Settings: tray Settings
 and Escape do nothing there.
 
 - **No dock or tray.** The dock is never placed: placement waits for an ordinary settings snapshot, and the pump ignores any settings on a maintenance connection. So there's no tray either.
-- **A window that can't open.** If NativeShell refuses the window, or it isn't open 5 seconds after it was declared, the root tells the pump (`Press::Unshown`), unless a newer window replaced it. A maintenance page then takes the bounded quit, and the erase stays owed for the next shell, since nothing could ever answer the page.
+- **A window that can't open.** If NativeShell refuses the window, or it isn't open 5 seconds after it was declared, the root closes it and tells the pump (`Press::Unshown`), and opens no other until the pump answers with a hidden page. A maintenance page then takes the bounded quit, and the erase stays owed for the next shell, since nothing could ever answer the page.
 - **Quit and Retry live on the page.** Its Quit is the one quit. When the link fails while the page shows, the page offers the link's **Retry** under a new offer ID, and the backstop waits as it does for the tray's. That Retry is distinct from the erase's **Try again**, which only the current maintenance connection's Incomplete offers, under that offer's own ID.
 - **Incomplete** lists exactly the reported categories in `Category::ALL` order, and adds the Connections help only while Connections is reported.
 - **Opening.** A handover's `Complete` shows "Opening the new profile…" through the expected reconnect. A real link failure gets the link's own recovery instead.
