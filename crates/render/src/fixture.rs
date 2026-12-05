@@ -100,8 +100,13 @@ impl Stage {
 
     /// `host` opened on an 8 by 8 display at scale 1.
     pub fn opened(&self, host: HostId, request: RequestId) -> Event {
+        self.opened_at(host, request, 1.0)
+    }
+
+    /// `host` opened on an 8 by 8 display at `scale`.
+    pub fn opened_at(&self, host: HostId, request: RequestId, scale: f32) -> Event {
         let result = Ok(Opened {
-            scale: 1.0,
+            scale,
             size: [8, 8],
             excluded: None,
         });

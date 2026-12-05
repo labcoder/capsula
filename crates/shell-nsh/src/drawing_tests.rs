@@ -1147,3 +1147,6 @@ fn the_quit_holds_its_proof_until_the_retire_answers_and_opens_nothing_after() {
     assert_eq!(opens(&rig.stage().controls()), []);
     assert_eq!(failures(&rig.heard()), 1, "the new drawing is refused");
 }
+
+#[path = "drawing_place_tests.rs"]
+mod place;

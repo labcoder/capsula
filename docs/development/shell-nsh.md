@@ -150,7 +150,8 @@ choice are not yet wired.
 When it mounts, the root starts the scene dropper (`kumochi_scene::deferred`), then shell-core's
 link with `link::prepare` and `LinkStart::spawn`, the same link the GPUI shell runs, on its own
 threads. It uses `AudioSession::Legacy` and never announces an audio output, so the brain makes no
-speech for it, and it gives the empty text profile (`DrawingText::default()`). The event channel is
+speech for it, and it gives the empty text profile (`DrawingText::default()`); the drawing
+owner's profile (below) replaces it when drawings switch on. The event channel is
 unbounded and always drained, since a Legacy admission can poll a full receiver forever. The link
 holds the only event sender, so the channel ends when the link does. If the dropper, `prepare` or
 `spawn` fails, the shell asks the quit and logs `can't start the link` from the blocking pool.
@@ -223,7 +224,8 @@ text measure (its `Completion` comes back as `NativeEvent::Prepared`), the last 
 whether that sample changed since the painter last painted, the painter due already asked about,
 the drawing host's machine (`DrawingHost`, [presence.md](presence.md#the-drawing-host)), the
 dock's anchor and the restack out for it, a refusal a receipt owes, the quit's wait for the host's
-proof, and whether a cut is owed. The painter posts to a
+proof, whether a cut is owed, the dock's last settled geometry, the stage the drawings were last
+given, and the scale the open host shows at. The painter posts to a
 `Sink`: a lock-free queue (`concurrent-queue`) as deep as `SINK_EVENTS`, render's limit on what the
 stage may owe at once, and the pump's `AtomicWaker`. The queue never waits, locks or allocates,
 which async-channel's wake can't promise, and an event it can't take comes back to the stage.
@@ -244,6 +246,9 @@ flowchart LR
   painter -->|requests| stagethread[stage thread]
   stagethread -->|Sink| stage
   driver -->|deadline| timer
+  driver -->|Work| prep[preparation threads, one Measure each]
+  prep -->|Completion| natives
+  dock[dock placement pass] -->|DockPlaced| natives
 ```
 
 - **Intake.** `connected` starts the presenter on the session's generation. `described` passes the
@@ -291,16 +296,45 @@ flowchart LR
   due. A due already asked about is left out, so a stuck one never wakes the pump again but can't
   hide the watchdog, and a closed painter has none while the watchdog still stands. `due` fires
   the watchdog if its deadline is past and asks after an overdue host if a painter due is.
-- **Not wired yet.** `place` does nothing until the dock's geometry reaches the engine.
-  Narration, the plain escape, line repaints, activity and run changes
-  do nothing: this shell asks for plain narration and has no run state to update. What the next
-  parts inherit:
+- **Placement.** Each `DockPlaced` with a geometry gives the drawings their stage through
+  shell-core's shared policy (`presence::stage::machine::settle`, the GPUI shell's too), then
+  `Presenter::set_stage`, and a changed stage redraws. The dock's footprint is the pill's corridor
+  with the peek's card, Kumo's square above the card, and the docked panel's rectangle while the
+  overlay draws an open panel's glass. A shown drawing keeps its stage while it still fits, so a
+  panel closing doesn't move it. A drag preview moves nothing, and `DockPlaced(None)` keeps the
+  last stage. As in the GPUI shell, a frame of the current session places first, so a new drawing
+  takes the best stage, and `connected` forgets the last stage, so recovered drawings take it too.
+  The GPUI shell also places when onboarding, settings, threads or typing open and on a
+  drawing-only Esc; those come with this shell's owners for them.
+- **Scale.** The stage is in logical pixels of the primary work area at the dock's scale; the host
+  covers the primary monitor and maps logical to physical at its own `Opened.scale`. A display or
+  DPI change reaches both apart: the dock's next pass settles at the new scale, which drops a kept
+  stage, and the stage thread ends the host (`HostEnd::Display`), which reopens after its proof.
+  While the open host shows at a scale other than the dock's, `settle` paints nothing and the
+  changed sample stays owed, so no frame in the wrong units goes out or counts; it paints once
+  either side catches up, in either order. A dock that never settles again leaves the drawing
+  unpainted, with no deadline of its own.
+- **Preparation and text.** `Drawings::start` is what the switch builds: a presenter on the
+  overlay surface staged by render's `Stager`, a `Painter` that shapes labels in `FAMILY`
+  (Segoe UI) and posts to the route it returns, and the preparation threads
+  (`drawing/prepare.rs`). There is one thread per visible picture on one async-channel queue, so
+  no picture's step waits behind another's; the presenter's job slots bound the queue. Each thread
+  makes its own render `Measure` in `FAMILY`, since DirectWrite measures on the thread that made
+  it, and hands each `Completion` to the pump as `NativeEvent::Prepared`. Without the family (off
+  Windows) every label fails at once with the measure's failure. A job is enqueued without waiting;
+  the threads end once the spawn drops. `text_profiles` is the link's per-attempt snapshot for the
+  switch: the shared corpus sampled with `Measure` in `FAMILY` on its own thread, waited for until
+  the attempt's deadline or 250 ms, whichever is first, never joined, one probe out at a time, kept
+  once it has one, and always the family. So the profile, the preparation and the label raster
+  use one text engine and one family.
+- **Not wired yet.** Narration, the plain escape, line repaints, activity and run changes do
+  nothing: this shell asks for plain narration and has no run state to update. Production builds
+  neither `Drawings::start` nor `text_profiles` (each carries `expect(dead_code)` outside tests),
+  so it measures nothing, opens no host and still refuses every drawing. What the next parts
+  inherit:
   - Every frame is a live run's (`RunDisposition::Live`), so a stopped run's late commit is still
     prepared and shown until this shell records stopped runs and maps them through `scene_disposition`.
-  - When `place` becomes real, the intake sites must place or clear too: `scene` places before a
-    current frame and `connected` clears the stage, as the GPUI shell's do.
-  - Nothing measures text or stages with the renderer's `Stager` in production yet, and since
-    production refuses every drawing, no host opens there either; those come with the switch.
+  - The switch puts `Drawings::start` and its route in `serve`, and `text_profiles` on the link.
 
 ## The hidden window's binding
 
