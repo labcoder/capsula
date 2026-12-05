@@ -23,14 +23,17 @@ failed command can leave an incomplete output directory; it never reuses one.
 
 Setup is unsigned and needs no elevation. It installs into a new directory under
 the current user's `LocalAppData\Programs` by default; choose another new directory
-for a rehearsal. Run `Uninstall.exe` from the installation directory to remove
+for a rehearsal. If Setup fails after creating the directory, it can leave an
+incomplete installation there; use a new directory to retry.
+Run `Uninstall.exe` from the installation directory to remove
 the files Setup owns. The uninstaller refuses an absent or mismatched install
 record and leaves unrelated files in place. Neither command starts Kumochi,
 registers a shortcut, or changes application profiles or credentials.
 
 This packages the current GPUI release shell, not the development NativeShell shell.
-The installer uses only NSIS's [Zlib-licensed core and zlib compressor](https://nsis.sourceforge.io/License);
-it does not ship the compiler or include plug-ins. It is not yet an invitation
+The installer uses NSIS's [Zlib-licensed core, zlib compressor and System plug-in](https://nsis.sourceforge.io/License).
+System calls Windows to claim the new directory atomically and compare the installed
+path exactly before deleting files. The compiler itself does not ship. This is not an invitation
 package: the [voice DLL license and native checks](voice-natives.md) must be closed
 before those DLLs can be added, and model weights are never bundled. Profile
 provisioning, uninstall data choices, signing and updates are separate work.

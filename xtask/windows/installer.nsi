@@ -38,16 +38,27 @@ Function .onVerifyInstDir
 FunctionEnd
 
 Section
-  IfFileExists "$INSTDIR" occupied
+  GetFullPathName $0 "$INSTDIR\.."
+  IfErrors failed
+  CreateDirectory "$0"
+  IfErrors failed
+  System::Call 'kernel32::CreateDirectoryW(w "$INSTDIR", p 0) i .r0'
+  IfErrors failed
+  StrCmp $0 0 unavailable
   SetOutPath "$INSTDIR"
   IfErrors failed
   !insertmacro Payload InstallFile
   IfErrors failed
   WriteUninstaller "$INSTDIR\${UNINSTALL_EXE}"
   IfErrors failed
+  FileOpen $0 "$INSTDIR\${INSTALL_RECORD}" w
+  IfErrors failed
+  FileWriteUTF16LE /BOM $0 ""
+  FileClose $0
+  IfErrors failed
   WriteINIStr "$INSTDIR\${INSTALL_RECORD}" "Install" "Directory" "$INSTDIR"
   IfErrors failed done
-  occupied:
+  unavailable:
     MessageBox MB_OK|MB_ICONSTOP "$(InstallDirectoryExists)" /SD IDOK
   failed:
     SetErrorLevel 2
@@ -55,18 +66,12 @@ Section
   done:
 SectionEnd
 
-Function un.onInit
-  ReadINIStr $0 "$INSTDIR\${INSTALL_RECORD}" "Install" "Directory"
-  StrCmp $0 "" refuse
-  StrCmp $0 "$INSTDIR" owned
-  refuse:
-    MessageBox MB_OK|MB_ICONSTOP "$(InstallRecordMissing)" /SD IDOK
-    SetErrorLevel 2
-    Abort
-  owned:
-FunctionEnd
-
 Section "Uninstall"
+  ReadINIStr $0 "$INSTDIR\${INSTALL_RECORD}" "Install" "Directory"
+  IfErrors refuse
+  System::Call 'kernel32::CompareStringOrdinal(w r0, i -1, w "$INSTDIR", i -1, i 0) i .r1'
+  IfErrors refuse
+  StrCmp $1 2 0 refuse
   !insertmacro Payload RemoveFile
   IfErrors failed
   Delete "$INSTDIR\${UNINSTALL_EXE}"
@@ -76,6 +81,10 @@ Section "Uninstall"
   SetOutPath "$TEMP"
   RMDir "$INSTDIR"
   Goto done
+  refuse:
+    MessageBox MB_OK|MB_ICONSTOP "$(InstallRecordMissing)" /SD IDOK
+    SetErrorLevel 2
+    Abort
   failed:
     MessageBox MB_OK|MB_ICONSTOP "$(UninstallFilesRemain)" /SD IDOK
     SetErrorLevel 2
